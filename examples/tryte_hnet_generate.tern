@@ -1,0 +1,70 @@
+# BASE DATA OUT OUTER CASES MAX_NEW_SYMBOLS GPU
+# Greedy, first model-event probe from held-out graph prompts. Raw proposed
+# symbols are retained, never grammar-repaired. This measures event validity
+# and exact opener accuracy; it does not execute tools or score whole tasks.
+import hybrid_int_model as HM
+import tryte_hnet as H
+import tryte_hnet_train as Train
+import tryte_hnet_m5c as Main
+import train_files as Files
+let a = args()
+assert(len(a) == 7, "tryte generate: BASE DATA OUT OUTER CASES MAX_NEW_SYMBOLS GPU")
+let count = parse_int(a[4])
+let maximum = parse_int(a[5])
+let gpu = a[6] == "1"
+assert(count > 0 & count <= 32 & maximum == 5, "tryte generate: <=32 first-event probes, exactly5 symbols")
+assert(-gpu || env("TERN_DEVICE") == "gpu", "tryte generate GPU requires explicit environment")
+assert(Files.make_dir(a[2]) == 0, "tryte generate requires fresh output")
+let symbols = load_tensor(a[1] + "/symbols.npy", "int16", 1)
+let labels = load_tensor(a[1] + "/labels.npy", "int16", 1)
+let docs = load_tensor(a[1] + "/documents.npy", "int64", 2)
+let controls = load_tensor(a[1] + "/controls.npy", "int8", 1)
+assert(count <= len(docs), "tryte generate: cannot repeat held-out documents")
+HM.forward_only()
+let trunk = Main.load(a[0])
+let p = H.load(a[3])
+let result = zeros("float64", [count, 7])
+let generated = zeros("int16", [count, 5])
+let expected = zeros("int16", [count, 5])
+for d in 0..count {
+    let doc = docs[d]
+    let first = doc[2]
+    let end = doc[3]
+    let stop = first
+    while stop < end && labels[stop] < 0 { stop = stop + 1 }
+    assert(stop > first & stop + 5 <= end & stop - first <= 2048, "tryte generate: prompt/target bounds")
+    let input: list[int] = []
+    for j in first..stop { push(input, symbols[j]) }
+    let start = clock_ns()
+    for j in 0..5 {
+        let encoded = H.encode(p, input)
+        let X = Main.context(trunk, len(encoded.starts), gpu)
+        let hidden = Main.forward(trunk, X, encoded.chunks)
+        let tape = Train.tape(p, encoded, hidden)
+        let predicted = targmax(tape.logits[len(input) - 1])
+        generated[d][j] = predicted
+        expected[d][j] = symbols[stop + j]
+        push(input, predicted)
+    }
+    let seconds = float(clock_ns() - start) / 1000000000.0
+    let row = generated[d]
+    let valid = (row[0] == 256 || row[0] == 257) & row[4] == 258
+    for i in 1..4 { if row[i] < 259 || row[i] >= 515 { valid = false } }
+    if valid {
+        let id = row[1] - 259 + (row[2] - 259) * 256 + (row[3] - 259) * 65536
+        if id >= len(controls) { valid = false } else {
+            valid = (row[0] == 257) == (controls[id] != 0)
+        }
+    }
+    let correct = row == expected[d]
+    let valid_int = 0
+    let exact_int = 0
+    if valid { valid_int = 1 }
+    if correct { exact_int = 1 }
+    assign(result[d], tensor([float(d), float(stop - first), 5.0, float(valid_int), float(exact_int), seconds, float(stop)], "float64"))
+    print(format("case={} prompt_symbols={} valid_event={} exact_opener={} seconds={}", d, stop - first, valid, correct, seconds))
+}
+save_tensor(a[2] + "/cases.npy", result)
+save_tensor(a[2] + "/generated.npy", generated)
+save_tensor(a[2] + "/expected.npy", expected)
+write_file(a[2] + "/configuration.txt", join(a, "\n") + "\n")

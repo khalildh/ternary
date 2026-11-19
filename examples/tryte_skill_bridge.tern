@@ -1,0 +1,68 @@
+# Compatibility transport for the existing compiled Session2 skill package.
+# No skill is reimplemented or removed. Its native router, call ledger,
+# composition arbiter, canonical filesystem, and source routes remain owners.
+# Skill-visible data tokens MUST use DATA frames too: raw LM bytes cannot be
+# guessed back into old BPE IDs. This deliberate overhead belongs in benchmarks.
+import tryte_codec as Codec
+import skill_session_v2 as Native
+import skill_calls as Calls
+
+type Bridge = { session: Native.Session, parser: Codec.Parser, controls: tensor[int8, 1],
+    actor: tensor[int64, 1], epoch: tensor[int64, 1], outer: list[int], roles: list[int], events: list[int] }
+
+fn create(session: Native.Session, controls: tensor[int8, 1], actor: int, epoch: int) -> Bridge {
+    assert(len(controls) == session.vocabulary, "tryte skills: control registry vocabulary mismatch")
+    return Bridge { session: session, parser: Codec.new_parser(session.vocabulary), controls: controls,
+        actor: tensor([actor], "int64"), epoch: tensor([epoch], "int64"), outer: [0], roles: [0], events: [0] }
+}
+
+fn new_actor(parent: Bridge, actor: int, epoch: int) -> Bridge {
+    return create(Native.new_context(parent.session), parent.controls, actor, epoch)
+}
+
+# Calls is owned by the actor controller (shared ledger/budgets where required).
+# Only a COMPLETE typed event advances the native clock. Native role 0=model,
+# 1=runtime-forced; user/opaque origin has outer=0 and cannot invoke a tool.
+fn feed(b: Bridge, calls: Calls.Calls, symbol: int, origin: int, enabled: int, native_role: int) -> logic {
+    assert(enabled == 0 || enabled == 1, "tryte skills: actor enable must be a bit")
+    assert(origin != 0 || enabled == 0, "tryte skills: opaque data cannot enable skills")
+    assert(native_role >= 0 & native_role <= 3, "tryte skills: invalid native source role")
+    if b.parser.state[0] == 0 { b.outer[0] = enabled; b.roles[0] = native_role } else {
+        assert(enabled == b.outer[0], "tryte skills: actor enable changed inside frame")
+        assert(native_role == b.roles[0], "tryte skills: native role changed inside frame")
+    }
+    let event = Codec.feed(b.parser, symbol, origin)
+    match event {
+        None => { return false }
+        Some(e) => {
+            if e.kind == 0 { return false }
+            let is_control = b.controls[e.value] != 0
+            assert(e.kind != 2 || is_control, "tryte skills: control frame names ordinary data ID")
+            assert(e.kind != 1 || -is_control || enabled == 0,
+                   "tryte skills: active control cannot be disguised as data")
+            let token = tensor([e.value], "int64")
+            let source = tensor([native_role], "int64")
+            let outer = tensor([enabled], "int64")
+            gpu_batch_begin()
+            Native.queue_preview(b.session, token, source, outer)
+            Calls.queue_admit(calls, b.session.router.output, source, outer, b.actor, b.epoch)
+            Native.queue_prepare(b.session, calls.grants, calls.tickets)
+            gpu_batch_end()
+            Native.execute(b.session)
+            gpu_batch_begin()
+            Calls.queue_complete(calls, b.session.event, b.session.resolved_operation, b.session.route_input)
+            gpu_batch_end()
+            b.events[0] = b.events[0] + 1
+            return true
+        }
+    }
+}
+
+# Runtime arbitration is performed once per legacy event. Serialize its exact
+# answer before permitting another model proposal; do not ask the LM to copy it.
+fn forced(b: Bridge) -> list[int] {
+    assert(b.parser.state[0] == 0, "tryte skills: arbitration inside a partial event")
+    if b.session.control[0] == 0 { return [] }
+    let token = b.session.control[1]
+    return Codec.frame(token, b.controls[token] != 0, b.session.vocabulary)
+}

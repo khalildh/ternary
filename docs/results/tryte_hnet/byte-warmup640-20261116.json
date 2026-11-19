@@ -1,0 +1,571 @@
+{
+  "plan_sha256": "7419819a778e19f0f19cf2cb6fd412da7f61fd51ce4a926c2291cf3b30824422",
+  "lease": "root-byte-block1-20261116",
+  "final_outer": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/byte-warmup640-20261116/outer-00640",
+  "next_iteration": 640,
+  "environment": {
+    "TERN_DEVICE": "gpu",
+    "TERN_NO_GPU": "0",
+    "TERN_THREADS": "4",
+    "TERN_GC_MAX_MB": "256",
+    "TERN_GC_STATS": "1",
+    "TERN_METAL_HEAP_WINDOW_MB": "16",
+    "TERN_LINE_BUFFERED": "1",
+    "TERN_TRYTE_VERIFY_RETRY": "1",
+    "TERN_TRYTE_REPLAY_PERIOD": "2"
+  },
+  "status": "completed_requested_updates",
+  "unigram_before": {
+    "bytes": 9062,
+    "bpb": 4.883950343325446
+  },
+  "transition_gate": [
+    {
+      "name": "binding",
+      "positions": 83,
+      "raw_prose_events": 1,
+      "raw_bytes": 1,
+      "exact_semantic_state": true,
+      "exact_fresh_native_events": true,
+      "exact_ledger": true,
+      "output_sha256": "1803250c6c000c47481bb17f46246288fcf4c29fa4f2fd90c59277c5f4c174ac",
+      "mode_sha256": "e865ca204e86efc47429b67d2eccd7da65656ec937907e84734f96eaa6cdd167"
+    },
+    {
+      "name": "filesystem",
+      "positions": 104,
+      "raw_prose_events": 1,
+      "raw_bytes": 1,
+      "exact_semantic_state": true,
+      "exact_fresh_native_events": true,
+      "exact_ledger": true,
+      "output_sha256": "d8997cceba13558508fb7cc46d296fd2f572661fea9081e46b8c39ff80351535",
+      "mode_sha256": "4edff47d7940a88f42441d55c2618ef409369cb241b5033e8a34c19d7b4f33c8"
+    }
+  ],
+  "before": {
+    "bytes": 9062,
+    "bpb": 5.517117347716471,
+    "chunks": 1334,
+    "seconds": 3.010473,
+    "path": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/byte-warmup640-20261116/language-before"
+  },
+  "scheduled_windows": 512,
+  "applied_updates": 512,
+  "supervised_bytes": 672837,
+  "supervised_symbols": 674127,
+  "after": {
+    "bytes": 9062,
+    "bpb": 4.932319833263042,
+    "chunks": 1760,
+    "seconds": 2.079763,
+    "path": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/byte-warmup640-20261116/language-after"
+  },
+  "unigram_after": {
+    "bytes": 9062,
+    "bpb": 4.863899613296578
+  },
+  "original": {
+    "bytes": 9062,
+    "bpb": 1.297390466970441,
+    "seconds": 2.200195
+  },
+  "wall_seconds": 518.9806222920306,
+  "exact_per_document_legacy_spans_and_byte_counts": true,
+  "exact_global_iterations": true,
+  "finite_changed_outer_arrays": {
+    "embedding": 24576,
+    "enc": 16384,
+    "wq": 16384,
+    "wk": 16384,
+    "down": 98304,
+    "up": 98304,
+    "residual": 16384,
+    "dec": 16384,
+    "head": 93312
+  },
+  "checkpoint_sha256": {
+    "architecture.npy": "e6f323203dc67fd233e8e5cdff912abdcf2eac66d394aa06bb502c6fc3672a79",
+    "dec.npy": "a762b666da388765f2c6ead6a0d02b4e92cbb5a26a709970cfb1d1a55e2be724",
+    "documents.npy": "70b1455546d906c72338fc52cc1dd1b9505fed77d561d33f4745631f97afa8ae",
+    "down.npy": "8486162dd9cf6580c77144f720d2ebf3a5d5a7eb597be93a2edf2c8519c892b7",
+    "embedding.npy": "75856b8442805569aa86be69cdd70bf1d686da9a4fc24c140e3e241e8c3b0bfc",
+    "enc.npy": "9df943b342390d0583e0d5bb7950d7768055a30c4d25b7a98e75f66e1b09bcd0",
+    "head.npy": "76d43301c5783e2682ae541de9590ecd4c56395fe2108265a0e5656db249a316",
+    "residual.npy": "eba60005c54a4cb43a719e2ff9c730972cc319d58c1466fafdf6dd8ab210c96a",
+    "unigram_counts.npy": "908a8c4bc827cb1b27902b0fc181821d1d626430be21f5e0ccbb895c5a56e1e1",
+    "up.npy": "53fc26640c195aa1dffe450f7147d0c7d87f746a628690b2b0f92793f0115f0a",
+    "wk.npy": "a776cc1517702f8c4dcb793a53863bd87b7e022867fac0ffb8163c383725817a",
+    "wq.npy": "1e0349675f9695b19fec13b251ad2cb1c1c64100c5b2a803392eda2d5f561252"
+  },
+  "guards": {
+    "outer-00352-guard": {
+      "returncode": 0,
+      "seconds": 27.66641612490639,
+      "min_free_percent": 61,
+      "peak_group_rss_kib": 1261008,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "98064": {
+          "rss_kib": 1184,
+          "identity": "Mon Nov 16 15:14:08 2026"
+        },
+        "98066": {
+          "rss_kib": 1259824,
+          "identity": "Mon Nov 16 15:14:08 2026"
+        }
+      }
+    },
+    "original-language-guard": {
+      "returncode": 0,
+      "seconds": 4.569529666099697,
+      "min_free_percent": 40,
+      "peak_group_rss_kib": 3290160,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "3281": {
+          "rss_kib": 464,
+          "identity": "Mon Nov 16 15:19:37 2026"
+        },
+        "3283": {
+          "rss_kib": 0,
+          "identity": "Mon Nov 16 15:19:37 2026"
+        }
+      }
+    },
+    "outer-00256-guard": {
+      "returncode": 0,
+      "seconds": 27.71100674988702,
+      "min_free_percent": 63,
+      "peak_group_rss_kib": 991360,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "96622": {
+          "rss_kib": 1184,
+          "identity": "Mon Nov 16 15:12:45 2026"
+        },
+        "96624": {
+          "rss_kib": 990176,
+          "identity": "Mon Nov 16 15:12:45 2026"
+        }
+      }
+    },
+    "outer-00544-guard": {
+      "returncode": 0,
+      "seconds": 36.0264711251948,
+      "min_free_percent": 53,
+      "peak_group_rss_kib": 1485888,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "1166": {
+          "rss_kib": 480,
+          "identity": "Mon Nov 16 15:17:18 2026"
+        },
+        "1168": {
+          "rss_kib": 0,
+          "identity": "Mon Nov 16 15:17:18 2026"
+        }
+      }
+    },
+    "outer-00480-guard": {
+      "returncode": 0,
+      "seconds": 33.30925470893271,
+      "min_free_percent": 47,
+      "peak_group_rss_kib": 1204096,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "99937": {
+          "rss_kib": 480,
+          "identity": "Mon Nov 16 15:16:11 2026"
+        },
+        "99939": {
+          "rss_kib": 1124336,
+          "identity": "Mon Nov 16 15:16:11 2026"
+        }
+      }
+    },
+    "outer-00192-guard": {
+      "returncode": 0,
+      "seconds": 28.09301779093221,
+      "min_free_percent": 60,
+      "peak_group_rss_kib": 1476144,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "95736": {
+          "rss_kib": 1184,
+          "identity": "Mon Nov 16 15:11:54 2026"
+        },
+        "95738": {
+          "rss_kib": 1474960,
+          "identity": "Mon Nov 16 15:11:54 2026"
+        }
+      }
+    },
+    "outer-00288-guard": {
+      "returncode": 0,
+      "seconds": 26.098274332936853,
+      "min_free_percent": 63,
+      "peak_group_rss_kib": 996000,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "97078": {
+          "rss_kib": 1184,
+          "identity": "Mon Nov 16 15:13:12 2026"
+        },
+        "97080": {
+          "rss_kib": 994816,
+          "identity": "Mon Nov 16 15:13:12 2026"
+        }
+      }
+    },
+    "outer-00640-guard": {
+      "returncode": 0,
+      "seconds": 32.417101375060156,
+      "min_free_percent": 52,
+      "peak_group_rss_kib": 1095952,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "2737": {
+          "rss_kib": 1184,
+          "identity": "Mon Nov 16 15:19:01 2026"
+        },
+        "2739": {
+          "rss_kib": 1094768,
+          "identity": "Mon Nov 16 15:19:01 2026"
+        }
+      }
+    },
+    "binding-guard": {
+      "returncode": 0,
+      "seconds": 10.692148541798815,
+      "min_free_percent": 58,
+      "peak_group_rss_kib": 2527056,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "94864": {
+          "rss_kib": 1184,
+          "identity": "Mon Nov 16 15:11:05 2026"
+        },
+        "94866": {
+          "rss_kib": 2523200,
+          "identity": "Mon Nov 16 15:11:05 2026"
+        }
+      }
+    },
+    "outer-00576-guard": {
+      "returncode": 0,
+      "seconds": 34.09511220897548,
+      "min_free_percent": 55,
+      "peak_group_rss_kib": 1023968,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "1717": {
+          "rss_kib": 1184,
+          "identity": "Mon Nov 16 15:17:54 2026"
+        },
+        "1719": {
+          "rss_kib": 0,
+          "identity": "Mon Nov 16 15:17:54 2026"
+        }
+      }
+    },
+    "language-before-guard": {
+      "returncode": 0,
+      "seconds": 3.7793260000180453,
+      "min_free_percent": 62,
+      "peak_group_rss_kib": 373712,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "95295": {
+          "rss_kib": 1184,
+          "identity": "Mon Nov 16 15:11:30 2026"
+        },
+        "95297": {
+          "rss_kib": 372528,
+          "identity": "Mon Nov 16 15:11:30 2026"
+        }
+      }
+    },
+    "language-after-guard": {
+      "returncode": 0,
+      "seconds": 3.0150407089386135,
+      "min_free_percent": 55,
+      "peak_group_rss_kib": 433328,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "3236": {
+          "rss_kib": 1200,
+          "identity": "Mon Nov 16 15:19:34 2026"
+        },
+        "3238": {
+          "rss_kib": 432128,
+          "identity": "Mon Nov 16 15:19:34 2026"
+        }
+      }
+    },
+    "outer-00384-guard": {
+      "returncode": 0,
+      "seconds": 29.90332741709426,
+      "min_free_percent": 61,
+      "peak_group_rss_kib": 1088944,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "98516": {
+          "rss_kib": 1184,
+          "identity": "Mon Nov 16 15:14:36 2026"
+        },
+        "98518": {
+          "rss_kib": 1087760,
+          "identity": "Mon Nov 16 15:14:36 2026"
+        }
+      }
+    },
+    "outer-00512-guard": {
+      "returncode": 0,
+      "seconds": 33.67347270902246,
+      "min_free_percent": 55,
+      "peak_group_rss_kib": 1015200,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "584": {
+          "rss_kib": 1184,
+          "identity": "Mon Nov 16 15:16:44 2026"
+        },
+        "588": {
+          "rss_kib": 1014016,
+          "identity": "Mon Nov 16 15:16:44 2026"
+        }
+      }
+    },
+    "outer-00416-guard": {
+      "returncode": 0,
+      "seconds": 33.325699207838625,
+      "min_free_percent": 60,
+      "peak_group_rss_kib": 1224848,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "98988": {
+          "rss_kib": 1184,
+          "identity": "Mon Nov 16 15:15:06 2026"
+        },
+        "98990": {
+          "rss_kib": 1223664,
+          "identity": "Mon Nov 16 15:15:06 2026"
+        }
+      }
+    },
+    "outer-00160-guard": {
+      "returncode": 0,
+      "seconds": 19.936530499951914,
+      "min_free_percent": 60,
+      "peak_group_rss_kib": 883888,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "95368": {
+          "rss_kib": 1184,
+          "identity": "Mon Nov 16 15:11:34 2026"
+        },
+        "95370": {
+          "rss_kib": 882704,
+          "identity": "Mon Nov 16 15:11:34 2026"
+        }
+      }
+    },
+    "outer-00608-guard": {
+      "returncode": 0,
+      "seconds": 33.13528025010601,
+      "min_free_percent": 50,
+      "peak_group_rss_kib": 1465520,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "2224": {
+          "rss_kib": 480,
+          "identity": "Mon Nov 16 15:18:28 2026"
+        },
+        "2226": {
+          "rss_kib": 1465040,
+          "identity": "Mon Nov 16 15:18:28 2026"
+        }
+      }
+    },
+    "outer-00224-guard": {
+      "returncode": 0,
+      "seconds": 22.87729416694492,
+      "min_free_percent": 62,
+      "peak_group_rss_kib": 1160368,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "96206": {
+          "rss_kib": 1184,
+          "identity": "Mon Nov 16 15:12:22 2026"
+        },
+        "96208": {
+          "rss_kib": 1159184,
+          "identity": "Mon Nov 16 15:12:22 2026"
+        }
+      }
+    },
+    "outer-00448-guard": {
+      "returncode": 0,
+      "seconds": 31.85642029205337,
+      "min_free_percent": 58,
+      "peak_group_rss_kib": 1416160,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "99481": {
+          "rss_kib": 0,
+          "identity": "Mon Nov 16 15:15:39 2026"
+        },
+        "99483": {
+          "rss_kib": 1298400,
+          "identity": "Mon Nov 16 15:15:39 2026"
+        }
+      }
+    },
+    "outer-00320-guard": {
+      "returncode": 0,
+      "seconds": 29.64748195791617,
+      "min_free_percent": 62,
+      "peak_group_rss_kib": 989360,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "97563": {
+          "rss_kib": 1184,
+          "identity": "Mon Nov 16 15:13:38 2026"
+        },
+        "97565": {
+          "rss_kib": 988176,
+          "identity": "Mon Nov 16 15:13:38 2026"
+        }
+      }
+    },
+    "filesystem-guard": {
+      "returncode": 0,
+      "seconds": 14.377485832897946,
+      "min_free_percent": 58,
+      "peak_group_rss_kib": 2526880,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "95050": {
+          "rss_kib": 1184,
+          "identity": "Mon Nov 16 15:11:16 2026"
+        },
+        "95052": {
+          "rss_kib": 0,
+          "identity": "Mon Nov 16 15:11:16 2026"
+        }
+      }
+    }
+  },
+  "training_compute_seconds": 451.691576,
+  "training_supervised_bytes_per_compute_second": 1489.5938639333845,
+  "original_bpe_positions": 2249,
+  "initial_byte_model_input_positions": 9334,
+  "os_time_memory": {
+    "outer-00352-guard": {
+      "max_rss_bytes": 1290092544,
+      "peak_footprint_bytes": 1431357192
+    },
+    "original-language-guard": {
+      "max_rss_bytes": 3734896640,
+      "peak_footprint_bytes": 3893300728
+    },
+    "outer-00256-guard": {
+      "max_rss_bytes": 1013972992,
+      "peak_footprint_bytes": 1155040792
+    },
+    "outer-00544-guard": {
+      "max_rss_bytes": 1520336896,
+      "peak_footprint_bytes": 1661929368
+    },
+    "outer-00480-guard": {
+      "max_rss_bytes": 1231798272,
+      "peak_footprint_bytes": 1416398576
+    },
+    "outer-00192-guard": {
+      "max_rss_bytes": 1510391808,
+      "peak_footprint_bytes": 1651738472
+    },
+    "outer-00288-guard": {
+      "max_rss_bytes": 1018724352,
+      "peak_footprint_bytes": 1159841304
+    },
+    "outer-00640-guard": {
+      "max_rss_bytes": 1121075200,
+      "peak_footprint_bytes": 1262241376
+    },
+    "binding-guard": {
+      "max_rss_bytes": 2706751488,
+      "peak_footprint_bytes": 2677934768
+    },
+    "outer-00576-guard": {
+      "max_rss_bytes": 1047363584,
+      "peak_footprint_bytes": 1188513352
+    },
+    "language-before-guard": {
+      "max_rss_bytes": 381501440,
+      "peak_footprint_bytes": 521192528
+    },
+    "language-after-guard": {
+      "max_rss_bytes": 442662912,
+      "peak_footprint_bytes": 582091880
+    },
+    "outer-00384-guard": {
+      "max_rss_bytes": 1113899008,
+      "peak_footprint_bytes": 1255032392
+    },
+    "outer-00512-guard": {
+      "max_rss_bytes": 1038385152,
+      "peak_footprint_bytes": 1179502104
+    },
+    "outer-00416-guard": {
+      "max_rss_bytes": 1253064704,
+      "peak_footprint_bytes": 1394296512
+    },
+    "outer-00160-guard": {
+      "max_rss_bytes": 903921664,
+      "peak_footprint_bytes": 1044710816
+    },
+    "outer-00608-guard": {
+      "max_rss_bytes": 1500299264,
+      "peak_footprint_bytes": 1743210440
+    },
+    "outer-00224-guard": {
+      "max_rss_bytes": 1187037184,
+      "peak_footprint_bytes": 1328203360
+    },
+    "outer-00448-guard": {
+      "max_rss_bytes": 1448935424,
+      "peak_footprint_bytes": 1591084856
+    },
+    "outer-00320-guard": {
+      "max_rss_bytes": 1011924992,
+      "peak_footprint_bytes": 1152976432
+    },
+    "filesystem-guard": {
+      "max_rss_bytes": 2704883712,
+      "peak_footprint_bytes": 2677574320
+    }
+  }
+}

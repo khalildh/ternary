@@ -1,0 +1,82 @@
+# BASE DATA OUT OUTER DOCUMENTS MAX_SYMBOLS GPU
+# Forward-only matched teacher-forced score; not generation/task accuracy.
+import hybrid_int_model as HM
+import tryte_hnet as H
+import tryte_hnet_train as Train
+import tryte_hnet_m5c as Main
+import train_files as Files
+let a = args()
+assert(len(a) == 7, "tryte score: BASE DATA OUT OUTER DOCUMENTS MAX_SYMBOLS GPU")
+let count = parse_int(a[4])
+let maximum = parse_int(a[5])
+let gpu = a[6] == "1"
+assert(count > 0 & count <= 1024 & maximum >= 8 & maximum <= 2048, "tryte score: bounded documents/windows")
+assert(-gpu || env("TERN_DEVICE") == "gpu", "tryte score GPU requires explicit environment")
+assert(Files.make_dir(a[2]) == 0, "tryte score requires fresh output")
+let symbols = load_tensor(a[1] + "/symbols.npy", "int16", 1)
+let labels = load_tensor(a[1] + "/labels.npy", "int16", 1)
+let flags = load_tensor(a[1] + "/byte_flags.npy", "int8", 1)
+let docs = load_tensor(a[1] + "/documents.npy", "int64", 2)
+let offsets = load_tensor(a[1] + "/legacy_offsets.npy", "int64", 1)
+assert(count <= len(docs), "tryte score cannot repeat held-out documents")
+HM.forward_only()
+let trunk = Main.load(a[0])
+let p = H.load(a[3])
+# Common first ten columns match adaptation. Extra columns: correct symbols,
+# complete supervised legacy events, exactly predicted teacher-forced events.
+let result = zeros("float64", [count, 13])
+for d in 0..count {
+    let doc = docs[d]
+    let first = doc[2]
+    let old_end = doc[1]
+    while offsets[old_end] - first > maximum + 1 { old_end = old_end - 1 }
+    let last = offsets[old_end]
+    let input: list[int] = []
+    for i in first..last - 1 { push(input, symbols[i]) }
+    assert(len(input) > 0, "tryte score empty input")
+    let start = clock_ns()
+    let encoded = H.encode(p, input)
+    let X = Main.context(trunk, len(encoded.starts), gpu)
+    let hidden = Main.forward(trunk, X, encoded.chunks)
+    let tape = Train.tape(p, encoded, hidden)
+    let byte_nll = 0.0
+    let control_nll = 0.0
+    let byte_count = 0
+    let supervised = 0
+    let correct = 0
+    let predictions: list[int] = []
+    for j in 0..len(input) {
+        let row = tape.logits[j]
+        let predicted = targmax(row)
+        push(predictions, predicted)
+        let y = labels[first + j + 1]
+        if y < 0 { continue }
+        supervised = supervised + 1
+        if predicted == y { correct = correct + 1 }
+        let mx = tmax(row)
+        let loss = log(float(tsum(texp(row - mx)))) + float(mx) - float(row[y])
+        if flags[first + j + 1] != 0 {
+            byte_count = byte_count + 1
+            byte_nll = byte_nll + loss
+        } else { control_nll = control_nll + loss }
+    }
+    let events = 0
+    let exact = 0
+    for i in doc[0] + 1..old_end {
+        let begin = offsets[i]
+        let end = offsets[i + 1]
+        if end - begin != 5 || flags[begin] != 0 || labels[begin] < 0 { continue }
+        events = events + 1
+        let same = true
+        for at in begin..end { if predictions[at - first - 1] != symbols[at] { same = false } }
+        if same { exact = exact + 1 }
+    }
+    let seconds = float(clock_ns() - start) / 1000000000.0
+    assign(result[d], tensor([float(d), float(doc[0]), float(old_end), float(len(input)),
+        float(byte_count), byte_nll, control_nll, seconds, float(len(encoded.starts)),
+        float(supervised), float(correct), float(events), float(exact)], "float64"))
+    print(format("doc={} bytes={} byte_nll={} control_nll={} chunks={} symbols={} correct={} supervised={} events={} exact={} seconds={}",
+        d, byte_count, byte_nll, control_nll, len(encoded.starts), len(input), correct, supervised, events, exact, seconds))
+}
+save_tensor(a[2] + "/documents.npy", result)
+write_file(a[2] + "/configuration.txt", join(a, "\n") + "\n")

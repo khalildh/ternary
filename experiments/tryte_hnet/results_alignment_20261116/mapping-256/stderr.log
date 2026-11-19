@@ -1,0 +1,23 @@
+tern: Metal heap window stride=268435456 index=0 length=536870912 retained_windows=1 retained_window_bytes=536870912 device_allocated_bytes=537346048
+tern: Metal heap window stride=268435456 index=1 length=536870912 retained_windows=2 retained_window_bytes=1073741824 device_allocated_bytes=1074216960
+tern: Metal heap window stride=268435456 index=2 length=536870912 retained_windows=3 retained_window_bytes=1610612736 device_allocated_bytes=1611087872
+tern: Metal heap window stride=268435456 index=3 length=536870912 retained_windows=4 retained_window_bytes=2147483648 device_allocated_bytes=2147958784
+gc: 500 collections, 10860 MB allocated, 810728 KB live, heap high-water 940 MB (0 MB used of a 0 MB page-locked arena), mark 0.053 s, sweep 0.020 s
+        9.08 real         4.92 user         1.22 sys
+           572293120  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+               37019  page reclaims
+                 942  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                 241  voluntary context switches
+               83991  involuntary context switches
+         49930189217  instructions retired
+         13400693663  cycles elapsed
+           713164000  peak memory footprint

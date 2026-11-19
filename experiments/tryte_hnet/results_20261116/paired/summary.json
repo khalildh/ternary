@@ -1,0 +1,77 @@
+{
+  "baseline": {
+    "documents": 32,
+    "supervised_bytes": 34735,
+    "byte_nll": 23471.691009521484,
+    "control_nll": 8.91900634765625,
+    "measured_seconds": 4.042138,
+    "bits_per_byte": 0.974881019741319,
+    "supervised_bytes_per_second": 8593.224674664745,
+    "guard": {
+      "returncode": 0,
+      "seconds": 5.63243462506216,
+      "min_free_percent": 43,
+      "peak_group_rss_kib": 3249328,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "85145": {
+          "rss_kib": 464,
+          "identity": "Mon Nov 16 06:05:28 2026"
+        },
+        "85147": {
+          "rss_kib": 3247456,
+          "identity": "Mon Nov 16 06:05:28 2026"
+        }
+      }
+    },
+    "maximum_resident_set_size_bytes": 3326853120,
+    "peak_memory_footprint_bytes": 3481898152
+  },
+  "hnet": {
+    "documents": 32,
+    "supervised_bytes": 34735,
+    "byte_nll": 123472.08760861628,
+    "control_nll": 594.3630087265726,
+    "measured_seconds": 4.472538,
+    "bits_per_byte": 5.128330746542632,
+    "supervised_bytes_per_second": 7766.283930958216,
+    "symbols": 38208,
+    "chunks": 12417,
+    "symbols_per_chunk": 3.0770717564629138,
+    "supervised_symbols": 34820,
+    "nats_per_supervised_symbol": 3.5630801440937065,
+    "correct_teacher_forced_symbols": 6281,
+    "supervised_framed_events": 17,
+    "exact_teacher_forced_framed_events": 0,
+    "guard": {
+      "returncode": 0,
+      "seconds": 5.356881249928847,
+      "min_free_percent": 53,
+      "peak_group_rss_kib": 920960,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "85233": {
+          "rss_kib": 1184,
+          "identity": "Mon Nov 16 06:05:33 2026"
+        },
+        "85235": {
+          "rss_kib": 919776,
+          "identity": "Mon Nov 16 06:05:33 2026"
+        }
+      }
+    },
+    "maximum_resident_set_size_bytes": 941883392,
+    "peak_memory_footprint_bytes": 1081411000
+  },
+  "original_trunk_positions": 9402,
+  "hnet_trunk_positions": 12417,
+  "unigram_bpb": 4.953584393676414,
+  "unigram_supervised_symbols": 625414,
+  "initial_event_cases": 31,
+  "baseline_exact_initial_events": 30,
+  "hnet_exact_initial_events": 0,
+  "hnet_valid_initial_events": 0,
+  "timing_scope": "Per-document context allocation, forward/head, loss scoring and metric accumulation; excludes model loading; includes first weight sync. Teacher-forced scoring, not generation throughput."
+}

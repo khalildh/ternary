@@ -1,0 +1,191 @@
+{
+  "annotation_root": "/Volumes/PRO-G40/Code/ternary/build/stage1/mixed_graph_annotations_20261116",
+  "backend": "CPU authoritative Python reference specs; TERN_NO_GPU=1; no native launch, model, or GPU",
+  "registry": {
+    "bind": {
+      "open": [
+        178609
+      ],
+      "handoff": [
+        178631
+      ],
+      "terminal": [
+        178632
+      ]
+    },
+    "calc": {
+      "open": [
+        177286
+      ],
+      "closer": [
+        177291
+      ],
+      "terminal": [
+        177302,
+        177303
+      ]
+    },
+    "big": {
+      "open": [
+        177376
+      ],
+      "closer": [
+        177382
+      ],
+      "terminal": [
+        177405,
+        177406
+      ]
+    },
+    "sort": {
+      "open": [
+        177412,
+        177413,
+        177414,
+        177415,
+        177416,
+        177417,
+        177418,
+        177419
+      ],
+      "closer": [
+        177422
+      ],
+      "terminal": [
+        177433,
+        177434
+      ]
+    },
+    "vm": {
+      "open": [
+        177435
+      ],
+      "closer": [
+        177436
+      ],
+      "nonterminal": [
+        177483
+      ],
+      "terminal": [
+        177484,
+        177485
+      ]
+    },
+    "echo": {
+      "open": [
+        178078
+      ],
+      "terminal": [
+        178079,
+        178080
+      ]
+    }
+  },
+  "source_package_sha256": {
+    "tools.json": "56ceec1c758e2f92367999fe521fbf9f1aa6e86a3ffbe3ef6e5a664b8899eb28",
+    "tokenizer.json": "0166d81792777697d0e1301d4b985e6300ac1c88936c751bdc11a7c26cfe4303"
+  },
+  "splits": {
+    "train": {
+      "source": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/graph-train-v2",
+      "documents": 134,
+      "legacy_positions": 32322,
+      "counts": {
+        "calls": 685,
+        "zero_weight_model_actions": 482,
+        "forced": 15169,
+        "completed_force_spans": 685,
+        "idle_prose": 574
+      },
+      "mask0_to_1_previous_token_counts": {
+        "178632": 46,
+        "177405": 105,
+        "178079": 118,
+        "3": 116,
+        "177484": 143,
+        "177433": 133,
+        "177303": 4,
+        "177302": 84
+      },
+      "unsupported_source_cases": [],
+      "input_sha256": {
+        "byte_flags.npy": "d2721e432480e906fadf958b695b8f765ab4713cf594c8378ff9e958d63e731e",
+        "controls.npy": "69779710a76bcb5cf6a4a755167386626097e8ebea12b68c08cbdffa74935a72",
+        "documents.npy": "5068c47a76a7c1f042f620ea9a135124affae0ff6451708fb4fd4c872e4185c3",
+        "labels.npy": "97487110fb162e6658b87b19318fabcc564d6becc3688bbf8e0852c408901c58",
+        "legacy_ids.npy": "368c8e3489d4b7a017cc45e3176f10435d2934ea181d267052d9579e18055483",
+        "legacy_mask.npy": "f75e190f5d251f8b4212bdf503cef154b1394af27de13335cac3eec9d90ecff9",
+        "legacy_offsets.npy": "cd102ddaaa877074537d2a6a2b216f658abb418c5c47be52c2af5018cffe6aa4",
+        "source.txt": "f8efbd8570d61160b5bc983f167a2429a023236eb87ee17e4aab318a24cec8c6",
+        "symbols.npy": "310fc0775bbaedff3b5ebc218a37e29e4d43c20e892f44ce6635c69b005bc2a0"
+      },
+      "output_sha256": {
+        "mode.npy": "3d2e4d2ec84ebd74c48389e0d4d883b394f36809cb150f53d67bb985f78f3be4",
+        "prompt_end.npy": "712a8cb310ad529e8ac7022d9f55472caecdcf0c333f4704655a5d0936b56f34",
+        "role.npy": "6e53858d0199e2c8f708c11a261fbe6df76e9be47175707c7a98611d6653aa21"
+      },
+      "source_sha256": {
+        "scripts/stage1_annotate_mixed_graph.py": "d804bb4674165d8a53ad8a7ccf1b4ea2b422b4f9af1de81fc50a5b223bac03a4",
+        "tfs/tooleval_native.py": "d4b81a9e360665e9314f08d3c719e0ff335f1ce96ca21145d84dba4c2502b882",
+        "tfs/tools.py": "113a0f6e44c34931e32f23e8684061708f635a1ac82b7d74a8dfd576b2a36740",
+        "tfs/bind.py": "918104f3404e112286f1e4ac7db70ab4bbfe74d5181284ee74404f15718e071f",
+        "tfs/calc.py": "177a0bcba337ad2b988cc6e8cf508959a0ea48e3ee7b2094d71fcc1708bb05e5",
+        "tfs/bignum.py": "2dda2978d320092080b0187e3fa922cf09496c38b0fb6cc9384b1dd1c100c0a0",
+        "tfs/sort.py": "ff4a933fa1ae0f3d2de1cfc11c7383e903d2dfd19a8d32a78b0de342f9253cf1",
+        "tfs/vm.py": "14ecb3fcdbeffb8fabfb4d910497e3a259c5954afd88257b5031abb24cd29bfa",
+        "tfs/echo.py": "76bf3bcc459d98ee54650d32420bafbb73cd7e5336018d32906e859ae3715952"
+      },
+      "manifest_sha256": "dfd805ca8c94b35f4082e1509e055fcd7e43379933b214787ed93777165118bc"
+    },
+    "valid": {
+      "source": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/graph-valid-v2",
+      "documents": 31,
+      "legacy_positions": 7588,
+      "counts": {
+        "calls": 160,
+        "forced": 3664,
+        "completed_force_spans": 160,
+        "idle_prose": 132,
+        "zero_weight_model_actions": 114
+      },
+      "mask0_to_1_previous_token_counts": {
+        "3": 27,
+        "177484": 31,
+        "178079": 29,
+        "177405": 26,
+        "177302": 25,
+        "177433": 28,
+        "178632": 11
+      },
+      "unsupported_source_cases": [],
+      "input_sha256": {
+        "byte_flags.npy": "43082e6e3486deb681b482fd43b5f821cca168aaf2a1e9db7c6e4b88714818cc",
+        "controls.npy": "69779710a76bcb5cf6a4a755167386626097e8ebea12b68c08cbdffa74935a72",
+        "documents.npy": "4e9e1489c6ead682837ed77c9684e92f1d078249b807eafd6719c95a6c2c8540",
+        "labels.npy": "94f1ae2f48208b92cc5c87c76e5af288ed2ca9a2aeb4a13d22993ecdb7f85073",
+        "legacy_ids.npy": "86b89bbb4abb0ec466e90be597944ad0e17887e8a87062b353c98dca42d627c5",
+        "legacy_mask.npy": "1ddca0666236b476856b5986d10001a155580b834f304ee40904462342d72f46",
+        "legacy_offsets.npy": "3abfcb737e89cd7aa933d9efe45ff78d44ebd44e426e95b2f95bb394d6dd201c",
+        "source.txt": "570f6e737987a0d54ce07078e2ec6fb89a6814861b560f58e9bbf8c57087516d",
+        "symbols.npy": "9d4ddb54adff727c9a2820d6dcb9f12a7b1ced259352ab31af91d184146a6d2b"
+      },
+      "output_sha256": {
+        "mode.npy": "2765cd21faced103fcdf5cbff3c75387fdce549bebe18338c602b2fd7a753c07",
+        "prompt_end.npy": "eb84d4019117967c864e0e811001f2f90e2d1c450077846265d706dfe9e5ad79",
+        "role.npy": "63ebfc7dde7ca071986eb4a23df7aa13d8f8ceba7f9c561050df502aea5a2b83"
+      },
+      "source_sha256": {
+        "scripts/stage1_annotate_mixed_graph.py": "d804bb4674165d8a53ad8a7ccf1b4ea2b422b4f9af1de81fc50a5b223bac03a4",
+        "tfs/tooleval_native.py": "d4b81a9e360665e9314f08d3c719e0ff335f1ce96ca21145d84dba4c2502b882",
+        "tfs/tools.py": "113a0f6e44c34931e32f23e8684061708f635a1ac82b7d74a8dfd576b2a36740",
+        "tfs/bind.py": "918104f3404e112286f1e4ac7db70ab4bbfe74d5181284ee74404f15718e071f",
+        "tfs/calc.py": "177a0bcba337ad2b988cc6e8cf508959a0ea48e3ee7b2094d71fcc1708bb05e5",
+        "tfs/bignum.py": "2dda2978d320092080b0187e3fa922cf09496c38b0fb6cc9384b1dd1c100c0a0",
+        "tfs/sort.py": "ff4a933fa1ae0f3d2de1cfc11c7383e903d2dfd19a8d32a78b0de342f9253cf1",
+        "tfs/vm.py": "14ecb3fcdbeffb8fabfb4d910497e3a259c5954afd88257b5031abb24cd29bfa",
+        "tfs/echo.py": "76bf3bcc459d98ee54650d32420bafbb73cd7e5336018d32906e859ae3715952"
+      },
+      "manifest_sha256": "85d5fe79bba7ab4468e7ba160026e129167151d41e2873db0c9c787b2daba3ae"
+    }
+  }
+}

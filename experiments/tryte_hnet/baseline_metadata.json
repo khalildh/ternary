@@ -1,0 +1,970 @@
+{
+  "format": "tryte-hnet-checkpoint-accounting-v1",
+  "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+  "cfg": [
+    179334,
+    768,
+    12,
+    8,
+    80,
+    4,
+    2,
+    1024,
+    45,
+    768,
+    768,
+    246
+  ],
+  "identity": {
+    "cfg.npy": "fdb25697949d70c3dff92bf18e9625d4c5377dff1aa1710a641baff622321f83",
+    "tools.json": "56ceec1c758e2f92367999fe521fbf9f1aa6e86a3ffbe3ef6e5a664b8899eb28",
+    "tokenizer.json": "0166d81792777697d0e1301d4b985e6300ac1c88936c751bdc11a7c26cfe4303",
+    "native_bundle.json": "abd055d2bd3241b7ea783c0d2cb7b6ec07b1df26edb5eb6a53a2918427084880"
+  },
+  "vocabulary": 179334,
+  "tryte_symbols": 729,
+  "raw_byte_symbols": 256,
+  "available_nonbyte_symbols": 473,
+  "special_ids": 2204,
+  "padding_ids": 869,
+  "active_special_ids": 1335,
+  "fits_direct_controls": false,
+  "exact_legacy_event_symbols": 5,
+  "native_components": [
+    "echo",
+    "msg_copy",
+    "ask_copy",
+    "fs",
+    "sha",
+    "calc",
+    "json",
+    "big",
+    "spell",
+    "sort",
+    "dns",
+    "find",
+    "fetch3",
+    "vm",
+    "fetch2",
+    "dictionary",
+    "fetch",
+    "ask",
+    "ask_mask",
+    "find_mask",
+    "fetch3_mask",
+    "msg",
+    "msg_mask",
+    "bind"
+  ],
+  "matrix_and_gain_inventory": [
+    {
+      "name": "0.C.npy",
+      "shape": [
+        768,
+        6400
+      ],
+      "dtype": "int16",
+      "parameters": 4915200,
+      "payload_bytes": 9830400,
+      "file_bytes": 9830528,
+      "retained_trunk": true
+    },
+    {
+      "name": "0.ga.npy",
+      "shape": [
+        768
+      ],
+      "dtype": "int64",
+      "parameters": 768,
+      "payload_bytes": 6144,
+      "file_bytes": 6272,
+      "retained_trunk": true
+    },
+    {
+      "name": "0.gm.npy",
+      "shape": [
+        768
+      ],
+      "dtype": "int64",
+      "parameters": 768,
+      "payload_bytes": 6144,
+      "file_bytes": 6272,
+      "retained_trunk": true
+    },
+    {
+      "name": "0.o.npy",
+      "shape": [
+        768,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 589824,
+      "payload_bytes": 1179648,
+      "file_bytes": 1179776,
+      "retained_trunk": true
+    },
+    {
+      "name": "0.qkv.npy",
+      "shape": [
+        2304,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 1769472,
+      "payload_bytes": 3538944,
+      "file_bytes": 3539072,
+      "retained_trunk": true
+    },
+    {
+      "name": "0.xy.npy",
+      "shape": [
+        160,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 122880,
+      "payload_bytes": 245760,
+      "file_bytes": 245888,
+      "retained_trunk": true
+    },
+    {
+      "name": "1.C.npy",
+      "shape": [
+        768,
+        6400
+      ],
+      "dtype": "int16",
+      "parameters": 4915200,
+      "payload_bytes": 9830400,
+      "file_bytes": 9830528,
+      "retained_trunk": true
+    },
+    {
+      "name": "1.ga.npy",
+      "shape": [
+        768
+      ],
+      "dtype": "int64",
+      "parameters": 768,
+      "payload_bytes": 6144,
+      "file_bytes": 6272,
+      "retained_trunk": true
+    },
+    {
+      "name": "1.gm.npy",
+      "shape": [
+        768
+      ],
+      "dtype": "int64",
+      "parameters": 768,
+      "payload_bytes": 6144,
+      "file_bytes": 6272,
+      "retained_trunk": true
+    },
+    {
+      "name": "1.o.npy",
+      "shape": [
+        768,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 589824,
+      "payload_bytes": 1179648,
+      "file_bytes": 1179776,
+      "retained_trunk": true
+    },
+    {
+      "name": "1.qkv.npy",
+      "shape": [
+        2304,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 1769472,
+      "payload_bytes": 3538944,
+      "file_bytes": 3539072,
+      "retained_trunk": true
+    },
+    {
+      "name": "1.xy.npy",
+      "shape": [
+        160,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 122880,
+      "payload_bytes": 245760,
+      "file_bytes": 245888,
+      "retained_trunk": true
+    },
+    {
+      "name": "10.C.npy",
+      "shape": [
+        768,
+        6400
+      ],
+      "dtype": "int16",
+      "parameters": 4915200,
+      "payload_bytes": 9830400,
+      "file_bytes": 9830528,
+      "retained_trunk": true
+    },
+    {
+      "name": "10.ga.npy",
+      "shape": [
+        768
+      ],
+      "dtype": "int64",
+      "parameters": 768,
+      "payload_bytes": 6144,
+      "file_bytes": 6272,
+      "retained_trunk": true
+    },
+    {
+      "name": "10.gm.npy",
+      "shape": [
+        768
+      ],
+      "dtype": "int64",
+      "parameters": 768,
+      "payload_bytes": 6144,
+      "file_bytes": 6272,
+      "retained_trunk": true
+    },
+    {
+      "name": "10.o.npy",
+      "shape": [
+        768,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 589824,
+      "payload_bytes": 1179648,
+      "file_bytes": 1179776,
+      "retained_trunk": true
+    },
+    {
+      "name": "10.qkv.npy",
+      "shape": [
+        2304,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 1769472,
+      "payload_bytes": 3538944,
+      "file_bytes": 3539072,
+      "retained_trunk": true
+    },
+    {
+      "name": "10.xy.npy",
+      "shape": [
+        160,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 122880,
+      "payload_bytes": 245760,
+      "file_bytes": 245888,
+      "retained_trunk": true
+    },
+    {
+      "name": "11.C.npy",
+      "shape": [
+        768,
+        6400
+      ],
+      "dtype": "int16",
+      "parameters": 4915200,
+      "payload_bytes": 9830400,
+      "file_bytes": 9830528,
+      "retained_trunk": true
+    },
+    {
+      "name": "11.ga.npy",
+      "shape": [
+        768
+      ],
+      "dtype": "int64",
+      "parameters": 768,
+      "payload_bytes": 6144,
+      "file_bytes": 6272,
+      "retained_trunk": true
+    },
+    {
+      "name": "11.gm.npy",
+      "shape": [
+        768
+      ],
+      "dtype": "int64",
+      "parameters": 768,
+      "payload_bytes": 6144,
+      "file_bytes": 6272,
+      "retained_trunk": true
+    },
+    {
+      "name": "11.o.npy",
+      "shape": [
+        768,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 589824,
+      "payload_bytes": 1179648,
+      "file_bytes": 1179776,
+      "retained_trunk": true
+    },
+    {
+      "name": "11.qkv.npy",
+      "shape": [
+        2304,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 1769472,
+      "payload_bytes": 3538944,
+      "file_bytes": 3539072,
+      "retained_trunk": true
+    },
+    {
+      "name": "11.xy.npy",
+      "shape": [
+        160,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 122880,
+      "payload_bytes": 245760,
+      "file_bytes": 245888,
+      "retained_trunk": true
+    },
+    {
+      "name": "2.C.npy",
+      "shape": [
+        768,
+        6400
+      ],
+      "dtype": "int16",
+      "parameters": 4915200,
+      "payload_bytes": 9830400,
+      "file_bytes": 9830528,
+      "retained_trunk": true
+    },
+    {
+      "name": "2.ga.npy",
+      "shape": [
+        768
+      ],
+      "dtype": "int64",
+      "parameters": 768,
+      "payload_bytes": 6144,
+      "file_bytes": 6272,
+      "retained_trunk": true
+    },
+    {
+      "name": "2.gm.npy",
+      "shape": [
+        768
+      ],
+      "dtype": "int64",
+      "parameters": 768,
+      "payload_bytes": 6144,
+      "file_bytes": 6272,
+      "retained_trunk": true
+    },
+    {
+      "name": "2.o.npy",
+      "shape": [
+        768,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 589824,
+      "payload_bytes": 1179648,
+      "file_bytes": 1179776,
+      "retained_trunk": true
+    },
+    {
+      "name": "2.qkv.npy",
+      "shape": [
+        2304,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 1769472,
+      "payload_bytes": 3538944,
+      "file_bytes": 3539072,
+      "retained_trunk": true
+    },
+    {
+      "name": "2.xy.npy",
+      "shape": [
+        160,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 122880,
+      "payload_bytes": 245760,
+      "file_bytes": 245888,
+      "retained_trunk": true
+    },
+    {
+      "name": "3.C.npy",
+      "shape": [
+        768,
+        6400
+      ],
+      "dtype": "int16",
+      "parameters": 4915200,
+      "payload_bytes": 9830400,
+      "file_bytes": 9830528,
+      "retained_trunk": true
+    },
+    {
+      "name": "3.ga.npy",
+      "shape": [
+        768
+      ],
+      "dtype": "int64",
+      "parameters": 768,
+      "payload_bytes": 6144,
+      "file_bytes": 6272,
+      "retained_trunk": true
+    },
+    {
+      "name": "3.gm.npy",
+      "shape": [
+        768
+      ],
+      "dtype": "int64",
+      "parameters": 768,
+      "payload_bytes": 6144,
+      "file_bytes": 6272,
+      "retained_trunk": true
+    },
+    {
+      "name": "3.o.npy",
+      "shape": [
+        768,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 589824,
+      "payload_bytes": 1179648,
+      "file_bytes": 1179776,
+      "retained_trunk": true
+    },
+    {
+      "name": "3.qkv.npy",
+      "shape": [
+        2304,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 1769472,
+      "payload_bytes": 3538944,
+      "file_bytes": 3539072,
+      "retained_trunk": true
+    },
+    {
+      "name": "3.xy.npy",
+      "shape": [
+        160,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 122880,
+      "payload_bytes": 245760,
+      "file_bytes": 245888,
+      "retained_trunk": true
+    },
+    {
+      "name": "4.C.npy",
+      "shape": [
+        768,
+        6400
+      ],
+      "dtype": "int16",
+      "parameters": 4915200,
+      "payload_bytes": 9830400,
+      "file_bytes": 9830528,
+      "retained_trunk": true
+    },
+    {
+      "name": "4.ga.npy",
+      "shape": [
+        768
+      ],
+      "dtype": "int64",
+      "parameters": 768,
+      "payload_bytes": 6144,
+      "file_bytes": 6272,
+      "retained_trunk": true
+    },
+    {
+      "name": "4.gm.npy",
+      "shape": [
+        768
+      ],
+      "dtype": "int64",
+      "parameters": 768,
+      "payload_bytes": 6144,
+      "file_bytes": 6272,
+      "retained_trunk": true
+    },
+    {
+      "name": "4.o.npy",
+      "shape": [
+        768,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 589824,
+      "payload_bytes": 1179648,
+      "file_bytes": 1179776,
+      "retained_trunk": true
+    },
+    {
+      "name": "4.qkv.npy",
+      "shape": [
+        2304,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 1769472,
+      "payload_bytes": 3538944,
+      "file_bytes": 3539072,
+      "retained_trunk": true
+    },
+    {
+      "name": "4.xy.npy",
+      "shape": [
+        160,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 122880,
+      "payload_bytes": 245760,
+      "file_bytes": 245888,
+      "retained_trunk": true
+    },
+    {
+      "name": "5.C.npy",
+      "shape": [
+        768,
+        6400
+      ],
+      "dtype": "int16",
+      "parameters": 4915200,
+      "payload_bytes": 9830400,
+      "file_bytes": 9830528,
+      "retained_trunk": true
+    },
+    {
+      "name": "5.ga.npy",
+      "shape": [
+        768
+      ],
+      "dtype": "int64",
+      "parameters": 768,
+      "payload_bytes": 6144,
+      "file_bytes": 6272,
+      "retained_trunk": true
+    },
+    {
+      "name": "5.gm.npy",
+      "shape": [
+        768
+      ],
+      "dtype": "int64",
+      "parameters": 768,
+      "payload_bytes": 6144,
+      "file_bytes": 6272,
+      "retained_trunk": true
+    },
+    {
+      "name": "5.o.npy",
+      "shape": [
+        768,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 589824,
+      "payload_bytes": 1179648,
+      "file_bytes": 1179776,
+      "retained_trunk": true
+    },
+    {
+      "name": "5.qkv.npy",
+      "shape": [
+        2304,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 1769472,
+      "payload_bytes": 3538944,
+      "file_bytes": 3539072,
+      "retained_trunk": true
+    },
+    {
+      "name": "5.xy.npy",
+      "shape": [
+        160,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 122880,
+      "payload_bytes": 245760,
+      "file_bytes": 245888,
+      "retained_trunk": true
+    },
+    {
+      "name": "6.C.npy",
+      "shape": [
+        768,
+        6400
+      ],
+      "dtype": "int16",
+      "parameters": 4915200,
+      "payload_bytes": 9830400,
+      "file_bytes": 9830528,
+      "retained_trunk": true
+    },
+    {
+      "name": "6.ga.npy",
+      "shape": [
+        768
+      ],
+      "dtype": "int64",
+      "parameters": 768,
+      "payload_bytes": 6144,
+      "file_bytes": 6272,
+      "retained_trunk": true
+    },
+    {
+      "name": "6.gm.npy",
+      "shape": [
+        768
+      ],
+      "dtype": "int64",
+      "parameters": 768,
+      "payload_bytes": 6144,
+      "file_bytes": 6272,
+      "retained_trunk": true
+    },
+    {
+      "name": "6.o.npy",
+      "shape": [
+        768,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 589824,
+      "payload_bytes": 1179648,
+      "file_bytes": 1179776,
+      "retained_trunk": true
+    },
+    {
+      "name": "6.qkv.npy",
+      "shape": [
+        2304,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 1769472,
+      "payload_bytes": 3538944,
+      "file_bytes": 3539072,
+      "retained_trunk": true
+    },
+    {
+      "name": "6.xy.npy",
+      "shape": [
+        160,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 122880,
+      "payload_bytes": 245760,
+      "file_bytes": 245888,
+      "retained_trunk": true
+    },
+    {
+      "name": "7.C.npy",
+      "shape": [
+        768,
+        6400
+      ],
+      "dtype": "int16",
+      "parameters": 4915200,
+      "payload_bytes": 9830400,
+      "file_bytes": 9830528,
+      "retained_trunk": true
+    },
+    {
+      "name": "7.ga.npy",
+      "shape": [
+        768
+      ],
+      "dtype": "int64",
+      "parameters": 768,
+      "payload_bytes": 6144,
+      "file_bytes": 6272,
+      "retained_trunk": true
+    },
+    {
+      "name": "7.gm.npy",
+      "shape": [
+        768
+      ],
+      "dtype": "int64",
+      "parameters": 768,
+      "payload_bytes": 6144,
+      "file_bytes": 6272,
+      "retained_trunk": true
+    },
+    {
+      "name": "7.o.npy",
+      "shape": [
+        768,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 589824,
+      "payload_bytes": 1179648,
+      "file_bytes": 1179776,
+      "retained_trunk": true
+    },
+    {
+      "name": "7.qkv.npy",
+      "shape": [
+        2304,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 1769472,
+      "payload_bytes": 3538944,
+      "file_bytes": 3539072,
+      "retained_trunk": true
+    },
+    {
+      "name": "7.xy.npy",
+      "shape": [
+        160,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 122880,
+      "payload_bytes": 245760,
+      "file_bytes": 245888,
+      "retained_trunk": true
+    },
+    {
+      "name": "8.C.npy",
+      "shape": [
+        768,
+        6400
+      ],
+      "dtype": "int16",
+      "parameters": 4915200,
+      "payload_bytes": 9830400,
+      "file_bytes": 9830528,
+      "retained_trunk": true
+    },
+    {
+      "name": "8.ga.npy",
+      "shape": [
+        768
+      ],
+      "dtype": "int64",
+      "parameters": 768,
+      "payload_bytes": 6144,
+      "file_bytes": 6272,
+      "retained_trunk": true
+    },
+    {
+      "name": "8.gm.npy",
+      "shape": [
+        768
+      ],
+      "dtype": "int64",
+      "parameters": 768,
+      "payload_bytes": 6144,
+      "file_bytes": 6272,
+      "retained_trunk": true
+    },
+    {
+      "name": "8.o.npy",
+      "shape": [
+        768,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 589824,
+      "payload_bytes": 1179648,
+      "file_bytes": 1179776,
+      "retained_trunk": true
+    },
+    {
+      "name": "8.qkv.npy",
+      "shape": [
+        2304,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 1769472,
+      "payload_bytes": 3538944,
+      "file_bytes": 3539072,
+      "retained_trunk": true
+    },
+    {
+      "name": "8.xy.npy",
+      "shape": [
+        160,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 122880,
+      "payload_bytes": 245760,
+      "file_bytes": 245888,
+      "retained_trunk": true
+    },
+    {
+      "name": "9.C.npy",
+      "shape": [
+        768,
+        6400
+      ],
+      "dtype": "int16",
+      "parameters": 4915200,
+      "payload_bytes": 9830400,
+      "file_bytes": 9830528,
+      "retained_trunk": true
+    },
+    {
+      "name": "9.ga.npy",
+      "shape": [
+        768
+      ],
+      "dtype": "int64",
+      "parameters": 768,
+      "payload_bytes": 6144,
+      "file_bytes": 6272,
+      "retained_trunk": true
+    },
+    {
+      "name": "9.gm.npy",
+      "shape": [
+        768
+      ],
+      "dtype": "int64",
+      "parameters": 768,
+      "payload_bytes": 6144,
+      "file_bytes": 6272,
+      "retained_trunk": true
+    },
+    {
+      "name": "9.o.npy",
+      "shape": [
+        768,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 589824,
+      "payload_bytes": 1179648,
+      "file_bytes": 1179776,
+      "retained_trunk": true
+    },
+    {
+      "name": "9.qkv.npy",
+      "shape": [
+        2304,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 1769472,
+      "payload_bytes": 3538944,
+      "file_bytes": 3539072,
+      "retained_trunk": true
+    },
+    {
+      "name": "9.xy.npy",
+      "shape": [
+        160,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 122880,
+      "payload_bytes": 245760,
+      "file_bytes": 245888,
+      "retained_trunk": true
+    },
+    {
+      "name": "E.npy",
+      "shape": [
+        179334,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 137728512,
+      "payload_bytes": 275457024,
+      "file_bytes": 275457152,
+      "retained_trunk": false
+    },
+    {
+      "name": "gf.npy",
+      "shape": [
+        768
+      ],
+      "dtype": "int64",
+      "parameters": 768,
+      "payload_bytes": 6144,
+      "file_bytes": 6272,
+      "retained_trunk": true
+    },
+    {
+      "name": "grp.npy",
+      "shape": [
+        246,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 188928,
+      "payload_bytes": 377856,
+      "file_bytes": 377984,
+      "retained_trunk": false
+    },
+    {
+      "name": "proj.npy",
+      "shape": [
+        768,
+        768
+      ],
+      "dtype": "int16",
+      "parameters": 589824,
+      "payload_bytes": 1179648,
+      "file_bytes": 1179776,
+      "retained_trunk": false
+    }
+  ],
+  "base_matrix_gain_parameters": 227294976,
+  "base_matrix_gain_payload_bytes": 454705152,
+  "retained_trunk_matrix_gain_parameters": 88787712,
+  "outer_width": 64,
+  "outer_float32_parameters": 212096,
+  "outer_float32_payload_bytes": 848384,
+  "dummy_trunk_head_int8_bytes": 559872,
+  "control_registry_int8_bytes": 179334,
+  "native_artifact_files": null,
+  "native_artifact_file_bytes": null,
+  "missing_native_directories": [
+    "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/native_session",
+    "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/native_calls"
+  ],
+  "limits": [
+    "No peak CPU/GPU memory measured by this metadata audit.",
+    "Parameter counts exclude row-scale and optimizer arrays; inventory identifies exactly what is counted.",
+    "Native artifact size is files, not resident actor history/cache size.",
+    "Tryte implementation uses float32 outer matrices and unpacked int8 trunk; no packed execution claim.",
+    "Legacy frames preserve token identity at five symbols/event; raw bytes do not carry legacy BPE boundaries.",
+    "No trained H-Net accuracy, latency, throughput or compression result exists in this audit."
+  ]
+}

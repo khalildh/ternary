@@ -1,0 +1,54 @@
+# TRAIN VALID OUT UPDATES DOCUMENTS MAX_SYMBOLS. Add-one729-symbol baseline.
+# Fits exactly the supervised targets of the same bounded training windows.
+import hybrid_int_model as HM
+import train_files as Files
+let a = args()
+assert(len(a) == 6, "tryte unigram: TRAIN VALID OUT UPDATES DOCUMENTS MAX_SYMBOLS")
+let updates = parse_int(a[3])
+let count = parse_int(a[4])
+let maximum = parse_int(a[5])
+assert(updates > 0 & updates <= 1024 & count > 0 & count <= 1024 & maximum >= 8 & maximum <= 2048, "tryte unigram: bounded inputs")
+assert(Files.make_dir(a[2]) == 0, "tryte unigram: fresh output required")
+let frequencies = zeros("float64", [729]) + 1.0
+let trained = 0
+for phase in 0..2 {
+    let labels = load_tensor(a[phase] + "/labels.npy", "int16", 1)
+    let flags = load_tensor(a[phase] + "/byte_flags.npy", "int8", 1)
+    let docs = load_tensor(a[phase] + "/documents.npy", "int64", 2)
+    let offsets = load_tensor(a[phase] + "/legacy_offsets.npy", "int64", 1)
+    let n = updates
+    if phase == 1 {
+        n = count
+        assert(n <= len(docs), "tryte unigram: no repeated held-out documents")
+    }
+    let result = zeros("float64", [n, 3])
+    let total = float(tsum(frequencies))
+    for step in 0..n {
+        let d = step - len(docs) * HM.fdiv(step, len(docs))
+        let first = docs[d][2]
+        let end = docs[d][1]
+        while offsets[end] - first > maximum + 1 { end = end - 1 }
+        let bytes = 0
+        let byte_nll = 0.0
+        let control_nll = 0.0
+        for t in first + 1..offsets[end] {
+            let y = labels[t]
+            if y < 0 { continue }
+            if phase == 0 {
+                frequencies[y] = frequencies[y] + 1.0
+                trained = trained + 1
+            } else {
+                let loss = log(total) - log(frequencies[y])
+                if flags[t] != 0 {
+                    bytes = bytes + 1
+                    byte_nll = byte_nll + loss
+                } else { control_nll = control_nll + loss }
+            }
+        }
+        if phase == 1 { assign(result[step], tensor([float(bytes), byte_nll, control_nll], "float64")) }
+    }
+    if phase == 1 { save_tensor(a[2] + "/documents.npy", result) }
+}
+save_tensor(a[2] + "/counts.npy", frequencies)
+write_file(a[2] + "/configuration.txt", join(a, "\n") + "\n")
+print(format("unigram fitted_supervised_symbols={} add_one_alphabet=729", trained))

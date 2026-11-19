@@ -1,0 +1,128 @@
+step=0 doc=50 old_start=24238 old_end=24698 symbols=2046 chunks=643 supervised=2042 byte_targets=2042
+nll=3.290687210499598 byte_nll=6719.583283840178 control_nll=0.0 ratio=1.0682030427028997 grad=0.39629812632059 seconds=0.639395
+step=1 doc=51 old_start=25088 old_end=25180 symbols=367 chunks=134 supervised=363 byte_targets=363
+nll=3.406412536272953 byte_nll=1236.527750667082 control_nll=0.0 ratio=1.0808734476753505 grad=1.1819535181331633 seconds=0.108823
+step=2 doc=52 old_start=25180 old_end=25528 symbols=2045 chunks=641 supervised=1927 byte_targets=1927
+nll=3.209031745021384 byte_nll=6183.804172656203 control_nll=0.0 ratio=1.0650217920767489 grad=0.6847893562644043 seconds=0.589492
+step=3 doc=53 old_start=26641 old_end=26988 symbols=2044 chunks=651 supervised=2040 byte_targets=2040
+nll=3.26422085956978 byte_nll=6659.010553522353 control_nll=0.0 ratio=1.0731029360001765 grad=0.5616929522920042 seconds=0.626628
+step=4 doc=54 old_start=27281 old_end=27547 symbols=991 chunks=307 supervised=987 byte_targets=987
+nll=5.508029503101486 byte_nll=5436.425119561167 control_nll=0.0 ratio=1.0546099212680695 grad=15.908972099244584 seconds=0.282796
+step=5 doc=55 old_start=27547 old_end=27923 symbols=2048 chunks=617 supervised=2044 byte_targets=2044
+nll=3.159606565820323 byte_nll=6458.235820536741 control_nll=0.0 ratio=1.0519680697470903 grad=0.5095514422451057 seconds=0.599263
+step=6 doc=56 old_start=28551 old_end=28845 symbols=531 chunks=221 supervised=493 byte_targets=478
+nll=4.10743189282097 byte_nll=1926.3703564717111 control_nll=98.59356668902662 ratio=1.1932467024432836 grad=2.0531859222925424 seconds=0.164475
+step=7 doc=57 old_start=28845 old_end=29210 symbols=2047 chunks=654 supervised=1839 byte_targets=1834
+nll=3.2299582171995627 byte_nll=5904.417276713991 control_nll=35.475884716006156 ratio=1.073345931699766 grad=0.5162464372592444 seconds=0.590607
+step=8 doc=58 old_start=29818 old_end=30180 symbols=2047 chunks=549 supervised=2043 byte_targets=2043
+nll=3.2306950488494217 byte_nll=6600.309984799368 control_nll=0.0 ratio=1.0186094457244579 grad=0.44370744307441573 seconds=0.564441
+step=9 doc=59 old_start=30714 old_end=31262 symbols=1463 chunks=580 supervised=1459 byte_targets=1459
+nll=4.399759885397265 byte_nll=6419.24967279461 control_nll=0.0 ratio=1.1691130621082206 grad=1.187197529366098 seconds=0.466746
+step=10 doc=60 old_start=31262 old_end=31707 symbols=2046 chunks=596 supervised=2042 byte_targets=2042
+nll=3.3576171666291934 byte_nll=6856.254254256813 control_nll=0.0 ratio=1.0416244697678514 grad=0.5026441540107344 seconds=0.55686
+step=11 doc=61 old_start=32151 old_end=32329 symbols=817 chunks=267 supervised=813 byte_targets=813
+nll=3.284485289270993 byte_nll=2670.286540177317 control_nll=0.0 ratio=1.081079354156199 grad=0.46485869332021945 seconds=0.222451
+step=12 doc=62 old_start=32329 old_end=32581 symbols=651 chunks=216 supervised=562 byte_targets=547
+nll=4.364073527829547 byte_nll=2349.3877069412542 control_nll=103.22161569895046 ratio=1.0871590801972615 grad=2.004994541663549 seconds=0.166602
+step=13 doc=63 old_start=32581 old_end=33129 symbols=2047 chunks=815 supervised=2043 byte_targets=2043
+nll=4.06201893394614 byte_nll=8298.704682051968 control_nll=0.0 ratio=1.1454553403044256 grad=1.351000192901013 seconds=0.663927
+step=14 doc=64 old_start=34467 old_end=34886 symbols=2036 chunks=577 supervised=2032 byte_targets=2032
+nll=3.3069504415870243 byte_nll=6719.723297304833 control_nll=0.0 ratio=1.0342171590651585 grad=0.5797064936264786 seconds=0.558644
+step=15 doc=65 old_start=36145 old_end=36313 symbols=818 chunks=318 supervised=814 byte_targets=814
+nll=3.4927408051429865 byte_nll=2843.09101538639 control_nll=0.0 ratio=1.157625163933826 grad=0.5934868267935889 seconds=0.220884
+step=16 doc=66 old_start=36313 old_end=36397 symbols=248 chunks=108 supervised=244 byte_targets=244
+nll=3.862469681758406 byte_nll=942.4426023490511 control_nll=0.0 ratio=1.222006449466193 grad=1.16497196746643 seconds=0.089195
+step=17 doc=67 old_start=36397 old_end=36557 symbols=653 chunks=195 supervised=649 byte_targets=649
+nll=3.388370933511189 byte_nll=2199.0527358487616 control_nll=0.0 ratio=1.047402939713849 grad=0.6502465246454481 seconds=0.177034
+step=18 doc=68 old_start=36557 old_end=36939 symbols=2047 chunks=677 supervised=2043 byte_targets=2043
+nll=3.2971554155205904 byte_nll=6736.088513908567 control_nll=0.0 ratio=1.0842367502503925 grad=0.4046130588464015 seconds=0.590854
+step=19 doc=69 old_start=37079 old_end=37255 symbols=768 chunks=185 supervised=209 byte_targets=194
+nll=3.6069651367149214 byte_nll=649.3378982896562 control_nll=104.51781528376235 ratio=0.9914846572059173 grad=2.952641548550764 seconds=0.171774
+step=20 doc=70 old_start=37255 old_end=37684 symbols=2043 chunks=585 supervised=2039 byte_targets=2039
+nll=3.2411244160500496 byte_nll=6608.652684326051 control_nll=0.0 ratio=1.035694400034278 grad=0.4249312736575897 seconds=0.523452
+step=21 doc=71 old_start=37972 old_end=38199 symbols=1123 chunks=340 supervised=1119 byte_targets=1119
+nll=3.4179938172894206 byte_nll=3824.7350815468617 control_nll=0.0 ratio=1.0558923095699058 grad=0.5458547411227862 seconds=0.290456
+step=22 doc=72 old_start=38199 old_end=38868 symbols=2045 chunks=840 supervised=2041 byte_targets=2041
+nll=4.302475691567492 byte_nll=8781.35288648925 control_nll=0.0 ratio=1.1577259245857268 grad=2.35700316822561 seconds=0.669218
+step=23 doc=73 old_start=39022 old_end=39170 symbols=637 chunks=244 supervised=633 byte_targets=633
+nll=3.6652342697616196 byte_nll=2320.093292759105 control_nll=0.0 ratio=1.153107085279355 grad=0.7509735641191752 seconds=0.178918
+step=24 doc=74 old_start=39170 old_end=39345 symbols=326 chunks=110 supervised=286 byte_targets=271
+nll=4.232984981302164 byte_nll=1108.1092455289852 control_nll=102.52445912343403 ratio=1.096723702464573 grad=2.245666812334229 seconds=0.092411
+step=25 skipped: no supervised target
+step=26 doc=76 old_start=40122 old_end=40505 symbols=672 chunks=222 supervised=552 byte_targets=537
+nll=4.116456099181752 byte_nll=2176.171753705365 control_nll=96.11201304296391 ratio=1.0936658041817802 grad=2.105118488525998 seconds=0.171113
+step=27 doc=77 old_start=40505 old_end=40850 symbols=2045 chunks=636 supervised=2041 byte_targets=2041
+nll=3.2041765628243866 byte_nll=6539.724364724572 control_nll=0.0 ratio=1.0633511436026493 grad=0.6206530116745466 seconds=0.540965
+step=28 doc=78 old_start=41231 old_end=41961 symbols=1280 chunks=449 supervised=1244 byte_targets=1229
+nll=3.9211916004549345 byte_nll=4779.384695711295 control_nll=98.57765525464747 ratio=1.1070505779981612 grad=2.002119965783482 seconds=0.360267
+step=29 doc=79 old_start=41961 old_end=42115 symbols=615 chunks=180 supervised=611 byte_targets=611
+nll=3.2376883663904956 byte_nll=1978.2275918645923 control_nll=0.0 ratio=1.0428130238154991 grad=0.6897438903510424 seconds=0.158531
+step=30 doc=80 old_start=42115 old_end=42552 symbols=2044 chunks=704 supervised=2040 byte_targets=2040
+nll=3.4144266020317775 byte_nll=6965.430268144827 control_nll=0.0 ratio=1.101438169160786 grad=0.5579916109919775 seconds=0.576529
+step=31 doc=81 old_start=45652 old_end=45812 symbols=793 chunks=293 supervised=789 byte_targets=789
+nll=3.508507018909981 byte_nll=2768.212037919975 control_nll=0.0 ratio=1.1337749507081423 grad=0.7843944270998472 seconds=0.225297
+step=32 doc=82 old_start=45812 old_end=46232 symbols=2047 chunks=748 supervised=2043 byte_targets=2043
+nll=3.5126492550315263 byte_nll=7176.342428029409 control_nll=0.0 ratio=1.126683562038705 grad=0.7061605883308649 seconds=0.617753
+step=33 doc=83 old_start=46959 old_end=47410 symbols=2045 chunks=613 supervised=2041 byte_targets=2041
+nll=3.3620166781068943 byte_nll=6861.876040016172 control_nll=0.0 ratio=1.050663373749671 grad=0.3273197318220045 seconds=0.564772
+step=34 doc=84 old_start=50133 old_end=50181 symbols=252 chunks=94 supervised=117 byte_targets=102
+nll=3.813991721564202 byte_nll=343.3748686084193 control_nll=102.86216281459254 ratio=1.1227910016259228 grad=1.6293346762358092 seconds=0.105234
+step=35 doc=85 old_start=50181 old_end=50656 symbols=2048 chunks=625 supervised=2044 byte_targets=2044
+nll=3.2235674101644904 byte_nll=6588.971786376216 control_nll=0.0 ratio=1.0339482297810414 grad=1.526891523341341 seconds=0.552472
+step=36 doc=86 old_start=51854 old_end=52343 symbols=1929 chunks=686 supervised=1925 byte_targets=1925
+nll=3.623881218768843 byte_nll=6975.9713461300225 control_nll=0.0 ratio=1.111188970029412 grad=0.5376129105639358 seconds=0.558857
+step=37 doc=87 old_start=52343 old_end=52594 symbols=998 chunks=412 supervised=994 byte_targets=994
+nll=3.4235024442902002 byte_nll=3402.961429624458 control_nll=0.0 ratio=1.1784373336810927 grad=0.6477004307498752 seconds=0.331667
+step=38 doc=88 old_start=52594 old_end=52754 symbols=782 chunks=260 supervised=197 byte_targets=182
+nll=3.4983046960857767 byte_nll=588.1420802154529 control_nll=101.023944913445 ratio=1.0826626686941918 grad=2.509734350904693 seconds=0.210824
+step=39 doc=89 old_start=52754 old_end=52884 symbols=594 chunks=210 supervised=319 byte_targets=304
+nll=3.471984739135002 byte_nll=999.120134155022 control_nll=108.4429976290435 ratio=1.1080424374910987 grad=0.6301175581727304 seconds=0.164219
+step=40 doc=90 old_start=52884 old_end=53233 symbols=2044 chunks=694 supervised=2040 byte_targets=2040
+nll=3.1942765103231605 byte_nll=6516.324081059248 control_nll=0.0 ratio=1.0932603212017398 grad=0.41899311379594206 seconds=0.633109
+step=41 doc=91 old_start=53717 old_end=53750 symbols=152 chunks=41 supervised=47 byte_targets=42
+nll=3.714493851152285 byte_nll=140.436100809005 control_nll=34.14511019515239 ratio=1.0190957721910978 grad=6.183078234644817 seconds=0.057198
+step=42 doc=92 old_start=53750 old_end=53999 symbols=1007 chunks=338 supervised=1003 byte_targets=1003
+nll=3.542372143251848 byte_nll=3552.9992596816037 control_nll=0.0 ratio=1.0661531660500456 grad=0.7640126894656333 seconds=0.258681
+step=43 doc=93 old_start=53999 old_end=54043 symbols=150 chunks=59 supervised=146 byte_targets=146
+nll=4.1765202971641475 byte_nll=609.7719633859657 control_nll=0.0 ratio=1.1548570782696759 grad=1.496136206300433 seconds=0.059139
+step=44 doc=94 old_start=54043 old_end=54161 symbols=456 chunks=155 supervised=452 byte_targets=452
+nll=3.6096009601631103 byte_nll=1631.5396339937258 control_nll=0.0 ratio=1.094853925328261 grad=1.2400210115779111 seconds=0.123454
+step=45 doc=95 old_start=54161 old_end=54302 symbols=581 chunks=167 supervised=577 byte_targets=577
+nll=3.6370615551399377 byte_nll=2098.584517315744 control_nll=0.0 ratio=1.025422173659851 grad=0.9470662520156239 seconds=0.149334
+step=46 doc=96 old_start=54302 old_end=54679 symbols=2038 chunks=649 supervised=2034 byte_targets=2034
+nll=3.1894776518409675 byte_nll=6487.397543844529 control_nll=0.0 ratio=1.0711256507193938 grad=1.3464769324261197 seconds=0.597751
+step=47 doc=97 old_start=55651 old_end=55712 symbols=243 chunks=84 supervised=239 byte_targets=239
+nll=3.9510794322654186 byte_nll=944.307984311435 control_nll=0.0 ratio=1.0999148660401477 grad=1.2849520834357553 seconds=0.092398
+step=48 doc=98 old_start=55712 old_end=56220 symbols=2039 chunks=619 supervised=1470 byte_targets=1465
+nll=3.2391002859612223 byte_nll=4726.01578080639 control_nll=35.461639556607 ratio=1.0515240606740923 grad=0.5499671986730473 seconds=0.512743
+step=49 doc=99 old_start=56869 old_end=57296 symbols=2045 chunks=753 supervised=2041 byte_targets=2041
+nll=3.4010392389283854 byte_nll=6941.521086652835 control_nll=0.0 ratio=1.1254075671216521 grad=0.5422272399374443 seconds=0.604007
+step=50 doc=100 old_start=58318 old_end=58716 symbols=2047 chunks=739 supervised=2043 byte_targets=2043
+nll=3.3259356632735138 byte_nll=6794.886560067789 control_nll=0.0 ratio=1.1171683125527718 grad=0.2766951858804321 seconds=0.60906
+step=51 doc=101 old_start=58979 old_end=59182 symbols=842 chunks=272 supervised=838 byte_targets=838
+nll=3.2283678173080865 byte_nll=2705.3722309041764 control_nll=0.0 ratio=1.074324702425057 grad=0.5837228278871772 seconds=0.233527
+step=52 doc=102 old_start=59182 old_end=59580 symbols=704 chunks=267 supervised=665 byte_targets=650
+nll=4.027779221960596 byte_nll=2571.6357302565234 control_nll=106.83745234727185 ratio=1.1404152461648316 grad=1.986044899182428 seconds=0.194782
+step=53 doc=103 old_start=59580 old_end=60023 symbols=2041 chunks=820 supervised=2037 byte_targets=2037
+nll=3.6081067917446523 byte_nll=7349.713534783857 control_nll=0.0 ratio=1.1612423523580613 grad=0.6472405940837053 seconds=0.657749
+step=54 doc=104 old_start=60549 old_end=60719 symbols=921 chunks=378 supervised=917 byte_targets=917
+nll=3.4916111911600893 byte_nll=3201.8074622938007 control_nll=0.0 ratio=1.1827508405480338 grad=0.7184217446728656 seconds=0.275318
+step=55 doc=105 old_start=60719 old_end=61223 symbols=2045 chunks=561 supervised=2041 byte_targets=2041
+nll=4.75156395845919 byte_nll=9697.942039215206 control_nll=0.0 ratio=1.0144149516055694 grad=1.9486282304036584 seconds=0.519037
+step=56 doc=106 old_start=61605 old_end=61992 symbols=2045 chunks=678 supervised=2041 byte_targets=2041
+nll=3.2530357293374745 byte_nll=6639.445923577787 control_nll=0.0 ratio=1.0842643632173372 grad=0.3211140670602613 seconds=0.560358
+step=57 doc=107 old_start=62084 old_end=62623 symbols=2039 chunks=647 supervised=2035 byte_targets=2035
+nll=3.5861358874327935 byte_nll=7297.786530925739 control_nll=0.0 ratio=1.069899415796697 grad=0.4139376462996823 seconds=0.55894
+step=58 doc=108 old_start=72967 old_end=73383 symbols=2048 chunks=656 supervised=2044 byte_targets=2044
+nll=3.24782374382084 byte_nll=6638.551732369795 control_nll=0.0 ratio=1.0738108158111572 grad=0.35752759669415407 seconds=0.566905
+step=59 doc=109 old_start=79002 old_end=79405 symbols=2044 chunks=559 supervised=1417 byte_targets=1417
+nll=3.1022260270669637 byte_nll=4395.85428035389 control_nll=0.0 ratio=1.0232915397698767 grad=0.6023585033463339 seconds=0.504976
+step=60 doc=110 old_start=80048 old_end=80452 symbols=804 chunks=265 supervised=686 byte_targets=671
+nll=3.8312304231118275 byte_nll=2526.575125101229 control_nll=101.6489451534861 ratio=1.0859137955795237 grad=1.9144006695029356 seconds=0.233205
+step=61 doc=111 old_start=80452 old_end=80658 symbols=872 chunks=282 supervised=868 byte_targets=868
+nll=3.0786549125077114 byte_nll=2672.2724640566935 control_nll=0.0 ratio=1.0272560339030454 grad=2.039835322688003 seconds=0.241679
+step=62 doc=112 old_start=80658 old_end=80981 symbols=1227 chunks=404 supervised=1212 byte_targets=1207
+nll=3.836650743195638 byte_nll=4612.983276119008 control_nll=37.03742463410616 ratio=1.0745965416505145 grad=0.960008076594914 seconds=0.343658
+step=63 doc=113 old_start=80981 old_end=81065 symbols=285 chunks=75 supervised=281 byte_targets=281
+nll=3.3397499858798363 byte_nll=938.4697460322342 control_nll=0.0 ratio=1.0088471501597847 grad=0.9195229472460984 seconds=0.095164
+done updates_budget=64 observed_symbols=82797 supervised_bytes=78752 chunks=27364 seconds=23.64455

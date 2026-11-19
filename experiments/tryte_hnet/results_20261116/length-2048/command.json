@@ -1,0 +1,29 @@
+{
+  "command": [
+    "/usr/bin/time",
+    "-l",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/build/tryte_hnet_adapt",
+    "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/length-scaling-data",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/length-2048",
+    "-",
+    "3",
+    "2048",
+    "0.001",
+    "1"
+  ],
+  "lease": "parent /root five-minute length scaling grant",
+  "seconds": 75,
+  "group_rss_limit_kib": 4194304,
+  "minimum_free_percent": 25,
+  "environment": {
+    "TERN_DEVICE": "gpu",
+    "TERN_NO_GPU": "0",
+    "TERN_THREADS": "4",
+    "TERN_GC_MAX_MB": "512",
+    "TERN_GPU_LOG": "1",
+    "TERN_GPU_LOG_LIMIT": "32",
+    "TERN_METAL_LOG": "0",
+    "TERN_LINE_BUFFERED": "1"
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "command": [
+    "/usr/bin/time",
+    "-l",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/build/tryte_m5c_capacity_probe",
+    "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+    "/Volumes/PRO-G40/Code/ternary/build/stage1/heldout_fs_binding_20261116",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/full-m5c-capacity-proof-v1/probe"
+  ],
+  "lease": "root exclusive capacity proof <=2min 2026-11-16",
+  "seconds": 90,
+  "group_rss_limit_kib": 4194304,
+  "minimum_free_percent": 25,
+  "environment": {
+    "TERN_DEVICE": "gpu",
+    "TERN_NO_GPU": "0",
+    "TERN_THREADS": "4",
+    "TERN_GC_MAX_MB": "256",
+    "TERN_METAL_HEAP_WINDOW_MB": "16",
+    "TERN_METAL_HEAP_TRACE": "1",
+    "TERN_LINE_BUFFERED": "1"
+  }
+}

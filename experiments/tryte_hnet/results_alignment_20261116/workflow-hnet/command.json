@@ -1,0 +1,32 @@
+{
+  "command": [
+    "/usr/bin/time",
+    "-l",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/build/tryte_hnet_workflow",
+    "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/graph-valid-v2",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/aligned128-workflow-smoke-v2/hnet",
+    "runs/aligned128-learned-language-v4/learned-0128",
+    "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116",
+    "1",
+    "128",
+    "1",
+    "0",
+    "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116/binding_v2"
+  ],
+  "lease": "parent-grant-20261116-0705",
+  "seconds": 20,
+  "group_rss_limit_kib": 4194304,
+  "minimum_free_percent": 25,
+  "environment": {
+    "TERN_DEVICE": "gpu",
+    "TERN_NO_GPU": "0",
+    "TERN_THREADS": "4",
+    "TERN_GC_MAX_MB": "256",
+    "TERN_GC_STATS": "1",
+    "TERN_METAL_HEAP_WINDOW_MB": "16",
+    "TERN_METAL_HEAP_TRACE": "1",
+    "TERN_LINE_BUFFERED": "1",
+    "TERN_TRYTE_VERIFY_RETRY": "1"
+  }
+}

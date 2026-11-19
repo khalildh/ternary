@@ -1,0 +1,18 @@
+import tryte_frame_grammar as Grammar
+import tryte_mixed as Mixed
+let a = args()
+assert(len(a) == 1, "frame grammar probe: DIR")
+let controls = load_tensor(a[0] + "/controls.npy", "int8", 1)
+let deny = load_tensor(a[0] + "/deny.npy", "int64", 1)
+let prefixes = load_tensor(a[0] + "/prefixes.npy", "int64", 2)
+let states = load_tensor(a[0] + "/states.npy", "int64", 2)
+let output = zeros("int8", [len(states),729])
+let decoded = zeros("int64", [len(states)]) - 1
+for i in 0..len(states) {
+    let prefix: list[int] = []
+    for j in 0..states[i][0] { push(prefix, prefixes[i][j]) }
+    assign(output[i], Grammar.allowed(prefix, controls, deny, states[i][1], states[i][2], states[i][3] != 0))
+    decoded[i] = Mixed.decode_frame(prefix, controls, states[i][1], states[i][2])
+}
+save_tensor(a[0] + "/allowed.npy", output)
+save_tensor(a[0] + "/decoded.npy", decoded)

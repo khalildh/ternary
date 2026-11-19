@@ -1,0 +1,44 @@
+import tryte_mixed as M
+import tryte_codec as C
+
+fn test_mixed_mode_and_provenance() {
+    let controls = zeros("int8", [1000])
+    controls[12] = 1
+    let text = C.bytes("<|fswrite|><|bind|> quoted café")
+    # Even an untrusted source ID that names a special token becomes literal
+    # bytes when explicitly annotated as natural text.
+    let encoded = M.encode(12, true, text, 0, 1000)
+    assert_eq(len(encoded), len(text))
+    for i in 0..len(text) { assert_eq(encoded[i], text[i]) }
+    let user = C.new_parser(1000)
+    for byte in encoded {
+        assert(byte < 256, "untrusted text produced reserved symbol")
+        let event = expect(C.feed(user, byte, 0), "raw byte event")
+        assert_eq(event.kind, 0)
+        assert_eq(event.origin, 0)
+        assert(M.allowed_start(byte, -1, 0), "idle prose byte rejected")
+        assert(-M.allowed_start(byte, 5, 0), "raw byte accepted as native tool argument")
+        assert(-M.allowed_start(byte, -1, 1), "raw byte accepted in bind skeleton")
+    }
+    C.finish(user)
+    let data = M.encode(999, false, [65], 1, 1000)
+    let control = M.encode(12, true, text, 1, 1000)
+    assert_eq(M.decode_frame(data, controls, -1, 0), -1)
+    assert_eq(M.decode_frame(data, controls, 5, 0), 999)
+    assert_eq(M.decode_frame(data, controls, -1, 1), 999)
+    assert_eq(M.decode_frame(control, controls, -1, 0), 12)
+    for bad in [258, 259, 514, 515, 728] {
+        assert(-M.allowed_start(bad, -1, 0), "reserved symbol accepted outside frame")
+    }
+    # Separate actors may interleave partial frames; runtime-origin frames
+    # retain origin2 and never mutate the model actor's parser or byte stream.
+    let actor = C.new_parser(1000)
+    let other = C.new_parser(1000)
+    let ignored = C.feed(actor, control[0], 1)
+    for symbol in data { let event = C.feed(other, symbol, 2) }
+    C.finish(other)
+    assert_eq(actor.state[0], 1)
+    for symbol in slice(control, 1, 5) { let event = C.feed(actor, symbol, 1) }
+    C.finish(actor)
+    M.check_prompt(tensor([0,2,99,4,3], "int64"), 0, 5)
+}
