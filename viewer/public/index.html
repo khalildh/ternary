@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Computation Atlas</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header>
+      <div>
+        <span class="eyebrow">TERNARY / COMPUTATION ATLAS</span>
+        <h1>One computation, three views</h1>
+        <p>
+          A real actor conversation, from structured tensors to recurrent ReGLU
+          to native C.
+        </p>
+      </div>
+      <span id="mode" class="badge">Loading verified replay</span>
+    </header>
+    <main>
+      <section class="toolbar">
+        <label
+          >Conversation<select>
+            <option>Delegation · 11 + 15 · codebook B</option>
+          </select></label
+        ><label
+          >Compare<select id="variant">
+            <option value="baseline">Natural baseline</option>
+            <option value="intervention">Attention intervention</option>
+          </select></label
+        ><button id="divergence">First divergence</button
+        ><button id="live" disabled>Compute this tick live</button>
+      </section>
+      <section class="navigation">
+        <div class="tickline">
+          <button id="previous">Previous</button
+          ><strong id="tick-label">Tick</strong><button id="next">Next</button
+          ><label
+            >Phase<select id="phase">
+              <option value="all">All phases</option>
+              <option value="0">Begin</option>
+              <option value="1">Block 1</option>
+              <option value="2">Block 2 / skill</option>
+              <option value="3">Block 3</option>
+              <option value="4">Block 4</option>
+              <option value="5">Finish</option>
+            </select></label
+          >
+        </div>
+        <input
+          id="tick"
+          type="range"
+          min="1"
+          max="181"
+          value="50"
+          aria-label="Synchronized computation tick"
+        />
+        <div id="timeline"></div>
+        <p id="context"></p>
+      </section>
+      <section class="workspace">
+        <aside>
+          <h2>Computation</h2>
+          <label>Component<select id="component"></select></label
+          ><label>Tensor operation<select id="node"></select></label
+          ><label
+            >Tensor element<input
+              id="element"
+              type="number"
+              min="0"
+              value="488" /></label
+          ><label
+            >Gate offset (live, optional)<input
+              id="gate-offset"
+              type="number"
+              min="0"
+              placeholder="Tensor output boundary"
+          /></label>
+          <div id="node-info"></div>
+          <div id="coverage" class="muted"></div>
+        </aside>
+        <div class="inspection">
+          <div id="status" role="status" aria-live="polite"></div>
+          <div class="representations">
+            <article>
+              <span class="eyebrow">STRUCTURED MODEL</span>
+              <h2 id="tensor-title">Tensor operation</h2>
+              <div id="tensor"></div>
+            </article>
+            <article>
+              <span class="eyebrow">RECURRENT ReGLU</span>
+              <h2>Affine × ReLU</h2>
+              <div id="gate"></div>
+            </article>
+            <article>
+              <span class="eyebrow">EXPORTED NATIVE C</span>
+              <h2>Executed source</h2>
+              <div id="native"></div>
+            </article>
+          </div>
+          <section id="comparison"></section>
+        </div>
+      </section>
+      <section class="bottom">
+        <article>
+          <h2>Conversation & coordination</h2>
+          <div id="conversation"></div>
+        </article>
+        <article>
+          <h2>Skill & causal outcome</h2>
+          <div id="outcome"></div>
+        </article>
+      </section>
+      <details>
+        <summary>Identity, verification & interpretation limits</summary>
+        <p>
+          Component names identify exporter source provenance. They do not
+          establish a learned algorithm. One tensor operation can lower to many
+          gates and statements. Internal values are a bounded selection; every
+          output port is checked on every tick.
+        </p>
+        <pre id="identity"></pre>
+      </details>
+    </main>
+    <footer>
+      Exact integer computation · CPU capture · Shared static replay and bounded
+      live interface
+    </footer>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>
