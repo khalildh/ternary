@@ -85,10 +85,12 @@ input[type=number] { width: 48px; }
     <div><b>Colors</b></div>
     <div><span class="sw" style="background:var(--learned)"></span>learned gates · <span class="sw" style="background:var(--model)"></span>model arithmetic · <span class="sw" style="background:var(--compiled)"></span>compiled</div>
     <div><b>Every gate runs every microtick.</b> There is one shared block: it runs on every tick, and the phase selects which
-      layer's weights and K/V bank it acts as. Selectors (multiplexers, cache write enables) decide which results are kept. Each
-      group of gates is two bars: <span class="sw" style="background:var(--learned)"></span><b>ran, result kept</b> (can reach the
-      next state this tick; the shade is how many changed) and <span class="sw" style="background:color-mix(in srgb, var(--learned) 38%, #8f8f8a)"></span><b>ran,
-      discarded by a selector</b> (desaturated, behind it). <label><input type="checkbox" id="onlyKept"> show only kept</label></div>
+      layer's weights and K/V bank it acts as. Selectors (multiplexers, cache write enables) decide which results are kept.
+      <b>Where to look:</b> the gate-group panel on the left, one column per group of gates (height: all its gates, they all ran):
+      <span class="sw" style="background:var(--learned)"></span><b>solid = ran, result kept</b> (can reach the next state; the shade
+      is how many changed), <span class="sw" style="background:transparent;outline:1px solid var(--muted)"></span><b>ghost on top = ran, discarded by a
+      selector</b> (translucent, outlined). The yellow bar per layer: the share of all gates kept this tick. Layers the shared block is
+      not acting as this tick are drawn as ghosts; the active one is solid and outlined in yellow. <label><input type="checkbox" id="onlyKept"> show only kept</label></div>
     <div><span class="sw" style="background:var(--pos)"></span>positive · <span class="sw" style="background:var(--neg)"></span>negative wire value</div>
     <div><span class="sw" style="background:var(--cur)"></span>active phase · exact-1 attention · written cache slot · argmax</div>
     <div>token stream by actor depth: <span class="sw" style="background:var(--d0)"></span>root · <span class="sw" style="background:var(--d1)"></span>child · <span class="sw" style="background:var(--d2)"></span>grandchild (darker shades: other actors at that depth, the prompt)</div>
