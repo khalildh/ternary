@@ -25,27 +25,60 @@ def _sha256(path):
     return h.hexdigest()
 
 
-def ensure(directory=WEIGHTS, modes=None):
+def _fetch(directory, name, art, remote):
+    path = Path(directory) / name
+    if path.exists() and path.stat().st_size == art['bytes'] and _sha256(path) == art['sha256']:
+        return path
+    repo = remote.get('repo_id', REPO)
+    filename = art.get('remote_file', name)
+    try:
+        from huggingface_hub import hf_hub_download
+        got = hf_hub_download(repo, filename, repo_type='model', revision=remote.get('revision'))
+    except Exception as e:
+        raise RuntimeError(f'cannot fetch {filename} from {repo}: {e}') from e
+    if Path(got).stat().st_size != art['bytes'] or _sha256(got) != art['sha256']:
+        raise RuntimeError(f'{filename} from {repo} does not match manifest.json')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(got, path)
+    return path
+
+
+def ensure(directory=WEIGHTS, modes=None, *, manifest_path=None):
     """Make sure the archives of `modes` (default: every one in the manifest) are in `directory`, fetched and checked.
     Returns the directory. Raises RuntimeError when an archive cannot be fetched or does not match its SHA-256."""
     directory = Path(directory)
-    manifest = json.loads((directory / "manifest.json").read_text())
+    manifest = json.loads(Path(manifest_path or directory / 'manifest.json').read_text())
     for mode, art in manifest["artifacts"].items():
         if modes is not None and mode not in modes:
             continue
-        path = directory / art["file"]
-        if path.exists() and path.stat().st_size == art["bytes"] and _sha256(path) == art["sha256"]:
-            continue
-        try:
-            from huggingface_hub import hf_hub_download
-            got = hf_hub_download(REPO, art["file"], repo_type="model")
-        except Exception as e:   # no network, no huggingface_hub, ...
-            raise RuntimeError(f"cannot fetch {art['file']} from {REPO}: {e}") from e
-        if _sha256(got) != art["sha256"]:
-            raise RuntimeError(f"{art['file']} from {REPO} does not match manifest.json's SHA-256")
-        shutil.copyfile(got, path)
+        _fetch(directory, art['file'], art, manifest.get('huggingface', {}))
     return directory
 
 
+def ensure_provenance(directory=ROOT/'build/reglu_lens', modes=None):
+    """Fetch the sidecars pinned to the current shipped programs."""
+    manifest = json.loads((WEIGHTS/'manifest.json').read_text())
+    for mode, art in manifest['artifacts'].items():
+        if modes is not None and mode not in modes:
+            continue
+        for name, info in art['provenance'].items():
+            _fetch(Path(directory)/mode, name, info, manifest['huggingface'])
+    return Path(directory)
+
+
 if __name__ == "__main__":
-    print(ensure(modes=sys.argv[1:] or None))
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('modes', nargs='*', choices=['inline','token','zero'])
+    parser.add_argument('--legacy40', action='store_true')
+    parser.add_argument('--provenance', action='store_true')
+    args = parser.parse_args()
+    if args.legacy40:
+        if args.provenance:
+            parser.error('--provenance selects the current release; historical provenance must be rebuilt explicitly')
+        print(ensure(ROOT/'build/reglu_round40', modes=args.modes or None,
+                     manifest_path=WEIGHTS/'manifest-round40.json'))
+    else:
+        print(ensure(modes=args.modes or None))
+        if args.provenance:
+            print(ensure_provenance(modes=args.modes or None))

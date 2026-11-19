@@ -17,8 +17,8 @@ def test_wide_round32(tmp_path):
         subprocess.run([sys.executable, '-m', 'tern', str(source), 'round32', str(width), str(dest)],
                        check=True, env={**os.environ, 'TERN_NO_GPU':'1', 'TERN_DEVICE':'cpu'})
         nets[width] = Circuit(dest)
-    for old, explicit in zip(nets[0].program, nets[40].program):
-        np.testing.assert_array_equal(old, explicit)
+    for default, explicit in zip(nets[0].program, nets[63].program):
+        np.testing.assert_array_equal(default, explicit)
     # Values passed to the circuit exclude the internally added rounding offset.
     half = 1 << 31
     maximum = (1 << 63) - 1 - half

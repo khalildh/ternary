@@ -42,7 +42,7 @@ SOURCES = dict(
     data=_WT / 'codex-actors-midlayer-skills/build/actor_mid_final/data',
     clock=_WT / 'codex-compiled-actor-clock/build/compiled_clock/nets',
     phase=_WT / 'codex-recurrent-actor-network/build/recurrent_actor/evaluation/phase',
-    arithmetic=_WT / 'codex-recurrent-arithmetic/build/recurrent_arithmetic/nets',
+    arithmetic=OUT / 'arithmetic',
 )
 
 
@@ -226,6 +226,8 @@ def rebuild(mode='inline'):
     from .arithmetic_circuits import load
     from . import arithmetic_circuits as AC
     from .tensor_recurrence import Graph
+    if not source('arithmetic').exists() and 'REGLU_LENS_ARITHMETIC' not in os.environ:
+        AC.export(source('arithmetic'))
     for k in SOURCES:
         if not source(k).exists():
             raise FileNotFoundError(f'provenance needs {k} at {source(k)} (REGLU_LENS_{k.upper()})')

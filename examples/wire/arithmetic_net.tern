@@ -121,9 +121,10 @@ if kind=="div" || kind=="small" {
     }
     toolnet.name(g,"power",lin(c,pp,0));toolnet.name(g,"half",lin(c,hh,0));toolnet.name(g,"epsilon",lin(c,ee,0))
 } else if kind=="round32" {
-    # n=0 preserves the shipped 40-bit circuit. The explicit width includes
+    # n=0 selects the 63-bit default; n=40 reproduces the historical circuit.
+    # The width includes
     # the rounding offset: require 0 <= a and a + 2^31 < 2^width.
-    let width=n;if width==0 { width=40 }
+    let width=n;if width==0 { width=63 }
     assert(width>=33 & width<=63,"round32 width must be 33..63")
     let r=down(c,lin(c,[(a,1)],2147483648),width,32);toolnet.name(g,"q",r.0)
 } else if kind=="exp" {
