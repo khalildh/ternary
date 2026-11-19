@@ -10,6 +10,7 @@
 \usepackage{amsmath,amssymb}
 \usepackage{booktabs}
 \usepackage{graphicx}
+\usepackage{placeins}
 \usepackage{xcolor}
 \usepackage{hyperref}
 \hypersetup{colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black}
@@ -49,6 +50,10 @@ intervention, a single transplanted cache entry that changes the operand the age
 inline circuit, including its actors, as checked C instructions without a graph interpreter: 19 trajectories match
 over 4{,}689 microticks, but the native program uses 2.04$\times$ the CPU time of packed evaluation with comparable
 peak memory. This is literal extraction, with learned values retained as constants, not high-level rule discovery.
+Source-level joint interventions and rescues distinguish the first measured book/context coupling in shared
+quantization from later nonlinear combination: fixing the shared maximum removes local non-additivity but retains
+89--145\% of the final score interaction in six fresh requests. Full traces also expose a change in delegated task
+type, not just book selection. These are scoped causal measurements, not a unique recovered algorithm.
 The system is a toy (width 128,
 four layers, one skill) and slower than the tensor software it replaces; we report the costs and what is not shown.
 \end{abstract}
@@ -120,7 +125,8 @@ with per-tick validation and a three-backend CPU comparison (\S\ref{sec:native})
 mechanism for one behavior that is complete at the level of residual sites, heads, cache entries and FFN codes, an
 exact causal trace of a delegated conversation across learned and compiled state, gate-level repairs of a failure
 (14 gates), a counterfactual intervention whose execution the STARK proves, a pre-registered hypothesis-free screen that recovers
-the known mechanisms and finds one carrier the targeted trace missed, and a localization of the model's out-of-range failure to one cache bank, with the runtime and tool cleared
+the known mechanisms and finds one carrier the targeted trace missed, a localization of the model's out-of-range failure to one cache bank, with the runtime and tool cleared, and native
+source interventions separating early arithmetic coupling from downstream nonlinear combination and task construction
 (\S\ref{sec:lens}).
 \end{enumerate}
 
@@ -722,6 +728,99 @@ differs there.}\label{fig:footprint}
 \end{figure}
 
 % ---------------------------------------------------------------------------------------------------------------------
+\FloatBarrier
+\subsection{Interventions in the exported program}\label{sec:native-interaction}
+
+The native export permits a second kind of experiment: replacing an executed source assignment after its original
+checked arithmetic completes, before its consumers run. A prior native branch-replay screen identified block-1
+head 0's weighted value from the original BOOK token and head 3's from the current question-start BOS. We follow
+these contributions with \emph{value} interventions, rather than only branch-decision replay. Provenance maps the
+assignments to source tensor operations and lowered gates. The full trained toy continues on CPU, including actors
+and the mid-forward skill; these modified-program runs are not covered by the circuit STARK.
+
+\paragraph{Design.} At the BOS forward immediately before the first root-written book token inside an ASK question
+(the second child question in a chain), N leaves both contributions intact, B0 removes the BOOK contribution, C0
+removes the BOS contribution, and BC0 removes both. For $M=\ell(\mathtt{BOOK\_B})-\ell(\mathtt{BOOK\_A})$, define
+\[
+ I=M_N-M_{B0}-M_{C0}+M_{BC0}.
+\]
+The same contrast applies elementwise to intermediate tensors. Earlier token, owner and control prefixes must
+agree before comparing scores. Captures follow the contributions through quantization, projection, residual and
+FFN paths; complete questions, actor records and skill events follow them to behavior. Four diagnostic requests
+include both previous exception contexts. Six fresh requests are three new templates paired across books, separate
+from discovery but not claimed unseen in training. Predictions were frozen before their intervention outcomes.
+
+\paragraph{First coupling versus final interaction.} The attended head vectors have exactly zero interaction before
+shared quantization. The quantizer's shared absolute maximum, which sets codes and scale across heads, is
+non-additive: this is the first \emph{measured operation boundary}, not a minimal C branch or a newly learned
+semantic feature. Fix that maximum to its own natural value in all four conditions. The quantizer tuple then has
+exactly zero interaction in all six fresh requests; output projection introduces only $\pm1$-unit rounding
+interaction per affected coordinate. Yet the final score interaction retains its sign and 89.2--145.2\% of its
+magnitude (Table~\ref{tab:native-interaction}). Ratios above one mean the intervention increased non-additivity;
+they are intervention outcomes, not additive percentages of causal attribution. The complete quantized
+representation remains on the causal path, but its earliest shared scalar does not explain most of the final
+interaction by itself.
+
+\begin{table}[ht]\centering\small
+\begin{tabular}{@{}lrrr@{}}\toprule
+fresh request & original score $I$ & $I$, maximum fixed & ratio \\\midrule
+delegate 9,1,A & $-9{,}900$ & $-12{,}173$ & 1.230 \\
+delegate 9,1,B & $-171{,}063$ & $-152{,}637$ & 0.892 \\
+chain 4,2,A,3 & $-47{,}576$ & $-49{,}243$ & 1.035 \\
+chain 4,2,B,3 & $52{,}560$ & $76{,}311$ & 1.452 \\
+siblings 10,14,A,9,1 & $-445{,}211$ & $-438{,}741$ & 0.985 \\
+siblings 10,14,B,9,1 & $-551{,}609$ & $-571{,}293$ & 1.036 \\\bottomrule
+\end{tabular}
+\caption{Removing the local quantizer interaction leaves substantial final book-score interaction. The six requests
+are three paired templates, not independent model runs.}\label{tab:native-interaction}
+\end{table}
+
+\paragraph{Rescue, reproduction and bypass.} A rescue restores a same-request natural intermediate while source
+removal stays active; reproduction inserts the ablated intermediate into an otherwise natural run. Full quantizer
+codes-plus-scale rescues and reproductions match their target final state, records, skill events and every decision
+logit in 52/52 controls; natural-to-natural shams match in 44/44. Restoring a complete bottleneck is an intervention
+and routing control, not by itself a novel semantic explanation. Partial restores differ. For book B, 11+15, the
+natural margin is 729{,}507; joint removal gives $-10{,}695$. Restoring only the maximum gives 9{,}212 but does not
+repair the request. Restoring codes alone gives 554{,}623 and the correct book/answer; scale alone gives
+$-382{,}216$ and the wrong book. Restoring the FFN normalization tuple gives 117{,}920 and the correct book/answer,
+but not the exact natural state: the changed residual still bypasses that branch. The prior chain exception does
+not regain its natural answer under that partial restore.
+
+Cross the whole residual and FFN paths using N, normalization reproduction in N, normalization rescue in BC0, and
+BC0. This is a \emph{different factorial comparison}, not a crossing of pure book/context channels. The crossed
+block-1 output and block-2 input are exactly additive coordinate by coordinate. Block-2 input normalization then
+produces a non-additive effective codes-times-scale vector in 128/128 coordinates on every fresh request, and the
+crossed final scores are non-additive. Codes times scale is a derived representation, not an extra captured native
+variable. The normalizer includes normalization and quantization, whose internal operations are not separately
+isolated here. No block-2-normalizer rescue was performed: the observation locates a later nonlinear combination,
+not a sole or necessary mediator of the final decision.
+
+\paragraph{The question changes type.} For the diagnostic book-B request, the complete questions are
+\begin{quote}\small\ttfamily
+Natural: ASK BOS BOOK\_B 11 + 15 EQ GO\\
+Joint: ASK BOS NEST BOOK\_B 11 + 15 QEND GO
+\end{quote}
+The second is a valid nested request of the wrong type. It retains the book and operands, creates extra delegation,
+hits the compiled depth limit and returns UNKNOWN: three actors, no numerical skill event. The book-A twin and
+fresh delegate-A request also change type. Other fresh cases emit numbers where a book header is expected. A book
+margin alone cannot distinguish these outcomes from a book swap; the runtime follows a changed learned request,
+and the numerical skill has not failed.
+
+\paragraph{Checks and scope.} All three frozen predictions hold on 6/6 fresh requests: zero attended-vector
+interaction followed by quantizer/projection interaction; same-sign final interaction retaining at least half its
+magnitude under the clamp (all original effects exceed the 1{,}000-unit threshold); and additive crossed block-1
+output followed by non-additive block-2 normalization and final scores. This is one checkpoint and a small paired
+set, not a population estimate. All 218 experimental continuations, including controls and failures, are archived.
+Ten natural baselines match plain native execution on 2{,}506 ticks and 430{,}410{,}512 raw scalars. All 74
+intervention-query checks match native and lowered execution; the 72 within-domain checks also match the structured
+reference. Five diagnostic scalar reproductions exceed the compiled rounding circuit's 40-bit input bound; two
+were explicitly checked against the structured reference and disagree despite native/lowered agreement. All five
+are retained but excluded from semantic claims. No native exception was raised, which is distinct from satisfying
+mathematical lowering bounds. Later probes retain original output hashes and agree across all three forms on 160
+query-block ticks (27{,}480{,}320 scalars); 18 supporting tests pass. Even within bounds, value patches can be outside
+the normal representation distribution. Exact intervention outcomes establish scoped causal dependence, not
+unique algorithm recovery. Protocols, raw outcomes and source identities are listed in Appendix~\ref{app:repro}.
+
 \section{Scaling}\label{sec:scaling}
 
 To see how the circuit grows, we re-lowered the whole program (graph $\to$ arithmetic $\to$ scalar ReGLU) at 37 shapes
@@ -809,10 +908,13 @@ not that the circuit equals the original software for all inputs; that link rest
 \item \textbf{One seed, development splits.} One training run, whose held-out split informed the design; timings are
 single benchmarks on a shared machine.
 \item \textbf{Local interpretability.} Every mechanism in \S\ref{sec:lens} comes from one trained model on one task
-family, and was found by looking where we expected (cache entries, heads, FFN codes, chosen intervention sites).
+family; targeted studies examine chosen cache entries, heads, FFN codes and intervention sites.
 Exact access to every gate makes the system \emph{inspectable}; it does not supply the abstractions that make it
 \emph{understandable}. A pre-registered screen found one carrier the targeted trace had missed, but 915 of 944 of its
-sites matched what we already knew, and it ran on one task per family.
+sites matched what we already knew, and it ran on one task per family. The separate native follow-up
+(\S\ref{sec:native-interaction}) confirms local interaction patterns on three new templates paired across books,
+not a unique learned algorithm. Five scalar reproductions exceed lowering bounds and are excluded from semantic
+claims; complete bottleneck rescues are controls, and later normalization has not been tested for necessity.
 \item \textbf{Ternary edges $\neq$ ternary model.} Edges are $\pm1$, but constant cells (including learned weights) and
 activations are int64.
 \item \textbf{Native extraction is literal.} The C export preserves the tested actor and model behavior but retains
@@ -906,7 +1008,10 @@ replayed, causally interrogated and cryptographically verified. We used it to pr
 from its public prompt, to trace behaviors across learned and compiled state, and to prove one counterfactual
 intervention. The same transition function also exports to ordinary checked C, including its actor machinery and
 mid-forward skill, with exact agreement on the tested trajectories; this literal representation change gives no
-speedup or recovered symbolic policy. Scaling the model, aggregating the per-tick proofs, and deriving
+speedup or recovered symbolic policy. Intervening on its source assignments distinguishes the first measured
+book/context coupling from later nonlinear combination and exposes a change in the delegated task type. These
+claims depend on full trajectories, rescue controls and numerical-domain checks, not only output margins.
+Scaling the model, aggregating the per-tick proofs, and deriving
 narrow hardware datapaths from the proven bounds are engineering next steps; the scientific one is to scale the hypothesis-free screen, which found one carrier a targeted trace missed, to more
 tasks and models and see whether it finds mechanisms, not only carriers.
 
@@ -919,6 +1024,13 @@ tasks and models and see whether it finds mechanisms, not only carriers.
 \item In the browser: Hugging Face Space \texttt{loveofdoing/ternary-reglu}.
 \item Exact native export, tests and CPU comparison: \texttt{docs/tfs\_reglu\_export.md}; raw evidence in
 \texttt{docs/results/reglu\_export\_cpu/}.
+\item Native branch-replay discovery: \texttt{docs/native\_agent\_discovery.md}.
+\item Native intervention study:
+\path{docs/native_interaction_rescue.md}. Evidence:\\
+\path{docs/results/native_interaction_rescue/}. This includes the initial protocol, frozen confirmation plan,
+summary, all 218 outcomes (\texttt{runs.json.gz}), natural baselines and query probes. The methods document gives
+CPU reproduction commands and pinned export/provenance requirements; matched values must not be reused with a
+different checkpoint.
 \end{itemize}
 {\small
 \begin{verbatim}
