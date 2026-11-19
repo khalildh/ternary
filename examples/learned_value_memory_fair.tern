@@ -285,6 +285,7 @@ for task in ["parity8", "double_parity8", "copy8", "parity16", "random8"] {
     let task_affine_sum = 0.0
     let task_quantized_sum = 0.0
     let task_noisy_old_sum = 0.0
+    let task_noisy_affine_sum = 0.0
     let task_noisy_quantized_sum = 0.0
     let task_noisy_queries = 0
     let task_queries = 0
@@ -375,6 +376,7 @@ for task in ["parity8", "double_parity8", "copy8", "parity16", "random8"] {
         let affine_sum = 0.0
         let quantized_sum = 0.0
         let noisy_old_sum = 0.0
+        let noisy_affine_sum = 0.0
         let noisy_quantized_sum = 0.0
         let noisy_count = 0
         let included = 0
@@ -404,9 +406,13 @@ for task in ["parity8", "double_parity8", "copy8", "parity16", "random8"] {
             if len(line) > 0 {
                 let fields = split(line, "\t")
                 if len(fields) == 5 && fields[0] == task && parse_int(fields[1]) == seed {
+                    let affine_counts = noisy_affine_counts(task, fields[2], factors, table)
+                    let affine_f1 = float(2 * affine_counts[0]) /
+                                    float(2 * affine_counts[0] + affine_counts[1] + affine_counts[2])
                     let counts = noisy_affine_counts(task, fields[2], quantized, table)
                     let f1 = float(2 * counts[0]) / float(2 * counts[0] + counts[1] + counts[2])
                     noisy_old_sum = noisy_old_sum + parse_float(fields[4])
+                    noisy_affine_sum = noisy_affine_sum + affine_f1
                     noisy_quantized_sum = noisy_quantized_sum + f1
                     noisy_count = noisy_count + 1
                 }
@@ -423,6 +429,7 @@ for task in ["parity8", "double_parity8", "copy8", "parity16", "random8"] {
         task_affine_sum = task_affine_sum + affine_sum
         task_quantized_sum = task_quantized_sum + quantized_sum
         task_noisy_old_sum = task_noisy_old_sum + noisy_old_sum
+        task_noisy_affine_sum = task_noisy_affine_sum + noisy_affine_sum
         task_noisy_quantized_sum = task_noisy_quantized_sum + noisy_quantized_sum
         task_noisy_queries = task_noisy_queries + noisy_count
         task_queries = task_queries + len(query_lines)
@@ -441,8 +448,9 @@ for task in ["parity8", "double_parity8", "copy8", "parity16", "random8"] {
                  float(task_target_correct) / float(task_targets), float(task_affine_target_correct) / float(task_targets),
                  float(task_quantized_target_correct) / float(task_targets),
                  float(task_included) / float(task_queries), task_old_disagreements, task_queries, task_targets))
-    print(format("NOISY {} old_F1 {} quantized_F1 {} queries {}",
+    print(format("NOISY {} old_F1 {} affine_F1 {} quantized_F1 {} queries {}",
                  task, task_noisy_old_sum / float(task_noisy_queries),
+                 task_noisy_affine_sum / float(task_noisy_queries),
                  task_noisy_quantized_sum / float(task_noisy_queries), task_noisy_queries))
 }
 write_file(a[3], model_export)
