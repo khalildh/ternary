@@ -1,0 +1,58 @@
+[
+  {
+    "ticks": 181,
+    "raw_output_sha256": "0b3aa396c77191149427dfe4cf789bd60c3a143308c50bd4a917511e00e46243",
+    "changed_branch_decisions": 0,
+    "case": [
+      "delegate",
+      4,
+      7,
+      1
+    ],
+    "experiment": {
+      "mode": "natural"
+    },
+    "exact": true,
+    "files": [
+      "program.py",
+      "program.so",
+      "manifest.json",
+      "build.json",
+      "code_tools.py"
+    ],
+    "site_packages": false,
+    "repository_imports": false,
+    "archive_present": false,
+    "manifest_sha256": "9e0516f984d0be187a4ab338370f1bf87bc7e49c12fda07f0d865c5751f9af06",
+    "library_sha256": "6eb88cc1cf60166fba610ee15f374b27ed44693f5ef66308d7fd6919ea559055"
+  },
+  {
+    "ticks": 181,
+    "raw_output_sha256": "f440728c9d42113447b4dfdc917477dc3d08713f64294d532ded9de2253e01ec",
+    "changed_branch_decisions": 6630,
+    "case": [
+      "delegate",
+      4,
+      7,
+      1
+    ],
+    "experiment": {
+      "mode": "close",
+      "component": "skill.projection",
+      "phase": 2
+    },
+    "exact": true,
+    "files": [
+      "program.py",
+      "program.so",
+      "manifest.json",
+      "build.json",
+      "code_tools.py"
+    ],
+    "site_packages": false,
+    "repository_imports": false,
+    "archive_present": false,
+    "manifest_sha256": "9e0516f984d0be187a4ab338370f1bf87bc7e49c12fda07f0d865c5751f9af06",
+    "library_sha256": "6eb88cc1cf60166fba610ee15f374b27ed44693f5ef66308d7fd6919ea559055"
+  }
+]

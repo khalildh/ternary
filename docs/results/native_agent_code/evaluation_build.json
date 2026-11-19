@@ -1,0 +1,16 @@
+{
+  "compiler": "Apple clang version 17.0.0 (clang-1700.6.4.2)\nTarget: arm64-apple-darwin25.1.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin\n",
+  "flags": [
+    "-O1",
+    "-std=c11",
+    "-fPIC",
+    "-fno-inline-functions"
+  ],
+  "jobs": 4,
+  "platform": "macOS-26.1-arm64-arm-64bit",
+  "source_manifest_sha256": "bfe8a5ec8e52ab548f2f5da7bda50e4af7a23b128332ef61a47150aabd51334a",
+  "library_sha256": "060ad949c02cd0a5481b3f5de9757ab4ef81c738bdd9cf272636a08102581133",
+  "library_bytes": 173235072,
+  "object_bytes": 219577488,
+  "seconds": 17.74118454195559
+}
