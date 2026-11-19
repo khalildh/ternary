@@ -1,0 +1,146 @@
+{
+  "format": "native-code-discovery-protocol-v1",
+  "pairs": {
+    "screen/delegate": {
+      "own": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "donor": [
+        "delegate",
+        2,
+        15,
+        0
+      ]
+    },
+    "screen/chain": {
+      "own": [
+        "chain",
+        4,
+        3,
+        1,
+        1
+      ],
+      "donor": [
+        "chain",
+        2,
+        6,
+        0,
+        7
+      ]
+    },
+    "confirm/leaf": {
+      "own": [
+        "leaf",
+        2,
+        7,
+        0
+      ],
+      "donor": [
+        "leaf",
+        4,
+        7,
+        1
+      ]
+    },
+    "confirm/delegate": {
+      "own": [
+        "delegate",
+        7,
+        12,
+        0
+      ],
+      "donor": [
+        "delegate",
+        11,
+        6,
+        1
+      ]
+    },
+    "confirm/nested": {
+      "own": [
+        "nested",
+        9,
+        15,
+        0
+      ],
+      "donor": [
+        "nested",
+        0,
+        12,
+        1
+      ]
+    },
+    "confirm/deep": {
+      "own": [
+        "deep",
+        7,
+        11,
+        0
+      ],
+      "donor": [
+        "deep",
+        12,
+        7,
+        1
+      ]
+    },
+    "confirm/chain": {
+      "own": [
+        "chain",
+        2,
+        4,
+        0,
+        7
+      ],
+      "donor": [
+        "chain",
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    "confirm/siblings": {
+      "own": [
+        "siblings",
+        6,
+        11,
+        1,
+        9,
+        15
+      ],
+      "donor": [
+        "siblings",
+        4,
+        10,
+        0,
+        12,
+        7
+      ]
+    }
+  },
+  "selection": "SHA-256 ordering, seed native-code-discovery-20261119; ordered first-operand pairs disjoint across screen/confirmation tasks and donors.",
+  "coverage": "All source predicate components with at least one emitted statement, each crossed with all six phases. Empty provenance labels are excluded.",
+  "primary": "Boolean-donor replay on each component/phase over a whole conversation. Identical donor predicates are exact no-ops by induction and are recorded without replay.",
+  "controls": "Plain-export parity on every natural tick; self-donor replay of all components; stage-disjoint confirmation pairs. Prefix caching must match a full fresh rerun on a changed trajectory.",
+  "ranking": "Completed answer changes first, then aligned root-answer margin loss >=0.25. Faults, lost donor alignment and truncated runs are reported separately, not counted as mechanisms.",
+  "localization": "Up to six screen leads: test individual token positions, then bisect source-statement ranges at causal positions, with bounded budgets. Joint effects or exhausted budgets are retained, never called single-predicate mechanisms.",
+  "confirmation": "Freeze a hypothesis and semantic timing rule from discovery before running the six confirmation pairs. Confirm scoped predictions, reject failures; no changing a hypothesis to fit confirmation outcomes.",
+  "novelty_exclusions": [
+    "Skill result after block 2 and sum/book separation through blocks 3/4.",
+    "Block-2 operand value code and OOD aliasing into 0..15.",
+    "Book at BOOK/+ in block-4 K/V, FFN4 code interaction.",
+    "Returned-result relay through the root DONE block-2 value row.",
+    "Compiled actor ownership/depth/copy/halting rules and the pilot result-projection dependence."
+  ],
+  "limits": "One trained toy/checkpoint; interventions can be off-distribution. New mechanisms are not guaranteed. Report nulls and known-mechanism rediscoveries honestly.",
+  "prior_work": {
+    "docs/reglu_lens.md": "882ae96a6f6aa5400a25c5c2875213d76eb9af24fef568e3b8062ce537805521",
+    "docs/reglu_discover.md": "ecb89c7855fb0de3913e6bf08f938f3157d252699736f9f20fe49c40dccc3c95",
+    "docs/reglu_gates.md": "893174478b0baca0a5a7f6e7bed90c8872b517ceb0d53d5d184528306e4b9e20",
+    "docs/native_agent_tools.md": "6afd91d7ddb793ac169c8e1affb11a8f3cf676279a1850f3f718716f88bc4aa2"
+  }
+}
