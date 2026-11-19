@@ -1,6 +1,6 @@
 # Integrated n-ary sparse cells and learned factors
 
-This is a controlled integration test of a sparse tensor and a Tern-learned higher-order rule. The [Tern program](../examples/integrated_nary_memory.tern) trains both memories on the **same stored tuples**, queries them separately, and also returns the union of their answers. The [raw output](../examples/integrated_nary_memory_results.txt) records every seed and condition. Python invokes the Tern compiler; it does not train or score either memory.
+This is a **discrete affine-parity ablation** of a sparse tensor and a Tern-learned higher-order rule. The subsequent [continuous-energy integration](integrated_nary_energy.md) tests the intended learned product energy with the same sparse-cell construction. The [Tern program](../examples/integrated_nary_memory.tern) trains both memories on the **same stored tuples**, queries them separately, and also returns the union of their answers. The [raw output](../examples/integrated_nary_memory_results.txt) records every seed and condition. Python invokes the Tern compiler; it does not train or score either memory.
 
 ## Answer-set definition
 
