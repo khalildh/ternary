@@ -37,8 +37,11 @@ def mapping(arithmetic,provenance):
     return groups,{k:v.tolist() for k,v in ports.items()},dict(labels_sha256=sha(Path(provenance)/'nodes.json'),mapping_sha256=sha(Path(provenance)/'provenance.npz'))
 
 
-def prepare(root,plain,arithmetic,provenance):
+def prepare(root,plain,arithmetic,provenance,archive):
+    from .native_agent_survey import prepare_labels
+    _,_,verified=prepare_labels(plain,archive,provenance)
     root=Path(root);groups,ports,proof=mapping(arithmetic,provenance)
+    proof.update(verified);proof['archive_sha256']=sha(archive)
     # All weighted-value outputs are patchable; query selection is case-specific.
     sites=sorted({w for d in groups.values() for w in d['wires']}|set(np.asarray(ports['pw']).ravel().tolist()))
     root.mkdir(parents=True,exist_ok=True)
@@ -50,5 +53,5 @@ def prepare(root,plain,arithmetic,provenance):
 
 if __name__=='__main__':
     import argparse
-    p=argparse.ArgumentParser();p.add_argument('--root',required=True);p.add_argument('--plain',required=True);p.add_argument('--arithmetic',required=True);p.add_argument('--provenance',required=True)
-    a=p.parse_args();prepare(a.root,a.plain,a.arithmetic,a.provenance)
+    p=argparse.ArgumentParser();p.add_argument('--root',required=True);p.add_argument('--plain',required=True);p.add_argument('--arithmetic',required=True);p.add_argument('--provenance',required=True);p.add_argument('--archive',required=True)
+    a=p.parse_args();prepare(a.root,a.plain,a.arithmetic,a.provenance,a.archive)
