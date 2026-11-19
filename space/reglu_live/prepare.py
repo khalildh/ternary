@@ -16,7 +16,7 @@ The rebuilt program must hash to manifest.json's program_sha256, or nothing is w
 
 The site: space/reglu_live/static (page, worker, reglu_live.js / .wasm: sh space/reglu_live/build_wasm.sh), the
 Space's toy.js (the archive loader and the Run shell, unchanged), toy_data.json (codebooks, splits) and weights/ (the
-archives, linked, not copied). --serve serves it on 127.0.0.1 only.
+archives, copied, so the site stands alone). --serve serves it on 127.0.0.1 only.
 
 Python, not tern: it rebuilds the lowering with tfs/reglu_lens.py's recorders (numpy, the Python builders) and serves
 files; tern can do neither.
@@ -27,8 +27,8 @@ import hashlib
 import http.server
 import json
 import linecache
-import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 import numpy as np
@@ -141,7 +141,10 @@ def pack(mode):
     packed = np.load(WEIGHTS / f'{mode}.npz')
     if not (np.array_equal(packed['ow'], gates) and len(packed['fw']) == len(p['fw'])):
         raise AssertionError('the archive is not the rebuilt program')
-    return dict(mode=mode, program_sha256=digest, gates=int(len(gates)), wires=int(nw), runs=runs, nodes=nodes,
+    commit = subprocess.run(['git', 'log', '-1', '--format=%H', '--', str(SOURCE)], cwd=ROOT, capture_output=True,
+                            text=True).stdout.strip()
+    dirty = subprocess.run(['git', 'diff', '--quiet', 'HEAD', '--', str(SOURCE)], cwd=ROOT).returncode != 0
+    return dict(mode=mode, program_sha256=digest, source_commit=None if dirty else commit or None, gates=int(len(gates)), wires=int(nw), runs=runs, nodes=nodes,
                 components=comp, probes=probes, pruned=pruned, lines=lines, source='tfs/recurrent_actor.py',
                 layout=net.layout, observers=net.observer_layout)
 
@@ -174,7 +177,7 @@ def assemble(out, modes=MODES):
     (out / 'weights').mkdir()
     shutil.copy(WEIGHTS / 'manifest.json', out / 'weights/manifest.json')
     for mode in modes:
-        os.symlink(WEIGHTS / f'{mode}.npz', out / 'weights' / f'{mode}.npz')
+        shutil.copy(WEIGHTS / f'{mode}.npz', out / 'weights' / f'{mode}.npz')
         shutil.copy(cached_pack(mode, BUILD / 'reglu_live'), out / f'live_{mode}.json')
     print(f'{out}: ' + ', '.join(sorted(p.name for p in out.iterdir())))
     return out
