@@ -11,8 +11,9 @@ concrete target is the agent's known failure: nested tasks with an operand above
 ([main.tex](paper/reglu_ticks/main.tex) §8, "The out-of-range failure, localized" and "The number code"). Exact only:
 every tick must equal the reference trainer and agent bit for bit. There are no STARK proofs (the user's decision).
 
-The program is main's shipped 40-bit one (`examples/weights/recurrent_reglu/manifest.json`, inline program
-`403804a7…`). PR #433, the 63-bit default, is open and not merged, so it is not used.
+The baseline is main's shipped 40-bit program (`examples/weights/recurrent_reglu/manifest.json`, inline program
+`403804a7…`). PR #433, the 63-bit default, is open and not merged, so it is not used. The self-improving circuit
+is built with PR #429's 63-bit `round32` width and a new checked decomposition instead ([below](#the-rounding-domain-63-bit-round32-checked-decompositions)).
 
 ## The model and its trainer
 
@@ -98,6 +99,41 @@ The largest program the Python lowering can build here, within the ~8 GB a singl
 (the brief's requirement) adds the int8 copy and the dynamic products, which the per-weight terms above already
 count.
 
+## The rounding domain (63-bit round32, checked decompositions)
+
+The inference program's rounded shifts run through the compiled `round32` circuit (`examples/wire/arithmetic_net.tern`,
+used by `tfs/lower_arithmetic.py`). On main its input domain is 40 bits: x = a + 2³¹ < 2⁴⁰. Five intervention runs
+exceeded it, and the circuit returned wrong quotients silently (PR #429). Training pushes new activations through the
+same arithmetic, so this work builds with the wider circuit and closes the silent hole:
+
+- **Width.** The `round32` width option is PR #429's change, taken unchanged (branch `codex/round63-interventions`):
+  `n` in the tern program, `export(round_bits=)` in `tfs/arithmetic_circuits.py`. The circuit must satisfy
+  0 ≤ a + 2³¹ < 2^width, and this work uses width **63**. The repo-wide default stays 40, and the shipped
+  artifacts, manifest and paper are untouched: flipping them is PR #433's open decision.
+- **The check.** `down()` dropped the remainder its bit loop leaves, so an input of 2^n or more gave a wrong quotient
+  with no signal. The new `down_fault` (opt-in: `checked` as the program's 4th argument, `export(checked=True)`)
+  adds an output `fault` = [remainder ≥ 2^shift after the loop, or input < 0]. It applies to `round32` and to `gain`.
+  The defaults are unchanged: the round32 and gain programs exported without the option hash exactly as main's do
+  (`a7782d93…`, `d80abf11…`, pinned in `tests/test_round_domain.py`). The self-improving circuit's inference mode is
+  built with `round_bits=63, checked=True`, and every `fault` is summed into the state's `dom`. The runner stops on
+  `dom` > 0, as for the training tiles.
+- **Tests** (`tests/test_round_domain.py`, 5 passed; `tests/test_recurrent_arithmetic.py` still 9 passed):
+  - the defaults are unchanged;
+  - the 63-bit circuit is exact up to INT64_MAX − 2³¹ (1,008 points) and refuses the next input with an overflow;
+  - in-range inputs give the same quotient checked and unchecked, with `fault` = 0;
+  - #429's archived over-range inputs and other inputs ≥ 2⁴⁰ − 2³¹ trip `fault` at width 40, where the unchecked
+    circuit gives wrong values;
+  - inputs below −2³¹ trip it at both widths;
+  - gain's clamped input never faults.
+
+**Sizing with 63-bit rounding.** The training step's sizing above does not change. Its lowering
+(`tfs/reglu_block_ops.py`) does not use these circuits: every decomposition is sized from build-time intervals, a
+bound past 2⁶² refuses to build, the spec's limits are `assume`s counted in `dom`, and the tiles' ports reject
+out-of-domain values. The 63-bit `round32` is 280 operations against 73 at 40 bits, and `checked` adds 13. PR #429
+measured the agent's whole inference program rebuilt at 63 bits: 6,017,537 gates against 5,908,241 (+1.85%). That
+implies ≈ 528 round32 sites, so the check adds ≈ 6.9k gates (+0.11%). That last figure is an estimate. Stage 4 builds
+the inference mode and reports the measured count.
+
 ## Feasibility: the options and the decision
 
 | option | fits as one program? | why |
@@ -143,7 +179,8 @@ What has to be built (each step checked bit for bit before the next):
    `Trainer.step` at tiny and mid shapes.
 3. **The agent's shape**: the tile family at d128, a lockstep against `reglu_selfimprove_ref` from `step_06000`, and
    the measured seconds per step.
-4. **Inference mode**: the shipped program rebuilt with the int8 weights and row scales as state ports. With the
+4. **Inference mode**: the shipped program rebuilt (63-bit checked `round32`, faults into `dom`) with the int8 weights
+   and row scales as state ports. With the
    checkpoint's weights in the state it must reproduce the shipped agent bit for bit (every state and output of the
    paper's recorded conversations). The training family writes those ports.
 5. **The loop in gates**: the fuzzer, the labeler and the buffer, below.

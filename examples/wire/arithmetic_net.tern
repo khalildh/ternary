@@ -94,7 +94,16 @@ fn down(c: wire.Circuit, a: int, n: int, shift: int) -> (int,int) {
     }
     return (q,rem)
 }
+# down()'s domain check (opt-in: `checked` as the 4th argument; the default circuits are unchanged): the
+# decomposition is exact only for 0 <= a < 2^n. fault = 1 when the remainder left after the bit loop is >= 2^shift
+# (a >= 2^n: the quotient would be silently wrong) or a < 0 (a: down's input, rem: its remainder); the caller
+# routes it to its domain / fault flag.
+fn down_fault(c: wire.Circuit, a: int, rem: int, shift: int) -> int {
+    let over=ge(c,rem,w_const(c,pow2(shift)));let negative=positive(c,neg(c,a))
+    return positive(c,lin(c,[(over,1),(negative,1)],0))
+}
 let args_=args();let kind=args_[0];let n=parse_int(args_[1]);let path=args_[2]
+let checked=len(args_)>3 && args_[3]=="checked"
 let flags=["a","b"]
 if kind=="sqrt" || kind=="setup" || kind=="round32" || kind=="exp" { flags=["a"] }
 let g=toolnet.new_graph(1,flags,[]);let c=g.c;let a=tok_feat(g,"a")
@@ -106,7 +115,9 @@ if kind=="div" || kind=="small" {
 } else if kind=="gain" {
     let x=product(c,a,tok_feat(g,"b"))
     let bounded=clamp(c,lin(c,[(x,1)],32768),-140737488355328,140737488289792)
-    let qr=down(c,absolute(c,bounded),48,16);let sign=positive(c,neg(c,bounded))
+    let ab=absolute(c,bounded);let qr=down(c,ab,48,16)
+    if checked { toolnet.name(g,"fault",down_fault(c,ab,qr.1,16)) }
+    let sign=positive(c,neg(c,bounded))
     let q=lin(c,[(gate_by(c,qr.0,lin(c,[(sign,-1)],1)),1),
         (gate_by(c,lin(c,[(qr.0,1),(positive(c,qr.1),1)],0),sign),-1)],0)
     toolnet.name(g,"v",q)
@@ -121,7 +132,13 @@ if kind=="div" || kind=="small" {
     }
     toolnet.name(g,"power",lin(c,pp,0));toolnet.name(g,"half",lin(c,hh,0));toolnet.name(g,"epsilon",lin(c,ee,0))
 } else if kind=="round32" {
-    let r=down(c,lin(c,[(a,1)],2147483648),40,32);toolnet.name(g,"q",r.0)
+    # n=0 preserves the shipped 40-bit circuit. The explicit width includes the rounding offset: require 0 <= a and
+    # a + 2^31 < 2^width (the width change of PR #429, branch codex/round63-interventions). `checked` adds the
+    # output fault (down_fault) for an input outside that domain.
+    let width=n;if width==0 { width=40 }
+    assert(width>=33 & width<=63,"round32 width must be 33..63")
+    let x=lin(c,[(a,1)],2147483648);let r=down(c,x,width,32);toolnet.name(g,"q",r.0)
+    if checked { toolnet.name(g,"fault",down_fault(c,x,r.1,32)) }
 } else if kind=="exp" {
     let aa=clamp(c,neg(c,a),0,1862466)
     let qr=udivide(c,aa,w_const(c,45426),6,true)

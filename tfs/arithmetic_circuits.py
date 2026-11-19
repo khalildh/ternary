@@ -13,12 +13,19 @@ SPECS={'div63':('div',63),'div32':('div',32),'sqrt63':('sqrt',63),
        'gain':('gain',0),'setup':('setup',0),'round32':('round32',0),'exp':('exp',0)}
 
 
-def export(directory):
+def export(directory, *, round_bits=40, checked=False):
+    """round_bits: round32's input width (33..63; PR #429's option; 40, the default, is the shipped circuit). checked:
+    round32 and gain also output `fault`, 1 for an input outside their decomposition's domain (down_fault in
+    arithmetic_net.tern) instead of a silently wrong value; off by default, so the shipped circuits are unchanged."""
+    if type(round_bits) is not int or not 33 <= round_bits <= 63:
+        raise ValueError('round_bits must be 33..63')
     directory=Path(directory);directory.mkdir(parents=True,exist_ok=True)
     for name,(kind,bits) in SPECS.items():
+        if name == 'round32': bits = round_bits
         out=directory/name;out.mkdir(exist_ok=True)
+        extra=['checked'] if checked and name in ('round32','gain') else []
         subprocess.run([sys.executable,'-m','tern',str(ROOT/'examples/wire/arithmetic_net.tern'),
-            kind,str(bits),str(out)],cwd=ROOT,check=True)
+            kind,str(bits),str(out),*extra],cwd=ROOT,check=True)
     return directory
 
 
