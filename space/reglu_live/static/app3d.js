@@ -77,7 +77,8 @@ const SKILL_BOXES = [['addition circuit', ['skill.add']], ['result port', ['skil
 const FINISH_BOXES = [['final norm', ['final.norm']], ['unembed', ['unembed']], ['logits register', ['state.logits']],
   ['pending', ['state.pending']], ['at · regs · fault', ['state.at', 'state.regs', 'state.fault']], ['xlast · tlast', ['state.xlast', 'state.tlast']]];
 
-function groupBoxes(name, role, y, boxes) {
+function groupBoxes(name, role, row, boxes) {
+  const y = PY(row), z = PZ(row);
   const resolved = boxes.map(([label, sel]) => {
     const ix = comps.map((c, i) => i).filter(i => typeof sel === 'function' ? sel(comps[i].name) : sel.includes(comps[i].name));
     const kinds = [...new Set(ix.map(i => comps[i].kind))];
@@ -99,7 +100,7 @@ function groupBoxes(name, role, y, boxes) {
   // one column per group: its total height is all of its gates (they all ran); the solid lower part is the kept
   // fraction (full hue, shaded by how many changed), the ghost on top (translucent, outlined) the discarded fraction
   const keptH = i => { const b = resolved[i]; return phaseFrame(role) && b.gates ? GH * at(i).keep / b.gates : 0; };
-  const pos = i => [GX + i * GDX, y - 0.3, 0];
+  const pos = i => [GX + i * GDX, y, z];
   seg({name: name + ' (kept)', count: resolved.length, size: [0.7, 1, 0.7], at: pos, key: () => phaseFrame(role), focus: y, describe,
     group: true, height: (f, i) => 0.04 + keptH(i),
     paint(f, i) {
@@ -113,8 +114,12 @@ function groupBoxes(name, role, y, boxes) {
     paint: (f, i) => C[resolved[i].kind]});
   return resolved;
 }
-// the gate-group panel (left of the tower), its column pitch and full height; the per-layer summary bars
-const GX = -44, GDX = 0.92, GH = 2.3, SX = -25.2;
+// the gate-group panel, left of the tower and laid out on its own: a staircase of rows (one per layer: begin, blocks
+// 1-4, the skill, finish), each row RY above and RZ behind the one before, so rows stay apart from the front, the side
+// and the top; columns are GH tall at most (0.62 of the row gap), GDX apart (0.7 wide); the summary column of a row
+// stands SG before its first column
+const GX = -44, GDX = 0.92, GH = 1.6, RY = 2.6, RZ = 1.6, SG = 1.8;
+const PY = k => 0.4 + RY * k, PZ = k => -RZ * k;
 let onlyKept = false;
 $('onlyKept').onchange = () => { onlyKept = $('onlyKept').checked; for (const s of segs) s.last = undefined; dirty = true; };
 
@@ -144,7 +149,7 @@ function build() {
   seg({name: 'regs', count: 14, size: [0.42, 0.3, 0.42], at: i => [-8.5 + i * 0.5, Y(0), 2.0], key: f => f, focus: Y(0),
     paint: (f, i) => f.values.regs[i] ? mix(C.zero, C.compiled, 0.85) : mix(C.zero, C.compiled, 0.15),
     describe: (f, i) => `controller register ${T.REGS[i]} = ${f.values.regs[i].toString()}  · state.regs (compiled actor controller)`});
-  groupBoxes('begin groups', 0, Y(0), BEGIN_BOXES);
+  groupBoxes('begin groups', 0, 0, BEGIN_BOXES);
   // blocks
   for (let b = 1; b <= 4; b++) {
     const y = Y(b), src = () => phaseFrame(b);
@@ -171,7 +176,7 @@ function build() {
         const n = i % N, r = Math.floor(i / N), k = r < 4 ? 'KS' : 'VS';
         return `${k}[${b - 1}, ${n}, ${r & 3}] = ${(r < 4 ? f.values.KS : f.values.VS)[((b - 1) * N + n) * 4 + (r & 3)].toString()}  · bank ${b}, slot ${n}, head ${r & 3} (${T.tokenName(Number(f.values.t[n]))}); state.${k} (cache.write.${k}, compiled)`;
       }});
-    groupBoxes(`block ${b} groups`, b, y, BLOCK_BOXES);
+    groupBoxes(`block ${b} groups`, b, b, BLOCK_BOXES);
     arcs.push(makeArcs(b, N));
   }
   // skill
@@ -181,9 +186,9 @@ function build() {
   if (pack.probes.skill_delta) seg({name: 'skill projection', count: 128, size: [0.36, 0.1, 0.36], at: grid(128, 16, -8.5, YSKILL, -1.5), key: () => phaseFrame('skill'), focus: YSKILL, layer: 'skill',
     paint: (f, i) => { const a = phaseFrame('skill')?.probes.skill_delta; return a ? diverge(scaled(a, i)) : C.zero; },
     describe: (f, i) => valueText('skill Δ into x', phaseFrame('skill')?.probes.skill_delta, i) + `  · probe skill_delta (skill.projection, compiled, L${pack.probes.skill_delta.line})`});
-  groupBoxes('skill groups', 'skill', YSKILL, SKILL_BOXES);
+  groupBoxes('skill groups', 'skill', 5, SKILL_BOXES);
   // finish
-  groupBoxes('finish groups', 5, YFIN, FINISH_BOXES);
+  groupBoxes('finish groups', 5, 6, FINISH_BOXES);
   const logits = seg({name: 'logits', count: info.meta.vocabulary, size: [0.2, 1, 0.2], at: i => [-21 + i * 0.25, YLOG, 0], key: f => f, focus: YLOG,
     base: () => YLOG,
     height(f, i) {  // the register's values, scaled between its min and max (for the bar only)
@@ -195,7 +200,7 @@ function build() {
     paint(f, i) { return i === argmax(f.values.logits) ? C.cur : mix(C.zero, C.learned, 0.85); },
     describe: (f, i) => `logits[${i}] (${T.tokenName(i)}) = ${f.values.logits[i].toString()}  · state.logits (unembed, learned; written at finish, argmax taken at the next begin)`});
 
-  const sumPos = i => [SX, LAYERS[i].y - 0.3, 0];
+  const sumPos = i => [GX - SG, PY(i), PZ(i)];
   const keptShare = f => { let k = 0, g = 0; for (let c = 0; c < comps.length; c++) { k += f.agg.keep[c]; g += comps[c].gates; } return g ? k / g : 0; };
   const sumDescribe = (f, i) => {
     const L = LAYERS[i], on = layerActive(L.role, f), share = keptShare(f), g = info.gates;
@@ -228,14 +233,17 @@ function build() {
   colors.needsUpdate = true;
   activeKey = undefined;
   // phase frames (outlines) and labels
-  const layer = (role, y, x1, z0, z1) => {
-    const box = new THREE.Box3(new THREE.Vector3(GX - 0.8, y - 0.45, z0), new THREE.Vector3(x1, y + 0.5, z1));
-    const obj = new THREE.Box3Helper(box, 0x888888); scene.add(obj); frames.push({role, obj});
+  const frame = (role, x0, y0, z0, x1, y1, z1) => {
+    const obj = new THREE.Box3Helper(new THREE.Box3(new THREE.Vector3(x0, y0, z0), new THREE.Vector3(x1, y1, z1)), 0x888888);
+    scene.add(obj); frames.push({role, obj});
   };
-  for (const L of LAYERS) layer(L.role, L.y, typeof L.role === 'number' && L.role >= 1 && L.role <= 4 ? N * PX : -1.6, -4.6, 5.5);
-  layerLabels = LAYERS.map(L => dynLabel(GX - 0.4, L.y + GH + 0.45, 0.6, 20, 1.0));  // in the gap above the layer's columns
-  label('gate groups: solid = ran, result kept · ghost on top = ran, discarded by a selector', GX - 0.6, YFIN + GH + 1.1, 0.6, 30, 1.25);
-  label('all gates this tick: kept (yellow) / discarded (ghost)', SX - 4, Y(0) - 1.4, 0.6, 12, 0.9);
+  // the tower's layers, and the panel's rows (both light up for the active layer)
+  for (const L of LAYERS) frame(L.role, -21.6, L.y - 0.45, -4.6, typeof L.role === 'number' && L.role >= 1 && L.role <= 4 ? N * PX : -1.6, L.y + 0.5, 5.5);
+  const width = Math.max(BLOCK_BOXES.length, BEGIN_BOXES.length) * GDX;
+  LAYERS.forEach((L, k) => frame(L.role, GX - SG - 0.8, PY(k) - 0.1, PZ(k) - 0.55, GX + width - 0.3, PY(k) + GH + 0.15, PZ(k) + 0.55));
+  layerLabels = LAYERS.map((L, k) => dynLabel(GX - SG - 0.8, PY(k) + GH + 0.5, PZ(k) + 0.3, 17, 0.85));  // in the gap above the row
+  label('gate groups: solid = ran, result kept · ghost on top = ran, discarded by a selector', GX - SG - 0.8, PY(6) + GH + 1.5, PZ(6), 24, 1.0);
+  label('first column of each row: all gates this tick, kept (yellow) / discarded (ghost)', GX - SG - 0.8, PY(0) - 0.7, PZ(0) + 0.6, 17, 0.6);
   label('token stream →', 0, -0.9, 0.6); label('logits', -21.5, YLOG + 1.6, 0.4);
   for (let b = 1; b <= 4; b++) label(`K/V bank ${b}`, N * PX + 1, Y(b), -2.5);
   for (const a of arcs) scene.add(a.obj);
@@ -408,6 +416,9 @@ function pick(e) {
   return {s: segs[lo], i: id - segs[lo].start};
 }
 window.__pick = (x, y) => { const h = pick({clientX: x, clientY: y}); return h && latest ? `${h.s.name}: ${h.s.describe(latest, h.i)}` : null; };  // for headless checks
+window.__camera = (pos, target) => {  // for headless checks: place the camera (orbit views)
+  tween = null; camera.position.set(...pos); controls.target.set(...target); controls.update(); needsRender = true;
+};
 let tween = null;
 function focus(target) {
   const N = info?.meta.capacity ?? 160;
