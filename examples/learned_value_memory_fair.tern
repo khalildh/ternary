@@ -1,0 +1,239 @@
+# Compare Tern's discrete pair learner with the saved floating factor models.
+# Evaluation cues and held-out targets are the exact original middle-clue cases;
+# training examples are newly sampled in Tern with the original training counts,
+# excluding every test target. No Python training or evaluation runs here.
+# TERN_COMPILER=python uv run python -m tern.compiler examples/learned_value_memory_fair.tern --run -- examples/learned_value_memory_fair_cases.tsv examples/learned_value_memory_random8_table.txt examples/value_memory_prior_models
+
+fn modpos(a: int, b: int) -> int { let r = a % b; if r < 0 { return r + b }; return r }
+fn divpos(a: int, b: int) -> int { return (a - modpos(a, b)) / b }
+fn power2(i: int) -> int { let x = 1; for k in 0..i { x = x * 2 }; return x }
+fn bit_of(state: int, role: int) -> int { return modpos(divpos(state, power2(role)), 2) }
+fn bit_string(s: str) -> int {
+    let value = 0
+    for i in 0..len(s) { if s[i..i + 1] == "1" { value = value + power2(i) } }
+    return value
+}
+fn ones(state: int, lo: int, hi: int) -> int {
+    let count = 0
+    for i in lo..hi { count = count + bit_of(state, i) }
+    return count
+}
+fn task_valid(task: str, state: int, table: list[int]) -> logic {
+    if task == "parity8" { return modpos(ones(state, 0, 8), 2) == 0 }
+    if task == "double_parity8" {
+        return modpos(ones(state, 0, 4), 2) == 0 && modpos(ones(state, 4, 8), 2) == 0
+    }
+    if task == "copy8" { return bit_of(state, 0) == bit_of(state, 7) }
+    if task == "parity16" { return modpos(ones(state, 0, 16), 2) == 0 }
+    if task == "random8" { return bit_of(state, 7) == table[modpos(state, 128)] }
+    assert(false, "unknown task")
+    return false
+}
+fn pair_code(i: int, j: int, parity: int) -> int { return i + 16 * j + 256 * parity }
+fn pair_holds(state: int, code: int) -> logic {
+    let i = modpos(code, 16)
+    let j = modpos(divpos(code, 16), 16)
+    let parity = divpos(code, 256)
+    return modpos(bit_of(state, i) + bit_of(state, j), 2) == parity
+}
+fn learned_valid(state: int, clauses: list[int]) -> logic {
+    for code in clauses { if -pair_holds(state, code) { return false } }
+    return true
+}
+fn learn_zero_violation_pairs(training: list[int], n: int) -> list[int] {
+    let clauses: list[int] = []
+    for i in 0..n {
+        for j in i + 1..n {
+            for parity in 0..2 {
+                let code = pair_code(i, j, parity)
+                let violations = 0
+                for state in training { if -pair_holds(state, code) { violations = violations + 1 } }
+                if violations == 0 { push(clauses, code) }
+            }
+        }
+    }
+    return clauses
+}
+fn query_f1(task: str, cue: str, clauses: list[int], table: list[int]) -> list[int] {
+    let base = 0
+    let missing: list[int] = []
+    for i in 0..len(cue) {
+        let c = cue[i..i + 1]
+        if c == "." { push(missing, i) }
+        if c == "1" { base = base + power2(i) }
+    }
+    let tp = 0
+    let fp = 0
+    let false_negative = 0
+    let combinations = power2(len(missing))
+    for mask in 0..combinations {
+        let state = base
+        for k in 0..len(missing) {
+            if bit_of(mask, k) == 1 { state = state + power2(missing[k]) }
+        }
+        let truth = task_valid(task, state, table)
+        let predicted = learned_valid(state, clauses)
+        if truth && predicted { tp = tp + 1 }
+        if -truth && predicted { fp = fp + 1 }
+        if truth && -predicted { false_negative = false_negative + 1 }
+    }
+    return [tp, fp, false_negative]
+}
+fn old_energy(state: int, c: tensor[float32, 2], s: tensor[float32, 2],
+              gain: tensor[float32, 1], n: int) -> float {
+    let total = 0.0
+    let sqrt2 = sqrt(2.0)
+    for rank in 0..shape(gain)[0] {
+        let product = 1.0
+        for role in 0..n {
+            # NumPy's cos/sin on float32 theta round to float32 before the
+            # float64 sqrt(2) multiplication in the saved Python scorer.
+            let factor = sqrt2 * float(c[role][rank])
+            if bit_of(state, role) == 1 { factor = sqrt2 * float(s[role][rank]) }
+            product = product * factor
+        }
+        total = total + product * float(gain[rank])
+    }
+    return -total
+}
+fn old_query_counts(task: str, cue: str, c: tensor[float32, 2], s: tensor[float32, 2],
+                    gain: tensor[float32, 1], threshold: float,
+                    table: list[int]) -> list[int] {
+    let base = 0
+    let missing: list[int] = []
+    for i in 0..len(cue) {
+        let c = cue[i..i + 1]
+        if c == "." { push(missing, i) }
+        if c == "1" { base = base + power2(i) }
+    }
+    let tp = 0
+    let fp = 0
+    let false_negative = 0
+    for mask in 0..power2(len(missing)) {
+        let state = base
+        for k in 0..len(missing) {
+            if bit_of(mask, k) == 1 { state = state + power2(missing[k]) }
+        }
+        let truth = task_valid(task, state, table)
+        let predicted = old_energy(state, c, s, gain, len(cue)) <= threshold + 0.000000001
+        if truth && predicted { tp = tp + 1 }
+        if -truth && predicted { fp = fp + 1 }
+        if truth && -predicted { false_negative = false_negative + 1 }
+    }
+    return [tp, fp, false_negative]
+}
+fn n_of(task: str) -> int { if task == "parity16" { return 16 }; return 8 }
+fn train_n(task: str) -> int {
+    if task == "parity16" { return 1024 }
+    if task == "double_parity8" { return 41 }
+    return 83
+}
+fn task_offset(task: str) -> int {
+    if task == "parity8" { return 0 }
+    if task == "double_parity8" { return 1 }
+    if task == "copy8" { return 2 }
+    if task == "parity16" { return 3 }
+    return 4
+}
+
+let a = args()
+assert(len(a) == 3, "need query TSV, random8 table, and extracted prior models")
+let lines = split(read_file(a[0]), "\n")
+let table_text = trim(read_file(a[1]))
+assert(len(table_text) == 128, "random8 table has 128 entries")
+let table: list[int] = []
+for i in 0..128 { push(table, parse_int(table_text[i..i + 1])) }
+print("Tern scoring of both models on original cues; pair learner gets same-size fresh positives excluding test targets")
+for task in ["parity8", "double_parity8", "copy8", "parity16", "random8"] {
+    let n = n_of(task)
+    let task_old_sum = 0.0
+    let task_pair_sum = 0.0
+    let task_queries = 0
+    let task_targets = 0
+    let task_target_correct = 0
+    let task_old_target_correct = 0
+    let task_included = 0
+    let task_old_disagreements = 0
+    for seed in 0..5 {
+        let test_targets: set[int] = set_new()
+        let query_lines: list[str] = []
+        for line in lines {
+            if len(line) > 0 {
+                let fields = split(line, "\t")
+                if len(fields) == 5 && fields[0] == task && parse_int(fields[1]) == seed {
+                    push(query_lines, line)
+                    set_add(test_targets, bit_string(fields[3]))
+                }
+            }
+        }
+        let pool: list[int] = []
+        for state in 0..power2(n) {
+            if task_valid(task, state, table) && -set_has(test_targets, state) { push(pool, state) }
+        }
+        rand_seed(20261119 + seed + 1000 * task_offset(task))
+        shuffle(pool)
+        let amount = train_n(task)
+        assert(len(pool) >= amount, "not enough disjoint training positives")
+        let training = pool[0..amount]
+        let clauses = learn_zero_violation_pairs(training, n)
+        let model_path = a[2] + "/" + task + "_seed" + str(seed)
+        let theta = load_tensor(model_path + "/theta.npy", "float32", 2)
+        let c = tcos(theta)
+        let s = tsin(theta)
+        let gain = load_tensor(model_path + "/gain.npy", "float32", 1)
+        let threshold_array = load_tensor(model_path + "/threshold.npy", "float64", 1)
+        let threshold = threshold_array[0]
+        assert(shape(theta)[0] == n, "prior model role width")
+        let correct = 0
+        let old_correct = 0
+        for target in set_items(test_targets) {
+            let low = target - bit_of(target, n - 1) * power2(n - 1)
+            let high = low + power2(n - 1)
+            let low_energy = 0
+            let high_energy = 0
+            for code in clauses {
+                if -pair_holds(low, code) { low_energy = low_energy + 1 }
+                if -pair_holds(high, code) { high_energy = high_energy + 1 }
+            }
+            let predicted = 0
+            if high_energy < low_energy { predicted = 1 }
+            if predicted == bit_of(target, n - 1) { correct = correct + 1 }
+            let old_predicted = 0
+            if old_energy(high, c, s, gain, n) < old_energy(low, c, s, gain, n) { old_predicted = 1 }
+            if old_predicted == bit_of(target, n - 1) { old_correct = old_correct + 1 }
+        }
+        let old_sum = 0.0
+        let pair_sum = 0.0
+        let included = 0
+        let disagreements = 0
+        for line in query_lines {
+            let fields = split(line, "\t")
+            let cue = fields[2]
+            let target = bit_string(fields[3])
+            let counts = query_f1(task, cue, clauses, table)
+            let f1 = float(2 * counts[0]) / float(2 * counts[0] + counts[1] + counts[2])
+            let old_counts = old_query_counts(task, cue, c, s, gain, threshold, table)
+            let old_f1 = float(2 * old_counts[0]) / float(2 * old_counts[0] + old_counts[1] + old_counts[2])
+            if abs(old_f1 - parse_float(fields[4])) > 0.000001 { disagreements = disagreements + 1 }
+            old_sum = old_sum + old_f1
+            pair_sum = pair_sum + f1
+            if learned_valid(target, clauses) { included = included + 1 }
+        }
+        print(format("{} seed {} train {} test {} clauses {} queries {} old F1 {} pair F1 {} old_target {}/{} pair_target {}/{} included {}/{} old_query_disagreements {}",
+                     task, seed, len(training), len(test_targets), clauses,
+                     len(query_lines), old_sum / float(len(query_lines)), pair_sum / float(len(query_lines)),
+                     old_correct, len(test_targets), correct, len(test_targets), included, len(query_lines), disagreements))
+        task_old_sum = task_old_sum + old_sum
+        task_pair_sum = task_pair_sum + pair_sum
+        task_queries = task_queries + len(query_lines)
+        task_targets = task_targets + len(test_targets)
+        task_target_correct = task_target_correct + correct
+        task_old_target_correct = task_old_target_correct + old_correct
+        task_included = task_included + included
+        task_old_disagreements = task_old_disagreements + disagreements
+    }
+    print(format("SUMMARY {} old_F1 {} pair_F1 {} old_target_accuracy {} pair_target_accuracy {} pair_target_included {} old_query_disagreements {} queries {} targets {}",
+                 task, task_old_sum / float(task_queries), task_pair_sum / float(task_queries),
+                 float(task_old_target_correct) / float(task_targets), float(task_target_correct) / float(task_targets),
+                 float(task_included) / float(task_queries), task_old_disagreements, task_queries, task_targets))
+}
