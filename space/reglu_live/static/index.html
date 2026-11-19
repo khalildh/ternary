@@ -35,6 +35,7 @@ select, input { font: inherit; color: inherit; background: var(--panel); border:
 input[type=number] { width: 48px; }
 .btn { font: inherit; color: inherit; border: 1px solid var(--line); background: var(--panel); border-radius: 7px; padding: 4px 10px; cursor: pointer; }
 .btn:hover:not(:disabled) { border-color: var(--muted); }
+.btn { text-decoration: none; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 .btn:disabled { opacity: .45; cursor: default; }
 #status { font-size: 12px; color: var(--muted); margin-top: 4px; }
@@ -142,6 +143,7 @@ tr.chg td { background: color-mix(in srgb, var(--cur) 25%, transparent); }
     <label>speed <input id="speed" type="range" min="1" max="60" value="10" style="width:90px"><span id="speedv" class="mono">10/s</span></label>
     <button class="btn" id="end" type="button" disabled title="as fast as the executor goes">Run to end</button>
     <span id="clock"></span>
+    <a class="btn" id="otherView" href="3d.html" title="the same controls and worker frames, as a 3D model">3D view</a>
   </div>
   <div id="status">Starting…</div>
 </header>

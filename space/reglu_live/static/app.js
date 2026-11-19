@@ -1,16 +1,11 @@
-// The live viewer's page: the task builder, the controls, and the panels drawn from the worker's frames.
+// The live viewer's 2D page: the panels drawn from the worker's frames (the worker, builder and controls: session.js).
 // Every number shown comes from a frame (copies of the executor's memory, int64 as BigInt64Array). The page only
 // scales values for color, sorts the logits, and sums the per-node counts into their provenance groups.
 import * as T from './toy.js';
+import {$, ROLES, CUT, hooks, start, roleOf, phaseFrame, publicAnswer, liveSummary, data, pack, info, loaded, running, done,
+  latest, comps, order, colFrame, history, records, events, countsOk, countChecks, task, runPrompt, runMode} from './session.js';
 
-const $ = id => document.getElementById(id);
-const worker = new Worker('./worker.js', {type: 'module'});
-const ROLES = ['begin', 'block 1', 'block 2', 'block 3', 'block 4', 'finish'];
-const CUT = 1;  // the inline skill runs in block CUT + 1 = 2 and is added before block 3
-let data = null, pack = null, info = null, loaded = null, loadingMode = null;
-let running = false, done = false, started = false, latest = null, dirty = false;
-let comps = [], compIndex = {}, order = [], nodeComp = null, colFrame = [], history = [], records = [], events = [];
-let prevRegs = null, selected = null, countsOk = true, countChecks = 0, task = null, runPrompt = null, runMode = null;
+let dirty = false, prevRegs = null, selected = null;
 
 // ---------------------------------------------------------------------------------------------- colors
 const probe = document.createElement('canvas').getContext('2d');
@@ -27,35 +22,6 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { co
 const absBig = x => x < 0n ? -x : x;
 function maxAbs(a) { let m = 0n; for (const x of a) { const y = absBig(x); if (y > m) m = y; } return m; }
 const ratio = (x, m) => m === 0n ? 0 : Number(x) / Number(m);  // for color only
-
-// ---------------------------------------------------------------------------------------------- the task builder
-function readTask() {
-  const kind = $('kind').value, v = k => Math.max(0, Math.min(30, parseInt($(k).value, 10) || 0)), book = +$('book').value;
-  if (kind === 'siblings') return [kind, v('a'), v('b'), book, v('c'), v('d')];
-  if (kind === 'chain') return [kind, v('a'), v('b'), book, v('c')];
-  return [kind, v('a'), v('b'), book];
-}
-function problems(t) {
-  const [kind, a, b, , ...r] = t;
-  if (a + b > 30) return 'a + b must be at most 30';
-  if (kind === 'siblings' && r[0] + r[1] > 30) return 'c + d must be at most 30';
-  if (kind === 'chain' && a + b + r[0] > 30) return 'a + b + c must be at most 30';
-  return null;
-}
-function refreshBuilder() {
-  const kind = $('kind').value;
-  $('lc').classList.toggle('hidden', !(kind === 'siblings' || kind === 'chain'));
-  $('ld').classList.toggle('hidden', kind !== 'siblings');
-  setButtons();
-}
-function setButtons() {
-  const ok = loaded && loaded === $('mode').value && !loadingMode;
-  $('reset').disabled = !ok || !!problems(readTask());
-  for (const id of ['step', 'steptok', 'end']) $(id).disabled = !ok || !started || done || running;
-  $('play').disabled = !ok || !started || done;
-  $('play').textContent = running ? 'Pause' : 'Play';
-}
-function status(text) { $('status').textContent = text; }
 
 // ---------------------------------------------------------------------------------------------- the diagram
 const ctxComps = n => n.startsWith('state.ctx_');
@@ -116,11 +82,7 @@ function buildDiagram() {
     col.el = c;
   });
 }
-function columnFrame(ci) {
-  const col = COLUMNS[ci];
-  if (col.role === 'skill') return runMode === 'token' ? colFrame[5] : colFrame[1 + CUT];
-  return colFrame[col.role];
-}
+const columnFrame = ci => phaseFrame(COLUMNS[ci].role);
 function drawDiagram(f) {
   const pos = f.scalars.ctx_address, role = roleOf(f);
   COLUMNS.forEach((col, ci) => {
@@ -162,38 +124,6 @@ function drawHeads(el, cf) {
   }
 }
 
-// ---------------------------------------------------------------------------------------------- frames
-function roleOf(f) {
-  if (f.obs.begin[0]) return 0;
-  const b = f.obs.block.indexOf(1);
-  if (b >= 0) return 1 + b;
-  if (f.obs.finish[0]) return 5;
-  return -1;
-}
-function aggregate(f) {
-  const n = comps.length, ch = new Uint32Array(n), ev = new Uint32Array(n), nz = new Uint32Array(n);
-  if (f.counts) {
-    let sum = 0;
-    for (let i = 0; i < nodeComp.length; i++) {
-      const c = nodeComp[i];
-      ch[c] += f.counts.ch[i]; ev[c] += f.counts.ev[i]; nz[c] += f.counts.nz[i]; sum += f.counts.ev[i];
-    }
-    if (f.tick) { countChecks++; if (sum !== f.evaluated) countsOk = false; }
-  }
-  return {ch, ev, nz};
-}
-function onFrame(f) {
-  f.agg = aggregate(f);
-  f.pos = f.scalars.ctx_address;
-  const role = roleOf(f);
-  if (f.tick === 0) { colFrame = []; history = []; records = []; events = []; prevRegs = null; resizeTimeline(); }
-  if (role >= 0) colFrame[role] = f;
-  if (f.tick) history.push({tick: f.tick, role, ch: f.agg.ch});
-  records.push(...f.records); events.push(...f.events);
-  if (f.tick) drawTimelineColumn(f);
-  if (f.done) { done = true; }
-  latest = f; dirty = true;
-}
 function render() {
   requestAnimationFrame(render);
   if (!dirty || !latest || !pack) return;
@@ -204,17 +134,11 @@ function render() {
     `${f.evaluated.toLocaleString()} of ${f.gates.toLocaleString()} gates recomputed`;
   drawDiagram(f); drawStream(f); drawPaths(f); drawStrips(f); drawAttention(f); drawLogits(f); drawSkill(f); drawRegs(f);
   drawBanks(f); drawGroups(f); drawAbout(f);
-  window.__live = {tick: f.tick, done: f.done, error: f.error, answer: done ? publicAnswer() : null, countsOk, countChecks, records: records.length};
+  window.__live = liveSummary(f);
 }
 
+
 // ---------------------------------------------------------------------------------------------- token stream
-function publicAnswer(owner = 0) {
-  const ids = records.filter(r => r.owner === owner).map(r => r.token);
-  const b = ids.lastIndexOf(T.PUBLISH);
-  if (b < 0) return [];
-  const e = ids.indexOf(T.RET, b);
-  return e < 0 ? [] : ids.slice(b + 1, e);
-}
 function drawStream(f) {
   const el = $('stream'), t = f.values.t, o = f.values.o, n = f.tick ? Math.max(f.scalars.at, f.scalars.ctx_address + 1) : 0;
   const byAt = new Map(records.map(r => [r.at, r])), fired = new Map(events.map(e => [e.at, e]));
@@ -460,70 +384,14 @@ function drawAbout(f) {
     packed CPU reference's state and observer SHA-256 at every microtick, with the counters on and off.`;
 }
 
-// ---------------------------------------------------------------------------------------------- worker messages and controls
-worker.onmessage = e => {
-  const m = e.data;
-  if (m.type === 'status') status(m.text);
-  else if (m.type === 'ready') {
-    loaded = m.mode; loadingMode = null; pack = m.pack; info = m.info;
-    comps = pack.components; compIndex = Object.fromEntries(comps.map((c, i) => [c.name, i]));
-    nodeComp = Uint16Array.from(pack.nodes, n => n.c);
-    const first = comps.map(() => Infinity); pack.nodes.forEach((n, i) => { if (n.gates) first[n.c] = Math.min(first[n.c], i); });
-    order = comps.map((c, i) => i).filter(i => comps[i].gates).sort((a, b) => first[a] - first[b]);
-    colors(); buildDiagram(); $('groups').innerHTML = ''; $('banks').innerHTML = '';
-    status(`Ready: ${loaded} archive, ${info.gates.toLocaleString()} gates, ${comps.length} provenance groups, ${pack.nodes.length} source nodes; loaded in ${info.seconds.toFixed(1)} s.`);
-    setButtons();
-    if (autostart) { autostart = false; loadTask(); if (q.get('play')) play(); }
-  } else if (m.type === 'frame') onFrame(m.frame);
-  else if (m.type === 'started') { started = true; done = false; setButtons(); }
-  else if (m.type === 'idle') { running = false; if (m.done) done = true; setButtons(); dirty = true;
-    if (done) status(`Done at tick ${latest?.tick}: ${records.length} tokens.`); }
-  else if (m.type === 'error') { status('Error: ' + m.text); loadingMode = null; running = false; setButtons(); }
+hooks.ready = () => { colors(); buildDiagram(); $('groups').innerHTML = ''; $('banks').innerHTML = ''; };
+hooks.frame = f => {
+  if (f.tick === 0) { prevRegs = null; resizeTimeline(); }
+  else drawTimelineColumn(f);
+  dirty = true;
 };
-function ensureLoaded() {
-  const mode = $('mode').value;
-  if (loaded === mode || loadingMode === mode) return;
-  loadingMode = mode; loaded = null; started = false; setButtons();
-  worker.postMessage({type: 'load', mode});
-}
-function loadTask() {
-  const t = readTask();
-  if (problems(t)) return status(problems(t));
-  task = +$('delta').value ? null : t; runPrompt = T.prompt(t); runMode = loaded;
-  started = false; done = false; running = false; countsOk = true; countChecks = 0; selected = null;
-  worker.postMessage({type: 'start', prompt: runPrompt, limit: info.meta.capacity, delta: parseInt($('delta').value, 10) || 0});
-  status(`Loaded ${t[0]} ${t.slice(1).join(' ')} (${runPrompt.length} prompt tokens). Step or play.`);
-}
-function play() {
-  if (running) { worker.postMessage({type: 'pause'}); return; }
-  running = true; setButtons();
-  worker.postMessage({type: 'play', tps: +$('speed').value});
-}
-function stepUntil(until) { worker.postMessage({type: 'step', until}); }
-$('reset').onclick = loadTask;
-$('step').onclick = () => stepUntil('tick');
-$('steptok').onclick = () => stepUntil('token');
-$('end').onclick = () => { running = true; setButtons(); worker.postMessage({type: 'step', until: 'end'}); };
-$('play').onclick = play;
-$('speed').oninput = () => { $('speedv').textContent = $('speed').value + '/s'; worker.postMessage({type: 'speed', tps: +$('speed').value}); };
+hooks.idle = () => { dirty = true; };
+hooks.reset = () => { selected = null; };
 $('onlyCompiled').onchange = () => { dirty = true; };
-for (const id of ['kind', 'a', 'b', 'c', 'd', 'book', 'delta']) $(id).addEventListener('input', refreshBuilder);
-$('mode').addEventListener('input', () => { ensureLoaded(); refreshBuilder(); });
-document.addEventListener('keydown', e => {
-  if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
-  if (e.key === ' ') { e.preventDefault(); if (!$('play').disabled) play(); }
-  else if (e.key === '.' && !$('step').disabled) stepUntil('tick');
-  else if (e.key === ',' && !$('steptok').disabled) stepUntil('token');
-});
-
-// ?task=delegate,4,9,0&mode=token&play=1&speed=20 presets the builder (and plays)
-const q = new URLSearchParams(location.search);
-let autostart = !!q.get('task') || !q.has('manual');
-data = await (await fetch('toy_data.json')).json();
-if (q.get('task')) {
-  const [kind, ...n] = q.get('task').split(',');
-  $('kind').value = kind; ['a', 'b', 'book', 'c', 'd'].forEach((k, i) => { if (n[i] != null) $(k).value = n[i]; });
-} else { $('kind').value = 'delegate'; }
-if (q.get('mode')) $('mode').value = q.get('mode');
-if (q.get('speed')) { $('speed').value = q.get('speed'); $('speedv').textContent = q.get('speed') + '/s'; }
-colors(); refreshBuilder(); ensureLoaded(); render();
+colors(); render();
+await start();

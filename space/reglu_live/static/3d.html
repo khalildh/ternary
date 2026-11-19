@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ReGLU Live 3D</title>
+<link rel="icon" href="data:,">
+<script type="importmap">{"imports": {"three": "./vendor/three.module.min.js"}}</script>
+<style>
+:root {
+  --bg: #f3f3ef; --panel: #ffffff; --ink: #1c1c1a; --muted: #6d6d67; --line: #e1e0da; --accent: #3048d0; --soft: #eceffc;
+  --learned: #3767e8; --model: #c98411; --compiled: #1f9a62; --skill: #d07018; --neg: #c2413a; --pos: #2f62d8;
+  --zero: #dcdbd4; --cur: #f2b705; --d0: #3048d0; --d1: #138a73; --d2: #8a3fb0;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --bg: #0f0f0e; --panel: #1b1b19; --ink: #ebeae4; --muted: #96958e; --line: #2f2f2b;
+    --accent: #8c9bff; --soft: #222744; --learned: #6d93ff; --model: #f0b24a; --compiled: #45cc8c; --skill: #ff9a40;
+    --neg: #ff7a70; --pos: #74a0ff; --zero: #2a2a27; --cur: #ffd54a; --d0: #8c9bff; --d1: #5fd0b8; --d2: #d39bf0; color-scheme: dark; }
+}
+:root[data-theme="dark"] { --bg: #0f0f0e; --panel: #1b1b19; --ink: #ebeae4; --muted: #96958e; --line: #2f2f2b;
+  --accent: #8c9bff; --soft: #222744; --learned: #6d93ff; --model: #f0b24a; --compiled: #45cc8c; --skill: #ff9a40;
+  --neg: #ff7a70; --pos: #74a0ff; --zero: #2a2a27; --cur: #ffd54a; --d0: #8c9bff; --d1: #5fd0b8; --d2: #d39bf0; color-scheme: dark; }
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 13.5px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  display: flex; flex-direction: column; overflow: hidden; }
+code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+header { background: var(--bg); border-bottom: 1px solid var(--line); padding: 8px 16px; }
+h1 { font-size: 15px; margin: 0 12px 0 0; font-weight: 700; }
+.bar { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.bar label { display: flex; gap: 4px; align-items: center; color: var(--muted); font-size: 12.5px; }
+select, input { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 3px 5px; }
+input[type=number] { width: 48px; }
+.btn { font: inherit; color: inherit; border: 1px solid var(--line); background: var(--panel); border-radius: 7px; padding: 4px 10px; cursor: pointer; text-decoration: none; }
+.btn:hover:not(:disabled) { border-color: var(--muted); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn:disabled { opacity: .45; cursor: default; }
+.btn.small { padding: 1px 7px; font-size: 12px; }
+#status { font-size: 12px; color: var(--muted); margin-top: 4px; }
+#clock { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; }
+.hidden { display: none !important; }
+#stage { position: relative; flex: 1; min-height: 0; }
+#stage canvas { display: block; width: 100%; height: 100%; }
+.hud { position: absolute; background: color-mix(in srgb, var(--panel) 88%, transparent); border: 1px solid var(--line); border-radius: 8px;
+  padding: 7px 9px; font-size: 12px; backdrop-filter: blur(4px); }
+#readout { left: 12px; bottom: 12px; max-width: min(720px, calc(100% - 24px)); font-family: ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-word; }
+#legend { right: 12px; top: 12px; max-width: 300px; }
+#legend .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; vertical-align: -1px; margin-right: 4px; }
+#legend div { margin: 1px 0; }
+#focus { left: 12px; top: 12px; display: flex; flex-wrap: wrap; gap: 4px; max-width: 420px; }
+#events { right: 12px; bottom: 12px; max-width: 360px; font-size: 12px; }
+.muted { color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <h1>ReGLU live 3D</h1>
+    <label>task <select id="kind">
+      <option value="leaf">leaf: a + b</option><option value="delegate">one child</option><option value="nested">child → grandchild</option>
+      <option value="siblings">two siblings</option><option value="chain">dependent call</option><option value="deep">depth-limit refusal</option></select></label>
+    <label>a <input id="a" type="number" min="0" max="30" value="4"></label>
+    <label>b <input id="b" type="number" min="0" max="30" value="9"></label>
+    <label id="lc">c <input id="c" type="number" min="0" max="30" value="5"></label>
+    <label id="ld">d <input id="d" type="number" min="0" max="30" value="6"></label>
+    <label>book <select id="book"><option value="0">A</option><option value="1">B</option><option value="2">number</option></select></label>
+    <label>skill <select id="mode"><option value="inline">inline (between blocks 2 and 3)</option><option value="token">token (forced)</option></select></label>
+    <label>Δ <input id="delta" type="number" value="0" min="-30" max="30" title="counterfactual: added to actor 1's skill result inside the circuit"></label>
+    <button class="btn" id="reset" type="button" disabled title="load the task into the state (tick 0)">Load task</button>
+    <button class="btn" id="step" type="button" disabled title="one microtick (key: .)">Step</button>
+    <button class="btn" id="steptok" type="button" disabled title="to the next finish (key: ,)">Step token</button>
+    <button class="btn primary" id="play" type="button" disabled title="key: space">Play</button>
+    <label>speed <input id="speed" type="range" min="1" max="60" value="10" style="width:90px"><span id="speedv" class="mono">10/s</span></label>
+    <button class="btn" id="end" type="button" disabled title="as fast as the executor goes">Run to end</button>
+    <span id="clock"></span>
+    <a class="btn" id="otherView" href="index.html" title="the panels: the same controls and worker frames">2D view</a>
+  </div>
+  <div id="status">Starting…</div>
+</header>
+<div id="stage">
+  <div class="hud" id="focus"></div>
+  <div class="hud" id="legend">
+    <div><b>Colors</b></div>
+    <div><span class="sw" style="background:var(--learned)"></span>learned gates · <span class="sw" style="background:var(--model)"></span>model arithmetic · <span class="sw" style="background:var(--compiled)"></span>compiled</div>
+    <div><span class="sw" style="background:var(--pos)"></span>positive · <span class="sw" style="background:var(--neg)"></span>negative wire value</div>
+    <div><span class="sw" style="background:var(--cur)"></span>active phase · exact-1 attention · written cache slot · argmax</div>
+    <div class="muted">Attention arcs run from the query position to the keys in that block's K/V bank; faint grey arcs are exact 0.
+      Drag to orbit, right-drag to pan, scroll to zoom, click to focus, hover for the exact value.</div>
+  </div>
+  <div class="hud" id="events"></div>
+  <div class="hud" id="readout">hover any cell for its exact value and provenance</div>
+</div>
+<script type="module" src="./app3d.js"></script>
+</body>
+</html>
