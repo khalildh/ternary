@@ -1,5 +1,7 @@
 # Shared-cue comparison with the earlier factor memory
 
+**Scope correction:** this comparison uses a learner restricted to pair rules. It is a pair-rule baseline, not a port of the earlier higher-order factor model. The [higher-order Tern experiment](learned_value_memory_higher_order.md) directly tests signed versions of the saved learned factors on these same cues.
+
 The [16-role Tern experiment](learned_value_memory.md) gave the discrete pair learner its own pair-rule task. This follow-up tests it on the **earlier experiment's task families and exact saved test cues**. The comparison program, dataset extraction, learner, and metric calculation are Tern programs; no Python training or evaluation was rerun.
 
 ## Protocol
@@ -37,7 +39,9 @@ The committed [case file](../examples/learned_value_memory_fair_cases.tsv) and [
 ```bash
 TERN_COMPILER=python uv run python -m tern.compiler \
   examples/prepare_value_memory_fair_cases.tern --run -- \
-  /path/to/old/raw.csv examples/learned_value_memory_fair_cases.tsv
+  /path/to/old/raw.csv \
+  examples/learned_value_memory_fair_cases.tsv \
+  examples/learned_value_memory_noisy_cases.tsv
 TERN_COMPILER=python uv run python -m tern.compiler \
   examples/recover_prior_random8_table.tern --run -- \
   /path/to/old/raw.csv examples/learned_value_memory_random8_table.txt
@@ -50,7 +54,10 @@ TERN_COMPILER=python uv run python -m tern.compiler \
   examples/learned_value_memory_fair.tern --run -- \
   examples/learned_value_memory_fair_cases.tsv \
   examples/learned_value_memory_random8_table.txt \
-  examples/value_memory_prior_models
+  examples/value_memory_prior_models \
+  examples/learned_affine_models.tsv \
+  examples/learned_quantized_models.tsv \
+  examples/learned_value_memory_noisy_cases.tsv
 ```
 
 The [full results](../examples/learned_value_memory_fair_results.txt) include each seed's learned clauses, query count, F1, target accuracy, and target inclusion. The file contains **3,470 saved queries**, all scored in the five rows above.

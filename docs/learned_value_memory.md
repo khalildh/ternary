@@ -50,4 +50,4 @@ The exact run output is saved in [learned_value_memory16_results.txt](../example
 
 This establishes that discrete learned constraints **can** combine exact recovery of unseen states with useful value sharing on a structured synthetic task. It does not show that the same approach learns arbitrary associations or language; those would need a more expressive learner and an evaluation where the rule family is not given in advance.
 
-The [shared-cue comparison](learned_value_memory_fair.md) tests this pair learner on the earlier parity and copy tasks. It performs well on copy and fails to learn the higher-order parity rules.
+The [shared-cue pair baseline](learned_value_memory_fair.md) tests this restricted learner on the earlier parity and copy tasks. It performs well on copy and fails to learn the higher-order parity rules. The subsequent [higher-order Tern experiment](learned_value_memory_higher_order.md) tests a signed discrete version of the saved learned factors and recovers those parity rules.

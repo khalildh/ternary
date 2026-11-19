@@ -2,7 +2,7 @@
 # Evaluation cues and held-out targets are the exact original middle-clue cases;
 # training examples are newly sampled in Tern with the original training counts,
 # excluding every test target. No Python training or evaluation runs here.
-# TERN_COMPILER=python uv run python -m tern.compiler examples/learned_value_memory_fair.tern --run -- examples/learned_value_memory_fair_cases.tsv examples/learned_value_memory_random8_table.txt examples/value_memory_prior_models
+# TERN_COMPILER=python uv run python -m tern.compiler examples/learned_value_memory_fair.tern --run -- examples/learned_value_memory_fair_cases.tsv examples/learned_value_memory_random8_table.txt examples/value_memory_prior_models examples/learned_affine_models.tsv examples/learned_quantized_models.tsv examples/learned_value_memory_noisy_cases.tsv
 
 fn modpos(a: int, b: int) -> int { let r = a % b; if r < 0 { return r + b }; return r }
 fn divpos(a: int, b: int) -> int { return (a - modpos(a, b)) / b }
@@ -54,6 +54,81 @@ fn learn_zero_violation_pairs(training: list[int], n: int) -> list[int] {
     }
     return clauses
 }
+fn parity_bits(value: int, n: int) -> int { return modpos(ones(value, 0, n), 2) }
+fn learn_affine_factors(training: list[int], n: int) -> list[int] {
+    # A product of signed binary factors is a parity character. Every
+    # positive example must give the same sign as the first example. Gaussian
+    # elimination finds an exact basis of all such higher-order characters.
+    let pivots: list[int] = []
+    for i in 0..n { push(pivots, 0) }
+    let anchor = training[0]
+    for state in training {
+        let residual = bit_xor(state, anchor)
+        for reverse in 0..n {
+            let role = n - 1 - reverse
+            if bit_of(residual, role) == 1 {
+                if pivots[role] == 0 { pivots[role] = residual; break }
+                residual = bit_xor(residual, pivots[role])
+            }
+        }
+    }
+    let factors: list[int] = []
+    for free in 0..n {
+        if pivots[free] == 0 {
+            let mask = power2(free)
+            for role in 0..n {
+                if pivots[role] != 0 && parity_bits(bit_and(pivots[role], mask), n) == 1 {
+                    mask = mask + power2(role)
+                }
+            }
+            let sign = parity_bits(bit_and(anchor, mask), n)
+            let code = mask + 65536 * sign
+            for state in training {
+                assert(parity_bits(bit_and(state, mask), n) == sign,
+                       "learned factor violates a positive example")
+            }
+            push(factors, code)
+        }
+    }
+    return factors
+}
+fn affine_valid(state: int, factors: list[int], n: int) -> logic {
+    for code in factors {
+        let mask = modpos(code, 65536)
+        let sign = divpos(code, 65536)
+        if parity_bits(bit_and(state, mask), n) != sign { return false }
+    }
+    return true
+}
+fn saved_sign_masks(c: tensor[float32, 2], s: tensor[float32, 2], n: int) -> list[int] {
+    let masks: list[int] = []
+    for rank in 0..shape(c)[1] {
+        let mask = 0
+        for role in 0..n {
+            if float(c[role][rank]) * float(s[role][rank]) < 0.0 {
+                mask = mask + power2(role)
+            }
+        }
+        push(masks, mask)
+    }
+    return masks
+}
+fn quantize_saved_factors(masks: list[int], training: list[int], n: int) -> list[int] {
+    let factors: list[int] = []
+    let used_masks: list[int] = []
+    for mask in masks {
+        if mask != 0 && -has(used_masks, mask) {
+            push(used_masks, mask)
+            let sign = parity_bits(bit_and(training[0], mask), n)
+            let consistent = true
+            for state in training {
+                if parity_bits(bit_and(state, mask), n) != sign { consistent = false }
+            }
+            if consistent { push(factors, mask + 65536 * sign) }
+        }
+    }
+    return factors
+}
 fn query_f1(task: str, cue: str, clauses: list[int], table: list[int]) -> list[int] {
     let base = 0
     let missing: list[int] = []
@@ -76,6 +151,62 @@ fn query_f1(task: str, cue: str, clauses: list[int], table: list[int]) -> list[i
         if truth && predicted { tp = tp + 1 }
         if -truth && predicted { fp = fp + 1 }
         if truth && -predicted { false_negative = false_negative + 1 }
+    }
+    return [tp, fp, false_negative]
+}
+fn affine_query_counts(task: str, cue: str, factors: list[int], table: list[int]) -> list[int] {
+    let base = 0
+    let missing: list[int] = []
+    for i in 0..len(cue) {
+        let c = cue[i..i + 1]
+        if c == "." { push(missing, i) }
+        if c == "1" { base = base + power2(i) }
+    }
+    let tp = 0
+    let fp = 0
+    let false_negative = 0
+    for mask in 0..power2(len(missing)) {
+        let state = base
+        for k in 0..len(missing) {
+            if bit_of(mask, k) == 1 { state = state + power2(missing[k]) }
+        }
+        let truth = task_valid(task, state, table)
+        let predicted = affine_valid(state, factors, len(cue))
+        if truth && predicted { tp = tp + 1 }
+        if -truth && predicted { fp = fp + 1 }
+        if truth && -predicted { false_negative = false_negative + 1 }
+    }
+    return [tp, fp, false_negative]
+}
+fn noisy_affine_counts(task: str, cue: str, factors: list[int], table: list[int]) -> list[int] {
+    let known: list[int] = []
+    let missing = -1
+    let base = 0
+    for role in 0..len(cue) {
+        let c = cue[role..role + 1]
+        if c == "." { missing = role } else { push(known, role) }
+        if c == "1" { base = base + power2(role) }
+    }
+    assert(missing >= 0 && len(known) == len(cue) - 1, "noisy cue has one erased role")
+    let tp = 0
+    let fp = 0
+    let false_negative = 0
+    for changed in 0..len(known) + 1 {
+        let variant = base
+        if changed > 0 {
+            let role = known[changed - 1]
+            if bit_of(variant, role) == 1 { variant = variant - power2(role) } else {
+                variant = variant + power2(role)
+            }
+        }
+        for bit in 0..2 {
+            let state = variant + bit * power2(missing)
+            let truth = task_valid(task, state, table)
+            let predicted = affine_valid(state, factors, len(cue))
+            if truth && predicted { tp = tp + 1 }
+            if -truth && predicted { fp = fp + 1 }
+            if truth && -predicted { false_negative = false_negative + 1 }
+        }
     }
     return [tp, fp, false_negative]
 }
@@ -137,20 +268,30 @@ fn task_offset(task: str) -> int {
 }
 
 let a = args()
-assert(len(a) == 3, "need query TSV, random8 table, and extracted prior models")
+assert(len(a) == 6, "need partial TSV, random8 table, prior models, affine TSV, quantized TSV, noisy TSV")
 let lines = split(read_file(a[0]), "\n")
+let noisy_lines = split(read_file(a[5]), "\n")
 let table_text = trim(read_file(a[1]))
 assert(len(table_text) == 128, "random8 table has 128 entries")
 let table: list[int] = []
 for i in 0..128 { push(table, parse_int(table_text[i..i + 1])) }
+let model_export = "task\tseed\tcode0\tcode1\n"
+let quantized_export = "task\tseed\tcode0\tcode1\n"
 print("Tern scoring of both models on original cues; pair learner gets same-size fresh positives excluding test targets")
 for task in ["parity8", "double_parity8", "copy8", "parity16", "random8"] {
     let n = n_of(task)
     let task_old_sum = 0.0
     let task_pair_sum = 0.0
+    let task_affine_sum = 0.0
+    let task_quantized_sum = 0.0
+    let task_noisy_old_sum = 0.0
+    let task_noisy_quantized_sum = 0.0
+    let task_noisy_queries = 0
     let task_queries = 0
     let task_targets = 0
     let task_target_correct = 0
+    let task_affine_target_correct = 0
+    let task_quantized_target_correct = 0
     let task_old_target_correct = 0
     let task_included = 0
     let task_old_disagreements = 0
@@ -176,6 +317,13 @@ for task in ["parity8", "double_parity8", "copy8", "parity16", "random8"] {
         assert(len(pool) >= amount, "not enough disjoint training positives")
         let training = pool[0..amount]
         let clauses = learn_zero_violation_pairs(training, n)
+        let factors = learn_affine_factors(training, n)
+        assert(len(factors) <= 2, "this superposition probe supports up to two factors")
+        let code0 = 0
+        let code1 = 0
+        if len(factors) >= 1 { code0 = factors[0] }
+        if len(factors) >= 2 { code1 = factors[1] }
+        model_export = model_export + task + "\t" + str(seed) + "\t" + str(code0) + "\t" + str(code1) + "\n"
         let model_path = a[2] + "/" + task + "_seed" + str(seed)
         let theta = load_tensor(model_path + "/theta.npy", "float32", 2)
         let c = tcos(theta)
@@ -184,7 +332,17 @@ for task in ["parity8", "double_parity8", "copy8", "parity16", "random8"] {
         let threshold_array = load_tensor(model_path + "/threshold.npy", "float64", 1)
         let threshold = threshold_array[0]
         assert(shape(theta)[0] == n, "prior model role width")
+        let sign_masks = saved_sign_masks(c, s, n)
+        let quantized = quantize_saved_factors(sign_masks, training, n)
+        assert(len(quantized) <= 2, "quantized native probe supports up to two factors")
+        let quantized0 = 0
+        let quantized1 = 0
+        if len(quantized) >= 1 { quantized0 = quantized[0] }
+        if len(quantized) >= 2 { quantized1 = quantized[1] }
+        quantized_export = quantized_export + task + "\t" + str(seed) + "\t" + str(quantized0) + "\t" + str(quantized1) + "\n"
         let correct = 0
+        let affine_correct = 0
+        let quantized_correct = 0
         let old_correct = 0
         for target in set_items(test_targets) {
             let low = target - bit_of(target, n - 1) * power2(n - 1)
@@ -198,12 +356,27 @@ for task in ["parity8", "double_parity8", "copy8", "parity16", "random8"] {
             let predicted = 0
             if high_energy < low_energy { predicted = 1 }
             if predicted == bit_of(target, n - 1) { correct = correct + 1 }
+            let affine_low = affine_valid(low, factors, n)
+            let affine_high = affine_valid(high, factors, n)
+            let affine_predicted = 0
+            if affine_high && -affine_low { affine_predicted = 1 }
+            if affine_predicted == bit_of(target, n - 1) { affine_correct = affine_correct + 1 }
+            let quantized_low = affine_valid(low, quantized, n)
+            let quantized_high = affine_valid(high, quantized, n)
+            let quantized_predicted = 0
+            if quantized_high && -quantized_low { quantized_predicted = 1 }
+            if quantized_predicted == bit_of(target, n - 1) { quantized_correct = quantized_correct + 1 }
             let old_predicted = 0
             if old_energy(high, c, s, gain, n) < old_energy(low, c, s, gain, n) { old_predicted = 1 }
             if old_predicted == bit_of(target, n - 1) { old_correct = old_correct + 1 }
         }
         let old_sum = 0.0
         let pair_sum = 0.0
+        let affine_sum = 0.0
+        let quantized_sum = 0.0
+        let noisy_old_sum = 0.0
+        let noisy_quantized_sum = 0.0
+        let noisy_count = 0
         let included = 0
         let disagreements = 0
         for line in query_lines {
@@ -212,28 +385,65 @@ for task in ["parity8", "double_parity8", "copy8", "parity16", "random8"] {
             let target = bit_string(fields[3])
             let counts = query_f1(task, cue, clauses, table)
             let f1 = float(2 * counts[0]) / float(2 * counts[0] + counts[1] + counts[2])
+            let affine_counts = affine_query_counts(task, cue, factors, table)
+            let affine_f1 = float(2 * affine_counts[0]) /
+                            float(2 * affine_counts[0] + affine_counts[1] + affine_counts[2])
+            let quantized_counts = affine_query_counts(task, cue, quantized, table)
+            let quantized_f1 = float(2 * quantized_counts[0]) /
+                               float(2 * quantized_counts[0] + quantized_counts[1] + quantized_counts[2])
             let old_counts = old_query_counts(task, cue, c, s, gain, threshold, table)
             let old_f1 = float(2 * old_counts[0]) / float(2 * old_counts[0] + old_counts[1] + old_counts[2])
             if abs(old_f1 - parse_float(fields[4])) > 0.000001 { disagreements = disagreements + 1 }
             old_sum = old_sum + old_f1
             pair_sum = pair_sum + f1
+            affine_sum = affine_sum + affine_f1
+            quantized_sum = quantized_sum + quantized_f1
             if learned_valid(target, clauses) { included = included + 1 }
         }
-        print(format("{} seed {} train {} test {} clauses {} queries {} old F1 {} pair F1 {} old_target {}/{} pair_target {}/{} included {}/{} old_query_disagreements {}",
-                     task, seed, len(training), len(test_targets), clauses,
+        for line in noisy_lines {
+            if len(line) > 0 {
+                let fields = split(line, "\t")
+                if len(fields) == 5 && fields[0] == task && parse_int(fields[1]) == seed {
+                    let counts = noisy_affine_counts(task, fields[2], quantized, table)
+                    let f1 = float(2 * counts[0]) / float(2 * counts[0] + counts[1] + counts[2])
+                    noisy_old_sum = noisy_old_sum + parse_float(fields[4])
+                    noisy_quantized_sum = noisy_quantized_sum + f1
+                    noisy_count = noisy_count + 1
+                }
+            }
+        }
+        print(format("{} seed {} train {} test {} pair_clauses {} affine_factors {} saved_sign_masks {} quantized_factors {} queries {} old_F1 {} pair_F1 {} affine_F1 {} quantized_F1 {} old_target {}/{} pair_target {}/{} affine_target {}/{} quantized_target {}/{} old_query_disagreements {}",
+                     task, seed, len(training), len(test_targets), clauses, factors, sign_masks, quantized,
                      len(query_lines), old_sum / float(len(query_lines)), pair_sum / float(len(query_lines)),
-                     old_correct, len(test_targets), correct, len(test_targets), included, len(query_lines), disagreements))
+                     affine_sum / float(len(query_lines)), quantized_sum / float(len(query_lines)),
+                     old_correct, len(test_targets), correct, len(test_targets), affine_correct, len(test_targets),
+                     quantized_correct, len(test_targets), disagreements))
         task_old_sum = task_old_sum + old_sum
         task_pair_sum = task_pair_sum + pair_sum
+        task_affine_sum = task_affine_sum + affine_sum
+        task_quantized_sum = task_quantized_sum + quantized_sum
+        task_noisy_old_sum = task_noisy_old_sum + noisy_old_sum
+        task_noisy_quantized_sum = task_noisy_quantized_sum + noisy_quantized_sum
+        task_noisy_queries = task_noisy_queries + noisy_count
         task_queries = task_queries + len(query_lines)
         task_targets = task_targets + len(test_targets)
         task_target_correct = task_target_correct + correct
+        task_affine_target_correct = task_affine_target_correct + affine_correct
+        task_quantized_target_correct = task_quantized_target_correct + quantized_correct
         task_old_target_correct = task_old_target_correct + old_correct
         task_included = task_included + included
         task_old_disagreements = task_old_disagreements + disagreements
     }
-    print(format("SUMMARY {} old_F1 {} pair_F1 {} old_target_accuracy {} pair_target_accuracy {} pair_target_included {} old_query_disagreements {} queries {} targets {}",
+    print(format("SUMMARY {} old_F1 {} pair_F1 {} affine_F1 {} quantized_F1 {} old_target_accuracy {} pair_target_accuracy {} affine_target_accuracy {} quantized_target_accuracy {} pair_target_included {} old_query_disagreements {} queries {} targets {}",
                  task, task_old_sum / float(task_queries), task_pair_sum / float(task_queries),
-                 float(task_old_target_correct) / float(task_targets), float(task_target_correct) / float(task_targets),
+                 task_affine_sum / float(task_queries), task_quantized_sum / float(task_queries),
+                 float(task_old_target_correct) / float(task_targets),
+                 float(task_target_correct) / float(task_targets), float(task_affine_target_correct) / float(task_targets),
+                 float(task_quantized_target_correct) / float(task_targets),
                  float(task_included) / float(task_queries), task_old_disagreements, task_queries, task_targets))
+    print(format("NOISY {} old_F1 {} quantized_F1 {} queries {}",
+                 task, task_noisy_old_sum / float(task_noisy_queries),
+                 task_noisy_quantized_sum / float(task_noisy_queries), task_noisy_queries))
 }
+write_file(a[3], model_export)
+write_file(a[4], quantized_export)
