@@ -145,12 +145,13 @@ count every gate as kept (no split). In headless Chrome with it on, under load: 
 **In the 3D view, where to look** (the default camera frames all of these):
 
 - **The gate-group panel on the left:** one row per layer (begin, blocks 1–4, the skill, finish), one column per group of
-  gates. A column's height stands for all its gates, since they all ran. The solid lower part (full hue) is the kept
+  gates. The rows form a staircase: each is 2.6 above and 1.6 behind the one before, so they stay apart from the front,
+  the side and the top. Columns are at most 1.6 tall (0.62 of the row gap) and 0.7 wide at a 0.92 pitch. A column's height stands for all its gates, since they all ran. The solid lower part (full hue) is the kept
   fraction; the ghost on top (translucent, outlined) is the fraction discarded by a selector.
 - **Each row's live label:** "block 3 ▶ this tick: 46 % kept · 54 % ran, discarded" for the layer the shared block
   acts as on this tick, "… · ghost (the gates run as block 3)" for the others.
-- **The yellow summary bar per layer:** the share of all gates kept this tick on the active layer; a full ghost on the
-  others.
+- **The yellow summary column, the first column of each row:** the share of all gates kept this tick on the active
+  layer; a full ghost on the others. The active layer's row is outlined in yellow, like its layer in the tower.
 - **The tower:** the layers the shared block is not acting as are drawn as ghosts (translucent cells); the active
   layer is solid and outlined in yellow. State (the token stream, the K/V banks, the registers, the logits) is always
   solid.
