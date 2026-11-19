@@ -1,0 +1,4 @@
+# A superposition of two functions, applied once: each branch gets the argument (&0{8 70}).
+@inc = λx (+ x 1)
+@ten = λx (* x 10)
+@main = (&0{@inc @ten} 7)

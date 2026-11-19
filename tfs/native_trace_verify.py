@@ -12,13 +12,14 @@ import numpy as np
 from .flow import readers
 from .native_verify import Circuit
 from .native import file_sha256
-from .session2 import verify_bundle
 
 
 class Verifier:
     def __init__(self,bundle,identity,*,calls=None,calls_identity=None,max_work_bytes=400*1024**2,telemetry=None,cpu_stream_work=None):
         self.bundle=Path(bundle)
-        self.meta=verify_bundle(bundle,identity)
+        from .native_history import TeacherHistoryValidator
+        self.history_validator=TeacherHistoryValidator(bundle,identity)
+        self.meta=self.history_validator.meta
         self.identity=identity;self.max_work_bytes=max_work_bytes
         self.names=self.meta['components'];self.V=self.meta['vocabulary'];self.nb=self.meta['code_bits']
         self.widths=np.load(self.bundle/'core_widths.npy').tolist()
@@ -27,6 +28,7 @@ class Verifier:
         self.loaded={}
         self.telemetry=telemetry
         self.cpu_stream_work=cpu_stream_work
+        self.prepared_streams={}
         self.calls=None
         if calls is not None:
             directory=Path(calls)
@@ -56,13 +58,19 @@ class Verifier:
         graph=self.graph(self.components[component],code_bits=self.nb)
         # Core includes JSON grammar classes. Extra named copy bits are checked
         # below, rather than silently truncating them to the forcing prefix.
-        if self.cpu_stream_work is not None and len(rows)>1024:
-            from .native_cpu_stream import Stream
+        if self.cpu_stream_work is not None and (len(rows)>1024 or graph.work_estimate(len(rows))>graph.max_work_bytes):
+            from .native_cpu_stream import PreparedStream
             inputs=np.asarray(rows,np.int64)
             if not np.all(inputs[:,1:]==inputs[0,1:]):
                 raise ValueError('long CPU stream requires fixed permission inputs')
-            stream=Stream(self.bundle/self.components[component],graph.identity,self.nb,inputs[0,1:].tolist(),
-                          self.cpu_stream_work,len(rows),all_outputs=True)
+            fixed=tuple(map(int,inputs[0,1:]))
+            key=(graph.identity,self.nb,fixed,True,False)
+            if key not in self.prepared_streams:
+                self.prepared_streams[key]=PreparedStream(self.bundle/self.components[component],graph.identity,
+                    self.nb,fixed,self.cpu_stream_work,all_outputs=True)
+            # Only serialized weights are reused. Each reference gets fresh
+            # actual-length K/V, clock, outputs, errors and virtual-page state.
+            stream=self.prepared_streams[key].new_context(len(rows))
             try:
                 fields=[]
                 for token in inputs[:,0]:
@@ -100,8 +108,7 @@ class Verifier:
         if self.names!=d.names or d.V!=self.V or d.nb!=self.nb:
             raise ValueError('reference description differs from pinned runtime')
         if self.meta['available']!=d.available:raise ValueError('reference capability allowlist differs')
-        from .native_history import validate_teacher_history
-        history=validate_teacher_history(trace,self.bundle)
+        history=self.history_validator(trace)
         siblings=[i for i in range(C) if i not in d.components.values()]
         # Counting a passive sibling's history is sufficient only while its
         # outputs are provably ineligible. Active sibling masks need their own

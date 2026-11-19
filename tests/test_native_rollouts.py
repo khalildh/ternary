@@ -24,6 +24,7 @@ def fixture_attempt(path, *, rejected=False):
     np.save(path / 'status.npy', np.array([3 if rejected else 1, len(trace), 2, 1, 1, 6, 10, 1], np.int64))
     np.save(path / 'ledger.npy', np.array([1, 0, 0], np.int64))
     np.save(path / 'timing.npy', np.array([.1, .2]))
+    np.save(path / 'policy_contract.npy', np.array([2, 1], np.int64))
 
 
 REQUEST = dict(prompt=[0, 2, 7, 4, 3], user_span=[2, 3], budget=5, seed=9, temp_q16=65536)
@@ -50,6 +51,35 @@ def test_mismatched_mask_or_provenance_rejected(tmp_path):
     trace[0, 0] = 7
     np.save(tmp_path / 'trace.npy', trace)
     with pytest.raises(ValueError, match='trace differs'):
+        read_attempt(tmp_path, REQUEST, 12)
+
+
+@pytest.mark.parametrize('rejected', [False, True])
+def test_additive_denials_preserve_admission_and_raw_evidence(tmp_path, rejected):
+    fixture_attempt(tmp_path, rejected=rejected)
+    mask = np.load(tmp_path / 'mask_0.npy')
+    mask[5] = 2
+    np.save(tmp_path / 'mask_0.npy', mask)
+    original = (tmp_path / 'mask_0.npy').read_bytes()
+    result = read_attempt(tmp_path, REQUEST, 12)
+    assert result['invalid'] == rejected
+    assert result['executed'] == [True, not rejected]
+    assert (tmp_path / 'mask_0.npy').read_bytes() == original
+    # An overlapping deny contribution still cannot admit a chosen token.
+    if not rejected:
+        mask[4] = 2
+        np.save(tmp_path / 'mask_0.npy', mask)
+        with pytest.raises(ValueError, match='admission'):
+            read_attempt(tmp_path, REQUEST, 12)
+
+
+@pytest.mark.parametrize('dtype,value', [(np.int8, -1), (np.float32, 2), (np.int64, 2)])
+def test_invalid_mask_encoding_still_rejected(tmp_path, dtype, value):
+    fixture_attempt(tmp_path)
+    mask = np.zeros(12, dtype=dtype)
+    mask[5] = value
+    np.save(tmp_path / 'mask_0.npy', mask)
+    with pytest.raises(ValueError, match='invalid native deny mask'):
         read_attempt(tmp_path, REQUEST, 12)
 
 

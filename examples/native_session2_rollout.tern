@@ -45,7 +45,8 @@ let cy = config
 if ry[0] > 0 { cy = Dec.with_bt(config, 1, ry[0]) }
 let options = [ry[1], ql, 32, 0, -1, 0, ri, 15]
 let model = Dec.new_opts(cy, weights, 1, capacity, gpu, options)
-Dec.load_padding(model, a[0])
+# Do not load checkpoint padding masks: policy_step differentiates the full
+# vocabulary distribution. Padded/denied choices are recorded failed actions.
 if gpu { Dec.set_lazy(model, true) }
 let native = Native.load(a[3] + "/session")
 let root = Bind.create(native, a[4], 0, 1)
@@ -65,7 +66,6 @@ for c in 0..count {
     let s = Bind.new_context(root, 0, r[0] + 1)
     let calls = Calls.new_context(calls_template)
     let lm = Dec.new_opts_shared(cy, weights, 1, prompt_length + budget, gpu, options, [model])
-    Dec.load_padding(lm, a[0])
     if gpu { Dec.set_lazy(lm, true) }
     gpu_batch_begin()
     Calls.queue_initialize(calls, s.actor, s.epoch)
@@ -92,8 +92,23 @@ for c in 0..count {
     let forced = 0
     let status = 0  #0 budget;1 completion;3 native denial;4 cache full
     let generation_start = clock_ns()
+    let sample_ns = 0
+    let decoder_ns = 0
+    let native_ns = 0
+    let forced_prefill = env("TERN_NATIVE_FORCED_PREFILL") == "1"
+    let pending: list[tensor[int64, 1]] = []
     for at in 0..budget {
-        if lm.pos[0] >= lm.Tmax { status = 4; break }
+        # Compiled arbitration is independent of LM activations during a forced
+        # span. Replay that exact span in one causal decoder prefill before the
+        # next policy decision, preserving every event and private KV position.
+        if len(pending) > 0 && s.control[0] == 0 {
+            let flush_start = clock_ns()
+            logits = Dec.feed(lm, pending)
+            pending = []
+            decoder_ns = decoder_ns + clock_ns() - flush_start
+        }
+        let sample_start = clock_ns()
+        if lm.pos[0] + len(pending) >= lm.Tmax { status = 4; break }
         # Passive observers otherwise stop clocking silently at capacity.
         # Conservatively terminate before ANY exhausted history can be omitted.
         let full = s.binder.clock[0] >= s.binder.capacity
@@ -133,18 +148,35 @@ for c in 0..count {
         # Rejection is a policy action, but NEVER an executed native event.
         if token < 0 || token >= config.V { status = 3; break }
         if role == 0 && s.control[2 + token] != 0 { status = 3; break }
-        logits = Dec.step(lm, tensor([token], "int64"))
+        sample_ns = sample_ns + clock_ns() - sample_start
+        let decoder_start = clock_ns()
+        if forced_prefill & role == 1 {
+            push(pending, tensor([token], "int64"))
+        } else { logits = Dec.step(lm, tensor([token], "int64")) }
+        decoder_ns = decoder_ns + clock_ns() - decoder_start
+        let native_start = clock_ns()
         W.feed(s, calls, token, role, 1)
         decisions[at][2] = 1
-        W.record(s, calls, token, role, trace, events, [lm.pos[0], lm.pos[0]])
+        let logical_position = lm.pos[0] + len(pending)
+        W.record(s, calls, token, role, trace, events, [logical_position, logical_position])
         events = events + 1
+        native_ns = native_ns + clock_ns() - native_start
         if W.completed(s, token, role) { status = 1; break }
+    }
+    if len(pending) > 0 {
+        let flush_start = clock_ns()
+        logits = Dec.feed(lm, pending)
+        decoder_ns = decoder_ns + clock_ns() - flush_start
     }
     let generation_seconds = float(clock_ns() - generation_start) / 1000000000.0
     save_tensor(out + "/trace.npy", trace[0..events])
     save_tensor(out + "/decisions.npy", decisions[0..attempts])
     save_tensor(out + "/ledger.npy", calls.ledger.output)
-    save_tensor(out + "/timing.npy", tensor([prefill_seconds, generation_seconds], "float64"))
+    save_tensor(out + "/timing.npy", tensor([prefill_seconds, generation_seconds,
+        float(sample_ns) / 1000000000.0, float(decoder_ns) / 1000000000.0,
+        float(native_ns) / 1000000000.0], "float64"))
+    # Version2: full-vocabulary proposals, no checkpoint padding renormalization.
+    save_tensor(out + "/policy_contract.npy", tensor([2, 1], "int64"))
     # Last file is the native commit marker. Python validates/hashes all payloads.
     save_tensor(out + "/status.npy", tensor([status, events, attempts, proposals, forced,
         lm.pos[0], prompt_length + budget, mask_id + 1], "int64"))

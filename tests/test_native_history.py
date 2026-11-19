@@ -65,3 +65,41 @@ def test_every_private_component_requires_its_actual_capacity():
     for name in ('find_mask','calc','fs'):
         with pytest.raises(ValueError,match=name):validate_private_counts(capacities,{**used,name:capacities[name]+1})
     with pytest.raises(ValueError,match='every'):validate_private_counts(capacities,{k:v for k,v in used.items() if k!='find_mask'})
+
+
+def test_disabled_skip_preserves_every_private_state_and_clears_stale_outputs(tmp_path):
+    artifact=tmp_path/'net.npy';fixture(artifact)
+    source=tmp_path/'disabled.tern'
+    source.write_text("""import skill_runtime as S
+let a=args()
+let slow=S.load(a[0])
+let fast=S.new_context(slow)
+let input=tensor([3,1],"int64")
+S.step(slow,0,0,input)
+S.step(fast,0,0,input)
+slow.clock[0]=1
+fast.clock[0]=1
+gpu_batch_begin()
+S.queue_enabled(slow,input,tensor([0],"int64"))
+S.queue_disabled(fast)
+gpu_batch_end()
+assert(tsum(abs(slow.output-fast.output))==0,"disabled outputs differ")
+assert(tsum(abs(slow.clock-fast.clock))==0,"disabled private clock differs")
+assert(tsum(abs(slow.x-fast.x))==0,"disabled graph state differs")
+assert(tsum(abs(slow.cache-fast.cache))==0,"disabled KV state differs")
+assert(tsum(abs(slow.pages-fast.pages))==0,"disabled virtual page state differs")
+assert(tsum(abs(fast.output))==0 & fast.clock[0]==1 & fast.clock[1]==0,"disabled state contract")
+print("disabled-parity-ok")
+""")
+    result=subprocess.run([sys.executable,'-m','tern',str(source),str(artifact)],cwd=ROOT,
+        env={**os.environ,'TERN_NO_GPU':'1','TERN_DEVICE':'cpu','TERN_PATH':str(ROOT/'examples')},
+        capture_output=True,text=True,timeout=30)
+    assert result.returncode==0,result.stdout+result.stderr
+    assert 'disabled-parity-ok' in result.stdout
+
+
+def test_reusable_validator_rejects_unpinned_manifest_before_loading(tmp_path):
+    from tfs.native_history import TeacherHistoryValidator
+    (tmp_path/'manifest.json').write_text('{}')
+    with pytest.raises(ValueError,match='manifest identity'):
+        TeacherHistoryValidator(tmp_path,'0'*64)

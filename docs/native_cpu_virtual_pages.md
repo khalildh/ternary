@@ -75,3 +75,22 @@ column23 values 0,127,128,129,200,254,255 were also replayed at BOS/idle and mat
 the exact CPU artifact evaluator. That bounded fixture proof is archived in
 `verification/native_cpu_wide_dns_20261116.json`; it does not claim a completed
 DNS request or provider workflow.
+
+For repeated CPU proofs, `PreparedStream(path, artifact_sha256, code_bits,
+fixed_inputs, work, all_outputs=False, virtual_pages=False)` checks and serializes
+one graph once. Call `prepared.new_context(actual_positions)` for each teacher,
+then close that context. The existing `Stream(...)` constructor remains
+compatible and prepares its own graph. The actual length must be a positive
+integer no larger than the pinned artifact capacity; no blanket history padding
+is required.
+
+Prepared graphs retain read-only-by-contract blob/library data and read-only
+NumPy maps. Each context gets fresh C values, causal K/V, virtual pages, force/
+error state, clocks, scratch space, and output storage. No transition cache is
+attached. Cache prepared objects only for an immutable package and include the
+artifact hash, code width, fixed inputs, output mode, and virtual-page option in
+the cache identity. Context selection plus evaluation must be serialized; this
+API does not make the C evaluator thread-safe. Independent worker processes are
+supported. Tests interleave contexts, close a sibling, replay long→short, check
+zero fresh state and page isolation, and confirm normalization/serialization run
+only once. The feature/page/history/prepared-context suite passes 12 CPU tests.

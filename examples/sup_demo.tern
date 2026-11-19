@@ -1,0 +1,42 @@
+# Superposition in tern (LANGUAGE.md §35, docs/ic.md): sup fns called superposed, and what the sharing saves,
+# counted in interactions (exact, the same on every machine).
+#
+#   uv run python -m tern examples/sup_demo.tern
+#   uv run python -m tern.compiler examples/sup_demo.tern --run
+import sup
+
+sup fn collatz(n) {
+    if n == 1 { return 0 }
+    if n % 2 == 0 { return 1 + collatz(n / 2) }
+    return 1 + collatz(3 * n + 1)
+}
+
+sup fn op(c, x, k) {
+    if c == 0 { return x + k }
+    if c == 1 { return x - k }
+    return x * k
+}
+
+# 3^4 = 81 programs: + - * between 2, 3, 5, 2, 4
+sup fn prog(a, b, c, d) { return op(d, op(c, op(b, op(a, 2, 3), 5), 2), 4) }
+
+print("collatz steps of 1..12:", sup collatz(&{1..13}))
+let together = sup.stat("interactions")
+let apart = 0
+for n in 1..13 {
+    let one = sup collatz(n)
+    apart = apart + sup.stat("interactions")
+}
+print(format("  interactions: superposed {}, one call per value {}", together, apart))
+
+let r = sup prog(&{0..3}, &{0..3}, &{0..3}, &{0..3})
+let hits: list[int] = []
+for i in 0..len(r) { if r[i] == 64 { push(hits, i) } }
+print("programs giving 64 (index = 27a + 9b + 3c + d):", hits)
+together = sup.stat("interactions")
+apart = 0
+for a in 0..3 { for b in 0..3 { for c in 0..3 { for d in 0..3 {
+    let one = sup prog(a, b, c, d)
+    apart = apart + sup.stat("interactions")
+} } } }
+print(format("  interactions: superposed {}, one call per program {}", together, apart))

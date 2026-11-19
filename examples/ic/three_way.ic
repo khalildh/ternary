@@ -1,0 +1,4 @@
+# A three-way superposition through arithmetic, and two labels: same label = the same choice, different labels =
+# every pair. --collapse lists the 3 + 9 branches of &9{...}.
+!&0{a b} = &1{1 2 3};
+&9{(+ &1{10 20 30} 0) (* a &2{b 100 1000})}

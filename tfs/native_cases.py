@@ -46,8 +46,8 @@ class Case:
     arguments: dict
     entity_ids: tuple=()
 
-    def trace(self,description,tokenizer):
-        trace=Trace(description)
+    def trace(self,description,tokenizer,*,max_tokens=1536):
+        trace=Trace(description,max_tokens=max_tokens)
         prefix,_,_=build_prompt(tokenizer,[dict(role='user',content=self.question)])
         if not prefix or prefix[0]!=0:raise ValueError('native corpus requires the shared BOS chat renderer')
         trace.feed(0,channel='prompt')
