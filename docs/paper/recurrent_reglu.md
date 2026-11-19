@@ -1,6 +1,6 @@
 # A Trained Transformer, Its Agent Runtime and a Compiled Skill as One Clocked ±1 ReGLU Circuit
 
-*Draft, 2026-11-11. A working paper on the recurrent ReGLU toy of this repository (PR #395, the squash of #374 → #394).
+*Draft, updated 2026-11-19. A working paper on the recurrent ReGLU toy of this repository (PR #395, the squash of #374 → #394), with the exact native export of PR #421.
 **Status: a toy.** One d128 / 4-layer model, one addition skill, serial actors of depth ≤ 2, a 160-token cache. Every
 model was trained once (one seed); no result here is a speed or accuracy improvement. Every number is cited to a file
 in the repository; see [the prior-art survey](../prior_art_reglu.md) for the related work.*
@@ -26,6 +26,12 @@ of 224 for the scalar stage, and at **every microtick** on full conversations. T
 on a CPU executor, an incremental (event-driven) CPU executor, Apple Metal, and WebAssembly in a browser. The model's
 behavior is unchanged by all of this: 424/424 held-out in-range tasks with exact execution traces, and **0/60** on
 nested tasks with operands outside the training range (the learned caller writes the wrong child question).
+
+We also export the complete inline circuit, including its actors and mid-forward skill, as ordinary checked C
+instructions without a graph interpreter. It matches the packed circuit over 19 trajectories and 4,689 microticks,
+including all state and observer scalars, and runs in an isolated process without the archive or repository. This
+literal export retains the learned constants; it does not recover high-level symbolic rules. On a shared M4 Pro it
+uses 2.04× the CPU time of packed evaluation with comparable peak process memory (272 versus 274 MB).
 
 The price is speed and memory: each lowering step was slower than the one before (2.5–4.4× per step on CPU), the GPU
 port is 1.4–1.5× slower than the packed CPU executor, and the incremental executor recovers 2.4× by recomputing only
@@ -59,8 +65,7 @@ isolated copies of itself, and a compiled tool be lowered together into one prog
 and a register file, such that executing the agent is nothing but clocking the circuit? And can that be done *exactly*,
 so that the circuit's run equals the original software system's run in every bit of state?
 
-The answer for a toy is yes. The path took eleven PRs, each a lowering or an executor, each checked against the
-previous one:
+The answer for a toy is yes. The construction and execution stages, followed by exact native export, are:
 
 ```text
 #374 region toy        compiled ownership mask + actor controller; one flat K/V cache; trained d128/L4
@@ -74,6 +79,7 @@ previous one:
 #384 Metal             the packed program on Apple GPUs
 #393 incremental       event-driven CPU executor: recompute only gates whose inputs changed
 #394 browser           the incremental executor in WebAssembly (the Hugging Face Space)
+#421 native export     the complete inline circuit as literal checked C, including actors and the mid-layer skill
 ```
 
 **Contributions.**
@@ -81,13 +87,16 @@ previous one:
 1. A complete lowering of a trained integer transformer *plus* its decoding loop, K/V cache, actor runtime and a
    compiled skill into one synchronous sequential circuit of a single gate type with ±1 edges (Sections 2–3).
 2. An exactness discipline: whole-state equality at every microtick between each lowering and its predecessor, and
-   between four executors, with negative controls for isolation (Section 4).
+   across four circuit executors and a native export, with negative controls for isolation (Section 4).
 3. Measurements of the cost: gates, bytes, levels, and time on CPU, incremental CPU, Metal and WebAssembly (Section 5).
+4. Exact native program extraction for the full inline toy, including actor control and learned computation,
+   with per-tick validation and a three-backend CPU cost comparison (Sections 3.10 and 5.4).
 
 **What we do not claim.** No speedup: every lowering step is slower than the tensor version it replaces. No accuracy
 gain: the circuit reproduces the trained policy's failures exactly. No hardware: the circuit has not been synthesized,
-and as is (int64 multiply gates, 12,414 levels per microtick) it would be a poor hardware design. No proof: the
-per-tick verification the form invites has not been done for this circuit. No scale: d128, four layers, one skill.
+and as is (int64 multiply gates, 12,414 levels per microtick) it would be a poor hardware design. No proof of compiler
+correctness: the circuit execution proofs in Section 2 do not establish translation equivalence for all inputs or
+certify the native binary. No scale: d128, four layers, one skill.
 
 ---
 
@@ -300,6 +309,33 @@ from 32-bit limbs; no float; no CPU fallback. One command buffer per microtick: 
 per-port narrowing; a page reads the `.npz` archives in the browser, checks their SHA-256, and runs the circuit in a Web
 Worker (the Hugging Face Space `loveofdoing/ternary-reglu`; [hf_space.md](../hf_space.md)). The wasm module is 12 KB.
 
+### 3.10 Exact native program extraction (PR #421)
+
+The packed circuit can be exported in the other direction, from a weighted graph to an ordinary program.
+`tfs.reglu_export` emits all 5,908,241 gates of the inline toy as fixed C call sites or explicit arithmetic.
+Wire addresses are literal arguments, and small affine forms share fixed-arity functions with fixed signs;
+larger forms are emitted directly. Constants, input scatter, output gather and initial state also become
+assignments. The generated program needs neither graph tables nor a graph interpreter at inference time
+([tfs_reglu_export.md](../tfs_reglu_export.md)).
+
+The primitive is arithmetic with a conditional gate: for affine values $l$ and $g$, the output is $lg$ if $g>0$
+and zero otherwise. A positive $g$ is an integer multiplier, not just a Boolean choice. The exporter retains ordered
+checked int64 negation and accumulation, evaluates the left form before the gate form, then checks the product.
+In particular, a zero gate does not suppress a left-form overflow. Each tick starts with a fresh wire bank;
+feedback uses the same bool/int8/int32/int64 port casts as the packed executor.
+
+Because the whole transition function is exported, the native program includes owner allocation, parent/child
+call and return, question and answer copying, private actor state, attention isolation, the depth bound, faults
+and halting, as well as the learned transformer, compiled phase clock and skill between blocks. The host supplies
+inputs, invokes ticks and feeds state back. This preserves the bounded, depth-two serial actors; it does not add
+parallel actors or external I/O.
+
+Equal initial wire banks and equal ordered gate arithmetic give a gate-by-gate equivalence argument, including
+the same first numerical error or successful output, and equal feedback extends it to recurrent ticks. This is
+not a machine-checked proof of either the exporter or Clang. Nor is it semantic rule discovery: learned values
+remain encoded as program constants, and no human-readable policy is recovered. The new observation is executable
+representation equivalence for the combined learned-and-compiled system, with measured costs in Section 5.4.
+
 ---
 
 ## 4. Exactness
@@ -324,6 +360,8 @@ answers, so incorrect trajectories (the 0/60 failures) must match too.
 | incremental vs packed CPU | same cases (x86-64 Linux) | 28/28 | [results/packed_reglu_fast/report.json](../results/packed_reglu_fast/report.json) |
 | wasm (node) vs packed vs incremental | the 14 held-out case/mode pairs above plus the README counterfactual (16 conversations); records, final state and per-microtick phase trace | 16/16 | [hf_space.md](../hf_space.md) |
 | headless Chrome page | microtick counts and answers on the 14 cases | equal | same |
+| direct C vs packed CPU | every raw state and observer scalar, before narrowing; 14 task cases plus 5 control trajectories | 19/19; 4,689 ticks | [reglu_export_cpu/validation.json](../results/reglu_export_cpu/validation.json) |
+| direct C vs packed vs incremental CPU | first + last case of each family, inline only, two reversed executor orders; records and final state | 28/28 groups | [reglu_export_cpu/pairs.jsonl](../results/reglu_export_cpu/pairs.jsonl) |
 
 **Negative and causal controls.** Leaky K/V reuse in either direction changes logits (detected). Changing a parent's
 secret and its length leaves every child logit and K/V cell equal, and vice versa. Adding +1 to the first child's skill
@@ -426,6 +464,47 @@ About 22 ms per microtick, single-threaded; loading decodes a 38.7 MB archive in
 
 For contrast, the architectural state that defines the run is 195,600 bytes.
 
+### 5.4 Native export: exact behavior, higher CPU cost
+
+The export was tested on the first and last held-out case in each of the seven families (14 of 484 inline cases),
+plus five trajectories covering an ordinary and changed skill result, a rejected result, and budgets of zero and
+17 tokens. Each control trajectory also checks seven frozen stopped-state ticks. All **805,345,128 raw scalar
+comparisons over 4,689 ticks** matched. A complete 313-tick changed-result conversation additionally matched in
+an isolated process with site packages disabled, no repository imports and no weight archive. Eight exporter tests
+passed, including overflow ordering, state narrowing and generated-function partitioning
+([validation](../results/reglu_export_cpu/validation.json), [tests](../results/reglu_export_cpu/unit-tests.json)).
+
+The timed experiment runs the 14 cases twice on all three backends: 28 matched groups, 84 complete conversations.
+Case order is randomized and each case's executor order is reversed on repetition. Warm inference uses the same
+observation shell; loading, compilation and equality checks are excluded. Each group matches token/control/logit
+records, skill events, attention isolation and every final state tensor. All backends retain 12/14 correct distinct
+cases and the same two out-of-range failures. The experiment uses one thread per executor on a shared 14-core
+M4 Pro with 24 GiB RAM; process CPU time is recorded separately from wall time. Peak RSS comes from three fresh
+processes, each loading one backend and completing two conversations
+([report](../results/reglu_export_cpu/report.json), [all timed groups](../results/reglu_export_cpu/pairs.jsonl)).
+
+| backend, 28 conversations each | process CPU time | wall time | peak process RSS, decimal MB |
+|---|---:|---:|---:|
+| packed full evaluation | 170.39 s | 187.53 s | 274.48 |
+| direct exported C | 347.31 s | 361.29 s | 272.01 |
+| incremental packed evaluation | 141.88 s | 153.55 s | 372.42 |
+
+Direct C uses **2.04×** the CPU time of packed full evaluation and **2.45×** that of incremental evaluation;
+the wall-time ratios are 1.93× and 2.35×. Its peak RSS is comparable to packed full evaluation. Removing the graph
+interpreter has not produced a speedup or an established RAM advantage. These measurements are distinct from the
+earlier x86 incremental benchmark: background load changed substantially, and neither table establishes a universal
+speed ratio. An initial external-drive attempt stopped with an instruction-fetch `SIGBUS` matching the packed
+baseline's code page; the underlying OS/storage cause is unresolved. The completed run used checksum-identical
+sources, dependencies and native libraries staged on internal storage. The interrupted evidence is kept separately
+([staging](../results/reglu_export_cpu/internal-staging.json), [crash summary](../results/reglu_export_cpu/aborted-external-drive-run/crash-summary.json)).
+
+The emitted C source is 347,999,165 bytes and its native library 173,166,832 bytes, compared with 136,745,556 bytes
+of resident packed arrays and the 38,679,082-byte archive. Both full evaluators use the same 48,729,200-byte wire
+workspace. The recorded final build took 1,519.41 s with 374 unchanged object files reused from partial attempts;
+this is not a clean-build timing. Source hashes, compiler flags and build history are archived with the report.
+The exported build uses Clang `-O1` without function inlining; both existing packed backends use their production
+`-O3` configuration. The experiment measures these implementations, not an optimal native compilation strategy.
+
 ---
 
 ## 6. Limitations
@@ -436,6 +515,10 @@ For contrast, the architectural state that defines the run is 195,600 bytes.
 - **One skill, invoked by protocol.** The skill reads visible token IDs and fires on a fixed marker; it is not invoked
   from an arbitrary hidden state, and there is no skill selection.
 - **Serial actors.** Actors interleave in one cache, one token at a time. No parallel actors, no K/V reclamation, no I/O.
+- **Literal extraction, not learned-rule recovery.** The C export includes the actors and learned transformer, but
+  retains learned values as constants. It establishes tested executable equivalence, not a high-level symbolic policy,
+  a production-model conversion, or a proof of exporter/native-compiler correctness. The existing circuit STARK does
+  not certify execution of the native binary.
 - **Slower than tensors.** Every lowering step is slower than its predecessor (Section 5.2); the circuit is roughly an
   order of magnitude slower than the compiled clock with tensor kernels even with the incremental executor. Metal is
   slower than the CPU. The tensor version remains the practical way to run this model.
@@ -447,7 +530,8 @@ For contrast, the architectural state that defines the run is 195,600 bytes.
 - **The learned policy's failures remain.** 0/60 out of range; 35/60 for inline direct leaves in that range. Exact
   circuits do not fix a learned caller.
 - **Single runs.** One training seed; one development run whose held-out split informed the design; each timing table
-  is one benchmark on a shared machine (the incremental speedup on a different, x86 machine, never on the Mac).
+  is one benchmark on a shared machine. The original incremental speedup is from x86; Section 5.4 reports a separate
+  M4 Pro comparison under changing background load.
 - **Hardware and migration are not shown; proofs for one conversation.** Section 2's consequences are properties of the
   form. Per-tick STARK proofs were run for one whole leaf conversation (55 ticks, verified as a chain from the public
   prompt to the halted final state and its answer; tampered answers, states, wires, prompts, tick orders and proof bytes
@@ -522,7 +606,7 @@ not its activations.
 
 Every component is known. The thing we did not find is the composition: a trained LM, its decoding loop, cache
 management, a multi-actor runtime and a compiled skill as **one fixed combinational program plus registers**, run by
-a host that only copies state, and checked bit-exactly per microtick across four executors. That is an integration
+a host that invokes ticks and copies state, and checked bit-exactly per microtick across circuit executors and a native export. That is an integration
 result at toy scale, appropriate for a technical report or a workshop / demo track, not a main-conference contribution
 without a payoff the form uniquely enables (a per-tick proof of a whole real run, a synthesis study, or a scaled model; the first is now done for one 55-tick conversation, Section 2).
 
@@ -535,6 +619,11 @@ ReGLU gates, and it can be made to agree with the ordinary software system in ev
 on CPUs, a GPU and a browser. It is slower than the software it replaces, and it reproduces that software's mistakes
 exactly. What the form buys is a machine whose entire state is 195,600 bytes and whose every step is the same fixed
 function, which is the shape that per-step proofs, exact replay and hardware need. Per-step proofs are now shown for one whole real conversation (Section 2); replay across machines and hardware remain to be shown.
+
+The complete transition function also exports to ordinary checked C, with the actor machinery and mid-forward skill
+preserved. This demonstrates an executable representation change for the combined system. The literal export is
+slower than the packed evaluators and exposes no recovered high-level policy; optimizing or abstracting that program
+is a separate problem.
 
 **Reproduce.** The archives live on Hugging Face (`loveofdoing/ternary-recurrent-reglu`) and are fetched and checked
 against `manifest.json` by:
@@ -549,6 +638,21 @@ python -m tfs.packed_reglu_fast_eval --out build/packed_reglu_fast --repeats 2 -
 unset TERN_NO_GPU; python -m tfs.packed_reglu_gpu_eval --out build/packed_gpu_comparison  # Apple Metal
 uv run python space/reglu/check_exact.py                                   # wasm vs native executors
 ```
+
+Exact native export and the full CPU comparison (use a fresh export destination):
+
+```sh
+export TERN_DEVICE=cpu TERN_NO_GPU=1 TERN_THREADS=1
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
+python -m tfs.reglu_export examples/weights/recurrent_reglu/inline.npz build/exact-inline
+python build/exact-inline/build.py --jobs 8
+python -m pytest -n0 -q tests/test_reglu_export.py
+python -m tfs.reglu_export_eval --source examples/weights/recurrent_reglu/inline.npz \
+  --exported build/exact-inline --out build/exact-inline-results
+```
+
+The native library is platform-specific. Standalone distribution needs `program.py`, `program.so`,
+`manifest.json` and `build.json`; [tfs_reglu_export.md](../tfs_reglu_export.md) documents the state ABI and isolated run.
 
 Earlier stages (training, clock, recurrent graph, arithmetic and flat lowering) have their commands in
 [tfs_actor_mid_toy.md](../tfs_actor_mid_toy.md), [tfs_compiled_clock_toy.md](../tfs_compiled_clock_toy.md),

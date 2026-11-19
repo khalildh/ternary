@@ -1,5 +1,5 @@
 % An LLM agent as one clocked circuit: exact, replayable and provable tick by tick.
-% Draft, 2026-11-11. Sources for every number: docs/paper/recurrent_reglu.md (the long working paper) and the reports
+% Draft, updated 2026-11-19. Sources for every number: docs/paper/recurrent_reglu.md (the long working paper) and the reports
 % it cites; the per-tick proofs: docs/wire_stark.md, "Per-tick proofs of the recurrent ReGLU toy".
 % The full 55-tick leaf proof: 2026-11-11, PR #400 (docs/wire_stark.md). \tbd{} marks what is still open.
 \documentclass[11pt]{article}
@@ -45,7 +45,11 @@ we prove a complete 55-microtick conversation, chained from the public prompt to
 (4.7\,h to prove on a laptop, 283\,s and 5.0\,MB per tick, 11\,s to verify). Because model, runtime and
 tool share one representation, the same wires serve interpretation: we trace behaviors exactly from learned
 activations through cache state, compiled delegation and the tool and back, and we prove one counterfactual
-intervention, a single transplanted cache entry that changes the operand the agent writes. The system is a toy (width 128,
+intervention, a single transplanted cache entry that changes the operand the agent writes. We also export the entire
+inline circuit, including its actors, as checked C instructions without a graph interpreter: 19 trajectories match
+over 4{,}689 microticks, but the native program uses 2.04$\times$ the CPU time of packed evaluation with comparable
+peak memory. This is literal extraction, with learned values retained as constants, not high-level rule discovery.
+The system is a toy (width 128,
 four layers, one skill) and slower than the tensor software it replaces; we report the costs and what is not shown.
 \end{abstract}
 
@@ -87,6 +91,7 @@ trained policy's mistakes are proved as faithfully as its successes.
 claim & established by & scope \\\midrule
 lowering preserves the agent & equality tests & 968 runs (tensor stages), 224 (scalar) \\
 executors agree (CPU, Metal, wasm) & equality tests & 16--56 runs per pair \\
+native export preserves the circuit & equality tests & 19 trajectories; 28 timed groups \\
 this circuit execution is correct & STARK, chained & every gate, every tick, 1 run \\\bottomrule
 \end{tabular}
 \caption{What is tested and what is proved.}\label{tab:guarantees}
@@ -102,13 +107,15 @@ reach of commodity hardware for a small agent, and \S\ref{sec:scaling} measures 
 \item A complete lowering of a trained integer transformer \emph{plus} its decoding loop, cache, multi-actor runtime
 and a compiled skill into one synchronous circuit of a single gate type with $\pm1$ edges (\S\ref{sec:machine},
 \S\ref{sec:construction}).
-\item An exactness discipline: whole-state equality between every lowering and its predecessor and across four
-executors, at every microtick on full conversations, with negative controls for isolation (\S\ref{sec:exact}).
+\item An exactness discipline: whole-state equality between every lowering and its predecessor and across circuit
+executors and a native export, at every microtick on full conversations, with negative controls for isolation (\S\ref{sec:exact}).
 \item Per-tick STARK proofs of real runs of the 5.9M-gate circuit, with a static bound analysis that makes field
 arithmetic over Goldilocks coincide with the circuit's checked int64 arithmetic, chained by state commitments into a
 proof of a whole conversation (\S\ref{sec:proofs}).
 \item Measured costs of each step: gates, bytes, levels, time on CPU, incremental CPU, Metal and WebAssembly, and
 prover time, memory and proof size (\S\ref{sec:cost}, \S\ref{sec:proofs}).
+\item Exact native program extraction for the complete inline toy, including actor control and learned computation,
+with per-tick validation and a three-backend CPU comparison (\S\ref{sec:native}).
 \item Exact interpretability down to single gates: provenance for every gate, exact patching and attribution, a
 mechanism for one behavior that is complete at the level of residual sites, heads, cache entries and FFN codes, an
 exact causal trace of a delegated conversation across learned and compiled state, gate-level repairs of a failure
@@ -272,7 +279,8 @@ recurrent graph & one state-to-state integer graph, six microticks per token (60
 compiled arithmetic & division, isqrt, normalization as ReGLU programs (878 nodes) \\
 scalar ReGLU & 5{,}908{,}241 gates, 15{,}593{,}046 nonzero $\pm1$ edges, 12{,}414 levels per microtick \\
 packed & uint32 wiring, one sign bit per edge: 38.7\,MB archive, 136.7\,MB resident \\
-executors & packed CPU, incremental CPU, Apple Metal, WebAssembly \\\bottomrule
+executors & packed CPU, incremental CPU, Apple Metal, WebAssembly \\
+native export & literal checked C for the full inline circuit; 173.17\,MB native library \\\bottomrule
 \end{tabular}
 \caption{The lowering pipeline.}\label{tab:lowering}
 \end{table}
@@ -295,7 +303,9 @@ scalar ReGLU vs arithmetic graph (16 per family $\times$ 7 $\times$ 2; + every m
 packed CPU vs unpacked CPU & 56/56 \\
 Metal vs packed CPU & 28/28 \\
 incremental vs packed CPU & 28/28 \\
-WebAssembly vs packed vs incremental (incl. per-microtick phase trace) & 16/16 \\\bottomrule
+WebAssembly vs packed vs incremental (incl. per-microtick phase trace) & 16/16 \\
+direct C vs packed (raw state and observers at every microtick) & 19/19 trajectories \\
+direct C vs packed vs incremental (records and final state) & 28/28 groups \\\bottomrule
 \end{tabular}
 \caption{Equality checks along the lowering and across executors.}\label{tab:exact}
 \end{table}
@@ -343,6 +353,64 @@ In a browser the incremental executor compiled to WebAssembly runs a 55-microtic
 a 313-microtick chain in 7.0--7.4\,s (about 22\,ms per microtick, single-threaded; native: 0.7\,s and 3.9\,s). Memory is
 far above the state: 137\,MB of packed program, a 49\,MB workspace (136\,MB more for the incremental executor), about
 450\,MB on Metal, against 195{,}600 bytes of state.
+
+\subsection{Exact native program extraction}\label{sec:native}
+
+The entire inline circuit can also be exported from its packed weights to ordinary C instructions
+(PR~\#421). Each of its 5{,}908{,}241 gates becomes a fixed call site or explicit arithmetic: wire addresses are
+literals, small affine forms share fixed-arity functions with fixed signs, and larger forms are emitted directly.
+Constants, input scatter, output gather and initial state become assignments. No graph tables or graph interpreter
+are needed at inference time. For affine values $l$ and $g$, a gate computes $lg$ if $g>0$ and zero otherwise;
+a positive $g$ scales the value, rather than merely selecting a Boolean branch. Ordered checked int64 negation,
+accumulation and multiplication are preserved, including a left-form overflow when the gate is zero. Feedback
+retains the same per-port narrowing.
+
+This exports the \emph{combined} transition function: learned transformer computation, owner allocation,
+parent/child call and return, token copying, private actor state, attention isolation, depth bounds, faults and
+halting, the phase clock, and the skill between blocks. The host still invokes ticks and feeds state back.
+The actors remain bounded and serial. Learned values remain encoded as constants; literal extraction does not
+recover human-readable rules or a symbolic policy. Equal wire initialization and ordered gate operations give
+an inductive equivalence argument, but the exporter and native compiler are not machine-verified, and the circuit
+STARK does not certify execution of the resulting binary.
+
+\paragraph{Validation.} The first and last held-out case in each family give 14 of the 484 inline cases.
+Five additional trajectories cover ordinary and changed skill results, a rejected result, zero/17-token budgets,
+and seven frozen stopped-state ticks per control trajectory. All 19 trajectories matched at every microtick:
+4{,}689 ticks and 805{,}345{,}128 raw state/observer scalar comparisons before narrowing. A complete 313-tick
+changed-result conversation also matched in an isolated process with site packages disabled, no repository imports
+and no archive. Eight exporter tests passed, including overflow ordering, state narrowing and function partitioning.
+
+\paragraph{Cost.} We run each of the 14 cases twice on packed full evaluation, direct C and incremental packed
+evaluation: 28 matched groups, or 84 conversations. Case order is randomized, with each case's executor order
+reversed on repetition. Warm inference uses identical diagnostics; load, build and equality checks are excluded.
+All groups match token/control/logit records, skill events, attention isolation and final state. All backends retain
+12/14 correct distinct cases and the same two out-of-range failures.
+
+\begin{table}[htbp]\centering\small
+\begin{tabular}{@{}lrrr@{}}\toprule
+backend, 28 conversations & CPU time (s) & wall time (s) & peak RSS (MB) \\\midrule
+packed full evaluation & 170.39 & 187.53 & 274.48 \\
+direct exported C & 347.31 & 361.29 & 272.01 \\
+incremental packed & 141.88 & 153.55 & 372.42 \\\bottomrule
+\end{tabular}
+\caption{Native-export comparison on a shared M4 Pro, one CPU thread per executor. MB are decimal. Peak RSS is
+measured separately in fresh processes, each loading one backend and running two conversations.}
+\label{tab:native-cost}
+\end{table}
+
+Direct C uses 2.04$\times$ the CPU time of packed full evaluation and 2.45$\times$ that of incremental evaluation
+(wall-time ratios: 1.93$\times$ and 2.35$\times$). Peak RSS is comparable to full packed evaluation; this single
+measurement establishes no general RAM advantage. The emitted source is 348.00\,MB and the native library
+173.17\,MB, against 136.75\,MB of packed arrays and a 38.68\,MB archive; both full evaluators use a 48.73\,MB
+wire workspace. Clang uses \texttt{-O1} without inlining for the export and the existing production
+\texttt{-O3} configuration for the packed backends. A recorded 1{,}519.41\,s final build reused 374 object files,
+so it is not a clean-build timing. These are implementation measurements, not optimal compilation bounds.
+
+Background load varied substantially. An initial external-drive run stopped with an instruction-fetch
+\texttt{SIGBUS} matching the packed baseline's code page; its underlying OS/storage cause is unresolved.
+The completed run used checksum-identical sources, NumPy and native binaries staged on internal storage.
+Raw results, source hashes, build history and the separately retained interrupted run are in
+\texttt{docs/results/reglu\_export\_cpu/}; \texttt{docs/tfs\_reglu\_export.md} gives reproduction commands.
 
 % ---------------------------------------------------------------------------------------------------------------------
 \section{Proving ticks}\label{sec:proofs}
@@ -747,6 +815,9 @@ Exact access to every gate makes the system \emph{inspectable}; it does not supp
 sites matched what we already knew, and it ran on one task per family.
 \item \textbf{Ternary edges $\neq$ ternary model.} Edges are $\pm1$, but constant cells (including learned weights) and
 activations are int64.
+\item \textbf{Native extraction is literal.} The C export preserves the tested actor and model behavior but retains
+learned values as constants. It is slower than the packed backends in \S\ref{sec:native}, recovers no high-level
+policy, and has not been applied to the production model. Native compiler correctness is not proved by the circuit STARK.
 \item \textbf{No hardware.} Gates are checked int64 products 12{,}414 levels deep; synthesis would need narrow datapaths
 derived from the proven bounds and time-multiplexing, neither done.
 \end{itemize}
@@ -796,7 +867,7 @@ logic simulation \cite{ulrich1969}; delta networks \cite{neil2016delta} and Delt
 \paragraph{Novelty, stated narrowly.} Every component is known: networks as circuits, programs in weights, isolated
 self-calls, event-driven simulation, STARKs over machine traces. We claim no new gate type and no new proof system. What
 we did not find is the composition: a \emph{trained} language model, its decoder, a stateful multi-actor runtime and an
-internal tool composed into \emph{one fixed transition system}, validated bit-exactly across four executors at every
+internal tool composed into \emph{one fixed transition system}, validated bit-exactly across circuit executors and a native export at every
 microtick, with a complete execution proved tick by tick, and the same representation used for exact causal tracing
 across learned and compiled state and for a proved counterfactual intervention. We do not claim the first
 cryptographic proof of an LLM agent \cite{wang2026zkagent} nor the first formal approach to mechanistic
@@ -833,7 +904,9 @@ slower, and it repeats the trained policy's mistakes exactly. What the form buys
 195{,}600 bytes and whose every step is the same fixed integer function: one exact object that can be executed,
 replayed, causally interrogated and cryptographically verified. We used it to prove a whole conversation, tick by tick,
 from its public prompt, to trace behaviors across learned and compiled state, and to prove one counterfactual
-intervention. Scaling the model, aggregating the per-tick proofs, and deriving
+intervention. The same transition function also exports to ordinary checked C, including its actor machinery and
+mid-forward skill, with exact agreement on the tested trajectories; this literal representation change gives no
+speedup or recovered symbolic policy. Scaling the model, aggregating the per-tick proofs, and deriving
 narrow hardware datapaths from the proven bounds are engineering next steps; the scientific one is to scale the hypothesis-free screen, which found one carrier a targeted trace missed, to more
 tasks and models and see whether it finds mechanisms, not only carriers.
 
@@ -844,6 +917,8 @@ tasks and models and see whether it finds mechanisms, not only carriers.
 \item Packed archives: Hugging Face model repository \texttt{loveofdoing/ternary-recurrent-reglu}.
 \item Proving commands: \texttt{docs/wire\_stark.md}, section ``Per-tick proofs of the recurrent ReGLU toy''.
 \item In the browser: Hugging Face Space \texttt{loveofdoing/ternary-reglu}.
+\item Exact native export, tests and CPU comparison: \texttt{docs/tfs\_reglu\_export.md}; raw evidence in
+\texttt{docs/results/reglu\_export\_cpu/}.
 \end{itemize}
 {\small
 \begin{verbatim}
@@ -851,6 +926,12 @@ python -m tfs.reglu_weights          # fetch the archives, check SHA-256
 python -m tfs.packed_reglu run \
     examples/weights/recurrent_reglu/inline.npz
 wire_stark reglu-calibrate | reglu-setup | reglu-prove | reglu-verify
+python -m tfs.reglu_export \
+    examples/weights/recurrent_reglu/inline.npz build/exact-inline
+python build/exact-inline/build.py --jobs 8
+python -m tfs.reglu_export_eval \
+    --source examples/weights/recurrent_reglu/inline.npz \
+    --exported build/exact-inline --out build/exact-inline-results
 \end{verbatim}
 }
 
