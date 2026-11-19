@@ -1,0 +1,363 @@
+# Integer-only adaptive factor search for a nonlinear N-role relation.
+# Run: TERN_COMPILER=python uv run python -m tern.compiler examples/adaptive_nary_energy.tern --run
+
+let argv = args()
+let rule_mode = 0 # AND3
+if len(argv) > 1 && argv[1] == "exception" { rule_mode = 1 }
+
+fn modpos(a: int, b: int) -> int { let r = a % b; if r < 0 { return r + b }; return r }
+fn divpos(a: int, b: int) -> int { return (a - modpos(a, b)) / b }
+fn power2(i: int) -> int { let p = 1; for _ in 0..i { p = p * 2 }; return p }
+fn bit(x: int, i: int) -> int { return modpos(divpos(x, power2(i)), 2) }
+fn ones(x: int, n: int) -> int { let k = 0; for i in 0..n { k = k + bit(x, i) }; return k }
+fn character(x: int, mask: int, n: int) -> int {
+    let p = 0
+    for i in 0..n { if bit(mask, i) == 1 { p = modpos(p + bit(x, i), 2) } }
+    if p == 0 { return 1 }
+    return -1
+}
+fn energy(x: int, n: int, terms: list[int]) -> int {
+    let e = 0
+    for code in terms {
+        let mask = modpos(code, 65536)
+        let gain = 1 - 2 * divpos(code, 65536)
+        e = e - gain * character(x, mask, n)
+    }
+    return e
+}
+fn flipped(x: int, i: int) -> int {
+    if bit(x, i) == 0 { return x + power2(i) }
+    return x - power2(i)
+}
+fn valid(x: int, roles: list[int], n: int) -> logic {
+    let a = bit(x, roles[0]); let b = bit(x, roles[1]); let c = bit(x, roles[2])
+    let target = a * b * c
+    if rule_mode == 1 { target = modpos(a + b + c + target, 2) }
+    return bit(x, n - 1) == target
+}
+fn affine_basis(training: list[int], n: int) -> list[int] {
+    let pivots: list[int] = []
+    for _ in 0..n { push(pivots, 0) }
+    let anchor = training[0]
+    for x in training {
+        let residual = bit_xor(x, anchor)
+        for reverse in 0..n {
+            let i = n - 1 - reverse
+            if bit(residual, i) == 1 {
+                if pivots[i] == 0 { pivots[i] = residual; break }
+                residual = bit_xor(residual, pivots[i])
+            }
+        }
+    }
+    let masks: list[int] = []
+    for free in 0..n {
+        if pivots[free] == 0 {
+            let mask = power2(free)
+            for i in 0..n {
+                if pivots[i] != 0 && character(pivots[i], mask, n) == -1 {
+                    mask = mask + power2(i)
+                }
+            }
+            push(masks, mask)
+        }
+    }
+    return masks
+}
+fn base_candidates(training: list[int], n: int) -> list[int] {
+    let masks: list[int] = []
+    let seen: set[int] = set_new()
+    for i in 0..n {
+        let a = power2(i)
+        push(masks, a); set_add(seen, a)
+        for j in i + 1..n {
+            let b = a + power2(j)
+            push(masks, b); set_add(seen, b)
+            for k in j + 1..n {
+                let c = b + power2(k)
+                push(masks, c); set_add(seen, c)
+            }
+        }
+    }
+    for mask in affine_basis(training, n) {
+        if -set_has(seen, mask) { push(masks, mask); set_add(seen, mask) }
+    }
+    return masks
+}
+fn adaptive_candidates(training: list[int], n: int, beam: int) -> list[int] {
+    let masks = base_candidates(training, n)
+    let seen: set[int] = set_new()
+    for mask in masks { set_add(seen, mask) }
+    let eligible: list[int] = []
+    let strength: list[int] = []
+    for mask in masks {
+        if ones(mask, n) == 3 && bit(mask, n - 1) == 1 {
+            let score = 0
+            for x in training { score = score + character(x, mask, n) }
+            push(eligible, mask); push(strength, abs(score))
+        }
+    }
+    let chosen: set[int] = set_new()
+    for _ in 0..min(beam, len(eligible)) {
+        let best = -1; let best_strength = -1
+        for j in 0..len(eligible) {
+            if -set_has(chosen, j) && strength[j] > best_strength {
+                best = j; best_strength = strength[j]
+            }
+        }
+        if best >= 0 {
+            set_add(chosen, best)
+            for role in 0..n - 1 {
+                if bit(eligible[best], role) == 0 {
+                    let extension = eligible[best] + power2(role)
+                    if -set_has(seen, extension) {
+                        push(masks, extension); set_add(seen, extension)
+                    }
+                }
+            }
+        }
+    }
+    return masks
+}
+fn exhaustive_candidates(n: int) -> list[int] {
+    let masks: list[int] = []
+    for mask in 1..power2(n) { push(masks, mask) }
+    return masks
+}
+fn learn(training: list[int], n: int, candidates: list[int], max_terms: int) -> list[int] {
+    let terms: list[int] = []
+    let used: set[int] = set_new()
+    let contrast_count = n + divpos(n * (n - 1), 2)
+    for _ in 0..max_terms {
+        let active: list[list[int]] = []
+        for x in training {
+            let row: list[int] = []
+            let positive = energy(x, n, terms)
+            for i in 0..n {
+                let bad = 0
+                if 1 + positive - energy(flipped(x, i), n, terms) > 0 { bad = 1 }
+                push(row, bad)
+            }
+            for i in 0..n {
+                for j in i + 1..n {
+                    let bad = 0
+                    if 1 + positive - energy(flipped(flipped(x, i), j), n, terms) > 0 { bad = 1 }
+                    push(row, bad)
+                }
+            }
+            assert(len(row) == contrast_count, "contrast row length")
+            push(active, row)
+        }
+        let best_mask = 0; let best_correlation = 0
+        for mask in candidates {
+            if -set_has(used, mask) {
+                let flags: list[int] = []
+                for i in 0..n { push(flags, bit(mask, i)) }
+                for i in 0..n {
+                    for j in i + 1..n {
+                        push(flags, modpos(bit(mask, i) + bit(mask, j), 2))
+                    }
+                }
+                let correlation = 0
+                for k in 0..len(training) {
+                    let relevant = 0
+                    for j in 0..contrast_count { relevant = relevant + flags[j] * active[k][j] }
+                    correlation = correlation + character(training[k], mask, n) * relevant
+                }
+                if abs(correlation) > abs(best_correlation) {
+                    best_mask = mask; best_correlation = correlation
+                }
+            }
+        }
+        if best_mask == 0 || best_correlation == 0 { break }
+        set_add(used, best_mask)
+        let sign_bit = 0
+        if best_correlation < 0 { sign_bit = 1 }
+        push(terms, best_mask + 65536 * sign_bit)
+    }
+    return terms
+}
+fn cutoff(training: list[int], n: int, terms: list[int]) -> int {
+    let limit = energy(training[0], n, terms)
+    for x in training { if energy(x, n, terms) > limit { limit = energy(x, n, terms) } }
+    return limit
+}
+fn calibration_candidates(validation: list[int], n: int) -> set[int] {
+    let candidates: set[int] = set_new()
+    for x in validation {
+        set_add(candidates, x)
+        for i in 0..n {
+            set_add(candidates, flipped(x, i))
+            for j in i + 1..n { set_add(candidates, flipped(flipped(x, i), j)) }
+        }
+    }
+    return candidates
+}
+fn select_count(training: list[int], validation: list[int], roles: list[int],
+                n: int, learned: list[int]) -> list[int] {
+    let candidates = calibration_candidates(validation, n)
+    let best_k = 0; let best_num = -1; let best_den = 1
+    for k in 0..len(learned) + 1 {
+        let terms = learned[0..k]
+        let limit = cutoff(training, n, terms)
+        let tp = 0; let fp = 0; let missed = 0
+        for x in set_items(candidates) {
+            let truth = valid(x, roles, n)
+            let accepted = energy(x, n, terms) <= limit
+            if truth && accepted { tp = tp + 1 }
+            if -truth && accepted { fp = fp + 1 }
+            if truth && -accepted { missed = missed + 1 }
+        }
+        let numerator = 2 * tp
+        let denominator = 2 * tp + fp + missed
+        if denominator > 0 &&
+           (best_num < 0 || numerator * best_den > best_num * denominator) {
+            best_k = k; best_num = numerator; best_den = denominator
+        }
+    }
+    return [best_k, best_num, best_den]
+}
+fn f1_q10000(tp: int, fp: int, missed: int) -> int {
+    let denominator = 2 * tp + fp + missed
+    if denominator == 0 { return 0 }
+    return divpos(20000 * tp + divpos(denominator, 2), denominator)
+}
+fn evaluate_cues(test: list[int], training: list[int], roles: list[int],
+                 n: int, terms: list[int], limit: int, seed: int, errors: int) -> list[int] {
+    let observed: set[int] = set_new()
+    for x in training { set_add(observed, x) }
+    let tp = 0; let fp = 0; let missed = 0
+    let unseen_truth = 0; let unseen_hits = 0
+    let source_hits = 0; let queries = min(32, len(test))
+    for q in 0..queries {
+        let source = test[q]
+        let positions: list[int] = []
+        for i in 0..n { push(positions, i) }
+        rand_seed(seed * 1000 + q + 100 * errors)
+        shuffle(positions)
+        let missing = positions[0..4]
+        let known = positions[4..n]
+        let base = source
+        for i in missing { if bit(base, i) == 1 { base = base - power2(i) } }
+        if errors == 1 { base = flipped(base, known[0]) }
+        let qtp = 0; let qfp = 0; let qmissed = 0
+        for repair in 0..len(known) * errors + 1 {
+            let repaired = base
+            if repair > 0 { repaired = flipped(base, known[repair - 1]) }
+            for assignment in 0..16 {
+                let x = repaired
+                for j in 0..4 {
+                    if bit(assignment, j) == 1 { x = x + power2(missing[j]) }
+                }
+                let truth = valid(x, roles, n)
+                let accepted = energy(x, n, terms) <= limit
+                if truth && accepted { qtp = qtp + 1 }
+                if -truth && accepted { qfp = qfp + 1 }
+                if truth && -accepted { qmissed = qmissed + 1 }
+                if truth && -set_has(observed, x) {
+                    unseen_truth = unseen_truth + 1
+                    if accepted { unseen_hits = unseen_hits + 1 }
+                }
+                if x == source && accepted { source_hits = source_hits + 1 }
+            }
+        }
+        tp = tp + qtp; fp = fp + qfp; missed = missed + qmissed
+    }
+    return [tp, fp, missed, unseen_truth, unseen_hits, source_hits, queries,
+            f1_q10000(tp, fp, missed)]
+}
+fn evaluate_targets(test: list[int], n: int, terms: list[int], limit: int) -> int {
+    let correct = 0
+    for x in test {
+        if energy(x, n, terms) <= limit && energy(flipped(x, n - 1), n, terms) > limit {
+            correct = correct + 1
+        }
+    }
+    return correct
+}
+
+let n = 12
+if len(argv) > 0 { n = parse_int(argv[0]) }
+assert(n == 10 || n == 12 || n == 16, "arity must be 10, 12, or 16")
+let repeats = 3
+if n == 16 { repeats = 2 }
+for seed in 0..repeats {
+    let inputs: list[int] = []
+    for i in 0..n - 1 { push(inputs, i) }
+    rand_seed(42000 + 100 * n + seed)
+    shuffle(inputs)
+    let roles = inputs[0..3]
+    let all_valid: list[int] = []
+    for prefix in 0..power2(n - 1) {
+        let a = bit(prefix, roles[0]); let b = bit(prefix, roles[1]); let c = bit(prefix, roles[2])
+        let special = a * b * c
+        let y = special
+        if rule_mode == 1 { y = modpos(a + b + c + special, 2) }
+        let x = prefix + y * power2(n - 1)
+        push(all_valid, x)
+    }
+    rand_seed(43000 + 100 * n + seed)
+    shuffle(all_valid)
+    let natural_count = 128
+    if n == 10 { natural_count = 64 }
+    let natural_test = all_valid[0..natural_count]
+    let natural_special = 0
+    for x in natural_test {
+        if bit(x, roles[0]) * bit(x, roles[1]) * bit(x, roles[2]) == 1 {
+            natural_special = natural_special + 1
+        }
+    }
+    let zero: list[int] = []; let one: list[int] = []
+    for x in all_valid[natural_count..len(all_valid)] {
+        if bit(x, roles[0]) * bit(x, roles[1]) * bit(x, roles[2]) == 0 { push(zero, x) } else {
+            push(one, x)
+        }
+    }
+    rand_seed(43100 + 100 * n + seed)
+    shuffle(zero); shuffle(one)
+    let train_each = 96; let val_each = 32; let test_each = 64
+    if n == 10 { train_each = 24; val_each = 6; test_each = 12 }
+    assert(len(zero) >= train_each + val_each + test_each &&
+           len(one) >= train_each + val_each + test_each,
+           "not enough balanced train/validation/test inputs")
+    let training: list[int] = []
+    let validation: list[int] = []
+    let balanced_test: list[int] = []
+    for x in zero[0..train_each] { push(training, x) }
+    for x in one[0..train_each] { push(training, x) }
+    for x in zero[train_each..train_each + val_each] { push(validation, x) }
+    for x in one[train_each..train_each + val_each] { push(validation, x) }
+    for x in zero[train_each + val_each..train_each + val_each + test_each] { push(balanced_test, x) }
+    for x in one[train_each + val_each..train_each + val_each + test_each] { push(balanced_test, x) }
+    let natural_ones = 0
+    for x in natural_test { if bit(x, n - 1) == 1 { natural_ones = natural_ones + 1 } }
+    let base = base_candidates(training, n)
+    let adaptive = adaptive_candidates(training, n, 32)
+    let methods = ["base", "adaptive"]
+    if n == 10 { push(methods, "exhaustive") }
+    for method in methods {
+        let candidates = base
+        if method == "adaptive" { candidates = adaptive }
+        if method == "exhaustive" { candidates = exhaustive_candidates(n) }
+        let start = clock_ns()
+        let learned = learn(training, n, candidates, 8)
+        let train_us = divpos(clock_ns() - start, 1000)
+        let selection = select_count(training, validation, roles, n, learned)
+        let terms = learned[0..selection[0]]
+        let limit = cutoff(training, n, terms)
+        let clean = evaluate_cues(balanced_test, training, roles, n, terms, limit,
+                                  45000 + seed + 100 * n, 0)
+        let noisy = evaluate_cues(balanced_test, training, roles, n, terms, limit,
+                                  45000 + seed + 100 * n, 1)
+        let balanced_correct = evaluate_targets(balanced_test, n, terms, limit)
+        let natural_correct = evaluate_targets(natural_test, n, terms, limit)
+        print(format("RUN rule={} n={} seed={} roles={} method={} candidates={} exhaustive={} train={} validation={} balanced_test={} natural_test={} natural_special={} natural_ones={} train_us={} selected={} learned={} cutoff={} val_f1_q10000={} balanced_last={}/{} natural_last={}/{} clean={}/{}/{} clean_f1_q10000={} clean_unseen={}/{} clean_source={}/{} noisy={}/{}/{} noisy_f1_q10000={} noisy_unseen={}/{} noisy_source={}/{}",
+                     rule_mode, n, seed, roles, method, len(candidates), power2(n) - 1,
+                     len(training), len(validation), len(balanced_test), len(natural_test),
+                     natural_special, natural_ones, train_us, selection[0], learned,
+                     limit, divpos(10000 * selection[1], selection[2]),
+                     balanced_correct, len(balanced_test), natural_correct, len(natural_test),
+                     clean[0], clean[1], clean[2], clean[7], clean[4], clean[3],
+                     clean[5], clean[6], noisy[0], noisy[1], noisy[2], noisy[7],
+                     noisy[4], noisy[3], noisy[5], noisy[6]))
+    }
+}
