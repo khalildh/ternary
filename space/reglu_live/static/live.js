@@ -4,7 +4,9 @@
 //
 //   counters(M, net, pack)   the provenance node of every gate (pack.runs, from prepare.py) written into the
 //                            WebAssembly memory and handed to the executor: per microtick it counts, per node, the
-//                            gates evaluated, changed and nonzero (C, during the step; nothing is shipped per gate)
+//                            gates evaluated, changed and nonzero, and the gates kept by the selectors for the next
+//                            state (and the observers) under this tick's values (C, during the step; nothing is
+//                            shipped per gate)
 //   new Live(net, pack)      start(prompt, limit, delta) is Run.run's setup (space/reglu/static/toy.js); step() is
 //                            one Run.tick; frame() copies the values the page shows
 //
@@ -55,6 +57,9 @@ export class Live {
         this.nev = new Uint32Array(buf, M._h_nev(), n);
         this.nch = new Uint32Array(buf, M._h_nch(), n);
         this.nnz = new Uint32Array(buf, M._h_nnz(), n);
+        this.nkeep = new Uint32Array(buf, M._h_nkeep(), n);
+        this.nkeepo = new Uint32Array(buf, M._h_nkeepo(), n);
+        this.nchkeep = new Uint32Array(buf, M._h_nchkeep(), n);
       }
     }
   }
@@ -99,7 +104,8 @@ export class Live {
       for (let i = 0; i < w.length; i++) a[i] = this.wires[w[i]];
       f.probes[k] = a;
     }
-    if (this.counted) f.counts = {ev: this.nev.slice(), ch: this.nch.slice(), nz: this.nnz.slice()};
+    if (this.counted) f.counts = {ev: this.nev.slice(), ch: this.nch.slice(), nz: this.nnz.slice(), keep: this.nkeep.slice(),
+      keepo: this.nkeepo.slice(), chkeep: this.nchkeep.slice()};
     f.records = r.records.slice(this.sentRecords); f.events = r.events.slice(this.sentEvents);
     this.sentRecords = r.records.length; this.sentEvents = r.events.length;
     return f;
