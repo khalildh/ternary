@@ -1,0 +1,315 @@
+# Tern-only learning and all-answer retrieval over 16 binary roles.
+# Learn eight signed, disjoint pair constraints from 64 positive states.
+# Run: TERN_COMPILER=python uv run python -m tern.compiler examples/learned_value_memory16.tern --run
+import sup
+
+fn modpos(a: int, b: int) -> int { let r = a % b; if r < 0 { return r + b }; return r }
+fn divpos(a: int, b: int) -> int { return (a - modpos(a, b)) / b }
+fn bit_of(state: int, role: int) -> int {
+    let power = 1
+    for k in 0..role { power = power * 2 }
+    return modpos(divpos(state, power), 2)
+}
+fn pair_code(i: int, j: int, parity: int) -> int { return i + 16 * j + 256 * parity }
+fn pair_holds(state: int, code: int) -> logic {
+    let i = modpos(code, 16)
+    let j = modpos(divpos(code, 16), 16)
+    let parity = divpos(code, 256)
+    return modpos(bit_of(state, i) + bit_of(state, j), 2) == parity
+}
+fn rule_holds(state: int, rule: list[int]) -> logic {
+    for code in rule { if -pair_holds(state, code) { return false } }
+    return true
+}
+
+fn train_positive_only(examples: list[int]) -> list[int] {
+    let learned: list[int] = []
+    let used: list[int] = []
+    for step in 0..8 {
+        let best_errors = len(examples) + 1
+        let best_i = -1
+        let best_j = -1
+        let best_code = -1
+        for i in 0..16 {
+            if -has(used, i) {
+                for j in i + 1..16 {
+                    if -has(used, j) {
+                        for parity in 0..2 {
+                            let code = pair_code(i, j, parity)
+                            let errors = 0
+                            for state in examples {
+                                if -pair_holds(state, code) { errors = errors + 1 }
+                            }
+                            if errors < best_errors {
+                                best_errors = errors
+                                best_i = i
+                                best_j = j
+                                best_code = code
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert(best_code >= 0, "learner found no pair")
+        push(used, best_i); push(used, best_j); push(learned, best_code)
+    }
+    return learned
+}
+
+fn hidden_rule(seed: int) -> list[int] {
+    rand_seed(seed + 10000)
+    let roles: list[int] = []
+    for i in 0..16 { push(roles, i) }
+    shuffle(roles)
+    let rule: list[int] = []
+    for k in 0..8 {
+        let i = roles[2 * k]
+        let j = roles[2 * k + 1]
+        if i > j { let tmp = i; i = j; j = tmp }
+        push(rule, pair_code(i, j, rand_int(0, 1)))
+    }
+    return rule
+}
+
+# Four base-16 arguments each encode four binary roles. Two more integer
+# arguments carry the eight learned factor codes (four base-512 digits each).
+sup fn bit0(x) {
+    if x == 1 || x == 3 || x == 5 || x == 7 || x == 9 || x == 11 || x == 13 || x == 15 { return 1 }
+    return 0
+}
+sup fn bit1(x) {
+    if x == 2 || x == 3 || x == 6 || x == 7 || x == 10 || x == 11 || x == 14 || x == 15 { return 1 }
+    return 0
+}
+sup fn bit2(x) { if (x >= 4 && x < 8) || x >= 12 { return 1 }; return 0 }
+sup fn bit3(x) { if x >= 8 { return 1 }; return 0 }
+sup fn role_bit(a, b, c, d, role) {
+    if role == 0 { return bit0(a) }; if role == 1 { return bit1(a) }
+    if role == 2 { return bit2(a) }; if role == 3 { return bit3(a) }
+    if role == 4 { return bit0(b) }; if role == 5 { return bit1(b) }
+    if role == 6 { return bit2(b) }; if role == 7 { return bit3(b) }
+    if role == 8 { return bit0(c) }; if role == 9 { return bit1(c) }
+    if role == 10 { return bit2(c) }; if role == 11 { return bit3(c) }
+    if role == 12 { return bit0(d) }; if role == 13 { return bit1(d) }
+    if role == 14 { return bit2(d) }; return bit3(d)
+}
+sup fn rem16(x) { let r = x % 16; if r < 0 { return r + 16 }; return r }
+sup fn div16(x) { return (x - rem16(x)) / 16 }
+sup fn rem256(x) { let r = x % 256; if r < 0 { return r + 256 }; return r }
+sup fn div256(x) { return (x - rem256(x)) / 256 }
+sup fn rem512(x) { let r = x % 512; if r < 0 { return r + 512 }; return r }
+sup fn div512(x) { return (x - rem512(x)) / 512 }
+sup fn pair_ok(a, b, c, d, code) {
+    let i = rem16(code)
+    let j = rem16(div16(code))
+    let parity = div256(code)
+    let sum = role_bit(a, b, c, d, i) + role_bit(a, b, c, d, j)
+    return sum == parity || sum == parity + 2
+}
+sup fn four_pairs(a, b, c, d, packed) {
+    let q1 = div512(packed)
+    let q2 = div512(q1)
+    let q3 = div512(q2)
+    return pair_ok(a, b, c, d, rem512(packed)) &&
+           pair_ok(a, b, c, d, rem512(q1)) &&
+           pair_ok(a, b, c, d, rem512(q2)) &&
+           pair_ok(a, b, c, d, q3)
+}
+sup fn recall(a, b, c, d, packed0, packed1) {
+    return four_pairs(a, b, c, d, packed0) && four_pairs(a, b, c, d, packed1)
+}
+
+fn pack4(rule: list[int], offset: int) -> int {
+    return rule[offset] + 512 * rule[offset + 1] + 262144 * rule[offset + 2] +
+           134217728 * rule[offset + 3]
+}
+fn state_of(row: list[int]) -> int {
+    return row[0] + 16 * row[1] + 256 * row[2] + 4096 * row[3]
+}
+fn bits16(state: int) -> str {
+    let s = ""
+    for i in 0..16 { s = s + str(bit_of(state, i)) }
+    return s
+}
+fn median_us(timings: list[int]) -> int { return sorted(timings)[len(timings) / 2] / 1000 }
+fn flip4(x: int, role: int) -> int {
+    let power = 1
+    for i in 0..role { power = power * 2 }
+    if modpos(divpos(x, power), 2) == 0 { return x + power }
+    return x - power
+}
+fn distance4(x: int, y: int) -> int {
+    let different = 0
+    let power = 1
+    for i in 0..4 {
+        if modpos(divpos(x, power), 2) != modpos(divpos(y, power), 2) {
+            different = different + 1
+        }
+        power = power * 2
+    }
+    return different
+}
+fn verify(rows: list[list[int]], truth: list[int], fixed_first: int, a: int) -> list[int] {
+    let seen: list[int] = []
+    for state in 0..65536 { push(seen, 0) }
+    let duplicates = 0
+    for row in rows {
+        let state = state_of(row)
+        if seen[state] != 0 { duplicates = duplicates + 1 }
+        seen[state] = 1
+    }
+    let expected = 0
+    let fp = 0
+    let false_negative = 0
+    for state in 0..65536 {
+        let correct = rule_holds(state, truth)
+        if fixed_first == 1 && modpos(state, 16) != a { correct = false }
+        if fixed_first == 2 && distance4(modpos(state, 16), a) > 1 { correct = false }
+        if correct { expected = expected + 1 }
+        if seen[state] == 1 && -correct { fp = fp + 1 }
+        if seen[state] == 0 && correct { false_negative = false_negative + 1 }
+    }
+    return [expected, fp, false_negative, duplicates]
+}
+
+print("16 roles, 8 hidden signed pair constraints, 256 valid states")
+
+for seed in [11, 23, 37, 53, 71] {
+    let truth = hidden_rule(seed)
+    let valid = 0
+    for state in 0..65536 { if rule_holds(state, truth) { valid = valid + 1 } }
+    assert(valid == 256, "hidden rule has 256 valid 16-role states")
+    rand_seed(seed)
+    let training: list[int] = []
+    let draws = 0
+    while len(training) < 64 {
+        draws = draws + 1
+        let state = rand_int(0, 65535)
+        if rule_holds(state, truth) && -has(training, state) { push(training, state) }
+        assert(draws < 200000, "positive sampling stalled")
+    }
+    for amount in [2, 4, 8, 16, 32, 64] {
+        let candidate = train_positive_only(training[0..amount])
+        let recovered = 0
+        for code in candidate { if has(truth, code) { recovered = recovered + 1 } }
+        print(format("seed {} samples {} recovered constraints {}/8", seed, amount, recovered))
+    }
+    let learned = train_positive_only(training)
+    let packed0 = pack4(learned, 0)
+    let packed1 = pack4(learned, 4)
+    let heldout_tp = 0
+    let heldout_fp = 0
+    let heldout_fn = 0
+    for state in 0..65536 {
+        if -has(training, state) {
+            let predicted = rule_holds(state, learned)
+            let correct = rule_holds(state, truth)
+            if predicted && correct { heldout_tp = heldout_tp + 1 }
+            if predicted && -correct { heldout_fp = heldout_fp + 1 }
+            if -predicted && correct { heldout_fn = heldout_fn + 1 }
+        }
+    }
+
+    sup.force_mode(1)
+    let all_mdd = sup find recall(&{0..16}, &{0..16}, &{0..16}, &{0..16}, packed0, packed1)
+    let all_check = verify(all_mdd, truth, 0, 0)
+    sup.force_mode(0)
+    let all_dense = sup find recall(&{0..16}, &{0..16}, &{0..16}, &{0..16}, packed0, packed1)
+    let all_dense_check = verify(all_dense, truth, 0, 0)
+
+    let a = modpos(training[0], 16)
+    sup.force_mode(1)
+    let cue_mdd = sup find recall(a, &{0..16}, &{0..16}, &{0..16}, packed0, packed1)
+    let cue_check = verify(cue_mdd, truth, 1, a)
+    sup.force_mode(0)
+    let cue_dense = sup find recall(a, &{0..16}, &{0..16}, &{0..16}, packed0, packed1)
+    let cue_dense_check = verify(cue_dense, truth, 1, a)
+
+    # Check every possible four-bit cue, not just the sampled example below.
+    let checked_cues = 0
+    sup.force_mode(1)
+    for observed in 0..16 {
+        let exact = sup find recall(observed, &{0..16}, &{0..16}, &{0..16}, packed0, packed1)
+        let exact_check = verify(exact, truth, 1, observed)
+        assert(exact_check[1] == 0 && exact_check[2] == 0 && exact_check[3] == 0,
+               "four-role cue sweep mismatch")
+        let one_error = sup find recall(&{observed, flip4(observed, 0), flip4(observed, 1), flip4(observed, 2), flip4(observed, 3)}, &{0..16}, &{0..16}, &{0..16}, packed0, packed1)
+        let error_check = verify(one_error, truth, 2, observed)
+        assert(error_check[1] == 0 && error_check[2] == 0 && error_check[3] == 0,
+               "one-error cue sweep mismatch")
+        checked_cues = checked_cues + 2
+    }
+
+    # Corrupt one observed bit, permit at most one error in the four-bit cue.
+    let noisy = flip4(a, 0)
+    sup.force_mode(1)
+    let noisy_mdd = sup find recall(&{noisy, flip4(noisy, 0), flip4(noisy, 1), flip4(noisy, 2), flip4(noisy, 3)}, &{0..16}, &{0..16}, &{0..16}, packed0, packed1)
+    let noisy_check = verify(noisy_mdd, truth, 2, noisy)
+    sup.force_mode(0)
+    let noisy_dense = sup find recall(&{noisy, flip4(noisy, 0), flip4(noisy, 1), flip4(noisy, 2), flip4(noisy, 3)}, &{0..16}, &{0..16}, &{0..16}, packed0, packed1)
+    let noisy_dense_check = verify(noisy_dense, truth, 2, noisy)
+
+    let all_mdd_times: list[int] = []
+    let all_dense_times: list[int] = []
+    let cue_mdd_times: list[int] = []
+    let cue_dense_times: list[int] = []
+    sup.force_mode(1)
+    for rep in 0..21 {
+        let start = clock_ns()
+        let answers = sup find recall(&{0..16}, &{0..16}, &{0..16}, &{0..16}, packed0, packed1)
+        push(all_mdd_times, clock_ns() - start)
+        assert(len(answers) == 256, "timed MDD all-answer count")
+    }
+    sup.force_mode(0)
+    for rep in 0..21 {
+        let start = clock_ns()
+        let answers = sup find recall(&{0..16}, &{0..16}, &{0..16}, &{0..16}, packed0, packed1)
+        push(all_dense_times, clock_ns() - start)
+        assert(len(answers) == 256, "timed dense all-answer count")
+    }
+    sup.force_mode(1)
+    for rep in 0..21 {
+        let start = clock_ns()
+        let answers = sup find recall(a, &{0..16}, &{0..16}, &{0..16}, packed0, packed1)
+        push(cue_mdd_times, clock_ns() - start)
+        assert(len(answers) == 16, "timed MDD cued count")
+    }
+    sup.force_mode(0)
+    for rep in 0..21 {
+        let start = clock_ns()
+        let answers = sup find recall(a, &{0..16}, &{0..16}, &{0..16}, packed0, packed1)
+        push(cue_dense_times, clock_ns() - start)
+        assert(len(answers) == 16, "timed dense cued count")
+    }
+    let all_mdd_us = median_us(all_mdd_times)
+    let all_dense_us = median_us(all_dense_times)
+    let cue_mdd_us = median_us(cue_mdd_times)
+    let cue_dense_us = median_us(cue_dense_times)
+
+    print(format("seed {} training {} drawn {} hidden {} learned {} heldout tp {} fp {} fn {}",
+                 seed, len(training), draws, truth, learned, heldout_tp, heldout_fp, heldout_fn))
+    print(format("  exact cue-set checks {}", checked_cues))
+    print(format("  all answers {} expected {} errors {} {} duplicates {} MDD median {} us dense median {} us",
+                 len(all_mdd), all_check[0], all_check[1], all_check[2], all_check[3], all_mdd_us, all_dense_us))
+    print(format("  four-role cue {} answers {} expected {} errors {} {} duplicates {} MDD median {} us dense median {} us",
+                 a, len(cue_mdd), cue_check[0], cue_check[1], cue_check[2], cue_check[3], cue_mdd_us, cue_dense_us))
+    print(format("  noisy four-role cue {} answers {} expected {} errors {} {} duplicates {}",
+                 noisy, len(noisy_mdd), noisy_check[0], noisy_check[1], noisy_check[2], noisy_check[3]))
+    if seed == 11 {
+        print(format("  example cue {}... returns {} {} {} {} ...",
+                     bits16(a)[0..4], bits16(state_of(cue_mdd[0])),
+                     bits16(state_of(cue_mdd[1])), bits16(state_of(cue_mdd[2])),
+                     bits16(state_of(cue_mdd[3]))))
+    }
+    assert(heldout_tp == 192 && heldout_fp == 0 && heldout_fn == 0, "held-out learning mismatch")
+    assert(all_check[1] == 0 && all_check[2] == 0 && all_check[3] == 0 &&
+           all_dense_check[1] == 0 && all_dense_check[2] == 0 && all_dense_check[3] == 0,
+           "all-answer retrieval mismatch")
+    assert(cue_check[1] == 0 && cue_check[2] == 0 && cue_check[3] == 0 &&
+           cue_dense_check[1] == 0 && cue_dense_check[2] == 0 && cue_dense_check[3] == 0,
+           "cued retrieval mismatch")
+    assert(noisy_check[1] == 0 && noisy_check[2] == 0 && noisy_check[3] == 0 &&
+           noisy_dense_check[1] == 0 && noisy_dense_check[2] == 0 && noisy_dense_check[3] == 0,
+           "noisy retrieval mismatch")
+}

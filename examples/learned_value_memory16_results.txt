@@ -1,0 +1,57 @@
+16 roles, 8 hidden signed pair constraints, 256 valid states
+seed 11 samples 2 recovered constraints 0/8
+seed 11 samples 4 recovered constraints 2/8
+seed 11 samples 8 recovered constraints 8/8
+seed 11 samples 16 recovered constraints 8/8
+seed 11 samples 32 recovered constraints 8/8
+seed 11 samples 64 recovered constraints 8/8
+seed 11 training 64 drawn 17846 hidden [372, 227, 506, 144, 216, 353, 181, 194] learned [144, 353, 194, 227, 372, 181, 216, 506] heldout tp 192 fp 0 fn 0
+  exact cue-set checks 32
+  all answers 256 expected 256 errors 0 0 duplicates 0 MDD median 313 us dense median 947 us
+  four-role cue 5 answers 16 expected 16 errors 0 0 duplicates 0 MDD median 205 us dense median 227 us
+  noisy four-role cue 4 answers 80 expected 80 errors 0 0 duplicates 0
+  example cue 1010... returns 1010101001001001 1010101011001101 1010101001101000 1010101011101100 ...
+seed 23 samples 2 recovered constraints 1/8
+seed 23 samples 4 recovered constraints 2/8
+seed 23 samples 8 recovered constraints 8/8
+seed 23 samples 16 recovered constraints 8/8
+seed 23 samples 32 recovered constraints 8/8
+seed 23 samples 64 recovered constraints 8/8
+seed 23 training 64 drawn 20210 hidden [432, 485, 504, 193, 114, 166, 404, 467] learned [432, 193, 114, 467, 404, 485, 166, 504] heldout tp 192 fp 0 fn 0
+  exact cue-set checks 32
+  all answers 256 expected 256 errors 0 0 duplicates 0 MDD median 342 us dense median 950 us
+  four-role cue 10 answers 16 expected 16 errors 0 0 duplicates 0 MDD median 225 us dense median 243 us
+  noisy four-role cue 11 answers 80 expected 80 errors 0 0 duplicates 0
+seed 37 samples 2 recovered constraints 1/8
+seed 37 samples 4 recovered constraints 6/8
+seed 37 samples 8 recovered constraints 6/8
+seed 37 samples 16 recovered constraints 8/8
+seed 37 samples 32 recovered constraints 8/8
+seed 37 samples 64 recovered constraints 8/8
+seed 37 training 64 drawn 15238 hidden [384, 423, 321, 253, 338, 235, 406, 451] learned [384, 321, 338, 451, 406, 423, 235, 253] heldout tp 192 fp 0 fn 0
+  exact cue-set checks 32
+  all answers 256 expected 256 errors 0 0 duplicates 0 MDD median 284 us dense median 901 us
+  four-role cue 3 answers 16 expected 16 errors 0 0 duplicates 0 MDD median 205 us dense median 224 us
+  noisy four-role cue 2 answers 80 expected 80 errors 0 0 duplicates 0
+seed 53 samples 2 recovered constraints 1/8
+seed 53 samples 4 recovered constraints 2/8
+seed 53 samples 8 recovered constraints 8/8
+seed 53 samples 16 recovered constraints 8/8
+seed 53 samples 32 recovered constraints 8/8
+seed 53 samples 64 recovered constraints 8/8
+seed 53 training 64 drawn 19156 hidden [403, 449, 214, 416, 178, 247, 488, 340] learned [416, 449, 178, 403, 340, 214, 247, 488] heldout tp 192 fp 0 fn 0
+  exact cue-set checks 32
+  all answers 256 expected 256 errors 0 0 duplicates 0 MDD median 332 us dense median 703 us
+  four-role cue 10 answers 16 expected 16 errors 0 0 duplicates 0 MDD median 212 us dense median 200 us
+  noisy four-role cue 11 answers 80 expected 80 errors 0 0 duplicates 0
+seed 71 samples 2 recovered constraints 4/8
+seed 71 samples 4 recovered constraints 4/8
+seed 71 samples 8 recovered constraints 8/8
+seed 71 samples 16 recovered constraints 8/8
+seed 71 samples 32 recovered constraints 8/8
+seed 71 samples 64 recovered constraints 8/8
+seed 71 training 64 drawn 19642 hidden [497, 454, 339, 167, 146, 64, 219, 488] learned [64, 497, 146, 339, 454, 167, 488, 219] heldout tp 192 fp 0 fn 0
+  exact cue-set checks 32
+  all answers 256 expected 256 errors 0 0 duplicates 0 MDD median 325 us dense median 1135 us
+  four-role cue 12 answers 16 expected 16 errors 0 0 duplicates 0 MDD median 223 us dense median 245 us
+  noisy four-role cue 13 answers 80 expected 80 errors 0 0 duplicates 0
