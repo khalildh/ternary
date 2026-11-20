@@ -77,8 +77,8 @@ float32 weights and gradients; only the attention keys and values are ternary.
 
 The current evaluator computes a full-vocabulary output head before applying
 the candidate gate, so the sparse index does not reduce output-head work.
-Candidate-conditioned training and candidate-only output projection are the
-next changes needed to test a genuinely integrated, cheaper decoder.
+The [direct candidate follow-up](tinystories_direct_candidate_decoder_probe.md)
+tests candidate-conditioned training and a candidate-only output projection.
 
 ## Reproduce and files
 

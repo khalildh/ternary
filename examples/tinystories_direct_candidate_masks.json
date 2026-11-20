@@ -1,0 +1,11 @@
+{
+  "vocabulary_size": 2574,
+  "mask_words_per_row": 161,
+  "mask_rows": 48118,
+  "index_links": 231437,
+  "trained_positions": 43766,
+  "candidate_min": 48,
+  "candidate_mean": 868.6516473975232,
+  "candidate_max": 1643,
+  "sha256": "5722c7e987b684e0b5c7755e6afb0a2416ce35a5436f470f7a31696bb382dc7e"
+}

@@ -32,7 +32,7 @@ def main():
     for line in train_lines:
         if line.startswith("TRAIN "):
             row = numbers(line)
-            row["loss"] = float(re.search(r"\bloss=([0-9.]+)", line).group(1))
+            row["loss"] = float(re.search(r"\b(?:candidate_loss|loss)=([0-9.]+)", line).group(1))
             training.append(row)
     evaluation = [numbers(line) for line in eval_lines if line.startswith("EVAL ")]
     mapping = json.loads((args.data / "mapping.json").read_text())
@@ -65,6 +65,8 @@ def main():
               "training": training, "evaluation": evaluation, "generations": generations,
               "model_parameter_bytes_float32": model["params"] * 4,
               "index_logical_link_bytes": index["links"] * 16}
+    if (args.data / "candidate_masks.json").exists():
+        result["candidate_masks"] = json.loads((args.data / "candidate_masks.json").read_text())
     output = args.eval_log.with_suffix(".json")
     output.write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n")
 
@@ -75,9 +77,10 @@ def main():
                  [100 * r["correct"] / r["queries"] for r in rows],
                  marker="o", label=f"candidate gate {width}")
     rows = [row for row in evaluation if row["width"] == 256]
-    plt.plot([r["checkpoint"] for r in rows],
-             [100 * r["full_correct"] / r["queries"] for r in rows],
-             linestyle="--", color="black", label="full vocabulary")
+    if rows and "full_correct" in rows[0]:
+        plt.plot([r["checkpoint"] for r in rows],
+                 [100 * r["full_correct"] / r["queries"] for r in rows],
+                 linestyle="--", color="black", label="full vocabulary")
     plt.xlabel("Training steps")
     plt.ylabel("Held out next-token accuracy (%)")
     plt.title("Small transformer with sparse candidate gate")
