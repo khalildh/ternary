@@ -346,3 +346,36 @@ uniform program.
 Everything else is as pre-registered above: split `a8401bf9…`, seeds 10 / 11 / 12, 200 steps at lr 0.001, the
 judge's rules, the criterion and the regression checks. Results are reported exactly as pre-registered, including
 failures.
+
+## Amendment 2 (2026-11-19): implementation details fixed before the runs
+
+Committed before any learning run, after a smoke run of the loop (seed 99, which is not a pre-registered seed, 3-step
+rounds, 2 DEV and 2 in-range tasks, selection forced to pass to exercise the confirmation path). No score of it is
+used anywhere. Implementation details that the pre-registration left open:
+
+- **Fuzzer v1, exactly.** Step s draws `rand32([8], F, s + 1)`: draw j is lowbias32((j + prng_key(F, s + 1)) mod
+  2³²), with F = seed + 131 for the candidate and F = seed + 131 + inst·2²⁰ for a replicate. These are the
+  driver's draws (`tfs/reglu_selfimprove_loop.py` `fuzz_draws`, which the driver checks against the buffer). A
+  repair slot's task is draw mod 1,152 into the table of actor-local conversations under the TRAIN tasks, in
+  `build_rows`'s order.
+- **Labeler.** `Labeler` runs the compiled skill circuit (`actor_mid_add_net.tern`, as in `actor_mid.Skill`) on each
+  leaf's visible question. Its sum gives the published label (codebook table) or the number (book 2). In token mode
+  the skill's own token is the forced result token. In inline mode its one-hot through the projection is the shift.
+  For all 1,152 table conversations, both modes, the rows equal the Python teacher's (`build_rows`) exactly, and
+  `write_buffer` re-checks every buffered row against them. Every example's SHA-256 is logged in the round's
+  `buffer/examples.jsonl`, and the file's hash goes in the ledger.
+- **Training.** The native driver runs each judged round's 50 steps as one segment (`start=`, `stop=`, `buffer=`)
+  from the previous segment's checkpoint. Chunked runs equal one continuous run in all 147 checkpoint files (checked
+  on 6 steps). The spec is in lockstep on the first 5 steps of every seed, the first 20 of seed 10, and the last step
+  of every segment (every judged state, every replicate's end). Every step's state hash is in the ledger.
+  `replay` reruns every segment from its source state and checks every hash (the smoke run replayed 18 of 18 steps).
+- **Evaluation.** Both delivery modes; a budget of 80 tokens per conversation. A run is correct if its public answer
+  equals the teacher's, it halted, and the compiled runtime reported no fault. Each run is in lockstep with the
+  tensor reference (all state values and observers at every microtick) with `dom` = 0 and no forbidden attention, or
+  the judge stops. 3 worker processes.
+- **Pins** (SHA-256, the first 16 hex digits; the full hashes are in each ledger's start entry and are checked every
+  round): judge `06a356ad28d371ff`, inference `84e7a2b7f2577f2c`, spec `1ac2ad8f7967c2d9`, loop
+  `221412916b89e935`, programs inline `b5a49eb15e6811e6` and token `aeeb7e27ff1ae34b`, and the split.
+- **Order.** Seeds 10, 11 and 12 run one after another (one heavy job at a time). The final evaluations (SEALED primary,
+  SEALED fresh, and the 424 in-range held-out tasks, for the final `cur`, the final candidate and the unchanged agent)
+  run only after all three seeds have finished their rounds.
