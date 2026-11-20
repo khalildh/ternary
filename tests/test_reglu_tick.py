@@ -160,3 +160,25 @@ def test_sizing_plan_and_fit(tmp_path):
         fit = subprocess.run([sys.executable, 'scripts/research_reglu_incircuit/size_tick.py', '--fit', str(sizes)],
                              cwd=ROOT, env=env, capture_output=True, text=True, check=True).stdout
         assert 'agent shape' in fit
+
+
+def test_shared_forward_on_agent():
+    """the agent's decode forward (actor masks over one flat cache) equals Trainer.forward on each actor's own window,
+    and the training tick's F unit with the cache addressed by (owner, local position) reproduces it: every block's
+    residual and the logits, on two recorded conversations in both delivery modes (skips without the agent's
+    checkpoint and nets)."""
+    from tfs import reglu_lens as RL
+    if not all(RL.source(k).exists() for k in ('checkpoint', 'data')):
+        pytest.skip('the agent checkpoint / data are not here')
+    sys.path.insert(0, str(ROOT / 'scripts/research_reglu_incircuit'))
+    import decode_vs_train as DV
+    from tern import intref_hybrid_decode as HD
+    from tfs import actor_mid_data as D
+    from tfs.actor_mid import Skill
+    from tfs.region import Nets
+    cfg, params = HD.load_params(str(RL.source('checkpoint')))
+    nets, skill = Nets(RL.source('data') / 'actors', D.V), Skill(RL.source('data'))
+    for case in (('nested', 0, 12, 0), ('siblings', 0, 12, 1, 2, 15)):
+        for mode in ('inline', 'token'):
+            r = DV.check(cfg, params, nets, skill, case, mode)
+            assert r['equal'] and r['unit_F_equal'] and r['rows'] == r['tokens'], r

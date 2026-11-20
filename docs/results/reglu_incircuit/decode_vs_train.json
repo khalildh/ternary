@@ -1,0 +1,599 @@
+{
+ "conversations": 26,
+ "rows_compared": 1167,
+ "all_equal": true,
+ "unit_F_all_equal": true,
+ "longest_actor": 37,
+ "max_actors": 3,
+ "max_tokens": 64,
+ "runs": [
+  {
+   "case": [
+    "nested",
+    0,
+    12,
+    0
+   ],
+   "mode": "inline",
+   "tokens": 52,
+   "unit_F_equal": true,
+   "unit_F_mismatches": [],
+   "actors": 3,
+   "rows": 52,
+   "longest_actor": 22,
+   "skill_shifts": 1,
+   "mismatches": [],
+   "equal": true,
+   "public_answer": [
+    80
+   ],
+   "seconds": 0.6
+  },
+  {
+   "case": [
+    "nested",
+    0,
+    12,
+    0
+   ],
+   "mode": "token",
+   "tokens": 53,
+   "unit_F_equal": true,
+   "unit_F_mismatches": [],
+   "actors": 3,
+   "rows": 53,
+   "longest_actor": 22,
+   "skill_shifts": 0,
+   "mismatches": [],
+   "equal": true,
+   "public_answer": [
+    80
+   ],
+   "seconds": 0.6
+  },
+  {
+   "case": [
+    "chain",
+    4,
+    1,
+    0,
+    0
+   ],
+   "mode": "inline",
+   "tokens": 52,
+   "unit_F_equal": true,
+   "unit_F_mismatches": [],
+   "actors": 3,
+   "rows": 52,
+   "longest_actor": 34,
+   "skill_shifts": 2,
+   "mismatches": [],
+   "equal": true,
+   "public_answer": [
+    56
+   ],
+   "seconds": 0.6
+  },
+  {
+   "case": [
+    "chain",
+    4,
+    1,
+    0,
+    0
+   ],
+   "mode": "token",
+   "tokens": 54,
+   "unit_F_equal": true,
+   "unit_F_mismatches": [],
+   "actors": 3,
+   "rows": 54,
+   "longest_actor": 34,
+   "skill_shifts": 0,
+   "mismatches": [],
+   "equal": true,
+   "public_answer": [
+    56
+   ],
+   "seconds": 0.7
+  },
+  {
+   "case": [
+    "nested",
+    0,
+    16,
+    0
+   ],
+   "mode": "inline",
+   "tokens": 52,
+   "unit_F_equal": true,
+   "unit_F_mismatches": [],
+   "actors": 3,
+   "rows": 52,
+   "longest_actor": 22,
+   "skill_shifts": 1,
+   "mismatches": [],
+   "equal": true,
+   "public_answer": [
+    84
+   ],
+   "seconds": 0.7
+  },
+  {
+   "case": [
+    "nested",
+    0,
+    16,
+    0
+   ],
+   "mode": "token",
+   "tokens": 53,
+   "unit_F_equal": true,
+   "unit_F_mismatches": [],
+   "actors": 3,
+   "rows": 53,
+   "longest_actor": 22,
+   "skill_shifts": 0,
+   "mismatches": [],
+   "equal": true,
+   "public_answer": [
+    84
+   ],
+   "seconds": 0.7
+  },
+  {
+   "case": [
+    "leaf",
+    0,
+    12,
+    0
+   ],
+   "mode": "inline",
+   "tokens": 9,
+   "unit_F_equal": true,
+   "unit_F_mismatches": [],
+   "actors": 1,
+   "rows": 9,
+   "longest_actor": 9,
+   "skill_shifts": 1,
+   "mismatches": [],
+   "equal": true,
+   "public_answer": [
+    80
+   ],
+   "seconds": 0.1
+  },
+  {
+   "case": [
+    "leaf",
+    0,
+    12,
+    0
+   ],
+   "mode": "token",
+   "tokens": 10,
+   "unit_F_equal": true,
+   "unit_F_mismatches": [],
+   "actors": 1,
+   "rows": 10,
+   "longest_actor": 10,
+   "skill_shifts": 0,
+   "mismatches": [],
+   "equal": true,
+   "public_answer": [
+    80
+   ],
+   "seconds": 0.1
+  },
+  {
+   "case": [
+    "leaf",
+    0,
+    12,
+    1
+   ],
+   "mode": "inline",
+   "tokens": 9,
+   "unit_F_equal": true,
+   "unit_F_mismatches": [],
+   "actors": 1,
+   "rows": 9,
+   "longest_actor": 9,
+   "skill_shifts": 1,
+   "mismatches": [],
+   "equal": true,
+   "public_answer": [
+    68
+   ],
+   "seconds": 0.1
+  },
+  {
+   "case": [
+    "leaf",
+    0,
+    12,
+    1
+   ],
+   "mode": "token",
+   "tokens": 10,
+   "unit_F_equal": true,
+   "unit_F_mismatches": [],
+   "actors": 1,
+   "rows": 10,
+   "longest_actor": 10,
+   "skill_shifts": 0,
+   "mismatches": [],
+   "equal": true,
+   "public_answer": [
+    68
+   ],
+   "seconds": 0.1
+  },
+  {
+   "case": [
+    "delegate",
+    0,
+    12,
+    0
+   ],
+   "mode": "inline",
+   "tokens": 30,
+   "unit_F_equal": true,
+   "unit_F_mismatches": [],
+   "actors": 2,
+   "rows": 30,
+   "longest_actor": 21,
+   "skill_shifts": 1,
+   "mismatches": [],
+   "equal": true,
+   "public_answer": [
+    80
+   ],
+   "seconds": 0.4
+  },
+  {
+   "case": [
+    "delegate",
+    0,
+    12,
+    0
+   ],
+   "mode": "token",
+   "tokens": 31,
+   "unit_F_equal": true,
+   "unit_F_mismatches": [],
+   "actors": 2,
+   "rows": 31,
+   "longest_actor": 21,
+   "skill_shifts": 0,
+   "mismatches": [],
+   "equal": true,
+   "public_answer": [
+    80
+   ],
+   "seconds": 0.4
+  },
+  {
+   "case": [
+    "delegate",
+    0,
+    12,
+    1
+   ],
+   "mode": "inline",
+   "tokens": 30,
+   "unit_F_equal": true,
+   "unit_F_mismatches": [],
+   "actors": 2,
+   "rows": 30,
+   "longest_actor": 21,
+   "skill_shifts": 1,
+   "mismatches": [],
+   "equal": true,
+   "public_answer": [
+    68
+   ],
+   "seconds": 0.4
+  },
+  {
+   "case": [
+    "delegate",
+    0,
+    12,
+    1
+   ],
+   "mode": "token",
+   "tokens": 31,
+   "unit_F_equal": true,
+   "unit_F_mismatches": [],
+   "actors": 2,
+   "rows": 31,
+   "longest_actor": 21,
+   "skill_shifts": 0,
+   "mismatches": [],
+   "equal": true,
+   "public_answer": [
+    68
+   ],
+   "seconds": 0.4
+  },
+  {
+   "case": [
+    "nested",
+    0,
+    12,
+    1
+   ],
+   "mode": "inline",
+   "tokens": 52,
+   "unit_F_equal": true,
+   "unit_F_mismatches": [],
+   "actors": 3,
+   "rows": 52,
+   "longest_actor": 22,
+   "skill_shifts": 1,
+   "mismatches": [],
+   "equal": true,
+   "public_answer": [
+    68
+   ],
+   "seconds": 0.7
+  },
+  {
+   "case": [
+    "nested",
+    0,
+    12,
+    1
+   ],
+   "mode": "token",
+   "tokens": 53,
+   "unit_F_equal": true,
+   "unit_F_mismatches": [],
+   "actors": 3,
+   "rows": 53,
+   "longest_actor": 22,
+   "skill_shifts": 0,
+   "mismatches": [],
+   "equal": true,
+   "public_answer": [
+    68
+   ],
+   "seconds": 0.6
+  },
+  {
+   "case": [
+    "deep",
+    0,
+    12,
+    0
+   ],
+   "mode": "inline",
+   "tokens": 64,
+   "unit_F_equal": true,
+   "unit_F_mismatches": [],
+   "actors": 3,
+   "rows": 64,
+   "longest_actor": 22,
+   "skill_shifts": 0,
+   "mismatches": [],
+   "equal": true,
+   "public_answer": [
+    11
+   ],
+   "seconds": 0.8
+  },
+  {
+   "case": [
+    "deep",
+    0,
+    12,
+    0
+   ],
+   "mode": "token",
+   "tokens": 64,
+   "unit_F_equal": true,
+   "unit_F_mismatches": [],
+   "actors": 3,
+   "rows": 64,
+   "longest_actor": 22,
+   "skill_shifts": 0,
+   "mismatches": [],
+   "equal": true,
+   "public_answer": [
+    11
+   ],
+   "seconds": 0.8
+  },
+  {
+   "case": [
+    "deep",
+    0,
+    12,
+    1
+   ],
+   "mode": "inline",
+   "tokens": 64,
+   "unit_F_equal": true,
+   "unit_F_mismatches": [],
+   "actors": 3,
+   "rows": 64,
+   "longest_actor": 22,
+   "skill_shifts": 0,
+   "mismatches": [],
+   "equal": true,
+   "public_answer": [
+    11
+   ],
+   "seconds": 0.8
+  },
+  {
+   "case": [
+    "deep",
+    0,
+    12,
+    1
+   ],
+   "mode": "token",
+   "tokens": 64,
+   "unit_F_equal": true,
+   "unit_F_mismatches": [],
+   "actors": 3,
+   "rows": 64,
+   "longest_actor": 22,
+   "skill_shifts": 0,
+   "mismatches": [],
+   "equal": true,
+   "public_answer": [
+    11
+   ],
+   "seconds": 0.8
+  },
+  {
+   "case": [
+    "chain",
+    7,
+    1,
+    0,
+    1
+   ],
+   "mode": "inline",
+   "tokens": 52,
+   "unit_F_equal": true,
+   "unit_F_mismatches": [],
+   "actors": 3,
+   "rows": 52,
+   "longest_actor": 34,
+   "skill_shifts": 2,
+   "mismatches": [],
+   "equal": true,
+   "public_answer": [
+    72
+   ],
+   "seconds": 0.6
+  },
+  {
+   "case": [
+    "chain",
+    7,
+    1,
+    0,
+    1
+   ],
+   "mode": "token",
+   "tokens": 54,
+   "unit_F_equal": true,
+   "unit_F_mismatches": [],
+   "actors": 3,
+   "rows": 54,
+   "longest_actor": 34,
+   "skill_shifts": 0,
+   "mismatches": [],
+   "equal": true,
+   "public_answer": [
+    72
+   ],
+   "seconds": 0.7
+  },
+  {
+   "case": [
+    "siblings",
+    0,
+    12,
+    0,
+    10,
+    2
+   ],
+   "mode": "inline",
+   "tokens": 55,
+   "unit_F_equal": true,
+   "unit_F_mismatches": [],
+   "actors": 3,
+   "rows": 55,
+   "longest_actor": 37,
+   "skill_shifts": 2,
+   "mismatches": [],
+   "equal": true,
+   "public_answer": [
+    80,
+    80
+   ],
+   "seconds": 0.7
+  },
+  {
+   "case": [
+    "siblings",
+    0,
+    12,
+    0,
+    10,
+    2
+   ],
+   "mode": "token",
+   "tokens": 57,
+   "unit_F_equal": true,
+   "unit_F_mismatches": [],
+   "actors": 3,
+   "rows": 57,
+   "longest_actor": 37,
+   "skill_shifts": 0,
+   "mismatches": [],
+   "equal": true,
+   "public_answer": [
+    80,
+    80
+   ],
+   "seconds": 0.7
+  },
+  {
+   "case": [
+    "siblings",
+    0,
+    12,
+    1,
+    2,
+    15
+   ],
+   "mode": "inline",
+   "tokens": 55,
+   "unit_F_equal": true,
+   "unit_F_mismatches": [],
+   "actors": 3,
+   "rows": 55,
+   "longest_actor": 37,
+   "skill_shifts": 2,
+   "mismatches": [],
+   "equal": true,
+   "public_answer": [
+    68,
+    65
+   ],
+   "seconds": 0.7
+  },
+  {
+   "case": [
+    "siblings",
+    0,
+    12,
+    1,
+    2,
+    15
+   ],
+   "mode": "token",
+   "tokens": 57,
+   "unit_F_equal": true,
+   "unit_F_mismatches": [],
+   "actors": 3,
+   "rows": 57,
+   "longest_actor": 37,
+   "skill_shifts": 0,
+   "mismatches": [],
+   "equal": true,
+   "public_answer": [
+    68,
+    65
+   ],
+   "seconds": 0.8
+  }
+ ]
+}

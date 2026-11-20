@@ -31,6 +31,7 @@ Code: `tfs/reglu_tick_ref.py` (the tensor reference: the schedule of ticks over 
 | memory | 7.76 M cells (950 k parameters and rule state; the rest tape, sums, buffer) | exact (layout) |
 | builder | the ≈ 7 M-gate tick fits the current Python builder (≈ 2.5–3.5 GB, estimate) | estimate |
 | F = 8 FFN backward | **fixed**: built and exact. The F ≤ 4 programs are byte-identical to main's | measured |
+| one program for the agent and its training | designed ([The unified program](#the-unified-program)); the shared forward is **exact**: the agent's decode under its actor masks = `Trainer.forward` on actor-local windows = the training F unit on owner-addressed blocks, 1,167 rows of 26 recorded runs | measured (forward); design (rest) |
 | clipping norm at d128 | **found**: the batched lowering's `sq_shift` overflows past 2¹⁴ entries per tensor (the agent's qkv has 49,152). The tick's split form builds and is exact | measured |
 
 ## The constraint, and how the design meets it
@@ -309,6 +310,193 @@ TERN_NO_GPU=1 TERN_THREADS=2 PYTHONPATH=. nice uv run python scripts/research_re
   85 128 4 4 8 4 16 40 --kw 4 --kc 1 --latent 1 >> docs/results/reglu_incircuit/sizing_agent.jsonl
 ```
 
+## The unified program
+
+Status: **design, for review.** One shared piece is checked: the forward. The program itself is not built.
+
+The aim is **one** ReGLU program, the same gates every tick, that is three things at once:
+
+- the paper's agent: its microtick, the actor controller, the argmax and forced-copy decision, the inline skill and
+  its result port, the K/V caches;
+- the training units above (S, F, H, B, DW, U);
+- the Z units (task generator, labeler, buffer).
+
+A **mode** register in the state picks what each tick does by setting the units' task registers and enables, as the
+phase does now. There is no per-mode or per-phase program, and nothing below needs one. The agent's three delivery
+modes, today three programs (`inline.npz`, `token.npz`, `zero.npz`), become a register too. They differ only in data
+selection: which `live` signal is read, whether the skill's shift is added after block CUT or its token is forced at
+finish, and whether the shift is multiplied by 0.
+
+### 1. The shared forward: the same gates, with addresses and masks as data
+
+The agent decodes with one flat cache of 160 slots. Its mask is keep = (owner(query) = owner(key)) and key ≤ query
+(`examples/wire/region_mask.tern`), and RoPE runs at the **actor-local** position: the count of rows the actor sees.
+Under that mask an actor attends to exactly its own earlier tokens at local positions 0..j. That is a causal window
+over the actor's own sequence, the mask the training rows use (the agent was trained on actor-local rows).
+
+So the unified program keeps the K/V cache in memory **addressed by (layer, block, slot)**, where a block is an
+**owner** in answer mode and a **window** in training. The F unit's mask is [slot ≤ pos] in both modes, so its gates
+are identical and only the block address differs. Isolation between actors becomes addressing: an actor cannot read
+another actor's keys because they are in another block. The paper's runtime check `forbidden_attention_nonzero = 0`
+therefore holds by construction rather than by a mask per query.
+
+Checked on the paper's conversations: the recorded nested and chain traces, the out-of-range counterexample `nested(0 +
+16)`, and the first two held-out tasks of every family, 13 conversations × 2 delivery modes, from `step_06000`
+(`scripts/research_reglu_incircuit/decode_vs_train.py`, `docs/results/reglu_incircuit/decode_vs_train.json`):
+
+| comparison | rows | result |
+|---|---:|---|
+| the decode forward (`actor_mid.Clock` on `intref_hybrid_decode`, the reference the shipped program equals microtick for microtick: `recurrent_actor.compare`, the self-improve inference gate) against `Trainer.forward` on each actor's own sequence as one window, with the skill's shift as the latent ledger at CUT | 1,167 rows × 4 blocks | **every block's residual and every logit equal** |
+| the same decode run by the **training tick's F unit** (`tfs/reglu_tick_ref.unit_F`, which the gate F equals tick by tick at tiny shapes) with the cache addressed by (layer, owner, local position), and the head's forward for the logits | 1,167 rows × 4 blocks | **equal** |
+
+The integers agree even though the decoder stores K/V as (levels, scale) and forms the score as s·(q·n): the products
+are the same integers. In these conversations the longest actor is 37 local tokens (≤ 40, the training window), there
+are at most 3 actors, and the longest conversation is 64 tokens. `test_shared_forward_on_agent` re-checks two of the
+conversations in both modes; it skips where the checkpoint is absent.
+
+The design choice this forces is the **width of an owner block**:
+
+- Owners come from the controller's `serial`, which opening a child increments and nothing reuses. They are bounded
+  only by the budget (80 tokens), so the region needs NB_a owner blocks (16 proposed); a 17th owner is a fault into
+  `dom`.
+- An actor's local length is bounded only by the budget. The shipped cache would let an actor run past 40 local
+  tokens, a length the model was never trained on; the proposed 40-slot block **faults** there instead.
+- So the replay below holds on conversations whose actors stay within 40 local tokens, which is every recorded one.
+- The alternative is 80-slot blocks: the F unit attends 80 keys, about 0.2 M more gates (estimate), and training uses
+  40 of them under the same mask.
+
+### 2. Weights in memory: gates saved and added
+
+The shipped agent selects every weight with the layer one-hot from constants, and writes and reads the K/V cache
+through multiplexers over all 4 × 160 slots. The self-improve rebuild with weights as state ports (`w_*`) is
+6,988,900 gates. Memory ports replace both the selection and the multiplexers. The counts below are the toy's
+provenance split (`docs/results/reglu_scaling/D128_L4_H4_N160_V85_F8.json`, 5,914,489 gates on the same pipeline);
+the entries marked estimate are estimates:
+
+| change | gates |
+|---|---:|
+| K/V cache writes (5-gate mux on every element of every slot of every layer: KT, VT, KS, VS) | −967,608 |
+| K/V cache reads (layer one-hot select) | −549,120 |
+| attention over the actor's 40-slot block instead of 160 slots: softmax, scores, dots, mix (¾ of each) | −2,051,000 (estimate) |
+| weight selection by the layer one-hot (`weights.*`), the embedding table's token one-hot, the token/owner/position memories' muxes | −101,900 |
+| RoPE rows selected by the position one-hot (2.3 N D/H per table) | −23,600 (estimate) |
+| weights dynamic instead of constant (the tied head and E table, row-scale products; the dense products were already of selected, changing weights) and the 63-bit checked `round32` | +700,000 (estimate, from the self-improve rebuild's +1.08 M less its layer selection) |
+| **the agent with memory, the shipped lowering** | **≈ 2.92 M (estimate), against 5,908,241** |
+
+The unified program would be lowered once, through the tick's lowering (`reglu_block_ops`, decompositions sized from
+build-time intervals), which is cheaper still. The tick's F unit is one block for one token over 40 keys, ≈ 0.80 M at
+d128 (estimate, §5). In the shipped pipeline the same work is ≈ 2.0 M: its softmax costs 3,526 gates per (head, key),
+against ≈ 1,130 here. The agent then costs F, plus the head's forward (≈ 0.17 M), plus its compiled control (decision
+and argmax, actor controller, phase and mode decode, skill, result port, latches: ≈ 30–50 k from the toy's
+provenance), **≈ 1.0 M (estimate)**.
+
+### 3. The mode schedule and adoption
+
+**Registers.** `mode` (answer / train / idle), the training trajectory `traj`, each conversation's pinned weight
+version, the agent's own registers (phase, at, regs, ctx, …) and the training schedule's τ. Each unit's task comes
+from one of two decoders: the agent's microtick schedule (six per token: begin, blocks 0–3, finish) and the training
+schedule. A unit takes the training task when there is one and the conversation's otherwise, so the merge is a fixed
+priority over the units and stays deterministic.
+
+**Interleaving.**
+
+- *Sequential (default):* the mode switches only at step boundaries and token boundaries.
+- *Co-scheduled (option):* during a training step's DW and U sweeps (3,660 of 6,381 ticks) the F, H and agent units
+  are idle, so an answering conversation can run its microticks on them in the same ticks. Its cache blocks and
+  registers are disjoint from training's, and it reads weights the circuit cannot write (below).
+
+During the FB sweep the conversation stalls, which means its phase register holds. Either way the run is a fixed
+function of the initial state, so replay is exact.
+
+**Versions.** The weights and their whole rule state (P, m, W8, e, r2, c: ≈ 950 k cells) are kept in five versions:
+
+| version | written by | read by |
+|---|---|---|
+| L0, L1: the live double buffer, and the pointer to the current one | **the judge only** | answer mode (a conversation pins the pointer at its start) |
+| C: the candidate | the circuit (training, traj = C) | answer mode in the judge's evaluations; the judge's snapshot |
+| R1, R2: the confirmation replicates | the circuit (traj = R1 / R2) | the same |
+
+**What the loop cannot write.** Each write port's region binding is fixed in the program. The rule unit's write ports
+are bound to versions C, R1 and R2 only, and their version field is clamped by gates, so the circuit has no wire that
+can reach L0, L1 or the pointer. The executor also enforces per-region write protection, and a write attempt to a
+protected region is a hard error, not a fault. The same holds for:
+
+- the judge's configuration region: the step budget, the seeds and fuzz-stream instance, the DEV prompts the judge
+  posts;
+- every ROM: RoPE tables, codebook, projection, the TRAIN-only repair table, corpus rows, templates.
+
+SEALED tasks are never in memory. The ledger, the judge's code and its pins stay outside, as now.
+
+**The judge's interface** (outside, every action in the hash-chained ledger with the memory's state hashes):
+
+1. Post a budget: R steps of trajectory C. The circuit trains, counts its steps into a register, and stops at the
+   budget, raising `done`.
+2. Snapshot C (hash its regions).
+3. Evaluate: post DEV prompts into the prompt region and run answer mode with the conversations pinned to C. Each run
+   is checked in lockstep against the tensor reference, as now.
+4. On a pass, copy the live version into R1 and R2, post their fuzz-stream instances and budgets, and let them train.
+5. Adopt: write C into the inactive live slot and flip the pointer. Conversations already running finish on the
+   version they pinned.
+
+Every write the judge makes is a host write at a quiescent tick: no step is mid-sweep and no pinned conversation reads
+the slot being written. Changing the program, which includes any newly compiled circuit, stays a person's approval
+(docs/rsi.md); the program hash is pinned in the ledger.
+
+### 4. Bit-exact replay against the shipped agent
+
+The state layout changes. A slot is now (owner block, local position) instead of a flat index, K/V live in memory,
+there is no mask register over 160 slots, and the program is a different set of gates. So "the same" cannot mean equal
+programs or equal states. It means equal **values**, under a fixed map between the two layouts, at defined boundaries.
+The shipped program's flat slot s holds token t[s] of owner o[s] at local position j[s], and the unified program keeps
+that row at (o[s], j[s]). With the checkpoint's weights in L0, mode = answer and each of the three delivery modes, the
+requirement is the following.
+
+On every conversation of the self-improve inference gate (the paper's recorded traces, its counterexample, and the
+held-out tasks), and beyond it every held-out task of `actor_mid_data.cases()`:
+
+- **Per conversation:** the token stream, owners, local positions, forced flags, the 14 actor registers at each token
+  commit, the skill events (at, owner, depth, result, delivered), the public answer, halt and fault, and the number
+  of microticks to halt.
+- **At every token boundary** (after finish): the logits register, the residual x, xlast and tlast, pending, the latched
+  ctx values (token, address, owner, local, forced, candidate, before, live, skill vector), and the token, owner and
+  position memories under the map.
+- **At every microtick boundary:** the residual after each block, the K/V row written by that block (the shipped
+  (levels, scale) equals the unified row's levels and scale), and the attention probabilities over the actor's own
+  keys. The shipped probabilities are 0 on every other key; `forbidden_attention_nonzero` = 0 both ways.
+- **Not compared:** gates and wires (provenance and patch addresses are per program; the lens tools would be rebuilt
+  on the new one), the shipped mask register, its free cache slots, and `dom`, which is new and must stay 0.
+
+The forward part of this is now checked through the chain shipped program = Clock (paper; self-improve gate) = per-actor
+window rows (§1 above) = the tick's F unit (gate = reference at tiny shapes). The agent's control units would be lowered
+from the same tern nets (controller, mask, phase, decision, skill, result port) that compile_graph flattens today, so
+their outputs on the same inputs are the same integers. What remains is the end-to-end lockstep of the built unified
+program against the shipped `PackedNetwork` on the list above: `reglu_selfimprove_infer.lockstep` with the layout map
+added.
+
+### 5. Size of the unified tick
+
+| part | per tick at d128 (estimate) |
+|---|---:|
+| training units S, F, H, B, DW, U (§5 of the tick; F and H's forward are shared with answer mode) | ≈ 7.0 M |
+| the agent's control: decision and argmax over 85, controller, mask-free addressing, phase and mode decode, skill and result port, latches (toy provenance ≈ 25 k plus the argmax tournament) | ≈ 0.03–0.05 M |
+| Z: one fuzz draw (≈ 2 k), the table index (mod 1,152), template selection per position (≈ 1–2 k); the skill is shared with the agent's | ≈ 0.01 M |
+| versions, pins and mode registers (addresses only) | ≈ 0 |
+| **unified tick** | **≈ 7.1 M (estimate)**; ≈ 7.3 M with 80-slot owner blocks |
+
+That is about 1.2 M more than the shipped agent (5,908,241), and the extra buys training. Per answered token, all six
+microticks running every unit come to ≈ 43 M gate evaluations (shipped: 35 M). An executor that skips disabled units
+evaluates ≈ 4 M per token, because the attention is over 40 keys and there is no cache multiplexer (estimate).
+
+The d128 sizing command of §5 still applies: it measures the training units, which are ≈ 99% of the unified tick. The
+agent's control and Z units are not implemented in `tfs/reglu_tick.py` yet; when they are, the same command will
+measure the whole unified tick, and `--plan` will grow the answer schedule.
+
+### Can it stay one function?
+
+Yes, as far as this design goes; nothing above needs a per-mode or per-phase program. The two choices to confirm are
+the owner-block width (40 with a fault, or 80) and whether conversations may be co-scheduled with training's DW and U
+sweeps or only run between steps.
+
 ## Open questions and what is not known
 
 1. **d128 numbers.** The tick's gates, build memory, executor time per tick and port cells per tick are estimates until
@@ -318,12 +506,8 @@ TERN_NO_GPU=1 TERN_THREADS=2 PYTHONPATH=. nice uv run python scripts/research_re
 3. **The address pipeline** for `tok`-dependent rows, and gates that compute every port's address from the task
    registers: not built. `decode_gates` produces the task registers and enables, checked at every tick.
 4. **Z** (fuzzer, labeler, buffer in gates): designed above, not lowered.
-5. **One function with inference.** F is one block's forward for one token with K/V read from memory, which is what
-   the agent's microticks 1–4 do. The natural end state is one program: the agent's microtick (controller, argmax,
-   actors, skill) plus the training units, with a mode register. Its weights would live in memory, replacing both the
-   `w_*` state ports of `reglu_selfimprove_infer.py` and the agent's per-layer weight and K/V multiplexers, which are
-   16 LND gates of the agent's cache alone. To check: the decode forward's integers against `Trainer.forward` under
-   the agent's actor masks, which differ from the training windows' causal mask. Not designed in detail.
+5. **One function with inference:** designed in [The unified program](#the-unified-program) below. Its shared
+   forward is checked; the program itself is not built.
 6. **Long runs.** The reference was compared over 2–3 steps at the agent's shape and the gate tick over 2 steps at tiny
    shapes. Long-run domains (gains |g| ≤ 16, row scales < 2²⁹, the declared sum ranges) are counted in `dom` but not
    yet exercised.
@@ -344,4 +528,5 @@ for s in "5 8 2 2 2 4 2 3 --kw 2" "5 16 2 2 2 4 2 3 --kw 2" ...; do             
 uv run python scripts/research_reglu_incircuit/size_tick.py --micro
 uv run python scripts/research_reglu_incircuit/size_tick.py --fit docs/results/reglu_incircuit/sizing_tiny.jsonl
 uv run python scripts/research_reglu_incircuit/size_tick.py --plan --kw 4        # schedule and memory at the agent
+uv run python scripts/research_reglu_incircuit/decode_vs_train.py --out decode_vs_train.json   # the shared forward
 ```
