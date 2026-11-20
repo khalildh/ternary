@@ -313,3 +313,36 @@ uv run python -m tern.compiler examples/reglu_selfimprove_train.tern -o build/re
 TERN_DEVICE=cpu build/reglu_selfimprove/train reglu-selfimprove-train B OOD FROM OUT 200 lr=4294967 seed=0
 uv run python scripts/research_reglu_selfimprove/probe_score.py B OUT/step_06200 --inrange
 ```
+
+## Amendment 1 (2026-11-19): the training step runs natively
+
+Committed before any learning run of the loop. **The change:** the training step is not lowered into gates. It runs
+in the native exact integer trainer: `examples/reglu_selfimprove_train.tern`, which is `hybrid_int_train`'s step.
+Every step's full trainer state is hashed and logged, spot-checked in lockstep against `tfs/reglu_selfimprove_ref.py`
+(the spec `Trainer`), and every run can be replayed from the ledger.
+
+**Why:** Phase 1's sizing. The step is ≈ 14 G gates, which as one program is 1,400× what can be built here. The only
+gate-level option that fits, a tiled family of many programs, is set aside by the user's choice to keep the agent one
+uniform program.
+
+**What stays in circuits:**
+
+- **Inference.** The agent's program is rebuilt once, with its weights (the int8 copies and row scales the forward
+  reads) as state ports and the 63-bit checked `round32` summed into `dom`. Adopting new weights is a state write,
+  never a re-lowering.
+- **Judging.** Every judged DEV / in-range evaluation, and the final SEALED evaluation, runs in that circuit with the
+  candidate's weights in the state. Each evaluated conversation is checked against the tensor reference every
+  microtick (raw state and observers equal, `dom` = 0).
+- **Labels.** They come from the compiled skill circuit, not from Python arithmetic. The rows are built from those
+  labels with the teacher templates, and every generated example's hash is logged.
+
+**What changes as a consequence:**
+
+- The fuzzer draws with the pre-registered lowbias32 stream in the native driver. It is not a gate circuit.
+- The gate-level exactness gates for the training step become: per-step full-state hashes; lockstep against the spec on
+  the first 5 steps of every seed and 20 steps of one, plus every step whose state the judge evaluates; and replay
+  from the ledger.
+
+Everything else is as pre-registered above: split `a8401bf9…`, seeds 10 / 11 / 12, 200 steps at lr 0.001, the
+judge's rules, the criterion and the regression checks. Results are reported exactly as pre-registered, including
+failures.
