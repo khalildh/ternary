@@ -134,7 +134,33 @@ grouping step took about 2.5× a no-grouping step (0.3 vs 0.12 s alone), more th
 the saved token-blocks (25 %) do not pay for the clustering; the paper's images have 256 tokens and much wider
 blocks, where the balance differs.
 
-**Larger model** (D 64, F 128, DG 32, 4000 steps, seed 1, `hit/results/big/`): running.
+**A larger model does not change this** (D 64, F 128, DG 32, 4000 steps, seed 1, `hit/results/big/`). Val loss at
+the eight evaluations (every 500 steps, ×1000):
+
+| mode | steps 500 … 4000 | palette |
+|---|---|---|
+| no grouping | 1070 1065 1081 1046 1148 1089 1058 1178 | 1252 |
+| learned grouping | 1077 1049 1061 1074 1111 1070 1058 1070 | 1063 |
+| grid grouping | 1056 1108 1043 1101 1077 1107 1064 1121 | 1136 |
+
+Every mode reaches ~1.05–1.08 by step 500 and then moves only within the evaluation's noise (±5 %), at twice the
+width as at D 32. Learned-grouping purity stays at chance (0.807 at step 4000), and the samples still have no shapes.
+So the limit at this scale is the training setup (the trit update's rate, or the integer pipeline's precision at
+the noisy end), not width. That is the next thing to fix before learned grouping can be judged: a base model that
+keeps improving and generates.
+
+## Next steps
+
+- A base denoiser that keeps learning: an η schedule (the runs plateau by step 500), finer accumulators
+  (`state_frac`), wider heads at the input and output, and logit-normal time sampling as JiT uses.
+- Two grouping stages, as in the paper, and a check that the affinity can see the image: group on features with
+  less of the position table (the encoder output is dominated by it at D 32).
+- The clustering is the cost: N − 1 sequential merges. Nearest-neighbour chains, or merging several mutually best
+  pairs per round (exact for average linkage, which is reducible), would cut the rounds; on the GPU it needs
+  deterministic rounds like `tern/std/ic_gpu.tern`'s.
+- The exact replay matters for crowd training (docs/crowd_training.md): float agglomerative clustering is
+  tie-sensitive and flips groups across hardware, and this one is bit-identical on every device the integer
+  runtime runs on.
 
 ## Files
 
