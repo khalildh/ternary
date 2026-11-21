@@ -702,7 +702,7 @@ class IntHiT:
         tb = int(c.B * (c.NE + c.ND) * c.L + c.NM * (Kb + 2).sum())
         return wl, se, int(Kb.sum()), pur, tb, cnt
 
-    def disc_sample(self, ctr, st=0):
+    def disc_sample(self, ctr, st=0, order=0):
         """B samples (classes 0, 1, 2, 3, 0, ...) from all-masked, NT steps: each step samples every masked pixel
         from p (Q24, by a uniform 24-bit draw against the cumulative probabilities) and unmasks the tokens with the
         largest sum of their pixels' p, down to the next level's masked count. Returns colour indices (B, IMG, IMG)."""
@@ -720,11 +720,14 @@ class IntHiT:
             p = ((e << 24) + S // 2) // S
             u = rand32((c.B, c.N, c.PP), c.seed, ctr + 1 + s) >> 8
             ch = np.minimum((mm(p, tri) <= u[..., None]).sum(-1), NPAL - 1)
-            conf = np.where(msk > 0, (p * (ch[..., None] == np.arange(NPAL))).sum((-1, -2)), -1)
+            conf = (p * (ch[..., None] == np.arange(NPAL))).sum((-1, -2))
+            if order:                                            # random order, as training masks
+                conf = rand32((c.B, c.N), c.seed, ctr + 1000 + s)
+            conf = np.where(msk > 0, conf, -1)
             k = int(self.masked_count(np.array(s))) - int(self.masked_count(np.array(s + 1)))
-            order = np.argsort(-conf, axis=1, kind="stable")[:, :k]             # top k, ties to the lower index
+            top = np.argsort(-conf, axis=1, kind="stable")[:, :k]               # top k, ties to the lower index
             new = np.zeros((c.B, c.N), I64)
-            np.put_along_axis(new, order, 1, axis=1)
+            np.put_along_axis(new, top, 1, axis=1)
             idx = np.where(new[..., None] > 0, ch, idx)
             msk = msk * (1 - new)
         return unpatchify(idx[..., None], c.PS, 1)[..., 0]
@@ -783,9 +786,10 @@ def run(c, steps, every, neval=2, log=print):
         da, dc = image_stats(np.concatenate([colour_index(images(c.B, c.IMG, c.seed, 9000000 + i)[0])
                                              for i in range(neval)]))
         log(f"data: agree {da} colours {dc}")
-        for st in range(3):
-            sa, sc = image_stats(net.disc_sample(9900000, st))
-            log(f"sample T{st}: agree {sa} colours {sc}")
+        for order in range(2):
+            for st in range(3):
+                sa, sc = image_stats(net.disc_sample(9900000, st, order))
+                log(f"sample {'random' if order else 'confident'} T{st}: agree {sa} colours {sc}")
         return net
     if c.levels:
         wl = np.zeros(c.NT, object)

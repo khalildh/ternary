@@ -832,7 +832,7 @@ fn image_stats(ci: tensor[int64, 3]) -> (int, int) {
 # B samples (classes 0, 1, 2, 3, 0, ...) from all-masked in NT steps: every masked pixel sampled from p (a 24-bit
 # uniform against the cumulative probabilities), the tokens with the largest sum of their pixels' p unmasked down
 # to the next level's masked count
-fn disc_sample(ctr, st) -> tensor[int64, 3] {
+fn disc_sample(ctr, st, order) -> tensor[int64, 3] {
     let cls = modn(trange(B), NCLS)
     let idx = zeros("int64", [B, N, PP])
     let msk = zeros("int64", [B, N]) + 1
@@ -844,7 +844,9 @@ fn disc_sample(ctr, st) -> tensor[int64, 3] {
         let cp = reshape(reshape(p, [B * N * PP, NPAL]) @ tri, [B, N, PP, NPAL])
         let ch = min(tsum(cast(le(cp, u), "int64")), NPAL - 1)
         let pc = tsum(tsum(p * cast(eq(reshape(ch, [B, N, PP, 1]), reshape(trange(NPAL), [1, 1, 1, NPAL])), "int64")))
-        let conf = where(gt(msk, 0), pc, -1)
+        let cf = pc
+        if order != 0 { cf = rand32([B, N], SEED, ctr + 1000 + s) }          # random order, as training masks
+        let conf = where(gt(msk, 0), cf, -1)
         let k = masked_count(s) - masked_count(s + 1)
         let top = topk(conf, k)
         let nw = tsum(transpose(cast(eq(reshape(top, [B, k, 1]), reshape(trange(N), [1, 1, N])), "int64"), [0, 2, 1]))
@@ -1066,11 +1068,16 @@ if DISC != 0 {
     for i in 0..NEVAL { dimg = tconcat(dimg, colour_index(images(B, SEED, 9000000 + i).img), 0) }
     let (da, dc) = image_stats(dimg)
     print(format("data: agree {} colours {}", da, dc))
-    for st in 0..3 {                         # sampling temperatures 1, 1/2, 1/4
-        let smp = disc_sample(9900000, st)
-        let (sa, sc) = image_stats(smp)
-        print(format("sample T{}: agree {} colours {}", st, sa, sc))
-        if PPM != 0 { write_ppm(format("hit_samples_t{}.ppm", st), reshape(take(PAL, reshape(smp, [-1])), [B, IMG, IMG, C]), 4) }
+    let ORD = ["confident", "random"]
+    for order in 0..2 {                      # unmasking order: most confident first, or random
+        for st in 0..3 {                     # sampling temperatures 1, 1/2, 1/4
+            let smp = disc_sample(9900000, st, order)
+            let (sa, sc) = image_stats(smp)
+            print(format("sample {} T{}: agree {} colours {}", ORD[order], st, sa, sc))
+            if PPM != 0 {
+                write_ppm(format("hit_samples_{}_t{}.ppm", ORD[order], st), reshape(take(PAL, reshape(smp, [-1])), [B, IMG, IMG, C]), 4)
+            }
+        }
     }
     exit(0)
 }
