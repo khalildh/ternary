@@ -149,10 +149,57 @@ So the limit at this scale is the training setup (the trit update's rate, or the
 the noisy end), not width. That is the next thing to fix before learned grouping can be judged: a base model that
 keeps improving and generates.
 
+## Making the base model generate
+
+Follow-up work (`hit/results/disc/`, all mode 0, seed 1, no grouping) on why no model generates, and what fixes part
+of it. Every finding is one seed at D 32 unless noted.
+
+**Gaussian diffusion fails on nearly clean inputs.** `levels=1` prints the val loss per time level. The per-pixel
+Bayes denoiser (it knows the six palette colours, but nothing about space) is 0.98 overall and ~0 at the last four
+levels; the trained net (velocity prediction) beats it at mid levels, so it does use spatial structure, but is
+1.0–1.2 at the nearly clean end. There the target needs x_t to ~1 unit, and the int8 activations and ternary
+projections lose that. EDM preconditioning (`pred=2`), a smaller position scale (`emb=`), time added to every token
+(`tadd=1`), a larger batch and other rates (η 5000–200000) do not fix it.
+
+**So the generative objective changed to masked discrete diffusion** (`disc=1`; MaskGIT / MDLM). Pixels are palette
+indices: inputs are a one-hot colour (or mask) per pixel, the head gives 6 logits per pixel, the loss is the
+cross-entropy of the masked patches (weight NT / (NT − j), capped at `wcap`), and the sampler unmasks from all
+masked over `nsteps` steps (most confident or random order, temperature 2^-st, or temperature 1 for the first
+quarter then 1/4). This plays to the integer softmax and needs no fine precision. Grouping, the blocks and the
+token conditioning are unchanged. Generation metrics: the share of adjacent pixel pairs of one colour (real images:
+0.909) and colours per image (2.70).
+
+| change (D 32, B 32 unless noted) | masked-pixel val accuracy | samples |
+|---|---|---|
+| B 16, 3000 steps | 0.612 | coherent background, scattered specks |
+| B 32 | 0.645–0.671 | backgrounds of all colours, specks |
+| `posfix=1` (2-D thermometer positions) | 0.643 | no change |
+| `AS` 0 / 1 / 2 (softer attention) | 0.600–0.608 at 2000 steps | no change |
+| **`alibi=262144`** (2-D ALiBi) | **0.717 at 2000 steps** | blobs, colours collapse onto two or three |
+| ALiBi + `alpha` 0.5 / 0.25 / 0.125, η 8000 | 0.698–0.718 | no change |
+| ALiBi + D 64, 8 blocks, F 256, 8000 steps | 0.701–0.714 | no change |
+
+Before ALiBi, accuracy did not depend on how much was visible: the model predicted the image's majority colour
+(global averaging attention). With ALiBi it in-paints from neighbours (accuracy rises from 0.70 to 0.87 with the
+visible share). But every configuration then plateaus at ~0.71 by step 1000–2000, whatever the width, depth,
+damping or rate, a little below a non-learned in-painter (each masked pixel takes the nearest visible pixel's
+colour: 0.757 overall, 0.81–0.91 once anything is visible).
+
+**Sampling.** With the best checkpoint (`hit/results/disc/ck/`), 64 one-token steps beat 16 four-token steps on
+every setting. Confident order at temperature 1 matches real images' colour count (2.56 vs 2.70) but its images are
+plain backgrounds with a few specks (`samples_ns64_confident_t0.png`); random order at 1/4 gives a few blobs. Objects,
+20–40 % of a real image's pixels, are under 5 % of a sample's, and no recognizable square, disc, triangle or cross
+appears.
+
+**Where it stands.** The base model now generates coherent images (a background, a few blobs), but not the objects.
+The denoiser stops at about the accuracy of nearest-neighbour fill, and none of the network-side changes moved it.
+Candidates not yet tried: a fixed local mixing layer (a convolution) beside attention; masking whole objects in
+training; larger objects or fewer colours (simpler data); a classifier-free class signal at sampling.
+
 ## Next steps
 
-- A base denoiser that keeps learning: an η schedule (the runs plateau by step 500), finer accumulators
-  (`state_frac`), wider heads at the input and output, and logit-normal time sampling as JiT uses.
+- A base denoiser that generates objects (above, "Where it stands"), then the learned vs grid grouping comparison
+  again on it.
 - Two grouping stages, as in the paper, and a check that the affinity can see the image: group on features with
   less of the position table (the encoder output is dominated by it at D 32).
 - The clustering is the cost: N − 1 sequential merges. Nearest-neighbour chains, or merging several mutually best
