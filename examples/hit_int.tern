@@ -11,6 +11,7 @@
 #       (the same loss; 0: predict x, as JiT and HiT; 2: EDM's preconditioning, x_hat = c_skip x_t + c_out F); overfit=1: one fixed training batch (a check); levels=1: the val loss per time level;
 #       disc=1: masked discrete diffusion over the palette colours instead (ZS: logit scale, wcap: weight cap);
 #       save=P / load=P: the weights to / from P_*.npy (after training / before it; steps=0 just samples);
+#       nsteps=S: the discrete sampler's steps (default NT; N / S tokens unmasked per step);
 #       alpha=A: every block's residual update scaled by A (Q15; 32768: none), as lol_int.tern's damping;
 #       alibi=S: 2-D ALiBi, head h's scores at full resolution get -(S >> h) per patch of Manhattan distance (Q16);
 #       posfix=1: the position table starts as 2-D thermometer codes (row, column) instead of random trits; ppm=1 writes the final samples to hit_samples.ppm
@@ -71,6 +72,7 @@ let ALIBI = 0
 let ALPHA = 32768
 let SAVEP = ""
 let LOADP = ""
+let NSTEPS = 0
 for a in args() {
     let kv = split(a, "=")
     if len(kv) != 2 { panic(format("hit_int: expected key=value, got {}", a)) }
@@ -89,7 +91,7 @@ for a in args() {
     } else if k == "TB" { TB = v } else if k == "lam" { LAM = v } else if k == "ncal" { NCAL = v
     } else if k == "eta" { ETA = v } else if k == "gamma" { GAMMA = v } else if k == "gstep" { GSTEP = v
     } else if k == "seed" { SEED = v } else if k == "ppm" { PPM = v } else if k == "pred" { PRED = v } else if k == "overfit" { OVERFIT = v } else if k == "tadd" { TADD = v } else if k == "levels" { LEVELS = v } else if k == "disc" { DISC = v } else if k == "ZS" { ZS = v
-    } else if k == "wcap" { WCAP = v } else if k == "posfix" { POSFIX = v } else if k == "alibi" { ALIBI = v } else if k == "alpha" { ALPHA = v
+    } else if k == "wcap" { WCAP = v } else if k == "posfix" { POSFIX = v } else if k == "alibi" { ALIBI = v } else if k == "alpha" { ALPHA = v } else if k == "nsteps" { NSTEPS = v
     } else { panic(format("hit_int: unknown key {}", k)) }
 }
 let C = 3
@@ -886,17 +888,24 @@ fn image_stats(ci: tensor[int64, 3]) -> (int, int) {
 # B samples (classes 0, 1, 2, 3, 0, ...) from all-masked in NT steps: every masked pixel sampled from p (a 24-bit
 # uniform against the cumulative probabilities), the tokens with the largest sum of their pixels' p unmasked down
 # to the next level's masked count
+# masked before sampling step s of ns
+fn sample_masked(s, ns) {
+    if s >= ns { return 0 }
+    return max(1, fdiv(N * (ns - s), ns))
+}
 fn disc_sample(ctr, st, order) -> tensor[int64, 3] {
     let cls = modn(trange(B), NCLS)
     let idx = zeros("int64", [B, N, PP])
     let msk = zeros("int64", [B, N]) + 1
     let tri = cast(le(col(trange(NPAL)), row(trange(NPAL))), "int64")
-    for s in 0..NT {
-        let tp = forward(disc_input(idx, msk), zeros("int64", [B]) + s, cls)
+    let NS = NSTEPS
+    if NS == 0 { NS = NT }
+    for s in 0..NS {
+        let tp = forward(disc_input(idx, msk), zeros("int64", [B]) + fdiv(s * NT, NS), cls)
         let ste = st
         if st == 3 {                         # the schedule: temperature 1 for the first quarter of the steps, then 1/4
             ste = 2
-            if s < NT / 4 { ste = 0 }
+            if s < NS / 4 { ste = 0 }
         }
         let p = probs(tp.z, B, ste)
         let u = reshape(floordiv(rand32([B, N, PP], SEED, ctr + 1 + s), 256), [B, N, PP, 1])
@@ -906,7 +915,7 @@ fn disc_sample(ctr, st, order) -> tensor[int64, 3] {
         let cf = pc
         if order != 0 { cf = rand32([B, N], SEED, ctr + 1000 + s) }          # random order, as training masks
         let conf = where(gt(msk, 0), cf, -1)
-        let k = masked_count(s) - masked_count(s + 1)
+        let k = sample_masked(s, NS) - sample_masked(s + 1, NS)
         let top = topk(conf, k)
         let nw = tsum(transpose(cast(eq(reshape(top, [B, k, 1]), reshape(trange(N), [1, 1, N])), "int64"), [0, 2, 1]))
         idx = where(gt(reshape(nw, [B, N, 1]), 0), ch, idx)

@@ -151,7 +151,7 @@ def image_stats(cidx):
 
 class Config:
     def __init__(self, mode=1, IMG=16, PS=2, D=32, H=4, F=64, DG=16, NE=1, NM=2, ND=1, r=2, B=16, NT=16, emb=256,
-                 pins=2, AS=4, TR=2, TB=4, lam=4, ncal=2, eta=20000, gamma=100, gstep=1, pred=0, overfit=0, levels=0, tadd=0, disc=0, ZS=9, wcap=8, posfix=0, alibi=0, alpha=32768, seed=1):
+                 pins=2, AS=4, TR=2, TB=4, lam=4, ncal=2, eta=20000, gamma=100, gstep=1, pred=0, overfit=0, levels=0, tadd=0, disc=0, ZS=9, wcap=8, posfix=0, alibi=0, alpha=32768, nsteps=0, seed=1):
         self.mode, self.IMG, self.PS, self.D, self.H, self.F, self.DG = mode, IMG, PS, D, H, F, DG
         self.NE, self.NM, self.ND, self.r, self.B, self.NT, self.emb, self.pins = NE, NM, ND, r, B, NT, emb, pins
         self.AS, self.TR, self.TB, self.lam, self.ncal = AS, TR, TB, lam, ncal
@@ -159,6 +159,7 @@ class Config:
         self.levels, self.tadd = levels, tadd
         self.disc, self.ZS, self.wcap, self.posfix, self.alibi = disc, ZS, wcap, posfix, alibi
         self.alpha = alpha
+        self.nsteps = nsteps or NT              # sampling steps of the discrete sampler
         self.C = 3
         self.N = (IMG // PS) ** 2
         self.PD = self.C * PS * PS
@@ -737,11 +738,13 @@ class IntHiT:
         idx = np.zeros((c.B, c.N, c.PP), I64)
         msk = np.ones((c.B, c.N), I64)
         tri = np.triu(np.ones((NPAL, NPAL), I64))
-        for s in range(c.NT):
-            jj = np.full(c.B, s, I64)
+        NS = c.nsteps
+        mc = lambda s: 0 if s >= NS else max(1, c.N * (NS - s) // NS)       # masked before step s
+        for s in range(NS):
+            jj = np.full(c.B, s * c.NT // NS, I64)
             z, _ = self.forward(self.disc_input(idx, msk), jj, cls)
             zz = z.reshape(c.B, c.N, c.PP, NPAL)
-            ste = st if st < 3 else (0 if s < c.NT // 4 else 2)          # st 3: 1, then 1/4 after a quarter
+            ste = st if st < 3 else (0 if s < NS // 4 else 2)          # st 3: 1, then 1/4 after a quarter
             e = iexp((zz - zz.max(-1, keepdims=True)) << (c.ZS + ste))      # temperature 2^-ste
             S = e.sum(-1, keepdims=True)
             p = ((e << 24) + S // 2) // S
@@ -751,7 +754,7 @@ class IntHiT:
             if order:                                            # random order, as training masks
                 conf = rand32((c.B, c.N), c.seed, ctr + 1000 + s)
             conf = np.where(msk > 0, conf, -1)
-            k = int(self.masked_count(np.array(s))) - int(self.masked_count(np.array(s + 1)))
+            k = mc(s) - mc(s + 1)
             top = np.argsort(-conf, axis=1, kind="stable")[:, :k]               # top k, ties to the lower index
             new = np.zeros((c.B, c.N), I64)
             np.put_along_axis(new, top, 1, axis=1)
