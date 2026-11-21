@@ -44,19 +44,22 @@ def run_spec(steps, every, neval, **kw):
     dict(SMALL, mode=0),                                    # no grouping: every block at full resolution
     dict(SMALL, mode=2),                                    # the fixed grid grouping
     dict(SMALL, mode=1, pred=1),                            # velocity prediction
+    dict(SMALL, mode=0, pred=2, levels=1, tadd=1),           # EDM preconditioning, per-level losses, time on every token
+    dict(SMALL, mode=1, disc=1),                            # masked discrete diffusion, its sampler
+    dict(SMALL, mode=2, disc=1, ZS=8),
 ])
 def test_matches_spec(kw):
     want = run_spec(3, 3, 1, **kw)
     assert run_tern(args_of(3, 3, 1, **kw)) == want
-    assert want[-1].startswith("sample: ")
+    assert want[-1].startswith("sample")
 
 
 @native
 def test_compiled_matches_interpreter(tmp_path):
     exe = str(tmp_path / "hit_int")
     build(PROG.read_text(), exe, str(PROG))
-    for mode in (1, 2):
-        args = args_of(3, 3, 1, **dict(SMALL, mode=mode))
+    for kw in (dict(mode=1), dict(mode=2), dict(mode=1, disc=1)):
+        args = args_of(3, 3, 1, **dict(SMALL, **kw))
         assert run_tern(args, exe=exe) == run_tern(args)
 
 
@@ -121,6 +124,19 @@ def test_grouping_pools_and_calibrates():
     _, _, _, labh = net.cluster(S, net.tau)
     groups = sum(len(np.unique(l)) for l in labh)
     assert abs(groups - c.B * c.N // c.r) <= c.B
+
+
+def test_discrete_masking_and_sampler():
+    c = R.Config(**dict(SMALL, disc=1))
+    net = R.IntHiT(c)
+    xin, cls, j, idx, lab, msk = net.train_batch(1000)
+    assert (msk.sum(1) == net.masked_count(j)).all()                     # exactly the level's count is masked
+    v = xin.reshape(c.B, c.N, c.PP, R.NPAL + 1) // 64
+    assert (v.sum(-1) == 1).all() and (v[..., R.NPAL] == msk[:, :, None]).all()
+    img = R.unpatchify(idx[..., None], c.PS, 1)[..., 0]
+    assert (R.PAL[img] == R.images(c.B, c.IMG, c.seed, 1000)[0]).all()  # the indices are the image's colours
+    out = net.disc_sample(5, 1)
+    assert out.shape == (c.B, c.IMG, c.IMG) and out.min() >= 0 and out.max() < R.NPAL
 
 
 def test_data():

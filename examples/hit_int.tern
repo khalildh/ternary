@@ -8,7 +8,8 @@
 #       (affinity width) NE NM ND (encoder, middle, decoder blocks) r (target compression) B NT (time levels) emb pins
 #       AS TR (soft weights' temperature 2^-TR) TB (the merge sigmoids' temperature 2^-TB) lam (compression loss
 #       weight 2^-lam; 40 or more: off) ncal eta gamma gstep seed; pred=1: predict the velocity, x_hat = x_t + (1 - t) F
-#       (the same loss; 0: predict x, as JiT and HiT); ppm=1 writes the final samples to hit_samples.ppm
+#       (the same loss; 0: predict x, as JiT and HiT; 2: EDM's preconditioning, x_hat = c_skip x_t + c_out F); overfit=1: one fixed training batch (a check); levels=1: the val loss per time level;
+#       disc=1: masked discrete diffusion over the palette colours instead (ZS: logit scale, wcap: weight cap); ppm=1 writes the final samples to hit_samples.ppm
 #       and (grouping modes) validation images, their noised inputs and the groups to hit_groups.ppm
 #
 # A pixel-space diffusion transformer on 16x16 RGB images: patches -> NE encoder blocks -> group -> NM middle blocks
@@ -55,6 +56,12 @@ let GSTEP = 1
 let SEED = 1
 let PPM = 0
 let PRED = 0
+let OVERFIT = 0
+let TADD = 0
+let LEVELS = 0
+let DISC = 0
+let ZS = 9
+let WCAP = 8
 for a in args() {
     let kv = split(a, "=")
     if len(kv) != 2 { panic(format("hit_int: expected key=value, got {}", a)) }
@@ -68,13 +75,22 @@ for a in args() {
     } else if k == "pins" { PINS = v } else if k == "AS" { AS = v } else if k == "TR" { TR = v
     } else if k == "TB" { TB = v } else if k == "lam" { LAM = v } else if k == "ncal" { NCAL = v
     } else if k == "eta" { ETA = v } else if k == "gamma" { GAMMA = v } else if k == "gstep" { GSTEP = v
-    } else if k == "seed" { SEED = v } else if k == "ppm" { PPM = v } else if k == "pred" { PRED = v
+    } else if k == "seed" { SEED = v } else if k == "ppm" { PPM = v } else if k == "pred" { PRED = v } else if k == "overfit" { OVERFIT = v } else if k == "tadd" { TADD = v } else if k == "levels" { LEVELS = v } else if k == "disc" { DISC = v } else if k == "ZS" { ZS = v
+    } else if k == "wcap" { WCAP = v
     } else { panic(format("hit_int: unknown key {}", k)) }
 }
 let C = 3
 let GS = IMG / PS
 let N = GS * GS
 let PD = C * PS * PS
+let NPAL = 6
+let PP = PS * PS                             # pixels per patch
+let PDIN = PD
+let PDOUT = PD
+if DISC != 0 {                               # one-hot colour or mask per pixel in; 6 logits per pixel out
+    PDIN = PP * (NPAL + 1)
+    PDOUT = PP * NPAL
+}
 let L = N + 2
 let NB = NE + NM + ND
 let HD = D / H
@@ -226,11 +242,11 @@ fn mat(r, c) {
     push(WTS, ternary(r, c, SEED, 10 + i))
     return i
 }
-let IIN = mat(D, PD)
+let IIN = mat(D, PDIN)
 let IPOS = mat(N, D)
 let ICLS = mat(NCLS, D)
 let ITIME = mat(NT, D)
-let IOUT = mat(PD, D)
+let IOUT = mat(PDOUT, D)
 let BLK: list[list[int]] = []
 for b in 0..NB {
     let ids: list[int] = []
@@ -259,6 +275,11 @@ let GAIN = zeros("int64", [(NB + 1) * 2, D]) + 64
 let FBIAS = zeros("int64", [(NB + 1) * 2, D])
 let OG = zeros("int64", [PD]) + 64
 let TAU = ints_zeros(1)
+# EDM preconditioning (pred=2), Q15 per time level: c_skip = t / (t^2 + (1-t)^2), c_out = (1-t) / sqrt(t^2 + (1-t)^2)
+let JT = trange(NT)
+let DEN = JT * JT + (NT - JT) * (NT - JT)
+let CSKIP = rdiv(shl(JT * NT, 15), DEN)
+let COUT = rdiv(shl(NT - JT, 25), isqrt(shl(DEN, 20)))
 
 let GW: list[tensor[int64, 2]] = []
 let GWE = ints_zeros(len(WTS))
@@ -553,6 +574,7 @@ fn embed(xt: tensor[int64, 3], j: tensor[int64, 1], cls: tensor[int64, 1]) -> te
     let nb = len(j)
     let xin = clamp(xt, -127, 127)
     let sp = r3(shl(lin(r2(xin), IIN), PINS), nb) + reshape(cast(WTS[IPOS], "int64"), [1, N, D]) * EMB
+    if TADD != 0 { sp = sp + reshape(cast(take(WTS[ITIME], j), "int64"), [nb, 1, D]) * EMB }
     let sc = tconcat(reshape(cast(take(WTS[ICLS], cls), "int64"), [nb, 1, D]),
                      reshape(cast(take(WTS[ITIME], j), "int64"), [nb, 1, D]), 1) * EMB
     return r2(tconcat(sc, sp, 1))
@@ -602,6 +624,9 @@ fn xhat_of(tp: Tape) -> tensor[int64, 3] {
     let nb = len(tp.j)
     let f = r3(rshr(tp.z * OG, 8), nb)
     if PRED == 0 { return f }
+    if PRED == 2 {
+        return rshr(reshape(take(CSKIP, tp.j), [nb, 1, 1]) * tp.xt + reshape(take(COUT, tp.j), [nb, 1, 1]) * f, 15)
+    }
     return tp.xt + floordiv(reshape(NT - tp.j, [nb, 1, 1]) * f + NT / 2, NT)
 }
 
@@ -613,8 +638,9 @@ fn comp_grad(g: Grp) -> (tensor[int64, 3], int) {
     let SN = nb * N
     let sg = isig(rshr(g.tree.hts - TAU[0], 7 - TB))
     let sp = sg * (32768 - sg)
-    let P = N * PD
-    let coef = fdiv(2048 * P * (R * SK - SN) * R * 1048576, (R - 1) * nb * N * N)
+    let lsc = 2048 * N * PD                  # the loss units of the gradients (docs/hit.md)
+    if DISC != 0 { lsc = PP * N }
+    let coef = fdiv(lsc * (R * SK - SN) * R * 1048576, (R - 1) * nb * N * N)
     let (cq, ecq) = sfit(coef, 20, 24)
     let (gx, ex) = fit(-(sp * cq), 46 + ecq + LAM + 7 - TB, 30)
     let uv = tsum(g.tree.U) * tsum(g.tree.V)
@@ -673,15 +699,29 @@ fn backward(tp: Tape, G0: tensor[int64, 3], e0) {
     clear_grads()
     let G1 = G0
     let e1 = e0
-    if PRED != 0 {
+    if PRED == 1 {
         G1 = G0 * reshape(NT - tp.j, [nb, 1, 1])
         e1 = e0 + bl(NT) - 1
+    } else if PRED == 2 {
+        G1 = G0 * reshape(take(COUT, tp.j), [nb, 1, 1])
+        e1 = e0 + 15
     }
-    let (g, e) = fit(r2(G1), e1, 30)
-    GOG[0] = tsum(transpose(g * tp.z))
-    GOGE[0] = e + 8
-    let (gh, eh) = lin_bwd(IOUT, g * OG, e + 8, tp.h)
-    let (gp, ep) = film_bwd(gh, eh, tp.ch)
+    let gp = zeros("int64", [1, 1])
+    let ep = 0
+    if DISC != 0 {
+        let (gh, eh) = lin_bwd(IOUT, r2(G0), e0, tp.h)
+        let (g5, e5) = film_bwd(gh, eh, tp.ch)
+        gp = g5
+        ep = e5
+    } else {
+        let (g, e) = fit(r2(G1), e1, 30)
+        GOG[0] = tsum(transpose(g * tp.z))
+        GOGE[0] = e + 8
+        let (gh, eh) = lin_bwd(IOUT, g * OG, e + 8, tp.h)
+        let (g5, e5) = film_bwd(gh, eh, tp.ch)
+        gp = g5
+        ep = e5
+    }
     let gs = with_cond(zeros("int64", [nb, 2, D]), r3(gp, nb))
     let es = ep
     if MODE == 0 {
@@ -712,22 +752,117 @@ fn backward(tp: Tape, G0: tensor[int64, 3], e0) {
     let gc = cond_part(gf, nb)
     let gct = transpose(gc, [1, 0, 2])
     gset(ICLS, scatter_add(zeros("int64", [NCLS, D]), tp.cls, gct[0]), ef)
-    gset(ITIME, scatter_add(zeros("int64", [NT, D]), tp.j, gct[1]), ef)
+    let gtime = gct[1]
+    if TADD != 0 { gtime = gtime + tsum(transpose(gp3, [0, 2, 1])) }
+    gset(ITIME, scatter_add(zeros("int64", [NT, D]), tp.j, gtime), ef)
 }
 
 # ---------------------------------------------------------------- training
 
 fn weights(j: tensor[int64, 1]) -> tensor[int64, 1] { return floordiv(zeros("int64", [len(j)]) + NT * NT * 256, (NT - j) * (NT - j)) }
-type Data = { xt: tensor[int64, 3], cls: tensor[int64, 1], j: tensor[int64, 1], x: tensor[int64, 3], lab: tensor[int64, 3] }
+type Data = { xt: tensor[int64, 3], cls: tensor[int64, 1], j: tensor[int64, 1], x: tensor[int64, 3], lab: tensor[int64, 3],
+              msk: tensor[int64, 2] }
+
+# ---------------------------------------------------------------- masked discrete diffusion (disc=1)
+
+fn colour_index(img: tensor[int64, 4]) -> tensor[int64, 3] {
+    let nb = shape(img)[0]
+    let hit = cast(eq(tsum(cast(eq(reshape(img, [nb, IMG, IMG, 1, C]), reshape(PAL, [1, 1, 1, NPAL, C])), "int64")), C), "int64")
+    return tsum(hit * reshape(trange(NPAL), [1, 1, 1, NPAL]))
+}
+fn patch_idx(ci: tensor[int64, 3]) -> tensor[int64, 3] {
+    let nb = shape(ci)[0]
+    return reshape(contiguous(transpose(reshape(ci, [nb, GS, PS, GS, PS]), [0, 1, 3, 2, 4])), [nb, N, PP])
+}
+fn unpatch_idx(p: tensor[int64, 3]) -> tensor[int64, 3] {
+    let nb = shape(p)[0]
+    return reshape(contiguous(transpose(reshape(p, [nb, GS, GS, PS, PS]), [0, 1, 3, 2, 4])), [nb, IMG, IMG])
+}
+# tokens masked at level j: max(1, N (NT - j) / NT); 0 past the last level
+fn masked_count(j) {
+    if j >= NT { return 0 }
+    return max(1, fdiv(N * (NT - j), NT))
+}
+fn disc_input(idx: tensor[int64, 3], msk: tensor[int64, 2]) -> tensor[int64, 3] {
+    let nb = shape(idx)[0]
+    let v = where(gt(reshape(msk, [nb, N, 1]), 0), NPAL, idx)
+    let oh = cast(eq(reshape(v, [nb, N, PP, 1]), reshape(trange(NPAL + 1), [1, 1, 1, NPAL + 1])), "int64")
+    return reshape(oh, [nb, N, PP * (NPAL + 1)]) * 64
+}
+fn disc_data(im: Images, j: tensor[int64, 1], ctr) -> Data {
+    let idx = patch_idx(colour_index(im.img))
+    let keys = rand32([B, N], SEED, ctr)
+    let k1 = reshape(keys, [B, 1, N])
+    let k2 = reshape(keys, [B, N, 1])
+    let earlier = reshape(lt(row(trange(N)), col(trange(N))), [1, N, N])
+    let rank = tsum(cast(gt(k1, k2) | (eq(k1, k2) & earlier), "int64"))
+    let kc = max(floordiv((NT - j) * N, NT), 1)
+    let msk = cast(lt(rank, col(kc)), "int64")
+    return Data { xt: disc_input(idx, msk), cls: im.cls, j: j, x: idx, lab: im.lab, msk: msk }
+}
+fn probs(z: tensor[int64, 2], nb, st) -> tensor[int64, 4] {
+    let zz = reshape(z, [nb, N, PP, NPAL])
+    let e = iexp(shl(zz - reshape(tmax(zz), [nb, N, PP, 1]), ZS + st))     # temperature 2^-st
+    let S = reshape(tsum(e), [nb, N, PP, 1])
+    return floordiv(shl(e, 24) + floordiv(S, 2), S)
+}
+type Read = { G: tensor[int64, 3], correct: int, pt: int, cnt: int }
+# masked-token cross-entropy: G for z = (p - one-hot) (Q24) x the weight (Q8), exponent 48 - ZS
+fn readout(z: tensor[int64, 2], bt: Data) -> Read {
+    let p = probs(z, B, 0)
+    let y = cast(eq(reshape(bt.x, [B, N, PP, 1]), reshape(trange(NPAL), [1, 1, 1, NPAL])), "int64")
+    let w = min(floordiv(zeros("int64", [B]) + NT * 256, NT - bt.j), WCAP * 256)
+    let mw = bt.msk * col(w)
+    let G = reshape((p - shl(y, 24)) * reshape(mw, [B, N, 1, 1]), [B, N, PDOUT])
+    let m3 = reshape(bt.msk, [B, N, 1])
+    let correct = total(cast(eq(targmax(reshape(z, [B, N, PP, NPAL])), bt.x), "int64") * m3)
+    let pt = total(tsum(p * y) * m3)
+    return Read { G: G, correct: correct, pt: pt, cnt: total(bt.msk) * PP }
+}
+# (adjacent pixel pairs of one colour x1000, colours per image x1000) of colour-index images
+fn image_stats(ci: tensor[int64, 3]) -> (int, int) {
+    let nb = shape(ci)[0]
+    let ct = transpose(ci, [0, 2, 1])
+    let a1 = total(cast(eq(transpose(ci, [2, 0, 1])[1..IMG], transpose(ci, [2, 0, 1])[0..IMG - 1]), "int64"))
+    let a2 = total(cast(eq(transpose(ct, [2, 0, 1])[1..IMG], transpose(ct, [2, 0, 1])[0..IMG - 1]), "int64"))
+    let cols = 0
+    for k in 0..NPAL { cols = cols + total(cast(gt(tsum(reshape(cast(eq(ci, k), "int64"), [nb, IMG * IMG])), 0), "int64")) }
+    return (fdiv((a1 + a2) * 1000, nb * 2 * IMG * (IMG - 1)), fdiv(cols * 1000, nb))
+}
+# B samples (classes 0, 1, 2, 3, 0, ...) from all-masked in NT steps: every masked pixel sampled from p (a 24-bit
+# uniform against the cumulative probabilities), the tokens with the largest sum of their pixels' p unmasked down
+# to the next level's masked count
+fn disc_sample(ctr, st) -> tensor[int64, 3] {
+    let cls = modn(trange(B), NCLS)
+    let idx = zeros("int64", [B, N, PP])
+    let msk = zeros("int64", [B, N]) + 1
+    let tri = cast(le(col(trange(NPAL)), row(trange(NPAL))), "int64")
+    for s in 0..NT {
+        let tp = forward(disc_input(idx, msk), zeros("int64", [B]) + s, cls)
+        let p = probs(tp.z, B, st)
+        let u = reshape(floordiv(rand32([B, N, PP], SEED, ctr + 1 + s), 256), [B, N, PP, 1])
+        let cp = reshape(reshape(p, [B * N * PP, NPAL]) @ tri, [B, N, PP, NPAL])
+        let ch = min(tsum(cast(le(cp, u), "int64")), NPAL - 1)
+        let pc = tsum(tsum(p * cast(eq(reshape(ch, [B, N, PP, 1]), reshape(trange(NPAL), [1, 1, 1, NPAL])), "int64")))
+        let conf = where(gt(msk, 0), pc, -1)
+        let k = masked_count(s) - masked_count(s + 1)
+        let top = topk(conf, k)
+        let nw = tsum(transpose(cast(eq(reshape(top, [B, k, 1]), reshape(trange(N), [1, 1, N])), "int64"), [0, 2, 1]))
+        idx = where(gt(reshape(nw, [B, N, 1]), 0), ch, idx)
+        msk = msk * (1 - nw)
+    }
+    return unpatch_idx(idx)
+}
 fn noised(x: tensor[int64, 3], j: tensor[int64, 1], eps: tensor[int64, 3]) -> tensor[int64, 3] {
     let j3 = reshape(j, [len(j), 1, 1])
     return floordiv(j3 * x + (NT - j3) * eps + NT / 2, NT)
 }
 fn train_batch(ctr) -> Data {
     let im = images(B, SEED, ctr)
-    let x = patchify(im.img)
     let j = modn(rand32([B], SEED, ctr + 1), NT)
-    return Data { xt: noised(x, j, noise(B, SEED, ctr + 2)), cls: im.cls, j: j, x: x, lab: im.lab }
+    if DISC != 0 { return disc_data(im, j, ctr + 2) }
+    let x = patchify(im.img)
+    return Data { xt: noised(x, j, noise(B, SEED, ctr + 2)), cls: im.cls, j: j, x: x, lab: im.lab, msk: zeros("int64", [1, 1]) }
 }
 
 fn calibrate() {
@@ -745,12 +880,20 @@ fn calibrate() {
     TAU[0] = hs[top[m - 1]]
 }
 
-fn train_step(ctr) -> int {
+fn train_step(ctr) -> list[int] {
     let bt = train_batch(ctr)
     let tp = forward(bt.xt, bt.j, bt.cls)
     let wq = reshape(weights(bt.j), [B, 1, 1])
-    let d = xhat_of(tp) - bt.x
-    backward(tp, d * wq, 8)
+    let d = zeros("int64", [1, 1, 1])
+    let out: list[int] = []
+    if DISC != 0 {
+        let rd = readout(tp.z, bt)
+        backward(tp, rd.G, 48 - ZS)
+        out = [rd.correct, rd.pt, rd.cnt]
+    } else {
+        d = xhat_of(tp) - bt.x
+        backward(tp, d * wq, 8)
+    }
     for i in 0..len(WTS) {
         if GWH[i] == 1 {
             let (g, _) = fit(GW[i], GWE[i], 30)
@@ -765,34 +908,48 @@ fn train_step(ctr) -> int {
             assign(FBIAS[r], clamp(FBIAS[r] - g2, -1024, 1024))
         }
     }
+    if DISC != 0 { return out }
     let (go, _) = fit(GOG[0], GOGE[0], GSTEP)
     assign(OG, clamp(OG - go, -4096, 4096))
-    return total(d * d * wq)
+    return [total(d * d * wq)]
 }
 
 # ---------------------------------------------------------------- evaluation
 
 fn val_batch(i) -> Data {
     let im = images(B, SEED, 9000000 + i)
-    let x = patchify(im.img)
     let j = modn(trange(B) + i * B, NT)
-    return Data { xt: noised(x, j, noise(B, SEED, 9500000 + i)), cls: im.cls, j: j, x: x, lab: im.lab }
+    if DISC != 0 { return disc_data(im, j, 9500000 + i) }
+    let x = patchify(im.img)
+    return Data { xt: noised(x, j, noise(B, SEED, 9500000 + i)), cls: im.cls, j: j, x: x, lab: im.lab,
+                  msk: zeros("int64", [1, 1]) }
 }
-# [weighted loss sum (Q8), squared error sum, groups, purity (tokens), token-blocks]
+# [weighted loss sum (Q8), squared error sum, groups, purity (tokens), token-blocks, 0]; discrete: [correct pixels,
+# sum of p[target], ..., masked pixels]
 fn evaluate(i) -> list[int] {
     let bt = val_batch(i)
     let tp = forward(bt.xt, bt.j, bt.cls)
-    let d = xhat_of(tp) - bt.x
-    let wl = total(d * d * reshape(weights(bt.j), [B, 1, 1]))
-    let se = total(d * d)
-    if MODE == 0 { return [wl, se, B * N, B * N, B * NB * L] }
+    let wl = 0
+    let se = 0
+    let cnt = 0
+    if DISC != 0 {
+        let rd = readout(tp.z, bt)
+        wl = rd.correct
+        se = rd.pt
+        cnt = rd.cnt
+    } else {
+        let d = xhat_of(tp) - bt.x
+        wl = total(d * d * reshape(weights(bt.j), [B, 1, 1]))
+        se = total(d * d)
+    }
+    if MODE == 0 { return [wl, se, B * N, B * N, B * NB * L, cnt] }
     let g = tp.g[0]
     let pl = patch_labels(bt.lab)
     let ol = cast(eq(reshape(pl, [B, N, 1]), reshape(trange(3), [1, 1, 3])), "int64")
-    let cnt = tr3(g.Mem) @ ol
-    let pur = total(tmax(cnt))
+    let pc = tr3(g.Mem) @ ol
+    let pur = total(tmax(pc))
     let tb = B * (NE + ND) * L + NM * tsum(g.Kb + 2)
-    return [wl, se, tsum(g.Kb), pur, tb]
+    return [wl, se, tsum(g.Kb), pur, tb, cnt]
 }
 
 fn sample(ctr) -> (tensor[int64, 3], int) {
@@ -872,16 +1029,30 @@ if MODE == 1 {
 let P = N * PD
 let tl = 0
 let tn = 0
+let trs = ints_zeros(3)
 for t in 0..STEPS {
-    tl = tl + train_step(1000 + 4 * t)
-    tn = tn + 1
+    let out = train_step(1000 + 4 * t * (1 - OVERFIT))
+    if DISC != 0 {
+        for k in 0..3 { trs[k] = trs[k] + out[k] }
+    } else {
+        tl = tl + out[0]
+        tn = tn + 1
+    }
     if (t + 1) - fdiv(t + 1, EVERY) * EVERY == 0 {
-        let tot = ints_zeros(5)
+        let tot = ints_zeros(6)
         for i in 0..NEVAL {
             let ev = evaluate(i)
-            for k in 0..5 { tot[k] = tot[k] + ev[k] }
+            for k in 0..6 { tot[k] = tot[k] + ev[k] }
         }
         let n = NEVAL * B
+        if DISC != 0 {
+            print(format("step {}: train acc {} p {} val acc {} p {} groups {} purity {} tokblocks {}", t + 1,
+                         fdiv(trs[0] * 1000, trs[2]), fdiv(trs[1] * 1000, trs[2] * 16777216), fdiv(tot[0] * 1000, tot[5]),
+                         fdiv(tot[1] * 1000, tot[5] * 16777216), fdiv(tot[2] * 1000, n * N), fdiv(tot[3] * 1000, n * N),
+                         fdiv(tot[4], n)))
+            for k in 0..3 { trs[k] = 0 }
+            continue
+        }
         print(format("step {}: train loss {} val loss {} mse {} groups {} purity {} tokblocks {}", t + 1,
                      fdiv(tl * 1000, tn * B * P * 4096 * 256), fdiv(tot[0] * 1000, n * P * 4096 * 256),
                      fdiv(tot[1] * 1000, n * P * 4096), fdiv(tot[2] * 1000, n * N), fdiv(tot[3] * 1000, n * N),
@@ -889,6 +1060,36 @@ for t in 0..STEPS {
         tl = 0
         tn = 0
     }
+}
+if DISC != 0 {
+    let dimg = zeros("int64", [0, IMG, IMG])
+    for i in 0..NEVAL { dimg = tconcat(dimg, colour_index(images(B, SEED, 9000000 + i).img), 0) }
+    let (da, dc) = image_stats(dimg)
+    print(format("data: agree {} colours {}", da, dc))
+    for st in 0..3 {                         # sampling temperatures 1, 1/2, 1/4
+        let smp = disc_sample(9900000, st)
+        let (sa, sc) = image_stats(smp)
+        print(format("sample T{}: agree {} colours {}", st, sa, sc))
+        if PPM != 0 { write_ppm(format("hit_samples_t{}.ppm", st), reshape(take(PAL, reshape(smp, [-1])), [B, IMG, IMG, C]), 4) }
+    }
+    exit(0)
+}
+if LEVELS != 0 {                             # the validation loss per time level (x1000)
+    let wl = ints_zeros(NT)
+    let cn = ints_zeros(NT)
+    for i in 0..NEVAL {
+        let bt = val_batch(i)
+        let tp = forward(bt.xt, bt.j, bt.cls)
+        let d = xhat_of(tp) - bt.x
+        let per = tsum(reshape(d * d, [B, N * PD])) * weights(bt.j)
+        for b in 0..B {
+            wl[bt.j[b]] = wl[bt.j[b]] + per[b]
+            cn[bt.j[b]] = cn[bt.j[b]] + 1
+        }
+    }
+    let parts: list[str] = []
+    for j in 0..NT { push(parts, str(fdiv(wl[j] * 1000, max(cn[j], 1) * N * PD * 4096 * 256))) }
+    print("levels: " + join(parts, " "))
 }
 let (xs, pd) = sample(9900000)
 print(format("sample: palette distance {}", pd))

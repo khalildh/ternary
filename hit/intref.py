@@ -20,7 +20,8 @@ Diffusion (JiT): x_t = t x + (1 - t) eps with t = j / NT, j in 0..NT-1; the mode
 loss is MSE(x_hat, x) / (1 - t)^2 (the velocity loss), sampling is NT Euler steps of the velocity
 (x_hat - x_t) / (1 - t). Conditioning by tokens only (a class token and a time token, no adaLN), as the paper's A.4.
 
-pred: 0 the network predicts x (JiT, HiT), 1 it predicts the velocity, x_hat = x_t + (1 - t) F (the same loss).
+pred: 0 the network predicts x (JiT, HiT), 1 it predicts the velocity, x_hat = x_t + (1 - t) F, 2 EDM's
+preconditioning, x_hat = c_skip(t) x_t + c_out(t) F (the same loss in every case).
 
 mode: 0 no grouping (every block at full resolution, the JiT-like baseline), 1 HiT's learned grouping, 2 a fixed
 grid grouping (r consecutive tokens in raster order per group: the same compression without learning).
@@ -41,6 +42,7 @@ I64 = np.int64
 NCLS = 4
 CLASSES = ("square", "disc", "triangle", "cross")
 PAL = np.array([[64, -64, -64], [-64, 64, -64], [-64, -64, 64], [64, 64, -64], [-64, 64, 64], [64, -64, 64]], I64)
+NPAL = 6
 MATS = ("q", "k", "v", "o", "1", "2")
 
 
@@ -130,19 +132,38 @@ def noise(shape, seed, ctr):
     return rshr(s * 111, 32).reshape(shape)
 
 
+def colour_index(img):
+    """palette images (..., 3) -> colour indices (...)."""
+    return ((img[..., None, :] == PAL).all(-1) * np.arange(6)).sum(-1)
+
+
+def image_stats(cidx):
+    """(agreement: the share of horizontally and vertically adjacent pixel pairs of one colour, x1000; colours per
+    image, x1000) of colour-index images (B, IMG, IMG)."""
+    B, n = cidx.shape[0], cidx.shape[1]
+    agree = int((cidx[:, :, 1:] == cidx[:, :, :-1]).sum() + (cidx[:, 1:, :] == cidx[:, :-1, :]).sum())
+    cols = int(sum((cidx == k).any((1, 2)).sum() for k in range(6)))
+    return agree * 1000 // (B * 2 * n * (n - 1)), cols * 1000 // B
+
+
 # ------------------------------------------------------------------ the model
 
 
 class Config:
     def __init__(self, mode=1, IMG=16, PS=2, D=32, H=4, F=64, DG=16, NE=1, NM=2, ND=1, r=2, B=16, NT=16, emb=256,
-                 pins=2, AS=4, TR=2, TB=4, lam=4, ncal=2, eta=20000, gamma=100, gstep=1, pred=0, seed=1):
+                 pins=2, AS=4, TR=2, TB=4, lam=4, ncal=2, eta=20000, gamma=100, gstep=1, pred=0, overfit=0, levels=0, tadd=0, disc=0, ZS=9, wcap=8, seed=1):
         self.mode, self.IMG, self.PS, self.D, self.H, self.F, self.DG = mode, IMG, PS, D, H, F, DG
         self.NE, self.NM, self.ND, self.r, self.B, self.NT, self.emb, self.pins = NE, NM, ND, r, B, NT, emb, pins
         self.AS, self.TR, self.TB, self.lam, self.ncal = AS, TR, TB, lam, ncal
-        self.eta, self.gamma, self.gstep, self.pred, self.seed = eta, gamma, gstep, pred, seed
+        self.eta, self.gamma, self.gstep, self.pred, self.overfit, self.seed = eta, gamma, gstep, pred, overfit, seed
+        self.levels, self.tadd = levels, tadd
+        self.disc, self.ZS, self.wcap = disc, ZS, wcap
         self.C = 3
         self.N = (IMG // PS) ** 2
         self.PD = self.C * PS * PS
+        self.PP = PS * PS                                   # pixels per patch
+        self.PDin = self.PP * (NPAL + 1) if disc else self.PD     # discrete: one-hot colour or mask per pixel
+        self.PDout = self.PP * NPAL if disc else self.PD          # discrete: 6 logits per pixel
         self.L = self.N + 2
         self.NB = NE + NM + ND
 
@@ -159,11 +180,11 @@ class IntHiT:
             self.names.append(name)
             return i
 
-        self.iIN = mat("in", D, c.PD)
+        self.iIN = mat("in", D, c.PDin)
         self.iPOS = mat("pos", c.N, D)
         self.iCLS = mat("cls", NCLS, D)
         self.iTIME = mat("time", c.NT, D)
-        self.iOUT = mat("out", c.PD, D)
+        self.iOUT = mat("out", c.PDout, D)
         self.blk = []
         for b in range(c.NB):
             shapes = ((D, D), (D, D), (D, D), (D, D), (F, D), (D, F))
@@ -385,7 +406,7 @@ class IntHiT:
         c = self.c
         hs = []
         for i in range(ncal):
-            xt, cls, j, _, _ = self.train_batch(8000000 + 4 * i)
+            xt, cls, j = self.train_batch(8000000 + 4 * i)[:3]
             s, valid = self.embed(xt, j, cls)
             s = self.blocks_fwd(range(c.NE), s, valid, [])
             S, _ = self.affinity(s[:, 2:])
@@ -402,6 +423,8 @@ class IntHiT:
         B = len(j)
         xin = np.clip(xt, -127, 127)
         sp = (mm(xin, self.w(self.iIN).T) << c.pins) + self.w(self.iPOS)[None] * c.emb
+        if c.tadd:
+            sp = sp + self.w(self.iTIME)[j][:, None, :] * c.emb
         sc = np.stack([self.w(self.iCLS)[cls], self.w(self.iTIME)[j]], 1) * c.emb
         return np.concatenate([sc, sp], 1), np.ones((B, c.L), bool)
 
@@ -429,9 +452,15 @@ class IntHiT:
             tape["g"] = gt
         h, ch = self.film_fwd(s[:, 2:], c.NB, 0)
         z = mm(h, self.w(self.iOUT).T)
+        if c.disc:
+            tape["head"] = (h, ch, z)
+            return z, tape
         xhat = rshr(z * self.OG, 8)
-        if c.pred:                          # velocity: x_hat = x_t + (1 - t) F
+        if c.pred == 1:                     # velocity: x_hat = x_t + (1 - t) F
             xhat = xt + ((c.NT - j)[:, None, None] * xhat + c.NT // 2) // c.NT
+        elif c.pred == 2:                   # EDM preconditioning: x_hat = c_skip x_t + c_out F
+            cs, co = self.precond()
+            xhat = rshr(cs[j][:, None, None] * xt + co[j][:, None, None] * xhat, 15)
         tape["head"] = (h, ch, z)
         return xhat, tape
 
@@ -445,8 +474,8 @@ class IntHiT:
         x16 = rshr(gt["hts"] - self.tau, 7 - c.TB)
         sg = isig(x16)
         sp = sg * (32768 - sg)                                                  # sigma' Q30
-        P = N * c.PD
-        coef = ((2048 * P * (c.r * SK - SN) * c.r) << 20) // ((c.r - 1) * B * N * N)
+        lsc = c.PP * N if c.disc else 2048 * N * c.PD      # the loss units of the gradients (docs/hit.md)
+        coef = ((lsc * (c.r * SK - SN) * c.r) << 20) // ((c.r - 1) * B * N * N)
         cq, ecq = sfit(coef, 20, 24)
         gx = -(sp * cq)
         gx, ex = fit(gx, 46 + ecq + c.lam + 7 - c.TB, 30)
@@ -498,11 +527,16 @@ class IntHiT:
         B, N, D = len(tape["j"]), c.N, c.D
         self.grads, self.ggain, self.gbias = {}, {}, {}
         h, ch, z = tape["head"]
-        if c.pred:
+        if c.disc:
+            gp = self.film_bwd(self.lin_bwd(self.iOUT, G, h, None), ch)
+        elif c.pred == 1:
             G = (G[0] * (c.NT - tape["j"])[:, None, None], G[1] + bl(c.NT) - 1)
-        g, e = fit(*G, 30)
-        self.gog = ((g * z).reshape(-1, c.PD).sum(0), e + 8)
-        gp = self.film_bwd(self.lin_bwd(self.iOUT, (g * self.OG, e + 8), h, None), ch)
+        elif c.pred == 2:
+            G = (G[0] * self.precond()[1][tape["j"]][:, None, None], G[1] + 15)
+        if not c.disc:
+            g, e = fit(*G, 30)
+            self.gog = ((g * z).reshape(-1, c.PD).sum(0), e + 8)
+            gp = self.film_bwd(self.lin_bwd(self.iOUT, (g * self.OG, e + 8), h, None), ch)
         full = lambda p, lo: (np.concatenate([np.zeros((B, 2, D), I64), p[0]], 1) if lo else
                               np.concatenate([p[0], np.zeros((B, N, D), I64)], 1), p[1])
         gs = full(gp, True)
@@ -527,17 +561,74 @@ class IntHiT:
         ocls = (np.arange(NCLS)[None, :] == tape["cls"][:, None]).astype(I64)
         otim = (np.arange(c.NT)[None, :] == tape["j"][:, None]).astype(I64)
         self.grads[self.iCLS] = (mm(ocls.T, g[:, 0]), e)
-        self.grads[self.iTIME] = (mm(otim.T, g[:, 1]), e)
+        gtime = g[:, 1] + (g[:, 2:].sum(1) if c.tadd else 0)
+        self.grads[self.iTIME] = (mm(otim.T, gtime), e)
 
     # -------------------------------------------------------------- training
+
+    def precond(self):
+        """EDM's c_skip = t / (t^2 + (1-t)^2) (the best linear shrink, data and noise of one std) and
+        c_out = (1-t) / sqrt(t^2 + (1-t)^2) (the residual's std), Q15, per time level."""
+        c = self.c
+        j = np.arange(c.NT, dtype=I64)
+        den = j * j + (c.NT - j) ** 2
+        cs = rdiv((j * c.NT) << 15, den)
+        co = rdiv((c.NT - j) << 25, isqrt(den << 20))
+        return cs, co
 
     def weights(self, j):
         """1 / (1 - t)^2 = NT^2 / (NT - j)^2, Q8."""
         c = self.c
         return ((c.NT * c.NT) << 8) // ((c.NT - j) ** 2)
 
+    # -------------------------------------------------------------- masked discrete diffusion (disc=1)
+
+    def masked_count(self, j):
+        """tokens masked at time level j: max(1, N (NT - j) / NT) (all at j = 0); 0 past the last level."""
+        c = self.c
+        return np.where(j >= c.NT, 0, np.maximum(1, (c.N * (c.NT - j)) // c.NT))
+
+    def disc_input(self, idx, msk):
+        """pixel colour indices (B, N, PP) and the token mask (B, N) -> one-hot inputs x 64 (B, N, PP (NPAL + 1))."""
+        v = np.where(msk[:, :, None] > 0, NPAL, idx)
+        return (v[..., None] == np.arange(NPAL + 1)).astype(I64).reshape(idx.shape[0], idx.shape[1], -1) * 64
+
+    def disc_batch(self, img, cls, j, ctr):
+        c = self.c
+        idx = patchify(colour_index(img)[..., None], c.PS)                      # (B, N, PP)
+        keys = rand32((c.B, c.N), c.seed, ctr)
+        ar = np.arange(c.N)
+        rank = ((keys[:, None, :] > keys[:, :, None]) | ((keys[:, None, :] == keys[:, :, None]) &
+                                                          (ar[None, :] < ar[:, None])[None])).sum(-1)
+        msk = (rank < self.masked_count(j)[:, None]).astype(I64)
+        return self.disc_input(idx, msk), idx, msk
+
+    def readout(self, z, idx, msk, j):
+        """masked-token cross-entropy: (G for z (Q24 p - one-hot, x the weight Q8, exponent 48 - ZS), correct pixels,
+        sum of p[target] (Q24), masked pixels)."""
+        c = self.c
+        B = len(j)
+        zz = z.reshape(B, c.N, c.PP, NPAL)
+        l = (zz - zz.max(-1, keepdims=True)) << c.ZS
+        e = iexp(l)
+        S = e.sum(-1, keepdims=True)
+        p = ((e << 24) + S // 2) // S
+        y = (idx[..., None] == np.arange(NPAL)).astype(I64)
+        w = np.minimum((c.NT << 8) // (c.NT - j), c.wcap << 8)
+        mw = msk * w[:, None]
+        G = ((p - (y << 24)) * mw[:, :, None, None]).reshape(B, c.N, c.PDout)
+        m4 = np.broadcast_to(msk[:, :, None], idx.shape)
+        correct = int(((zz.argmax(-1) == idx) * m4).sum())
+        pt = int(((p * y).sum(-1) * m4).sum())
+        return (G, 48 - c.ZS), correct, pt, int(m4.sum()), p
+
     def train_batch(self, ctr):
         c = self.c
+        if c.disc:
+            img, cls, lab = images(c.B, c.IMG, c.seed, ctr)
+            j = rand32((c.B,), c.seed, ctr + 1) % c.NT
+            xin, idx, msk = self.disc_batch(img, cls, j, ctr + 2)
+            return xin, cls, j, idx, lab, msk
         img, cls, lab = images(c.B, c.IMG, c.seed, ctr)
         x = patchify(img, c.PS)
         j = rand32((c.B,), c.seed, ctr + 1) % c.NT
@@ -547,11 +638,16 @@ class IntHiT:
 
     def step(self, ctr):
         c = self.c
-        xt, cls, j, x, _ = self.train_batch(ctr)
+        bt = self.train_batch(ctr)
+        xt, cls, j, x = bt[:4]
         xhat, tape = self.forward(xt, j, cls)
-        wq = self.weights(j)[:, None, None]
-        d = xhat - x
-        self.backward(tape, (d * wq, 8))
+        if c.disc:
+            G, correct, pt, cnt, _ = self.readout(xhat, x, bt[5], j)
+            self.backward(tape, G)
+        else:
+            wq = self.weights(j)[:, None, None]
+            d = xhat - x
+            self.backward(tape, (d * wq, 8))
         for i in range(len(self.W)):
             if i in self.grads:
                 g, _ = fit(*self.grads[i], 30)
@@ -562,9 +658,11 @@ class IntHiT:
         for (slot, which), (g, e) in sorted(self.gbias.items()):
             g, _ = fit(g, e, c.gstep)
             self.Bf[slot, which] = np.clip(self.Bf[slot, which] - g, -1024, 1024)
+        self.t += 1
+        if c.disc:
+            return correct, pt, cnt
         g, _ = fit(*self.gog, c.gstep)
         self.OG = np.clip(self.OG - g, -4096, 4096)
-        self.t += 1
         return int((d * d * wq).sum()), int((d * d).sum())
 
     # -------------------------------------------------------------- evaluation
@@ -574,6 +672,9 @@ class IntHiT:
         img, cls, lab = images(c.B, c.IMG, c.seed, 9000000 + i)
         x = patchify(img, c.PS)
         j = (np.arange(c.B) + i * c.B) % c.NT
+        if c.disc:
+            xin, idx, msk = self.disc_batch(img, cls, j, 9500000 + i)
+            return xin, cls, j, idx, patch_labels(lab, c.PS), msk
         eps = noise(x.shape, c.seed, 9500000 + i)
         xt = (j[:, None, None] * x + (c.NT - j)[:, None, None] * eps + c.NT // 2) // c.NT
         return xt, cls, j, x, patch_labels(lab, c.PS)
@@ -581,20 +682,52 @@ class IntHiT:
     def evaluate(self, i):
         """(weighted loss sum (Q8 weights), squared error sum, groups sum, purity sum (tokens), token-blocks sum)."""
         c = self.c
-        xt, cls, j, x, pl = self.val_batch(i)
+        bt = self.val_batch(i)
+        xt, cls, j, x, pl = bt[:5]
         xhat, tape = self.forward(xt, j, cls)
-        d = xhat - x
-        wl = int((d * d * self.weights(j)[:, None, None]).sum())
-        se = int((d * d).sum())
+        if c.disc:
+            _, wl, se, cnt, _ = self.readout(xhat, x, bt[5], j)          # correct, sum p[target]; masked pixels
+        else:
+            d = xhat - x
+            wl = int((d * d * self.weights(j)[:, None, None]).sum())
+            se = int((d * d).sum())
+            cnt = 0
         if c.mode == 0:
-            return wl, se, c.B * c.N, c.B * c.N, c.B * c.NB * c.L
+            return wl, se, c.B * c.N, c.B * c.N, c.B * c.NB * c.L, cnt
         gt = tape["g"]
         ol = (pl[:, :, None] == np.arange(3)[None, None, :]).astype(I64)
-        cnt = mm(gt["Mem"].transpose(0, 2, 1), ol)                                    # (B, K, 3)
-        pur = int(cnt.max(-1).sum())
+        pc = mm(gt["Mem"].transpose(0, 2, 1), ol)                                     # (B, K, 3)
+        pur = int(pc.max(-1).sum())
         Kb = gt["Kb"]
         tb = int(c.B * (c.NE + c.ND) * c.L + c.NM * (Kb + 2).sum())
-        return wl, se, int(Kb.sum()), pur, tb
+        return wl, se, int(Kb.sum()), pur, tb, cnt
+
+    def disc_sample(self, ctr, st=0):
+        """B samples (classes 0, 1, 2, 3, 0, ...) from all-masked, NT steps: each step samples every masked pixel
+        from p (Q24, by a uniform 24-bit draw against the cumulative probabilities) and unmasks the tokens with the
+        largest sum of their pixels' p, down to the next level's masked count. Returns colour indices (B, IMG, IMG)."""
+        c = self.c
+        cls = np.arange(c.B) % NCLS
+        idx = np.zeros((c.B, c.N, c.PP), I64)
+        msk = np.ones((c.B, c.N), I64)
+        tri = np.triu(np.ones((NPAL, NPAL), I64))
+        for s in range(c.NT):
+            jj = np.full(c.B, s, I64)
+            z, _ = self.forward(self.disc_input(idx, msk), jj, cls)
+            zz = z.reshape(c.B, c.N, c.PP, NPAL)
+            e = iexp((zz - zz.max(-1, keepdims=True)) << (c.ZS + st))       # temperature 2^-st
+            S = e.sum(-1, keepdims=True)
+            p = ((e << 24) + S // 2) // S
+            u = rand32((c.B, c.N, c.PP), c.seed, ctr + 1 + s) >> 8
+            ch = np.minimum((mm(p, tri) <= u[..., None]).sum(-1), NPAL - 1)
+            conf = np.where(msk > 0, (p * (ch[..., None] == np.arange(NPAL))).sum((-1, -2)), -1)
+            k = int(self.masked_count(np.array(s))) - int(self.masked_count(np.array(s + 1)))
+            order = np.argsort(-conf, axis=1, kind="stable")[:, :k]             # top k, ties to the lower index
+            new = np.zeros((c.B, c.N), I64)
+            np.put_along_axis(new, order, 1, axis=1)
+            idx = np.where(new[..., None] > 0, ch, idx)
+            msk = msk * (1 - new)
+        return unpatchify(idx[..., None], c.PS, 1)[..., 0]
 
     def sample(self, ctr):
         """B samples (classes 0, 1, 2, 3, 0, ...) by NT Euler steps; (patches, mean palette distance Q0)."""
@@ -624,18 +757,47 @@ def run(c, steps, every, neval=2, log=print):
         log(f"calibrate: tau {net.tau}")
     P = c.N * c.PD
     tl = tn = 0
+    tr = [0, 0, 0]
     for t in range(steps):
-        wl, _ = net.step(1000 + 4 * t)
-        tl, tn = tl + wl, tn + 1
+        out = net.step(1000 + 4 * t * (1 - c.overfit))
+        if c.disc:
+            tr = [a + b for a, b in zip(tr, out)]
+        else:
+            tl, tn = tl + out[0], tn + 1
         if (t + 1) % every == 0:
             ev = [net.evaluate(i) for i in range(neval)]
-            tot = [sum(v[k] for v in ev) for k in range(5)]
+            tot = [sum(v[k] for v in ev) for k in range(6)]
             n = neval * c.B
+            if c.disc:
+                log(f"step {t + 1}: train acc {tr[0] * 1000 // tr[2]} p {tr[1] * 1000 // (tr[2] << 24)} "
+                    f"val acc {tot[0] * 1000 // tot[5]} p {tot[1] * 1000 // (tot[5] << 24)} "
+                    f"groups {tot[2] * 1000 // (n * c.N)} purity {tot[3] * 1000 // (n * c.N)} tokblocks {tot[4] // n}")
+                tr = [0, 0, 0]
+                continue
             log(f"step {t + 1}: train loss {tl * 1000 // (tn * c.B * P * 4096 * 256)} "
                 f"val loss {tot[0] * 1000 // (n * P * 4096 * 256)} mse {tot[1] * 1000 // (n * P * 4096)} "
                 f"groups {tot[2] * 1000 // (n * c.N)} purity {tot[3] * 1000 // (n * c.N)} "
                 f"tokblocks {tot[4] // n}")
             tl = tn = 0
+    if c.disc:
+        da, dc = image_stats(np.concatenate([colour_index(images(c.B, c.IMG, c.seed, 9000000 + i)[0])
+                                             for i in range(neval)]))
+        log(f"data: agree {da} colours {dc}")
+        for st in range(3):
+            sa, sc = image_stats(net.disc_sample(9900000, st))
+            log(f"sample T{st}: agree {sa} colours {sc}")
+        return net
+    if c.levels:
+        wl = np.zeros(c.NT, object)
+        cn = np.zeros(c.NT, I64)
+        for i in range(neval):
+            xt, cls, j, x, _ = net.val_batch(i)
+            xhat, _ = net.forward(xt, j, cls)
+            per = ((xhat - x) ** 2).reshape(c.B, -1).sum(1) * net.weights(j)
+            for b in range(c.B):
+                wl[j[b]] += int(per[b])
+                cn[j[b]] += 1
+        log("levels: " + " ".join(str(int(wl[k]) * 1000 // (max(int(cn[k]), 1) * P * 4096 * 256)) for k in range(c.NT)))
     _, pd = net.sample(9900000)
     log(f"sample: palette distance {pd}")
     return net
