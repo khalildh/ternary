@@ -11,6 +11,8 @@
 #       (the same loss; 0: predict x, as JiT and HiT; 2: EDM's preconditioning, x_hat = c_skip x_t + c_out F); overfit=1: one fixed training batch (a check); levels=1: the val loss per time level;
 #       disc=1: masked discrete diffusion over the palette colours instead (ZS: logit scale, wcap: weight cap);
 #       save=P / load=P: the weights to / from P_*.npy (after training / before it; steps=0 just samples);
+#       wq=1: the integer hybrid's weights instead of trits (int16 masters, int8 copies, per-row Q32 scales; the
+#       "srm" rule of examples/int_params.tern at step lr= (Q32), weight decay lr / 10), starting from the same trits;
 #       nsteps=S: the discrete sampler's steps (default NT; N / S tokens unmasked per step);
 #       alpha=A: every block's residual update scaled by A (Q15; 32768: none), as lol_int.tern's damping;
 #       alibi=S: 2-D ALiBi, head h's scores at full resolution get -(S >> h) per patch of Manhattan distance (Q16);
@@ -28,6 +30,7 @@
 # Integers only, as examples/lol_int.tern: ternary matrices (ptrit) trained by the trit update, int8 activations by
 # per-row power-of-two shifts (q8r), the integer softmax, gradients as (int64 tensor, exponent) pairs.
 import trit_update as U
+import int_params as IP
 
 let MASKED = -2305843009213693952          # -2^61
 let NCLS = 4
@@ -73,6 +76,8 @@ let ALPHA = 32768
 let SAVEP = ""
 let LOADP = ""
 let NSTEPS = 0
+let WQ = 0
+let LR = 33554432
 for a in args() {
     let kv = split(a, "=")
     if len(kv) != 2 { panic(format("hit_int: expected key=value, got {}", a)) }
@@ -91,7 +96,7 @@ for a in args() {
     } else if k == "TB" { TB = v } else if k == "lam" { LAM = v } else if k == "ncal" { NCAL = v
     } else if k == "eta" { ETA = v } else if k == "gamma" { GAMMA = v } else if k == "gstep" { GSTEP = v
     } else if k == "seed" { SEED = v } else if k == "ppm" { PPM = v } else if k == "pred" { PRED = v } else if k == "overfit" { OVERFIT = v } else if k == "tadd" { TADD = v } else if k == "levels" { LEVELS = v } else if k == "disc" { DISC = v } else if k == "ZS" { ZS = v
-    } else if k == "wcap" { WCAP = v } else if k == "posfix" { POSFIX = v } else if k == "alibi" { ALIBI = v } else if k == "alpha" { ALPHA = v } else if k == "nsteps" { NSTEPS = v
+    } else if k == "wcap" { WCAP = v } else if k == "posfix" { POSFIX = v } else if k == "alibi" { ALIBI = v } else if k == "alpha" { ALPHA = v } else if k == "nsteps" { NSTEPS = v } else if k == "wq" { WQ = v } else if k == "lr" { LR = v
     } else { panic(format("hit_int: unknown key {}", k)) }
 }
 let C = 3
@@ -294,6 +299,26 @@ if MODE != 0 {
 }
 let ST: list[U.TState] = []
 for i in 0..len(WTS) { push(ST, U.state(WTS[i], SEED * 1000 + i)) }
+# wq=1: the hybrid's weights (docs/integer_hybrid.md "Formats"): int16 master P, per-row scale e (real = P e / 2^40),
+# momentum, the rule's state, and the real weights in Q16 that the products read, rshr(rshr(P, 8) e, 16)
+let PM: list[tensor[int16, 2]] = []
+let PE: list[tensor[int64, 1]] = []
+let PMOM: list[tensor[int16, 2]] = []
+let PST: list[IP.PState] = []
+let RW: list[tensor[int64, 2]] = []
+fn real_w(P: tensor[int16, 2], e: tensor[int64, 1]) -> tensor[int64, 2] {
+    return rshr(rshr(cast(P, "int64"), 8) * col(e), 16)
+}
+if WQ != 0 {
+    for i in 0..len(WTS) {
+        let r = shape(WTS[i])[0]
+        push(PM, cast(shl(cast(WTS[i], "int64"), 14), "int16"))
+        push(PE, zeros("int64", [r]) + 67108864)
+        push(PMOM, zeros("int16", [r, shape(WTS[i])[1]]))
+        push(PST, IP.pstate(r, [SEED * 1000 + i]))
+        push(RW, real_w(PM[i], PE[i]))
+    }
+}
 let GAIN = zeros("int64", [(NB + 1) * 2, D]) + 64
 let FBIAS = zeros("int64", [(NB + 1) * 2, D])
 let OG = zeros("int64", [PD]) + 64
@@ -386,11 +411,25 @@ fn film_bwd(G: tensor[int64, 2], e0, c: Film) -> (tensor[int64, 2], int) {
     }
     return q8r_bwd(gu * GAIN[r], e + 6, c.k)
 }
-fn lin(x: tensor[int64, 2], i) -> tensor[int64, 2] { return cast(x, "int8") @ transpose(WTS[i]) }
+fn lin(x: tensor[int64, 2], i) -> tensor[int64, 2] {
+    if WQ != 0 { return rshr(x @ transpose(RW[i]), 16) }
+    return cast(x, "int8") @ transpose(WTS[i])
+}
+# g W_i and the exponent it adds
+fn back(g: tensor[int64, 2], i) -> (tensor[int64, 2], int) {
+    if WQ != 0 { return (g @ RW[i], 16) }
+    return (g @ WTS[i], 0)
+}
+# rows idx of table i, times scale
+fn tab(i, idx: tensor[int64, 1], scale) -> tensor[int64, 2] {
+    if WQ != 0 { return rshr(take(RW[i], idx) * scale, 16) }
+    return cast(take(WTS[i], idx), "int64") * scale
+}
 fn lin_bwd(i, G: tensor[int64, 2], e0, x: tensor[int64, 2]) -> (tensor[int64, 2], int) {
     let (g, e) = fit(G, e0, 30)
     gw(i, g, e, x)
-    return (g @ WTS[i], e)
+    let (v, x) = back(g, i)
+    return (v, e + x)
 }
 
 fn heads(t: tensor[int64, 2], nw, w) -> tensor[int64, 4] { return transpose(reshape(t, [nw, w, H, HD]), [0, 2, 1, 3]) }
@@ -437,7 +476,8 @@ fn attn_fwd(blk: list[int], slot, x: tensor[int64, 2], valid: tensor[int64, 2], 
 fn attn_bwd(blk: list[int], G: tensor[int64, 2], e0, c: Att) -> (tensor[int64, 2], int) {
     let (g, e) = fit(G, e0, 30)
     gw(blk[3], g, e, c.o)
-    let (go, eo) = fit(g @ WTS[blk[3]], e, 28)
+    let (vo, xo) = back(g, blk[3])
+    let (go, eo) = fit(vo, e + xo, 28)
     let goh = heads(go, c.nw, c.w)
     let dv = unheads(tr(c.P) @ goh)
     let (dP, ep) = fit(goh @ tr(c.vh), eo, 28)
@@ -629,10 +669,9 @@ type Tape = { xt: tensor[int64, 3], xin: tensor[int64, 3], j: tensor[int64, 1], 
 fn embed(xt: tensor[int64, 3], j: tensor[int64, 1], cls: tensor[int64, 1]) -> tensor[int64, 2] {
     let nb = len(j)
     let xin = clamp(xt, -127, 127)
-    let sp = r3(shl(lin(r2(xin), IIN), PINS), nb) + reshape(cast(WTS[IPOS], "int64"), [1, N, D]) * EMB
-    if TADD != 0 { sp = sp + reshape(cast(take(WTS[ITIME], j), "int64"), [nb, 1, D]) * EMB }
-    let sc = tconcat(reshape(cast(take(WTS[ICLS], cls), "int64"), [nb, 1, D]),
-                     reshape(cast(take(WTS[ITIME], j), "int64"), [nb, 1, D]), 1) * EMB
+    let sp = r3(shl(lin(r2(xin), IIN), PINS), nb) + reshape(tab(IPOS, trange(N), EMB), [1, N, D])
+    if TADD != 0 { sp = sp + reshape(tab(ITIME, j, EMB), [nb, 1, D]) }
+    let sc = tconcat(reshape(tab(ICLS, cls, EMB), [nb, 1, D]), reshape(tab(ITIME, j, EMB), [nb, 1, D]), 1)
     return r2(tconcat(sc, sp, 1))
 }
 fn ones_valid(nb, w) -> tensor[int64, 2] { return zeros("int64", [nb, w]) + 1 }
@@ -711,8 +750,8 @@ fn group_bwd(gR: tensor[int64, 3], eR, gZ: tensor[int64, 3], eZ, g: Grp, tp: Tap
     let kmin = tmin(reshape(tp.ka, [-1]))
     let (gk, ek) = fit(shl(gs, tp.ka - kmin), es - kmin, 30)
     gw(ISK, gk, ek, tp.a)
-    let gH = gs @ WTS[ISK]
-    let eH = es
+    let (gH, xs) = back(gs, ISK)
+    let eH = es + xs
     let (g24, e24) = fit(gR, eR, 24)
     let dA = g24 @ tr3(tp.Mz)
     let eA = e24 + 15
@@ -967,7 +1006,15 @@ fn train_step(ctr) -> list[int] {
     for i in 0..len(WTS) {
         if GWH[i] == 1 {
             let (g, _) = fit(GW[i], GWE[i], 30)
-            U.update(WTS[i], ST[i], g, ETA, GAMMA)
+            if WQ != 0 {
+                let (st2, p2, e2, _) = IP.embed16m(PST[i], PM[i], PE[i], g, [LR, fdiv(LR, 10), 1, 65536], PMOM[i])
+                PST[i] = st2
+                PM[i] = p2
+                PE[i] = e2
+                RW[i] = real_w(p2, e2)
+            } else {
+                U.update(WTS[i], ST[i], g, ETA, GAMMA)
+            }
         }
     }
     for r in 0..(NB + 1) * 2 {

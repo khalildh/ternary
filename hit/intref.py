@@ -36,6 +36,7 @@ import numpy as np
 
 from lol.intref import MASKED, bl, fit, gadd, isoftmax, mabs, mm, q8r, q8r_bwd, rand32, ternary
 from tern.intref import iexp, isqrt, rshr
+from tern import intref_params as PR
 from tern.intref_update import TrainState, apply_update
 
 I64 = np.int64
@@ -151,14 +152,14 @@ def image_stats(cidx):
 
 class Config:
     def __init__(self, mode=1, IMG=16, PS=2, D=32, H=4, F=64, DG=16, NE=1, NM=2, ND=1, r=2, B=16, NT=16, emb=256,
-                 pins=2, AS=4, TR=2, TB=4, lam=4, ncal=2, eta=20000, gamma=100, gstep=1, pred=0, overfit=0, levels=0, tadd=0, disc=0, ZS=9, wcap=8, posfix=0, alibi=0, alpha=32768, nsteps=0, seed=1):
+                 pins=2, AS=4, TR=2, TB=4, lam=4, ncal=2, eta=20000, gamma=100, gstep=1, pred=0, overfit=0, levels=0, tadd=0, disc=0, ZS=9, wcap=8, posfix=0, alibi=0, alpha=32768, nsteps=0, wq=0, lr=33554432, seed=1):
         self.mode, self.IMG, self.PS, self.D, self.H, self.F, self.DG = mode, IMG, PS, D, H, F, DG
         self.NE, self.NM, self.ND, self.r, self.B, self.NT, self.emb, self.pins = NE, NM, ND, r, B, NT, emb, pins
         self.AS, self.TR, self.TB, self.lam, self.ncal = AS, TR, TB, lam, ncal
         self.eta, self.gamma, self.gstep, self.pred, self.overfit, self.seed = eta, gamma, gstep, pred, overfit, seed
         self.levels, self.tadd = levels, tadd
         self.disc, self.ZS, self.wcap, self.posfix, self.alibi = disc, ZS, wcap, posfix, alibi
-        self.alpha = alpha
+        self.alpha, self.wq, self.lr = alpha, wq, lr
         self.nsteps = nsteps or NT              # sampling steps of the discrete sampler
         self.C = 3
         self.N = (IMG // PS) ** 2
@@ -204,6 +205,13 @@ class IntHiT:
             self.iSK = mat("skip", D, D)
             self.W[self.iSK] = np.eye(D, dtype=np.int8)
         self.st = [TrainState(w.shape[0], w.shape[1], s * 1000 + i) for i, w in enumerate(self.W)]
+        if c.wq:
+            # the integer hybrid's weights (docs/integer_hybrid.md "Formats"): an int16 master P (|P| <= 32512) and a
+            # per-row scale e (Q32 of the int8 copy rshr(P, 8): real = P e / 2^40), trained by its "srm" rule.
+            # Initialized to the ternary model's trits exactly: P = t 2^14, e = 2^26.
+            self.pst = [PR.ParamState(w.astype(I64) << 14, s * 1000 + i, "srm", e=np.full(w.shape[0], 1 << 26, I64),
+                                      qmax=32512, ebits=40) for i, w in enumerate(self.W)]
+            self.RW = [self.real(i) for i in range(len(self.W))]
         self.G = np.full((c.NB + 1, 2, D), 64, I64)
         self.Bf = np.zeros((c.NB + 1, 2, D), I64)
         self.OG = np.full(c.PD, 64, I64)
@@ -212,6 +220,29 @@ class IntHiT:
 
     def w(self, i):
         return self.W[i].astype(I64)
+
+    def real(self, i):
+        """wq: matrix i's real weights in Q16 from its int8 copy: rshr(rshr(P, 8) e, 16)."""
+        st = self.pst[i]
+        return rshr(rshr(st.P, 8) * st.e[:, None], 16)
+
+    def lin(self, x, i):
+        """x W_i^T: trits, or (wq) the real weights (Q16)."""
+        if self.c.wq:
+            return rshr(mm(x, self.RW[i].T), 16)
+        return mm(x, self.w(i).T)
+
+    def back(self, g, i):
+        """g W_i and the exponent it adds."""
+        if self.c.wq:
+            return mm(g, self.RW[i]), 16
+        return mm(g, self.w(i)), 0
+
+    def tab(self, i, idx, scale):
+        """rows idx of table i, times scale."""
+        if self.c.wq:
+            return rshr(self.RW[i][idx] * scale, 16)
+        return self.w(i)[idx] * scale
 
     # -------------------------------------------------------------- blocks (lol/intref.py's, bidirectional)
 
@@ -241,9 +272,9 @@ class IntHiT:
         B, L, D = x.shape
         H, hd = c.H, D // c.H
         a, ca = self.film_fwd(x, slot, 0)
-        q, kq = q8r(mm(a, self.w(blk[0]).T))
-        k, kk = q8r(mm(a, self.w(blk[1]).T))
-        v, kv = q8r(mm(a, self.w(blk[2]).T))
+        q, kq = q8r(self.lin(a, blk[0]))
+        k, kk = q8r(self.lin(a, blk[1]))
+        v, kv = q8r(self.lin(a, blk[2]))
         hs = lambda t: t.reshape(B, L, H, hd).transpose(0, 2, 1, 3)
         qh, kh, vh = hs(q), hs(k), hs(v)
         sc = mm(qh, kh.transpose(0, 1, 3, 2)) << c.AS
@@ -253,14 +284,14 @@ class IntHiT:
         mask = valid[:, None, None, :] | (i[None, :] == i[:, None])[None, None]
         P = isoftmax(sc, mask)
         o = rshr(mm(P, vh), 15).transpose(0, 2, 1, 3).reshape(B, L, D)
-        out = mm(o, self.w(blk[3]).T)
+        out = self.lin(o, blk[3])
         return out, (ca, a, q, kq, k, kk, v, kv, qh, kh, vh, P, o)
 
     def mlp_fwd(self, blk, slot, h1):
         bb, cb = self.film_fwd(h1, slot, 1)
-        z = mm(bb, self.w(blk[4]).T)
+        z = self.lin(bb, blk[4])
         u, ku = q8r(np.maximum(z, 0))
-        return mm(u, self.w(blk[5]).T), (cb, bb, z, u, ku)
+        return self.lin(u, blk[5]), (cb, bb, z, u, ku)
 
     def block_fwd(self, b, x, valid):
         blk = self.blk[b]
@@ -288,7 +319,8 @@ class IntHiT:
             G = q8r_bwd(*G, k)
         g, e = fit(*G, 30)
         self.gw(i, (g, e), x)
-        return mm(g, self.w(i)), e
+        v, x = self.back(g, i)
+        return v, e + x
 
     def attn_bwd(self, blk, G, cache):
         c = self.c
@@ -299,7 +331,8 @@ class IntHiT:
         un = lambda t: t.transpose(0, 2, 1, 3).reshape(B, L, D)
         g, e = fit(*G, 30)
         self.gw(blk[3], (g, e), o)
-        go, eo = fit(mm(g, self.w(blk[3])), e, 28)
+        v, x = self.back(g, blk[3])
+        go, eo = fit(v, e + x, 28)
         goh = hs(go)
         dv = (un(mm(P.transpose(0, 1, 3, 2), goh)), eo + 15)
         dP, ep = fit(mm(goh, vh.transpose(0, 1, 3, 2)), eo, 28)
@@ -344,8 +377,8 @@ class IntHiT:
     def affinity(self, H):
         """H (B, N, D) -> (S (B, N, N) Q15 cosines, cache)."""
         a, ka = q8r(H)
-        q = mm(a, self.w(self.iGQ).T)
-        k = mm(a, self.w(self.iGK).T)
+        q = self.lin(a, self.iGQ)
+        k = self.lin(a, self.iGK)
         nq = np.maximum(isqrt((q * q).sum(-1, keepdims=True)), 1)
         nk = np.maximum(isqrt((k * k).sum(-1, keepdims=True)), 1)
         qn = rdiv(q << 7, nq)
@@ -449,10 +482,10 @@ class IntHiT:
         c = self.c
         B = len(j)
         xin = np.clip(xt, -127, 127)
-        sp = (mm(xin, self.w(self.iIN).T) << c.pins) + self.w(self.iPOS)[None] * c.emb
+        sp = (self.lin(xin, self.iIN) << c.pins) + self.tab(self.iPOS, np.arange(c.N), c.emb)[None]
         if c.tadd:
-            sp = sp + self.w(self.iTIME)[j][:, None, :] * c.emb
-        sc = np.stack([self.w(self.iCLS)[cls], self.w(self.iTIME)[j]], 1) * c.emb
+            sp = sp + self.tab(self.iTIME, j, c.emb)[:, None, :]
+        sc = np.stack([self.tab(self.iCLS, cls, c.emb), self.tab(self.iTIME, j, c.emb)], 1)
         return np.concatenate([sc, sp], 1), np.ones((B, c.L), bool)
 
     def forward(self, xt, j, cls):
@@ -472,13 +505,13 @@ class IntHiT:
             Mz = m[:, 2:]
             R = rshr(mm(gt["A"], Mz), 15)
             a, ka = q8r(H)
-            skip = mm(a, self.w(self.iSK).T) << ka
+            skip = self.lin(a, self.iSK) << ka
             s = np.concatenate([m[:, :2], R + skip], 1)
             s = self.blocks_fwd(range(c.NE + c.NM, c.NB), s, valid, tape["dec"])
             gt.update(H=H, Mz=Mz, a=a, ka=ka)
             tape["g"] = gt
         h, ch = self.film_fwd(s[:, 2:], c.NB, 0)
-        z = mm(h, self.w(self.iOUT).T)
+        z = self.lin(h, self.iOUT)
         if c.disc:
             tape["head"] = (h, ch, z)
             return z, tape
@@ -519,7 +552,8 @@ class IntHiT:
         g, e = fit(*gR, 30)
         kmin = int(gt["ka"].min())
         self.gw(self.iSK, fit(g << (gt["ka"] - kmin), e - kmin, 30), gt["a"])
-        gH = gadd(gH, (mm(g, self.w(self.iSK)), e))
+        v, x = self.back(g, self.iSK)
+        gH = gadd(gH, (v, e + x))
         # ungroup R = rshr(A Mz, 15): G for Mz is gMz0 (computed by the caller), G for A
         g24, e24 = fit(*gR, 24)
         dA = (mm(g24, gt["Mz"].transpose(0, 2, 1)), e24 + 15)
@@ -678,7 +712,11 @@ class IntHiT:
         for i in range(len(self.W)):
             if i in self.grads:
                 g, _ = fit(*self.grads[i], 30)
-                apply_update(self.W[i], self.st[i], g, c.eta, c.gamma)
+                if c.wq:
+                    PR.update(self.pst[i], g, c.lr, c.lr // 10, lag=False)
+                    self.RW[i] = self.real(i)
+                else:
+                    apply_update(self.W[i], self.st[i], g, c.eta, c.gamma)
         for (slot, which), (g, e) in sorted(self.ggain.items()):
             g, _ = fit(g, e, c.gstep)
             self.G[slot, which] = np.clip(self.G[slot, which] - g, -511, 511)
