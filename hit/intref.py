@@ -1,0 +1,651 @@
+"""Integer-only Hierarchical Diffusion Transformer (Wu, Wang, Guo et al. 2026, "Hierarchical Diffusion Transformer for
+End-to-End Image Generation", arXiv:2611.22962): the numpy spec of examples/hit_int.tern, bit for bit (docs/hit.md,
+tests/test_hit.py).
+
+A pixel-space diffusion transformer whose middle blocks run on *groups* of image tokens instead of the tokens:
+
+    image -> patches -> NE encoder blocks -> group -> NM middle blocks -> ungroup (+ skip) -> ND decoder blocks -> head
+
+Grouping (the paper's section 3.2): two ternary projections of the token features, each row normalized to unit
+length (integer: q * 2^7 / isqrt(q.q)), give the symmetric affinity S = qn kn^T + kn qn^T (Q15 cosines).
+Average-linkage agglomerative clustering builds the full merge tree (N - 1 merges, every merge the pair of clusters
+with the highest mean affinity, exact integer sums of S); the hard partition keeps the merges with mean affinity
+>= tau, a threshold calibrated once before training to the target ratio r. Soft weights A (N, K): each token's mean
+affinity to each hard group through the integer softmax with temperature 2^-TR. Pooling Z = P^T H (P: A with
+columns normalized), the middle blocks on [conditioning tokens, Z], ungrouping R = A M(Z), plus a skip H Wskip^T
+(a ternary matrix that starts as the identity). The compression loss (the H-Net ratio loss of eq. 4) reaches the
+affinity projections through sigmoids of every merge of the tree (eq. 11).
+
+Diffusion (JiT): x_t = t x + (1 - t) eps with t = j / NT, j in 0..NT-1; the model predicts the clean image x; the
+loss is MSE(x_hat, x) / (1 - t)^2 (the velocity loss), sampling is NT Euler steps of the velocity
+(x_hat - x_t) / (1 - t). Conditioning by tokens only (a class token and a time token, no adaLN), as the paper's A.4.
+
+mode: 0 no grouping (every block at full resolution, the JiT-like baseline), 1 HiT's learned grouping, 2 a fixed
+grid grouping (r consecutive tokens in raster order per group: the same compression without learning).
+
+Integers only, with lol/intref.py's machinery: trit matrices trained by the trit update, q8r activations, gradients
+as (int64, exponent) pairs (value g 2^-e). The data: 16x16 RGB images of one shape class (square, disc, triangle,
+cross: two objects of the class, palette colours on a palette background) with their segmentation, so grouping
+purity can be measured.
+"""
+
+import numpy as np
+
+from lol.intref import MASKED, bl, fit, gadd, isoftmax, mabs, mm, q8r, q8r_bwd, rand32, ternary
+from tern.intref import iexp, isqrt, rshr
+from tern.intref_update import TrainState, apply_update
+
+I64 = np.int64
+NCLS = 4
+CLASSES = ("square", "disc", "triangle", "cross")
+PAL = np.array([[64, -64, -64], [-64, 64, -64], [-64, -64, 64], [64, 64, -64], [-64, 64, 64], [64, -64, 64]], I64)
+MATS = ("q", "k", "v", "o", "1", "2")
+
+
+def rdiv(a, b):
+    """round(a / b) for b > 0, ties up: floor((2a + b) / 2b)."""
+    return (2 * a + b) // (2 * b)
+
+
+def sfit(x, e, bits):
+    """a scalar (int) rescaled to `bits` bits: (x', e')."""
+    m = abs(x)
+    if m == 0:
+        return x, e
+    s = bl(m) - bits
+    if s > 0:
+        return int(rshr(I64(x), s)), e - s
+    return x << (-s), e - s
+
+
+def isig(x):
+    """sigmoid of Q16 x -> Q15 (floor)."""
+    e = iexp(-np.abs(x))
+    return np.where(x <= 0, (e << 15) // ((1 << 30) + e), (1 << 45) // ((1 << 30) + e))
+
+
+# ------------------------------------------------------------------ the data
+
+
+def shape_mask(cls, dy, dx, r):
+    ay, ax = np.abs(dy), np.abs(dx)
+    sq = np.maximum(ax, ay) <= r
+    disc = dx * dx + dy * dy <= r * r + r
+    tri = (dy >= -r) & (dy <= r) & (2 * ax <= dy + r)
+    cross = ((3 * ax <= r) & (ay <= r)) | ((3 * ay <= r) & (ax <= r))
+    return np.where(cls == 0, sq, np.where(cls == 1, disc, np.where(cls == 2, tri, cross)))
+
+
+def images(B, IMG, seed, ctr):
+    """B images (B, IMG, IMG, 3) in [-64, 64], their classes (B), pixel labels (B, IMG, IMG): 0 background, 1, 2."""
+    u = rand32((B, 10), seed, ctr)
+    cls = u[:, 0] % NCLS
+    bg = u[:, 1] % 6
+    yy = np.arange(IMG)[None, :, None]
+    xx = np.arange(IMG)[None, None, :]
+    img = np.broadcast_to(PAL[bg][:, None, None, :], (B, IMG, IMG, 3)).copy()
+    lab = np.zeros((B, IMG, IMG), I64)
+    c3 = cls[:, None, None]
+    for o in range(2):
+        col = (bg + 1 + u[:, 2 + o] % 5) % 6
+        cy = 2 + u[:, 4 + 3 * o] % (IMG - 4)
+        cx = 2 + u[:, 5 + 3 * o] % (IMG - 4)
+        r = 2 + u[:, 6 + 3 * o] % 4
+        m = shape_mask(c3, yy - cy[:, None, None], xx - cx[:, None, None], r[:, None, None])
+        img = np.where(m[..., None], PAL[col][:, None, None, :], img)
+        lab = np.where(m, o + 1, lab)
+    return img, cls, lab
+
+
+def patchify(img, PS):
+    B, IMG = img.shape[0], img.shape[1]
+    G = IMG // PS
+    rest = img.shape[3:]
+    t = img.reshape((B, G, PS, G, PS) + rest)
+    t = t.transpose((0, 1, 3, 2, 4) + tuple(range(5, 5 + len(rest))))
+    return t.reshape(B, G * G, -1)
+
+
+def unpatchify(p, PS, C):
+    B, N = p.shape[0], p.shape[1]
+    G = int(round(N ** 0.5))
+    t = p.reshape(B, G, G, PS, PS, C).transpose(0, 1, 3, 2, 4, 5)
+    return t.reshape(B, G * PS, G * PS, C)
+
+
+def patch_labels(lab, PS):
+    """each patch's label: the most frequent pixel label (the smallest on ties)."""
+    pl = patchify(lab, PS)                                                  # (B, N, PS PS)
+    cnt = np.stack([(pl == v).sum(-1) for v in range(3)], -1)
+    return cnt.argmax(-1)
+
+
+def noise(shape, seed, ctr):
+    """approximately Gaussian, std 64: the Irwin-Hall sum of 4 uniforms."""
+    n = int(np.prod(shape))
+    u = rand32((4, n), seed, ctr)
+    s = u.sum(0) - (1 << 33)
+    return rshr(s * 111, 32).reshape(shape)
+
+
+# ------------------------------------------------------------------ the model
+
+
+class Config:
+    def __init__(self, mode=1, IMG=16, PS=2, D=32, H=4, F=64, DG=16, NE=1, NM=2, ND=1, r=2, B=16, NT=16, emb=256,
+                 pins=2, AS=4, TR=2, TB=4, lam=4, ncal=2, eta=20000, gamma=100, gstep=1, seed=1):
+        self.mode, self.IMG, self.PS, self.D, self.H, self.F, self.DG = mode, IMG, PS, D, H, F, DG
+        self.NE, self.NM, self.ND, self.r, self.B, self.NT, self.emb, self.pins = NE, NM, ND, r, B, NT, emb, pins
+        self.AS, self.TR, self.TB, self.lam, self.ncal = AS, TR, TB, lam, ncal
+        self.eta, self.gamma, self.gstep, self.seed = eta, gamma, gstep, seed
+        self.C = 3
+        self.N = (IMG // PS) ** 2
+        self.PD = self.C * PS * PS
+        self.L = self.N + 2
+        self.NB = NE + NM + ND
+
+
+class IntHiT:
+    def __init__(self, c):
+        self.c = c
+        s, D, F = c.seed, c.D, c.F
+        self.W, self.names = [], []
+
+        def mat(name, r, cols):
+            i = len(self.W)
+            self.W.append(ternary((r, cols), s, 10 + i))
+            self.names.append(name)
+            return i
+
+        self.iIN = mat("in", D, c.PD)
+        self.iPOS = mat("pos", c.N, D)
+        self.iCLS = mat("cls", NCLS, D)
+        self.iTIME = mat("time", c.NT, D)
+        self.iOUT = mat("out", c.PD, D)
+        self.blk = []
+        for b in range(c.NB):
+            shapes = ((D, D), (D, D), (D, D), (D, D), (F, D), (D, F))
+            self.blk.append([mat(f"b{b}.{m}", *sh) for m, sh in zip(MATS, shapes)])
+        if c.mode == 1:
+            self.iGQ = mat("gq", c.DG, D)
+            self.iGK = mat("gk", c.DG, D)
+        if c.mode != 0:
+            self.iSK = mat("skip", D, D)
+            self.W[self.iSK] = np.eye(D, dtype=np.int8)
+        self.st = [TrainState(w.shape[0], w.shape[1], s * 1000 + i) for i, w in enumerate(self.W)]
+        self.G = np.full((c.NB + 1, 2, D), 64, I64)
+        self.Bf = np.zeros((c.NB + 1, 2, D), I64)
+        self.OG = np.full(c.PD, 64, I64)
+        self.tau = 0
+        self.t = 0
+
+    def w(self, i):
+        return self.W[i].astype(I64)
+
+    # -------------------------------------------------------------- blocks (lol/intref.py's, bidirectional)
+
+    def film_fwd(self, x, slot, which):
+        a, k = q8r(x)
+        v = rshr(a * self.G[slot, which] + (self.Bf[slot, which] << 6), 6)
+        return np.clip(v, -127, 127), (a, k, v, slot, which)
+
+    def attn_fwd(self, blk, slot, x, valid):
+        c = self.c
+        B, L, D = x.shape
+        H, hd = c.H, D // c.H
+        a, ca = self.film_fwd(x, slot, 0)
+        q, kq = q8r(mm(a, self.w(blk[0]).T))
+        k, kk = q8r(mm(a, self.w(blk[1]).T))
+        v, kv = q8r(mm(a, self.w(blk[2]).T))
+        hs = lambda t: t.reshape(B, L, H, hd).transpose(0, 2, 1, 3)
+        qh, kh, vh = hs(q), hs(k), hs(v)
+        sc = mm(qh, kh.transpose(0, 1, 3, 2)) << c.AS
+        i = np.arange(L)
+        mask = valid[:, None, None, :] | (i[None, :] == i[:, None])[None, None]
+        P = isoftmax(sc, mask)
+        o = rshr(mm(P, vh), 15).transpose(0, 2, 1, 3).reshape(B, L, D)
+        out = mm(o, self.w(blk[3]).T)
+        return out, (ca, a, q, kq, k, kk, v, kv, qh, kh, vh, P, o)
+
+    def mlp_fwd(self, blk, slot, h1):
+        bb, cb = self.film_fwd(h1, slot, 1)
+        z = mm(bb, self.w(blk[4]).T)
+        u, ku = q8r(np.maximum(z, 0))
+        return mm(u, self.w(blk[5]).T), (cb, bb, z, u, ku)
+
+    def block_fwd(self, b, x, valid):
+        blk = self.blk[b]
+        att, ca = self.attn_fwd(blk, b, x, valid)
+        m, cm = self.mlp_fwd(blk, b, x + att)
+        return att + m, (b, ca, cm)
+
+    def gw(self, i, G, x):
+        g, e = G
+        n = g.shape[-1]
+        self.grads[i] = gadd(self.grads.get(i), (mm(g.reshape(-1, n).T, x.reshape(-1, x.shape[-1])), e))
+
+    def film_bwd(self, G, cache):
+        a, k, v, slot, which = cache
+        g, e = fit(*G, 40)
+        gu = np.where(np.abs(v) <= 127, g, 0)
+        D = g.shape[-1]
+        key = (slot, which)
+        self.ggain[key] = gadd(self.ggain.get(key), ((gu * a).reshape(-1, D).sum(0), e + 6))
+        self.gbias[key] = gadd(self.gbias.get(key), (gu.reshape(-1, D).sum(0), e))
+        return q8r_bwd(gu * self.G[slot, which], e + 6, k)
+
+    def lin_bwd(self, i, G, x, k):
+        if k is not None:
+            G = q8r_bwd(*G, k)
+        g, e = fit(*G, 30)
+        self.gw(i, (g, e), x)
+        return mm(g, self.w(i)), e
+
+    def attn_bwd(self, blk, G, cache):
+        c = self.c
+        ca, a, q, kq, k, kk, v, kv, qh, kh, vh, P, o = cache
+        B, L, D = a.shape
+        H, hd = c.H, D // c.H
+        hs = lambda t: t.reshape(B, L, H, hd).transpose(0, 2, 1, 3)
+        un = lambda t: t.transpose(0, 2, 1, 3).reshape(B, L, D)
+        g, e = fit(*G, 30)
+        self.gw(blk[3], (g, e), o)
+        go, eo = fit(mm(g, self.w(blk[3])), e, 28)
+        goh = hs(go)
+        dv = (un(mm(P.transpose(0, 1, 3, 2), goh)), eo + 15)
+        dP, ep = fit(mm(goh, vh.transpose(0, 1, 3, 2)), eo, 28)
+        X = P * ((dP << 15) - (P * dP).sum(-1, keepdims=True))
+        ds, es = fit(X, ep + 30 + 16 - c.AS, 28)
+        dq = (un(mm(ds, kh)), es)
+        dk = (un(mm(ds.transpose(0, 1, 3, 2), qh)), es)
+        Ga = None
+        for i, Gt, kt in ((blk[0], dq, kq), (blk[1], dk, kk), (blk[2], dv, kv)):
+            Ga = gadd(Ga, self.lin_bwd(i, Gt, a, kt))
+        return self.film_bwd(Ga, ca)
+
+    def mlp_bwd(self, blk, G, cache):
+        cb, bb, z, u, ku = cache
+        gu = self.lin_bwd(blk[5], G, u, None)
+        gr = q8r_bwd(*gu, ku)
+        gz = (np.where(z > 0, gr[0], 0), gr[1])
+        return self.film_bwd(self.lin_bwd(blk[4], gz, bb, None), cb)
+
+    def block_bwd(self, G, cache):
+        b, ca, cm = cache
+        blk = self.blk[b]
+        gm = self.mlp_bwd(blk, G, cm)
+        gh1 = gadd(G, gm)
+        return gadd(gm, self.attn_bwd(blk, gh1, ca))
+
+    def blocks_fwd(self, bs, s, valid, tape):
+        for b in bs:
+            dl, cache = self.block_fwd(b, s, valid)
+            s = s + dl
+            tape.append(cache)
+        return s
+
+    def blocks_bwd(self, G, tape):
+        for cache in reversed(tape):
+            G = gadd(G, self.block_bwd(G, cache))
+        return G
+
+    # -------------------------------------------------------------- grouping
+
+    def affinity(self, H):
+        """H (B, N, D) -> (S (B, N, N) Q15 cosines, cache)."""
+        a, ka = q8r(H)
+        q = mm(a, self.w(self.iGQ).T)
+        k = mm(a, self.w(self.iGK).T)
+        nq = np.maximum(isqrt((q * q).sum(-1, keepdims=True)), 1)
+        nk = np.maximum(isqrt((k * k).sum(-1, keepdims=True)), 1)
+        qn = rdiv(q << 7, nq)
+        kn = rdiv(k << 7, nk)
+        S = mm(qn, kn.transpose(0, 2, 1)) + mm(kn, qn.transpose(0, 2, 1))
+        return S, (a, ka, nq, nk, qn, kn)
+
+    def cluster(self, S, tau):
+        """the full average-linkage merge tree of every example: heights (B, N-1) (mean affinity Q23), the merged
+        clusters' memberships U, V (B, N-1, N), and the hard labels (each token's cluster representative, the
+        cluster's smallest index) after the merges of height >= tau (tau None: all)."""
+        B, N = S.shape[0], S.shape[1]
+        Ss = S.copy()
+        sz = np.ones((B, N), I64)
+        alive = np.ones((B, N), bool)
+        lab = np.broadcast_to(np.arange(N), (B, N)).copy()
+        labh = lab.copy()
+        act = np.ones(B, bool)
+        iu = np.arange(N)[:, None] < np.arange(N)[None, :]
+        hts = np.zeros((B, N - 1), I64)
+        U = np.zeros((B, N - 1, N), I64)
+        V = np.zeros((B, N - 1, N), I64)
+        ar = np.arange(B)
+        for m in range(N - 1):
+            mean = (Ss << 8) // (sz[:, :, None] * sz[:, None, :])
+            ok = alive[:, :, None] & alive[:, None, :] & iu[None]
+            mean = np.where(ok, mean, MASKED).reshape(B, N * N)
+            f = mean.argmax(1)
+            a, b = f // N, f % N
+            h = mean[ar, f]
+            hts[:, m] = h
+            U[:, m] = lab == a[:, None]
+            V[:, m] = lab == b[:, None]
+            oa = (np.arange(N)[None, :] == a[:, None]).astype(I64)
+            ob = (np.arange(N)[None, :] == b[:, None]).astype(I64)
+            Ss = Ss + oa[:, :, None] * mm(ob[:, None, :], Ss)
+            Ss = Ss + mm(Ss, ob[:, :, None]) * oa[:, None, :]
+            sz = sz + oa * (sz * ob).sum(1, keepdims=True)
+            alive = alive & (ob == 0)
+            lab = np.where(lab == b[:, None], a[:, None], lab)
+            if tau is not None:
+                act = act & (h >= tau)
+                labh = np.where(act[:, None], lab, labh)
+        return hts, U, V, labh
+
+    def members(self, labh):
+        """hard labels -> (Mem (B, N, K) 0/1, valid groups (B, K), K per example)."""
+        B, N = labh.shape
+        rep = (labh == np.arange(N)[None, :]).astype(I64)
+        Kb = rep.sum(1)
+        K = int(Kb.max())
+        rank = mm(rep, np.triu(np.ones((N, N), I64))) - 1                    # rank of every representative
+        slot = np.take_along_axis(rank, labh, 1)
+        Mem = (slot[:, :, None] == np.arange(K)[None, None, :]).astype(I64)
+        gv = np.arange(K)[None, :] < Kb[:, None]
+        return Mem, gv, Kb
+
+    def group_fwd(self, H):
+        c = self.c
+        B, N, D = H.shape
+        gt = {}
+        if c.mode == 1:
+            S, ac = self.affinity(H)
+            hts, U, V, labh = self.cluster(S, self.tau)
+            Mem, gv, Kb = self.members(labh)
+            cnt = np.maximum(Mem.sum(1), 1)                                     # (B, K)
+            e = mm(S, Mem) // cnt[:, None, :]
+            A = isoftmax(e << (c.TR + 1), np.broadcast_to(gv[:, None, :], e.shape))
+            gt.update(S=S, ac=ac, hts=hts, U=U, V=V, cnt=cnt)
+        else:
+            slot = np.arange(N) // c.r
+            Mem = np.broadcast_to((slot[:, None] == np.arange(N // c.r)[None, :]).astype(I64), (B, N, N // c.r))
+            gv = np.ones((B, N // c.r), bool)
+            Kb = np.full(B, N // c.r, I64)
+            A = Mem << 15
+        cA = np.maximum(A.sum(1), 1)                                            # (B, K)
+        Z = (mm(A.transpose(0, 2, 1), H) + cA[:, :, None] // 2) // cA[:, :, None]
+        gt.update(Mem=Mem, gv=gv, Kb=Kb, A=A, cA=cA, Z=Z)
+        return gt
+
+    def calibrate(self, ncal):
+        """tau: the merge height that keeps N / r groups per example on average, over ncal noised batches."""
+        c = self.c
+        hs = []
+        for i in range(ncal):
+            xt, cls, j, _, _ = self.train_batch(8000000 + 4 * i)
+            s, valid = self.embed(xt, j, cls)
+            s = self.blocks_fwd(range(c.NE), s, valid, [])
+            S, _ = self.affinity(s[:, 2:])
+            hts, _, _, _ = self.cluster(S, None)
+            hs.append(hts.reshape(-1))
+        h = np.sort(np.concatenate(hs))[::-1]
+        m = ncal * c.B * c.N * (c.r - 1) // c.r
+        self.tau = int(h[m - 1])
+
+    # -------------------------------------------------------------- the model
+
+    def embed(self, xt, j, cls):
+        c = self.c
+        B = len(j)
+        xin = np.clip(xt, -127, 127)
+        sp = (mm(xin, self.w(self.iIN).T) << c.pins) + self.w(self.iPOS)[None] * c.emb
+        sc = np.stack([self.w(self.iCLS)[cls], self.w(self.iTIME)[j]], 1) * c.emb
+        return np.concatenate([sc, sp], 1), np.ones((B, c.L), bool)
+
+    def forward(self, xt, j, cls):
+        c = self.c
+        B = len(j)
+        tape = {"xin": np.clip(xt, -127, 127), "j": j, "cls": cls, "enc": [], "mid": [], "dec": []}
+        s, valid = self.embed(xt, j, cls)
+        s = self.blocks_fwd(range(c.NE), s, valid, tape["enc"])
+        if c.mode == 0:
+            s = self.blocks_fwd(range(c.NE, c.NB), s, valid, tape["mid"])
+        else:
+            H = s[:, 2:]
+            gt = self.group_fwd(H)
+            m = np.concatenate([s[:, :2], gt["Z"]], 1)
+            mv = np.concatenate([np.ones((B, 2), bool), gt["gv"]], 1)
+            m = self.blocks_fwd(range(c.NE, c.NE + c.NM), m, mv, tape["mid"])
+            Mz = m[:, 2:]
+            R = rshr(mm(gt["A"], Mz), 15)
+            a, ka = q8r(H)
+            skip = mm(a, self.w(self.iSK).T) << ka
+            s = np.concatenate([m[:, :2], R + skip], 1)
+            s = self.blocks_fwd(range(c.NE + c.NM, c.NB), s, valid, tape["dec"])
+            gt.update(H=H, Mz=Mz, a=a, ka=ka)
+            tape["g"] = gt
+        h, ch = self.film_fwd(s[:, 2:], c.NB, 0)
+        z = mm(h, self.w(self.iOUT).T)
+        xhat = rshr(z * self.OG, 8)
+        tape["head"] = (h, ch, z)
+        return xhat, tape
+
+    # -------------------------------------------------------------- backward
+
+    def comp_grad(self, gt):
+        """the compression loss's gradient for S (B, N, N) (a pair), from the sigmoids of every merge height."""
+        c = self.c
+        B, N = gt["S"].shape[0], gt["S"].shape[1]
+        SK, SN = int(gt["Kb"].sum()), B * N
+        x16 = rshr(gt["hts"] - self.tau, 7 - c.TB)
+        sg = isig(x16)
+        sp = sg * (32768 - sg)                                                  # sigma' Q30
+        P = N * c.PD
+        coef = ((2048 * P * (c.r * SK - SN) * c.r) << 20) // ((c.r - 1) * B * N * N)
+        cq, ecq = sfit(coef, 20, 24)
+        gx = -(sp * cq)
+        gx, ex = fit(gx, 46 + ecq + c.lam + 7 - c.TB, 30)
+        uv = gt["U"].sum(-1) * gt["V"].sum(-1)
+        w = rdiv(gx << 12, uv)
+        dS = mm(gt["U"].transpose(0, 2, 1), w[:, :, None] * gt["V"])
+        return dS, ex + 4
+
+    def group_bwd(self, gH, gR, gMz0, gt):
+        """gR: G for R (= G for the decoder's patch input), gMz0: G for Z from the middle blocks; -> G for H."""
+        c = self.c
+        A, cA, Z, H = gt["A"], gt["cA"], gt["Z"], gt["H"]
+        # skip: H Wskip^T per row 2^ka (straight through the clamp)
+        g, e = fit(*gR, 30)
+        kmin = int(gt["ka"].min())
+        self.gw(self.iSK, fit(g << (gt["ka"] - kmin), e - kmin, 30), gt["a"])
+        gH = gadd(gH, (mm(g, self.w(self.iSK)), e))
+        # ungroup R = rshr(A Mz, 15): G for Mz is gMz0 (computed by the caller), G for A
+        g24, e24 = fit(*gR, 24)
+        dA = (mm(g24, gt["Mz"].transpose(0, 2, 1)), e24 + 15)
+        # pool Z = A^T H / cA
+        gz, ez = fit(*gMz0, 24)
+        gH = gadd(gH, (mm(A, rdiv(gz << 15, cA[:, :, None])), ez + 15))
+        if c.mode != 1:
+            return gH
+        gz, ez = fit(*gMz0, 20)
+        num = mm(H, gz.transpose(0, 2, 1)) - (Z * gz).sum(-1)[:, None, :]
+        dA = gadd(dA, (rdiv(num, cA[:, None, :]), ez))
+        # soft weights A = softmax(e << (TR + 1))
+        ga, ea = fit(*dA, 28)
+        X = A * ((ga << 15) - (A * ga).sum(-1, keepdims=True))
+        de, ee = fit(X, ea + 31 - (c.TR + 1), 30)
+        dd = rdiv(de << 12, gt["cnt"][:, None, :])
+        dS = (mm(dd, gt["Mem"].transpose(0, 2, 1)), ee + 12)
+        if c.lam < 40:
+            dS = gadd(dS, self.comp_grad(gt))
+        ds, es = fit(*dS, 24)
+        Ds = ds + ds.transpose(0, 2, 1)
+        a, ka, nq, nk, qn, kn = gt["ac"]
+        Ga = None
+        for i, dn, xn, nx in ((self.iGQ, mm(Ds, kn), qn, nq), (self.iGK, mm(Ds, qn), kn, nk)):
+            d24, e2 = fit(dn, es, 24)
+            num = (d24 << 14) - xn * (xn * d24).sum(-1, keepdims=True)
+            Ga = gadd(Ga, self.lin_bwd(i, (rdiv(num, nx), e2 + 7), a, None))
+        return gadd(gH, q8r_bwd(*Ga, ka))
+
+    def backward(self, tape, G):
+        c = self.c
+        B, N, D = len(tape["j"]), c.N, c.D
+        self.grads, self.ggain, self.gbias = {}, {}, {}
+        h, ch, z = tape["head"]
+        g, e = fit(*G, 30)
+        self.gog = ((g * z).reshape(-1, c.PD).sum(0), e + 8)
+        gp = self.film_bwd(self.lin_bwd(self.iOUT, (g * self.OG, e + 8), h, None), ch)
+        full = lambda p, lo: (np.concatenate([np.zeros((B, 2, D), I64), p[0]], 1) if lo else
+                              np.concatenate([p[0], np.zeros((B, N, D), I64)], 1), p[1])
+        gs = full(gp, True)
+        if c.mode == 0:
+            gs = self.blocks_bwd(gs, tape["mid"])
+        else:
+            gt = tape["g"]
+            gs = self.blocks_bwd(gs, tape["dec"])
+            gR = (gs[0][:, 2:], gs[1])
+            K = gt["Z"].shape[1]
+            g24, e24 = fit(*gR, 24)
+            gMz = (mm(gt["A"].transpose(0, 2, 1), g24), e24 + 15)
+            gm = gadd((np.concatenate([gs[0][:, :2], np.zeros((B, K, D), I64)], 1), gs[1]),
+                      (np.concatenate([np.zeros((B, 2, D), I64), gMz[0]], 1), gMz[1]))
+            gm = self.blocks_bwd(gm, tape["mid"])
+            gH = self.group_bwd(None, gR, (gm[0][:, 2:], gm[1]), gt)
+            gs = gadd((np.concatenate([gm[0][:, :2], np.zeros((B, N, D), I64)], 1), gm[1]), full(gH, True))
+        gs = self.blocks_bwd(gs, tape["enc"])
+        g, e = fit(*gs, 30)
+        self.gw(self.iIN, (g[:, 2:], e), tape["xin"])
+        self.grads[self.iPOS] = (g[:, 2:].sum(0), e)
+        ocls = (np.arange(NCLS)[None, :] == tape["cls"][:, None]).astype(I64)
+        otim = (np.arange(c.NT)[None, :] == tape["j"][:, None]).astype(I64)
+        self.grads[self.iCLS] = (mm(ocls.T, g[:, 0]), e)
+        self.grads[self.iTIME] = (mm(otim.T, g[:, 1]), e)
+
+    # -------------------------------------------------------------- training
+
+    def weights(self, j):
+        """1 / (1 - t)^2 = NT^2 / (NT - j)^2, Q8."""
+        c = self.c
+        return ((c.NT * c.NT) << 8) // ((c.NT - j) ** 2)
+
+    def train_batch(self, ctr):
+        c = self.c
+        img, cls, lab = images(c.B, c.IMG, c.seed, ctr)
+        x = patchify(img, c.PS)
+        j = rand32((c.B,), c.seed, ctr + 1) % c.NT
+        eps = noise(x.shape, c.seed, ctr + 2)
+        xt = (j[:, None, None] * x + (c.NT - j)[:, None, None] * eps + c.NT // 2) // c.NT
+        return xt, cls, j, x, lab
+
+    def step(self, ctr):
+        c = self.c
+        xt, cls, j, x, _ = self.train_batch(ctr)
+        xhat, tape = self.forward(xt, j, cls)
+        wq = self.weights(j)[:, None, None]
+        d = xhat - x
+        self.backward(tape, (d * wq, 8))
+        for i in range(len(self.W)):
+            if i in self.grads:
+                g, _ = fit(*self.grads[i], 30)
+                apply_update(self.W[i], self.st[i], g, c.eta, c.gamma)
+        for (slot, which), (g, e) in sorted(self.ggain.items()):
+            g, _ = fit(g, e, c.gstep)
+            self.G[slot, which] = np.clip(self.G[slot, which] - g, -511, 511)
+        for (slot, which), (g, e) in sorted(self.gbias.items()):
+            g, _ = fit(g, e, c.gstep)
+            self.Bf[slot, which] = np.clip(self.Bf[slot, which] - g, -1024, 1024)
+        g, _ = fit(*self.gog, c.gstep)
+        self.OG = np.clip(self.OG - g, -4096, 4096)
+        self.t += 1
+        return int((d * d * wq).sum()), int((d * d).sum())
+
+    # -------------------------------------------------------------- evaluation
+
+    def val_batch(self, i):
+        c = self.c
+        img, cls, lab = images(c.B, c.IMG, c.seed, 9000000 + i)
+        x = patchify(img, c.PS)
+        j = (np.arange(c.B) + i * c.B) % c.NT
+        eps = noise(x.shape, c.seed, 9500000 + i)
+        xt = (j[:, None, None] * x + (c.NT - j)[:, None, None] * eps + c.NT // 2) // c.NT
+        return xt, cls, j, x, patch_labels(lab, c.PS)
+
+    def evaluate(self, i):
+        """(weighted loss sum (Q8 weights), squared error sum, groups sum, purity sum (tokens), token-blocks sum)."""
+        c = self.c
+        xt, cls, j, x, pl = self.val_batch(i)
+        xhat, tape = self.forward(xt, j, cls)
+        d = xhat - x
+        wl = int((d * d * self.weights(j)[:, None, None]).sum())
+        se = int((d * d).sum())
+        if c.mode == 0:
+            return wl, se, c.B * c.N, c.B * c.N, c.B * c.NB * c.L
+        gt = tape["g"]
+        ol = (pl[:, :, None] == np.arange(3)[None, None, :]).astype(I64)
+        cnt = mm(gt["Mem"].transpose(0, 2, 1), ol)                                    # (B, K, 3)
+        pur = int(cnt.max(-1).sum())
+        Kb = gt["Kb"]
+        tb = int(c.B * (c.NE + c.ND) * c.L + c.NM * (Kb + 2).sum())
+        return wl, se, int(Kb.sum()), pur, tb
+
+    def sample(self, ctr):
+        """B samples (classes 0, 1, 2, 3, 0, ...) by NT Euler steps; (patches, mean palette distance Q0)."""
+        c = self.c
+        cls = np.arange(c.B) % NCLS
+        x = noise((c.B, c.N, c.PD), c.seed, ctr)
+        for j in range(c.NT):
+            jj = np.full(c.B, j, I64)
+            xhat, _ = self.forward(x, jj, cls)
+            k = c.NT - j
+            x = x + (2 * (xhat - x) + k) // (2 * k)
+        x = np.clip(x, -127, 127)
+        px = unpatchify(x, c.PS, c.C).reshape(-1, 3)
+        dist = ((px[:, None, :] - PAL[None]) ** 2).sum(-1).min(-1)
+        return x, int(dist.sum()) // (3 * len(dist))
+
+
+# ------------------------------------------------------------------ the run (the lines examples/hit_int.tern prints)
+
+
+def run(c, steps, every, neval=2, log=print):
+    net = IntHiT(c)
+    log(f"hit_int: mode {c.mode} D {c.D} H {c.H} F {c.F} NE {c.NE} NM {c.NM} ND {c.ND} N {c.N} PD {c.PD} r {c.r} "
+        f"B {c.B} NT {c.NT} seed {c.seed}")
+    if c.mode == 1:
+        net.calibrate(c.ncal)
+        log(f"calibrate: tau {net.tau}")
+    P = c.N * c.PD
+    tl = tn = 0
+    for t in range(steps):
+        wl, _ = net.step(1000 + 4 * t)
+        tl, tn = tl + wl, tn + 1
+        if (t + 1) % every == 0:
+            ev = [net.evaluate(i) for i in range(neval)]
+            tot = [sum(v[k] for v in ev) for k in range(5)]
+            n = neval * c.B
+            log(f"step {t + 1}: train loss {tl * 1000 // (tn * c.B * P * 4096 * 256)} "
+                f"val loss {tot[0] * 1000 // (n * P * 4096 * 256)} mse {tot[1] * 1000 // (n * P * 4096)} "
+                f"groups {tot[2] * 1000 // (n * c.N)} purity {tot[3] * 1000 // (n * c.N)} "
+                f"tokblocks {tot[4] // n}")
+            tl = tn = 0
+    _, pd = net.sample(9900000)
+    log(f"sample: palette distance {pd}")
+    return net
+
+
+if __name__ == "__main__":
+    import sys
+
+    kw = {}
+    steps, every, neval = 200, 50, 2
+    for a in sys.argv[1:]:
+        k, v = a.split("=")
+        if k == "steps":
+            steps = int(v)
+        elif k == "every":
+            every = int(v)
+        elif k == "neval":
+            neval = int(v)
+        else:
+            kw[k] = int(v)
+    run(Config(**kw), steps, every, neval)
