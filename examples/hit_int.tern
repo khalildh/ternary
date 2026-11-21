@@ -9,7 +9,8 @@
 #       AS TR (soft weights' temperature 2^-TR) TB (the merge sigmoids' temperature 2^-TB) lam (compression loss
 #       weight 2^-lam; 40 or more: off) ncal eta gamma gstep seed; pred=1: predict the velocity, x_hat = x_t + (1 - t) F
 #       (the same loss; 0: predict x, as JiT and HiT; 2: EDM's preconditioning, x_hat = c_skip x_t + c_out F); overfit=1: one fixed training batch (a check); levels=1: the val loss per time level;
-#       disc=1: masked discrete diffusion over the palette colours instead (ZS: logit scale, wcap: weight cap); ppm=1 writes the final samples to hit_samples.ppm
+#       disc=1: masked discrete diffusion over the palette colours instead (ZS: logit scale, wcap: weight cap);
+#       posfix=1: the position table starts as 2-D thermometer codes (row, column) instead of random trits; ppm=1 writes the final samples to hit_samples.ppm
 #       and (grouping modes) validation images, their noised inputs and the groups to hit_groups.ppm
 #
 # A pixel-space diffusion transformer on 16x16 RGB images: patches -> NE encoder blocks -> group -> NM middle blocks
@@ -62,6 +63,7 @@ let LEVELS = 0
 let DISC = 0
 let ZS = 9
 let WCAP = 8
+let POSFIX = 0
 for a in args() {
     let kv = split(a, "=")
     if len(kv) != 2 { panic(format("hit_int: expected key=value, got {}", a)) }
@@ -76,7 +78,7 @@ for a in args() {
     } else if k == "TB" { TB = v } else if k == "lam" { LAM = v } else if k == "ncal" { NCAL = v
     } else if k == "eta" { ETA = v } else if k == "gamma" { GAMMA = v } else if k == "gstep" { GSTEP = v
     } else if k == "seed" { SEED = v } else if k == "ppm" { PPM = v } else if k == "pred" { PRED = v } else if k == "overfit" { OVERFIT = v } else if k == "tadd" { TADD = v } else if k == "levels" { LEVELS = v } else if k == "disc" { DISC = v } else if k == "ZS" { ZS = v
-    } else if k == "wcap" { WCAP = v
+    } else if k == "wcap" { WCAP = v } else if k == "posfix" { POSFIX = v
     } else { panic(format("hit_int: unknown key {}", k)) }
 }
 let C = 3
@@ -244,6 +246,14 @@ fn mat(r, c) {
 }
 let IIN = mat(D, PDIN)
 let IPOS = mat(N, D)
+if POSFIX != 0 {                             # 2-D thermometer codes: +1 where row (column) >= k, k = 1 .. GS - 1
+    let rr = floordiv(trange(N), GS)
+    let kk = row(trange(GS - 1) + 1)
+    let cr = cast(ge(col(rr), kk), "int64") * 2 - 1
+    let cc = cast(ge(col(trange(N) - rr * GS), kk), "int64") * 2 - 1
+    let rest = contiguous(transpose(transpose(cast(WTS[IPOS], "int64"))[2 * (GS - 1)..D]))
+    WTS[IPOS] = cast(tconcat(tconcat(cr, cc, 1), rest, 1), "ptrit")
+}
 let ICLS = mat(NCLS, D)
 let ITIME = mat(NT, D)
 let IOUT = mat(PDOUT, D)
@@ -1067,6 +1077,24 @@ if DISC != 0 {
     let dimg = zeros("int64", [0, IMG, IMG])
     for i in 0..NEVAL { dimg = tconcat(dimg, colour_index(images(B, SEED, 9000000 + i).img), 0) }
     let (da, dc) = image_stats(dimg)
+    if LEVELS != 0 {                         # masked-pixel accuracy per time level (x1000)
+        let cor = ints_zeros(NT)
+        let cnl = ints_zeros(NT)
+        for i in 0..NEVAL {
+            let bt = val_batch(i)
+            let tp = forward(bt.xt, bt.j, bt.cls)
+            let hitp = tsum(cast(eq(targmax(reshape(tp.z, [B, N, PP, NPAL])), bt.x), "int64") * reshape(bt.msk, [B, N, 1]))
+            let hb = tsum(hitp)
+            let mb = tsum(bt.msk)
+            for b in 0..B {
+                cor[bt.j[b]] = cor[bt.j[b]] + hb[b]
+                cnl[bt.j[b]] = cnl[bt.j[b]] + mb[b] * PP
+            }
+        }
+        let parts: list[str] = []
+        for k in 0..NT { push(parts, str(fdiv(cor[k] * 1000, max(cnl[k], 1)))) }
+        print("levels: " + join(parts, " "))
+    }
     print(format("data: agree {} colours {}", da, dc))
     let ORD = ["confident", "random"]
     for order in 0..2 {                      # unmasking order: most confident first, or random

@@ -151,13 +151,13 @@ def image_stats(cidx):
 
 class Config:
     def __init__(self, mode=1, IMG=16, PS=2, D=32, H=4, F=64, DG=16, NE=1, NM=2, ND=1, r=2, B=16, NT=16, emb=256,
-                 pins=2, AS=4, TR=2, TB=4, lam=4, ncal=2, eta=20000, gamma=100, gstep=1, pred=0, overfit=0, levels=0, tadd=0, disc=0, ZS=9, wcap=8, seed=1):
+                 pins=2, AS=4, TR=2, TB=4, lam=4, ncal=2, eta=20000, gamma=100, gstep=1, pred=0, overfit=0, levels=0, tadd=0, disc=0, ZS=9, wcap=8, posfix=0, seed=1):
         self.mode, self.IMG, self.PS, self.D, self.H, self.F, self.DG = mode, IMG, PS, D, H, F, DG
         self.NE, self.NM, self.ND, self.r, self.B, self.NT, self.emb, self.pins = NE, NM, ND, r, B, NT, emb, pins
         self.AS, self.TR, self.TB, self.lam, self.ncal = AS, TR, TB, lam, ncal
         self.eta, self.gamma, self.gstep, self.pred, self.overfit, self.seed = eta, gamma, gstep, pred, overfit, seed
         self.levels, self.tadd = levels, tadd
-        self.disc, self.ZS, self.wcap = disc, ZS, wcap
+        self.disc, self.ZS, self.wcap, self.posfix = disc, ZS, wcap, posfix
         self.C = 3
         self.N = (IMG // PS) ** 2
         self.PD = self.C * PS * PS
@@ -182,6 +182,12 @@ class IntHiT:
 
         self.iIN = mat("in", D, c.PDin)
         self.iPOS = mat("pos", c.N, D)
+        if c.posfix:                        # 2-D thermometer codes: +1 where row (column) >= k, k = 1 .. GS - 1
+            GS = c.IMG // c.PS
+            n = np.arange(c.N)
+            k = np.arange(1, GS)
+            code = np.concatenate([(n[:, None] // GS >= k) * 2 - 1, (n[:, None] % GS >= k) * 2 - 1], 1)
+            self.W[self.iPOS][:, :2 * (GS - 1)] = code
         self.iCLS = mat("cls", NCLS, D)
         self.iTIME = mat("time", c.NT, D)
         self.iOUT = mat("out", c.PDout, D)
@@ -785,6 +791,17 @@ def run(c, steps, every, neval=2, log=print):
     if c.disc:
         da, dc = image_stats(np.concatenate([colour_index(images(c.B, c.IMG, c.seed, 9000000 + i)[0])
                                              for i in range(neval)]))
+        if c.levels:
+            cor = np.zeros(c.NT, I64)
+            cnt = np.zeros(c.NT, I64)
+            for i in range(neval):
+                bt = net.val_batch(i)
+                z, _ = net.forward(bt[0], bt[2], bt[1])
+                hit = (z.reshape(c.B, c.N, c.PP, NPAL).argmax(-1) == bt[3]) * bt[5][:, :, None]
+                for b in range(c.B):
+                    cor[bt[2][b]] += int(hit[b].sum())
+                    cnt[bt[2][b]] += int(bt[5][b].sum()) * c.PP
+            log("levels: " + " ".join(str(int(cor[k]) * 1000 // max(int(cnt[k]), 1)) for k in range(c.NT)))
         log(f"data: agree {da} colours {dc}")
         for order in range(2):
             for st in range(3):
