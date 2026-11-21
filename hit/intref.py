@@ -151,13 +151,14 @@ def image_stats(cidx):
 
 class Config:
     def __init__(self, mode=1, IMG=16, PS=2, D=32, H=4, F=64, DG=16, NE=1, NM=2, ND=1, r=2, B=16, NT=16, emb=256,
-                 pins=2, AS=4, TR=2, TB=4, lam=4, ncal=2, eta=20000, gamma=100, gstep=1, pred=0, overfit=0, levels=0, tadd=0, disc=0, ZS=9, wcap=8, posfix=0, alibi=0, seed=1):
+                 pins=2, AS=4, TR=2, TB=4, lam=4, ncal=2, eta=20000, gamma=100, gstep=1, pred=0, overfit=0, levels=0, tadd=0, disc=0, ZS=9, wcap=8, posfix=0, alibi=0, alpha=32768, seed=1):
         self.mode, self.IMG, self.PS, self.D, self.H, self.F, self.DG = mode, IMG, PS, D, H, F, DG
         self.NE, self.NM, self.ND, self.r, self.B, self.NT, self.emb, self.pins = NE, NM, ND, r, B, NT, emb, pins
         self.AS, self.TR, self.TB, self.lam, self.ncal = AS, TR, TB, lam, ncal
         self.eta, self.gamma, self.gstep, self.pred, self.overfit, self.seed = eta, gamma, gstep, pred, overfit, seed
         self.levels, self.tadd = levels, tadd
         self.disc, self.ZS, self.wcap, self.posfix, self.alibi = disc, ZS, wcap, posfix, alibi
+        self.alpha = alpha
         self.C = 3
         self.N = (IMG // PS) ** 2
         self.PD = self.C * PS * PS
@@ -327,13 +328,14 @@ class IntHiT:
     def blocks_fwd(self, bs, s, valid, tape):
         for b in bs:
             dl, cache = self.block_fwd(b, s, valid)
-            s = s + dl
+            s = s + (dl if self.c.alpha == 32768 else rshr(dl * self.c.alpha, 15))    # damped residual update
             tape.append(cache)
         return s
 
     def blocks_bwd(self, G, tape):
+        a = self.c.alpha
         for cache in reversed(tape):
-            G = gadd(G, self.block_bwd(G, cache))
+            G = gadd(G, self.block_bwd(G if a == 32768 else (G[0] * a, G[1] + 15), cache))
         return G
 
     # -------------------------------------------------------------- grouping

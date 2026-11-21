@@ -10,6 +10,7 @@
 #       weight 2^-lam; 40 or more: off) ncal eta gamma gstep seed; pred=1: predict the velocity, x_hat = x_t + (1 - t) F
 #       (the same loss; 0: predict x, as JiT and HiT; 2: EDM's preconditioning, x_hat = c_skip x_t + c_out F); overfit=1: one fixed training batch (a check); levels=1: the val loss per time level;
 #       disc=1: masked discrete diffusion over the palette colours instead (ZS: logit scale, wcap: weight cap);
+#       alpha=A: every block's residual update scaled by A (Q15; 32768: none), as lol_int.tern's damping;
 #       alibi=S: 2-D ALiBi, head h's scores at full resolution get -(S >> h) per patch of Manhattan distance (Q16);
 #       posfix=1: the position table starts as 2-D thermometer codes (row, column) instead of random trits; ppm=1 writes the final samples to hit_samples.ppm
 #       and (grouping modes) validation images, their noised inputs and the groups to hit_groups.ppm
@@ -66,6 +67,7 @@ let ZS = 9
 let WCAP = 8
 let POSFIX = 0
 let ALIBI = 0
+let ALPHA = 32768
 for a in args() {
     let kv = split(a, "=")
     if len(kv) != 2 { panic(format("hit_int: expected key=value, got {}", a)) }
@@ -80,7 +82,7 @@ for a in args() {
     } else if k == "TB" { TB = v } else if k == "lam" { LAM = v } else if k == "ncal" { NCAL = v
     } else if k == "eta" { ETA = v } else if k == "gamma" { GAMMA = v } else if k == "gstep" { GSTEP = v
     } else if k == "seed" { SEED = v } else if k == "ppm" { PPM = v } else if k == "pred" { PRED = v } else if k == "overfit" { OVERFIT = v } else if k == "tadd" { TADD = v } else if k == "levels" { LEVELS = v } else if k == "disc" { DISC = v } else if k == "ZS" { ZS = v
-    } else if k == "wcap" { WCAP = v } else if k == "posfix" { POSFIX = v } else if k == "alibi" { ALIBI = v
+    } else if k == "wcap" { WCAP = v } else if k == "posfix" { POSFIX = v } else if k == "alibi" { ALIBI = v } else if k == "alpha" { ALPHA = v
     } else { panic(format("hit_int: unknown key {}", k)) }
 }
 let C = 3
@@ -461,7 +463,7 @@ fn blocks_fwd(lo, hi, s: tensor[int64, 2], valid: tensor[int64, 2], w, tape: lis
     let x = s
     for b in lo..hi {
         let (dl, c) = block_fwd(b, x, valid, w)
-        x = x + dl
+        if ALPHA == 32768 { x = x + dl } else { x = x + rshr(dl * ALPHA, 15) }     # damped residual update
         push(tape, c)
     }
     return x
@@ -471,7 +473,13 @@ fn blocks_bwd(G: tensor[int64, 2], e0, tape: list[Blk]) -> (tensor[int64, 2], in
     let e = e0
     let i = len(tape) - 1
     while i >= 0 {
-        let (gb, eb) = block_bwd(g, e, tape[i])
+        let gi = g
+        let ei = e
+        if ALPHA != 32768 {
+            gi = g * ALPHA
+            ei = e + 15
+        }
+        let (gb, eb) = block_bwd(gi, ei, tape[i])
         let (g2, e2) = gadd(g, e, gb, eb)
         g = g2
         e = e2
