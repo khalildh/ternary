@@ -43,6 +43,7 @@ def run_spec(steps, every, neval, **kw):
     dict(SMALL, mode=1, r=4, lam=60, NM=1, ND=2),             # stronger compression, no compression loss
     dict(SMALL, mode=0),                                    # no grouping: every block at full resolution
     dict(SMALL, mode=2),                                    # the fixed grid grouping
+    dict(SMALL, mode=1, pred=1),                            # velocity prediction
 ])
 def test_matches_spec(kw):
     want = run_spec(3, 3, 1, **kw)

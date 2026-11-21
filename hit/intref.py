@@ -20,6 +20,8 @@ Diffusion (JiT): x_t = t x + (1 - t) eps with t = j / NT, j in 0..NT-1; the mode
 loss is MSE(x_hat, x) / (1 - t)^2 (the velocity loss), sampling is NT Euler steps of the velocity
 (x_hat - x_t) / (1 - t). Conditioning by tokens only (a class token and a time token, no adaLN), as the paper's A.4.
 
+pred: 0 the network predicts x (JiT, HiT), 1 it predicts the velocity, x_hat = x_t + (1 - t) F (the same loss).
+
 mode: 0 no grouping (every block at full resolution, the JiT-like baseline), 1 HiT's learned grouping, 2 a fixed
 grid grouping (r consecutive tokens in raster order per group: the same compression without learning).
 
@@ -133,11 +135,11 @@ def noise(shape, seed, ctr):
 
 class Config:
     def __init__(self, mode=1, IMG=16, PS=2, D=32, H=4, F=64, DG=16, NE=1, NM=2, ND=1, r=2, B=16, NT=16, emb=256,
-                 pins=2, AS=4, TR=2, TB=4, lam=4, ncal=2, eta=20000, gamma=100, gstep=1, seed=1):
+                 pins=2, AS=4, TR=2, TB=4, lam=4, ncal=2, eta=20000, gamma=100, gstep=1, pred=0, seed=1):
         self.mode, self.IMG, self.PS, self.D, self.H, self.F, self.DG = mode, IMG, PS, D, H, F, DG
         self.NE, self.NM, self.ND, self.r, self.B, self.NT, self.emb, self.pins = NE, NM, ND, r, B, NT, emb, pins
         self.AS, self.TR, self.TB, self.lam, self.ncal = AS, TR, TB, lam, ncal
-        self.eta, self.gamma, self.gstep, self.seed = eta, gamma, gstep, seed
+        self.eta, self.gamma, self.gstep, self.pred, self.seed = eta, gamma, gstep, pred, seed
         self.C = 3
         self.N = (IMG // PS) ** 2
         self.PD = self.C * PS * PS
@@ -426,6 +428,8 @@ class IntHiT:
         h, ch = self.film_fwd(s[:, 2:], c.NB, 0)
         z = mm(h, self.w(self.iOUT).T)
         xhat = rshr(z * self.OG, 8)
+        if c.pred:                          # velocity: x_hat = x_t + (1 - t) F
+            xhat = xt + ((c.NT - j)[:, None, None] * xhat + c.NT // 2) // c.NT
         tape["head"] = (h, ch, z)
         return xhat, tape
 
@@ -492,6 +496,8 @@ class IntHiT:
         B, N, D = len(tape["j"]), c.N, c.D
         self.grads, self.ggain, self.gbias = {}, {}, {}
         h, ch, z = tape["head"]
+        if c.pred:
+            G = (G[0] * (c.NT - tape["j"])[:, None, None], G[1] + bl(c.NT) - 1)
         g, e = fit(*G, 30)
         self.gog = ((g * z).reshape(-1, c.PD).sum(0), e + 8)
         gp = self.film_bwd(self.lin_bwd(self.iOUT, (g * self.OG, e + 8), h, None), ch)

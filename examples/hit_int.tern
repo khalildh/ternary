@@ -7,7 +7,9 @@
 # keys: steps every neval mode (0 no grouping, 1 learned grouping (HiT), 2 a fixed grid grouping) IMG PS D H F DG
 #       (affinity width) NE NM ND (encoder, middle, decoder blocks) r (target compression) B NT (time levels) emb pins
 #       AS TR (soft weights' temperature 2^-TR) TB (the merge sigmoids' temperature 2^-TB) lam (compression loss
-#       weight 2^-lam; 40 or more: off) ncal eta gamma gstep seed; ppm=1 writes the final samples to hit_samples.ppm
+#       weight 2^-lam; 40 or more: off) ncal eta gamma gstep seed; pred=1: predict the velocity, x_hat = x_t + (1 - t) F
+#       (the same loss; 0: predict x, as JiT and HiT); ppm=1 writes the final samples to hit_samples.ppm
+#       and (grouping modes) validation images, their noised inputs and the groups to hit_groups.ppm
 #
 # A pixel-space diffusion transformer on 16x16 RGB images: patches -> NE encoder blocks -> group -> NM middle blocks
 # on [class token, time token, the groups] -> ungroup (+ a skip) -> ND decoder blocks -> head (the clean image).
@@ -52,6 +54,7 @@ let GAMMA = 100
 let GSTEP = 1
 let SEED = 1
 let PPM = 0
+let PRED = 0
 for a in args() {
     let kv = split(a, "=")
     if len(kv) != 2 { panic(format("hit_int: expected key=value, got {}", a)) }
@@ -65,7 +68,7 @@ for a in args() {
     } else if k == "pins" { PINS = v } else if k == "AS" { AS = v } else if k == "TR" { TR = v
     } else if k == "TB" { TB = v } else if k == "lam" { LAM = v } else if k == "ncal" { NCAL = v
     } else if k == "eta" { ETA = v } else if k == "gamma" { GAMMA = v } else if k == "gstep" { GSTEP = v
-    } else if k == "seed" { SEED = v } else if k == "ppm" { PPM = v
+    } else if k == "seed" { SEED = v } else if k == "ppm" { PPM = v } else if k == "pred" { PRED = v
     } else { panic(format("hit_int: unknown key {}", k)) }
 }
 let C = 3
@@ -540,7 +543,7 @@ fn group_fwd(Hs: tensor[int64, 3]) -> Grp {
 
 # ---------------------------------------------------------------- the model
 
-type Tape = { xin: tensor[int64, 3], j: tensor[int64, 1], cls: tensor[int64, 1], enc: list[Blk], mid: list[Blk],
+type Tape = { xt: tensor[int64, 3], xin: tensor[int64, 3], j: tensor[int64, 1], cls: tensor[int64, 1], enc: list[Blk], mid: list[Blk],
               dec: list[Blk], g: list[Grp], Hs: tensor[int64, 3], Mz: tensor[int64, 3], a: tensor[int64, 2],
               ka: tensor[int64, 2], h: tensor[int64, 2], ch: Film, z: tensor[int64, 2] }
 
@@ -590,10 +593,15 @@ fn forward(xt: tensor[int64, 3], j: tensor[int64, 1], cls: tensor[int64, 1]) -> 
     }
     let (h, ch) = film_fwd(r2(rest_part(s, nb)), 2 * NB)
     let z = lin(h, IOUT)
-    return Tape { xin: clamp(xt, -127, 127), j: j, cls: cls, enc: enc, mid: mid, dec: dec, g: gl, Hs: Hs, Mz: Mz, a: a,
+    return Tape { xt: xt, xin: clamp(xt, -127, 127), j: j, cls: cls, enc: enc, mid: mid, dec: dec, g: gl, Hs: Hs, Mz: Mz, a: a,
                   ka: ka, h: h, ch: ch, z: z }
 }
-fn xhat_of(tp: Tape) -> tensor[int64, 3] { return r3(rshr(tp.z * OG, 8), len(tp.j)) }
+fn xhat_of(tp: Tape) -> tensor[int64, 3] {
+    let nb = len(tp.j)
+    let f = r3(rshr(tp.z * OG, 8), nb)
+    if PRED == 0 { return f }
+    return tp.xt + floordiv(reshape(NT - tp.j, [nb, 1, 1]) * f + NT / 2, NT)
+}
 
 # ---------------------------------------------------------------- backward
 
@@ -661,7 +669,13 @@ fn with_cond(gc: tensor[int64, 3], grest: tensor[int64, 3]) -> tensor[int64, 2] 
 fn backward(tp: Tape, G0: tensor[int64, 3], e0) {
     let nb = len(tp.j)
     clear_grads()
-    let (g, e) = fit(r2(G0), e0, 30)
+    let G1 = G0
+    let e1 = e0
+    if PRED != 0 {
+        G1 = G0 * reshape(NT - tp.j, [nb, 1, 1])
+        e1 = e0 + bl(NT) - 1
+    }
+    let (g, e) = fit(r2(G1), e1, 30)
     GOG[0] = tsum(transpose(g * tp.z))
     GOGE[0] = e + 8
     let (gh, eh) = lin_bwd(IOUT, g * OG, e + 8, tp.h)
@@ -794,24 +808,25 @@ fn sample(ctr) -> (tensor[int64, 3], int) {
     return (x, fdiv(tsum(dist), 3 * B * IMG * IMG))
 }
 
-fn write_ppm(path, x: tensor[int64, 3]) {
-    let im = unpatchify(x)
-    let cols = 4
-    let rows = fdiv(B + cols - 1, cols)
+# images (M, IMG, IMG, C) in [-128, 127] as a grid of `cols` columns, each pixel 4x4, in a P3 PPM file
+fn write_ppm(path, im: tensor[int64, 4], cols) {
+    let M = shape(im)[0]
+    let rows = fdiv(M + cols - 1, cols)
     let sc = 4
-    let wd = cols * (IMG + 1) * sc
-    let ht = rows * (IMG + 1) * sc
+    let cw = (IMG + 1) * sc
+    let wd = cols * cw
+    let ht = rows * cw
     let px = to_ints(reshape(clamp(im + 128, 0, 255), [-1]))
     let out: list[str] = [format("P3\n{} {}\n255\n", wd, ht)]
     for yy in 0..ht {
         let line: list[str] = []
         for xx in 0..wd {
-            let ci = fdiv(xx, (IMG + 1) * sc)
-            let ri = fdiv(yy, (IMG + 1) * sc)
-            let ix = fdiv(xx - ci * (IMG + 1) * sc, sc)
-            let iy = fdiv(yy - ri * (IMG + 1) * sc, sc)
+            let ci = fdiv(xx, cw)
+            let ri = fdiv(yy, cw)
+            let ix = fdiv(xx - ci * cw, sc)
+            let iy = fdiv(yy - ri * cw, sc)
             let b = ri * cols + ci
-            if ix >= IMG || iy >= IMG || b >= B {
+            if ix >= IMG || iy >= IMG || b >= M {
                 push(line, "255 255 255")
             } else {
                 let o = ((b * IMG + iy) * IMG + ix) * C
@@ -821,6 +836,27 @@ fn write_ppm(path, x: tensor[int64, 3]) {
         push(out, join(line, " ") + "\n")
     }
     write_file(path, join(out, ""))
+}
+
+# validation batch 0 at time level j: per example the clean image, the model's input x_t and the hard groups
+# (one colour per group, from a fixed table of 12)
+let GCOL = tensor([[127, 0, 0], [0, 110, 0], [0, 0, 127], [127, 127, 0], [0, 127, 127], [127, 0, 127], [-60, -60, -60],
+                   [127, 60, 0], [60, 0, 127], [0, 127, 60], [-128, -128, -128], [127, 127, 127]], "int64")
+fn write_groups(path, j) {
+    let bt = val_batch(0)
+    let js = zeros("int64", [B]) + j
+    let im = images(B, SEED, 9000000)
+    let x = patchify(im.img)
+    let xt = noised(x, js, noise(B, SEED, 9500000))
+    let tp = forward(xt, js, bt.cls)
+    let gid = targmax(tp.g[0].Mem)
+    let gc = reshape(take(GCOL, reshape(modn(gid * 5, 12), [-1])), [B, N, 1, C]) + zeros("int64", [B, N, PS * PS, C])
+    let panels = zeros("int64", [B, 3, IMG, IMG, C])
+    let pt = transpose(panels, [1, 0, 2, 3, 4])
+    assign(pt[0], im.img)
+    assign(pt[1], unpatchify(clamp(xt, -128, 127)))
+    assign(pt[2], unpatchify(reshape(gc, [B, N, PD])))
+    write_ppm(path, reshape(panels, [B * 3, IMG, IMG, C]), 6)
 }
 
 # ---------------------------------------------------------------- the run
@@ -854,4 +890,7 @@ for t in 0..STEPS {
 }
 let (xs, pd) = sample(9900000)
 print(format("sample: palette distance {}", pd))
-if PPM != 0 { write_ppm("hit_samples.ppm", xs) }
+if PPM != 0 {
+    write_ppm("hit_samples.ppm", unpatchify(xs), 4)
+    if MODE != 0 { write_groups("hit_groups.ppm", NT * 3 / 4) }
+}
