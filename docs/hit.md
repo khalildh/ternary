@@ -210,8 +210,8 @@ weights in Q16, rshr(rshr(P, 8)·e, 16). The activations stay as they were (int8
 | the same, `lr=2^26` | 0.541 | 0.274 | 286 |
 | the same, D 64 F 128 | **0.468** | **0.248** | **183** |
 
-Per level (D 64), the nearly clean end is now 0.14–0.60 instead of 1.0–1.2, and the model beats the per-pixel Bayes
-denoiser at every level but the noisiest two. The samples (`hit/results/wq/ga64/samples.png`) are the most image-like
+Per level (D 64), the nearly clean end (levels 12–15) is 0.16–0.60 instead of 1.0–1.2, still above the per-pixel
+Bayes denoiser's ~0 there; the model beats it at levels 1–11 (by up to 4×) and is just above it on pure noise. The samples (`hit/results/wq/ga64/samples.png`) are the most image-like
 so far: large regions of palette colours with blobs, every background colour (no collapse). They still have more
 regions than real images and no crisp square / disc / triangle / cross. On the discrete objective `wq=1` helps less
 (masked accuracy 0.735 vs 0.718 with trits, ALiBi, 2000 steps). One seed each.
