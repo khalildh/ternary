@@ -185,8 +185,8 @@ visible share). But every configuration then plateaus at ~0.71 by step 1000–20
 damping or rate, a little below a non-learned in-painter (each masked pixel takes the nearest visible pixel's
 colour: 0.757 overall, 0.81–0.91 once anything is visible).
 
-**Sampling.** With the best checkpoint (`hit/results/disc/ck/`), 64 one-token steps beat 16 four-token steps on
-every setting. Confident order at temperature 1 matches real images' colour count (2.56 vs 2.70) but its images are
+**Sampling.** With the best checkpoint (`hit/results/disc/ck/`), 64 one-token steps give smoother images with fewer
+colours than 16 four-token steps on every setting. Confident order at temperature 1 matches real images' colour count (2.56 vs 2.70) but its images are
 plain backgrounds with a few specks (`samples_ns64_confident_t0.png`); random order at 1/4 gives a few blobs. Objects,
 20–40 % of a real image's pixels, are under 5 % of a sample's, and no recognizable square, disc, triangle or cross
 appears.
