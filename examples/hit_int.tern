@@ -10,6 +10,7 @@
 #       weight 2^-lam; 40 or more: off) ncal eta gamma gstep seed; pred=1: predict the velocity, x_hat = x_t + (1 - t) F
 #       (the same loss; 0: predict x, as JiT and HiT; 2: EDM's preconditioning, x_hat = c_skip x_t + c_out F); overfit=1: one fixed training batch (a check); levels=1: the val loss per time level;
 #       disc=1: masked discrete diffusion over the palette colours instead (ZS: logit scale, wcap: weight cap);
+#       alibi=S: 2-D ALiBi, head h's scores at full resolution get -(S >> h) per patch of Manhattan distance (Q16);
 #       posfix=1: the position table starts as 2-D thermometer codes (row, column) instead of random trits; ppm=1 writes the final samples to hit_samples.ppm
 #       and (grouping modes) validation images, their noised inputs and the groups to hit_groups.ppm
 #
@@ -64,6 +65,7 @@ let DISC = 0
 let ZS = 9
 let WCAP = 8
 let POSFIX = 0
+let ALIBI = 0
 for a in args() {
     let kv = split(a, "=")
     if len(kv) != 2 { panic(format("hit_int: expected key=value, got {}", a)) }
@@ -78,7 +80,7 @@ for a in args() {
     } else if k == "TB" { TB = v } else if k == "lam" { LAM = v } else if k == "ncal" { NCAL = v
     } else if k == "eta" { ETA = v } else if k == "gamma" { GAMMA = v } else if k == "gstep" { GSTEP = v
     } else if k == "seed" { SEED = v } else if k == "ppm" { PPM = v } else if k == "pred" { PRED = v } else if k == "overfit" { OVERFIT = v } else if k == "tadd" { TADD = v } else if k == "levels" { LEVELS = v } else if k == "disc" { DISC = v } else if k == "ZS" { ZS = v
-    } else if k == "wcap" { WCAP = v } else if k == "posfix" { POSFIX = v
+    } else if k == "wcap" { WCAP = v } else if k == "posfix" { POSFIX = v } else if k == "alibi" { ALIBI = v
     } else { panic(format("hit_int: unknown key {}", k)) }
 }
 let C = 3
@@ -376,6 +378,18 @@ type Att = { ca: Film, a: tensor[int64, 2], kq: tensor[int64, 2], kk: tensor[int
              qh: tensor[int64, 4], kh: tensor[int64, 4], vh: tensor[int64, 4], P: tensor[int64, 4], o: tensor[int64, 2],
              nw: int, w: int }
 # x: (nb w, D); valid: (nb, w) 1 for a real key; every query also sees itself
+# 2-D ALiBi (1, H, L, L): -(ALIBI >> h) per unit of Manhattan distance between patches; conditioning tokens at 0
+fn alibi_bias() -> tensor[int64, 4] {
+    let n = trange(L) - 2
+    let pat = cast(ge(n, 0), "int64")
+    let r = floordiv(max(n, 0), GS)
+    let q = max(n, 0) - r * GS
+    let d = (abs(col(r) - row(r)) + abs(col(q) - row(q))) * col(pat) * row(pat)
+    let sl = zeros("int64", [H])
+    for h in 0..H { sl[h] = fdiv(ALIBI, pow2(h)) }
+    return reshape(-reshape(d, [1, L, L]) * reshape(sl, [H, 1, 1]), [1, H, L, L])
+}
+let ABIAS = alibi_bias()
 fn attn_fwd(blk: list[int], slot, x: tensor[int64, 2], valid: tensor[int64, 2], w) -> (tensor[int64, 2], Att) {
     let nw = shape(valid)[0]
     let (a, ca) = film_fwd(x, 2 * slot)
@@ -386,6 +400,7 @@ fn attn_fwd(blk: list[int], slot, x: tensor[int64, 2], valid: tensor[int64, 2], 
     let kh = heads(k, nw, w)
     let vh = heads(v, nw, w)
     let sc = shl(qh @ tr(kh), AS)
+    if ALIBI != 0 && (MODE == 0 || slot < NE || slot >= NE + NM) { sc = sc + ABIAS }
     let r = trange(w)
     let eye = cast(eq(row(r), col(r)), "int64")
     let keep = max(reshape(valid, [nw, 1, 1, w]), reshape(eye, [1, 1, w, w]))

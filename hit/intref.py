@@ -151,13 +151,13 @@ def image_stats(cidx):
 
 class Config:
     def __init__(self, mode=1, IMG=16, PS=2, D=32, H=4, F=64, DG=16, NE=1, NM=2, ND=1, r=2, B=16, NT=16, emb=256,
-                 pins=2, AS=4, TR=2, TB=4, lam=4, ncal=2, eta=20000, gamma=100, gstep=1, pred=0, overfit=0, levels=0, tadd=0, disc=0, ZS=9, wcap=8, posfix=0, seed=1):
+                 pins=2, AS=4, TR=2, TB=4, lam=4, ncal=2, eta=20000, gamma=100, gstep=1, pred=0, overfit=0, levels=0, tadd=0, disc=0, ZS=9, wcap=8, posfix=0, alibi=0, seed=1):
         self.mode, self.IMG, self.PS, self.D, self.H, self.F, self.DG = mode, IMG, PS, D, H, F, DG
         self.NE, self.NM, self.ND, self.r, self.B, self.NT, self.emb, self.pins = NE, NM, ND, r, B, NT, emb, pins
         self.AS, self.TR, self.TB, self.lam, self.ncal = AS, TR, TB, lam, ncal
         self.eta, self.gamma, self.gstep, self.pred, self.overfit, self.seed = eta, gamma, gstep, pred, overfit, seed
         self.levels, self.tadd = levels, tadd
-        self.disc, self.ZS, self.wcap, self.posfix = disc, ZS, wcap, posfix
+        self.disc, self.ZS, self.wcap, self.posfix, self.alibi = disc, ZS, wcap, posfix, alibi
         self.C = 3
         self.N = (IMG // PS) ** 2
         self.PD = self.C * PS * PS
@@ -218,6 +218,22 @@ class IntHiT:
         v = rshr(a * self.G[slot, which] + (self.Bf[slot, which] << 6), 6)
         return np.clip(v, -127, 127), (a, k, v, slot, which)
 
+    def alibi_bias(self):
+        """2-D ALiBi (alibi=S): head h's scores get -(S >> h) per unit of Manhattan distance between patches (Q16);
+        the conditioning tokens are at distance 0 from everything. (H, L, L)."""
+        c = self.c
+        GS = c.IMG // c.PS
+        n = np.arange(c.L) - 2
+        r, q = np.where(n >= 0, n // GS, 0), np.where(n >= 0, n % GS, 0)
+        d = np.abs(r[:, None] - r[None]) + np.abs(q[:, None] - q[None])
+        d = np.where((n[:, None] >= 0) & (n[None] >= 0), d, 0)
+        return -d[None] * (c.alibi >> np.arange(c.H))[:, None, None]
+
+    def full_res(self, b):
+        """block b runs on the image tokens (not the groups): the ALiBi bias applies."""
+        c = self.c
+        return c.mode == 0 or b < c.NE or b >= c.NE + c.NM
+
     def attn_fwd(self, blk, slot, x, valid):
         c = self.c
         B, L, D = x.shape
@@ -229,6 +245,8 @@ class IntHiT:
         hs = lambda t: t.reshape(B, L, H, hd).transpose(0, 2, 1, 3)
         qh, kh, vh = hs(q), hs(k), hs(v)
         sc = mm(qh, kh.transpose(0, 1, 3, 2)) << c.AS
+        if c.alibi and self.full_res(slot):
+            sc = sc + self.alibi_bias()[None]
         i = np.arange(L)
         mask = valid[:, None, None, :] | (i[None, :] == i[:, None])[None, None]
         P = isoftmax(sc, mask)
