@@ -90,7 +90,51 @@ nearest palette colour, per channel (0 for real images).
 
 ## Results
 
-RESULTS
+All runs: D 32, 4 heads, F 64, one encoder, two middle and one decoder block, r 2, B 16, NT 16, η 20000, γ 100,
+`pred=1`, 3000 steps, seeds 1–3 (`hit/results/main/`). Validation is 128 fixed images (8 batches), the 16 time levels
+spread evenly, with fixed noise; val loss and mse are the means of the evaluations at steps 2500 and 3000. Values are
+×1000 (val loss: the weighted loss; mse: per pixel in units of the palette amplitude²), purity and groups (per token)
+×1000, tokblocks the tokens processed per image summed over blocks (a compute proxy). Each cell has the mean in bold,
+then the seeds 1, 2, 3.
+
+| mode | val loss | mse | palette | groups | purity | tokblocks |
+|---|---|---|---|---|---|---|
+| no grouping (JiT-like) | **1077** (1052, 1105, 1075) | **415** (400, 426, 421) | **1139** (1083, 1210, 1124) | **1000** (1000, 1000, 1000) | **1000** (1000, 1000, 1000) | **264** (264, 264, 264) |
+| learned grouping (HiT) | **1091** (1080, 1096, 1099) | **420** (415, 421, 424) | **1076** (1116, 1054, 1059) | **486** (435, 525, 498) | **819** (817, 808, 834) | **197** (191, 203, 199) |
+| grid grouping | **1062** (1059, 1071, 1057) | **402** (398, 404, 406) | **1138** (1076, 1155, 1185) | **500** (500, 500, 500) | **916** (914, 918, 916) | **200** (200, 200, 200) |
+
+References: predicting 0 gives val loss 25.3 and mse 1.000; the best linear shrink of the input per time level
+(fitted on training batches) gives 1.572 and 0.531. Random pairs of tokens (32 groups of 2) have purity 0.801.
+
+**Grouping saves a quarter of the token work for free here, but learning the groups does not help.** The fixed grid
+grouping matches or beats the full-resolution baseline at 200 instead of 264 token-blocks per image (1.062 vs 1.077,
+within the baseline's seed spread). The learned grouping, at about the same compression (0.49 of the tokens), is the
+worst of the three: all three of its seeds (1.080–1.099) lie above all three grid seeds (1.057–1.071). The gap is
+small (1.3 %), and the baseline's spread (1.052–1.105) covers both.
+
+**No semantic grouping emerged.** The paper's headline behaviour, groups that follow objects and parts, does not
+appear at this scale. The learned groups' purity is 0.81–0.83, about chance (random pairs: 0.801) and below the grid
+(0.916, whose adjacent pairs mostly share a label). It does not rise during training (seed 1: 0.843 at step 500, 0.817
+at step 3000; `hit/results/main/m1_s1/groups.png`: clean image, noisy input at t = 0.75, groups). The diffusion loss
+reaches the affinity only through the soft weights, and at D 32 with one encoder block the features it groups are
+dominated by the position table and the noise.
+
+**The compression loss works.** From a threshold calibrated at initialization, the retained fraction stays near the
+target 0.5 through training (0.435–0.525 at step 3000; the paper's mechanism, with the hard counts from τ and the
+gradient from the merge sigmoids).
+
+**None of the models generates shapes.** Their samples (`samples.png`) are patches of palette-ish colours with no
+objects, for all three modes. The palette distance (1.06–1.14 ×1000, i.e. ~33 per channel) is not a useful quality
+measure at this level, and its differences between modes are noise. The denoisers beat the linear reference by a
+third on val loss, but not by enough to generate. So the comparison above is about denoising loss and compute, not
+image quality.
+
+**Cost.** The merge tree is N − 1 sequential merges of an N × N matrix per image: compiled on x86-64, a learned-
+grouping step took about 2.5× a no-grouping step (0.3 vs 0.12 s alone), more than the blocks it saves. On this toy
+the saved token-blocks (25 %) do not pay for the clustering; the paper's images have 256 tokens and much wider
+blocks, where the balance differs.
+
+**Larger model** (D 64, F 128, DG 32, 4000 steps, seed 1, `hit/results/big/`): running.
 
 ## Files
 
