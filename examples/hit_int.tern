@@ -325,6 +325,13 @@ let OG = zeros("int64", [PD]) + 64
 let TAU = ints_zeros(1)
 if LOADP != "" {
     for i in 0..len(WTS) { WTS[i] = load_tensor(format("{}_w{}.npy", LOADP, i), "ptrit", 2) }
+    if WQ != 0 {
+        for i in 0..len(WTS) {
+            PM[i] = load_tensor(format("{}_p{}.npy", LOADP, i), "int16", 2)
+            PE[i] = load_tensor(format("{}_e{}.npy", LOADP, i), "int64", 1)
+            RW[i] = real_w(PM[i], PE[i])
+        }
+    }
     assign(GAIN, load_tensor(format("{}_gain.npy", LOADP), "int64", 2))
     assign(FBIAS, load_tensor(format("{}_fbias.npy", LOADP), "int64", 2))
     assign(OG, load_tensor(format("{}_og.npy", LOADP), "int64", 1))
@@ -332,6 +339,12 @@ if LOADP != "" {
 }
 fn save_weights(prefix) {
     for i in 0..len(WTS) { save_tensor(format("{}_w{}.npy", prefix, i), WTS[i]) }
+    if WQ != 0 {
+        for i in 0..len(WTS) {
+            save_tensor(format("{}_p{}.npy", prefix, i), PM[i])
+            save_tensor(format("{}_e{}.npy", prefix, i), PE[i])
+        }
+    }
     save_tensor(format("{}_gain.npy", prefix), GAIN)
     save_tensor(format("{}_fbias.npy", prefix), FBIAS)
     save_tensor(format("{}_og.npy", prefix), OG)
