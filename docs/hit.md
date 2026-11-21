@@ -191,8 +191,34 @@ plain backgrounds with a few specks (`samples_ns64_confident_t0.png`); random or
 20–40 % of a real image's pixels, are under 5 % of a sample's, and no recognizable square, disc, triangle or cross
 appears.
 
-**Where it stands.** The base model now generates coherent images (a background, a few blobs), but not the objects.
-The denoiser stops at about the accuracy of nearest-neighbour fill, and none of the network-side changes moved it.
+### The integer hybrid's weights (`wq=1`)
+
+The precision the Gaussian path lacked is the weights'. The integer hybrid's matrices are not ternary: an int16 master P
+(|P| ≤ 32512) with a per-row Q32 scale e, the products reading the int8 copy rshr(P, 8) (real = P·e/2^40), trained by
+its `srm` rule (normalized gradient, momentum 7/8 in int16 Q11, stochastic rounding, decoupled weight decay lr/10;
+`examples/int_params.tern` `embed16m`, spec `tern/intref_params.py`; docs/integer_hybrid.md "Formats"). `wq=1` uses
+them for every matrix, starting from the ternary model's trits exactly (P = t·2^14, e = 2^26); the model reads the real
+weights in Q16, rshr(rshr(P, 8)·e, 16). The activations stay as they were (int8 at every norm, as the hybrid's).
+`lr=` is the step in Q32 (default 2^25 ≈ 0.0078). Spec and program agree bit for bit (`tests/test_hit.py`).
+
+| Gaussian, velocity prediction, D 32 unless noted | val loss | mse | palette distance |
+|---|---|---|---|
+| trits (the runs above) | 1.02–1.06 | 0.39–0.42 | 1050–1250 |
+| per-pixel Bayes denoiser (reference) | 0.981 | 0.479 | |
+| `wq=1`, 2000 steps | 0.632 | 0.305 | 371 |
+| `wq=1`, ALiBi + posfix, 4000 steps | 0.518 | 0.266 | 220 |
+| the same, `lr=2^26` | 0.541 | 0.274 | 286 |
+| the same, D 64 F 128 | **0.468** | **0.248** | **183** |
+
+Per level (D 64), the nearly clean end is now 0.14–0.60 instead of 1.0–1.2, and the model beats the per-pixel Bayes
+denoiser at every level but the noisiest two. The samples (`hit/results/wq/ga64/samples.png`) are the most image-like
+so far: large regions of palette colours with blobs, every background colour (no collapse). They still have more
+regions than real images and no crisp square / disc / triangle / cross. On the discrete objective `wq=1` helps less
+(masked accuracy 0.735 vs 0.718 with trits, ALiBi, 2000 steps). One seed each.
+
+**Where it stands.** With the hybrid's weights the Gaussian model learns past every ternary configuration and its
+samples are images of regions and blobs; objects with the classes' shapes do not appear yet. The ternary discrete
+model stops at about the accuracy of nearest-neighbour fill.
 Candidates not yet tried: a fixed local mixing layer (a convolution) beside attention; masking whole objects in
 training; larger objects or fewer colours (simpler data); a classifier-free class signal at sampling.
 
