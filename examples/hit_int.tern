@@ -480,8 +480,10 @@ fn cluster(S: tensor[int64, 3], tau, hard: logic) -> Tree {
         assign(transpose(Vm, [1, 0, 2])[m], cast(eq(lab, col(b)), "int64"))
         let oa = cast(eq(idx, col(a)), "int64")
         let ob = cast(eq(idx, col(b)), "int64")
-        Ss = Ss + reshape(oa, [nb, n, 1]) * (reshape(ob, [nb, 1, n]) @ Ss)
-        Ss = Ss + (Ss @ reshape(ob, [nb, n, 1])) * reshape(oa, [nb, 1, n])
+        # row and column a += row and column b (Ss stays symmetric): outer products of b's row
+        let rb = take(reshape(Ss, [nb * n, n]), b + trange(nb) * n)
+        let cb = rb + oa * col(tsum(rb * ob))
+        Ss = Ss + reshape(oa, [nb, n, 1]) * reshape(rb, [nb, 1, n]) + reshape(cb, [nb, n, 1]) * reshape(oa, [nb, 1, n])
         sz = sz + oa * col(tsum(sz * ob))
         alive = alive * (1 - ob)
         lab = where(eq(lab, col(b)), col(a), lab)

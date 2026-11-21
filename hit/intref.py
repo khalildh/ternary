@@ -333,8 +333,10 @@ class IntHiT:
             V[:, m] = lab == b[:, None]
             oa = (np.arange(N)[None, :] == a[:, None]).astype(I64)
             ob = (np.arange(N)[None, :] == b[:, None]).astype(I64)
-            Ss = Ss + oa[:, :, None] * mm(ob[:, None, :], Ss)
-            Ss = Ss + mm(Ss, ob[:, :, None]) * oa[:, None, :]
+            # row and column a += row and column b (Ss stays symmetric): outer products of b's row
+            rb = Ss[ar, b]                                                  # (B, N)
+            cb = rb + oa * Ss[ar, b, b][:, None]
+            Ss = Ss + oa[:, :, None] * rb[:, None, :] + cb[:, :, None] * oa[:, None, :]
             sz = sz + oa * (sz * ob).sum(1, keepdims=True)
             alive = alive & (ob == 0)
             lab = np.where(lab == b[:, None], a[:, None], lab)
