@@ -10,6 +10,7 @@
 #       weight 2^-lam; 40 or more: off) ncal eta gamma gstep seed; pred=1: predict the velocity, x_hat = x_t + (1 - t) F
 #       (the same loss; 0: predict x, as JiT and HiT; 2: EDM's preconditioning, x_hat = c_skip x_t + c_out F); overfit=1: one fixed training batch (a check); levels=1: the val loss per time level;
 #       disc=1: masked discrete diffusion over the palette colours instead (ZS: logit scale, wcap: weight cap);
+#       save=P / load=P: the weights to / from P_*.npy (after training / before it; steps=0 just samples);
 #       alpha=A: every block's residual update scaled by A (Q15; 32768: none), as lol_int.tern's damping;
 #       alibi=S: 2-D ALiBi, head h's scores at full resolution get -(S >> h) per patch of Manhattan distance (Q16);
 #       posfix=1: the position table starts as 2-D thermometer codes (row, column) instead of random trits; ppm=1 writes the final samples to hit_samples.ppm
@@ -68,10 +69,16 @@ let WCAP = 8
 let POSFIX = 0
 let ALIBI = 0
 let ALPHA = 32768
+let SAVEP = ""
+let LOADP = ""
 for a in args() {
     let kv = split(a, "=")
     if len(kv) != 2 { panic(format("hit_int: expected key=value, got {}", a)) }
     let k = kv[0]
+    if k == "save" || k == "load" {          # weight files <prefix>_*.npy
+        if k == "save" { SAVEP = kv[1] } else { LOADP = kv[1] }
+        continue
+    }
     let v = parse_int(kv[1])
     if k == "steps" { STEPS = v } else if k == "every" { EVERY = v } else if k == "neval" { NEVAL = v
     } else if k == "mode" { MODE = v } else if k == "IMG" { IMG = v } else if k == "PS" { PS = v
@@ -289,6 +296,20 @@ let GAIN = zeros("int64", [(NB + 1) * 2, D]) + 64
 let FBIAS = zeros("int64", [(NB + 1) * 2, D])
 let OG = zeros("int64", [PD]) + 64
 let TAU = ints_zeros(1)
+if LOADP != "" {
+    for i in 0..len(WTS) { WTS[i] = load_tensor(format("{}_w{}.npy", LOADP, i), "ptrit", 2) }
+    assign(GAIN, load_tensor(format("{}_gain.npy", LOADP), "int64", 2))
+    assign(FBIAS, load_tensor(format("{}_fbias.npy", LOADP), "int64", 2))
+    assign(OG, load_tensor(format("{}_og.npy", LOADP), "int64", 1))
+    TAU[0] = load_tensor(format("{}_tau.npy", LOADP), "int64", 1)[0]
+}
+fn save_weights(prefix) {
+    for i in 0..len(WTS) { save_tensor(format("{}_w{}.npy", prefix, i), WTS[i]) }
+    save_tensor(format("{}_gain.npy", prefix), GAIN)
+    save_tensor(format("{}_fbias.npy", prefix), FBIAS)
+    save_tensor(format("{}_og.npy", prefix), OG)
+    save_tensor(format("{}_tau.npy", prefix), tensor([TAU[0]], "int64"))
+}
 # EDM preconditioning (pred=2), Q15 per time level: c_skip = t / (t^2 + (1-t)^2), c_out = (1-t) / sqrt(t^2 + (1-t)^2)
 let JT = trange(NT)
 let DEN = JT * JT + (NT - JT) * (NT - JT)
@@ -872,7 +893,12 @@ fn disc_sample(ctr, st, order) -> tensor[int64, 3] {
     let tri = cast(le(col(trange(NPAL)), row(trange(NPAL))), "int64")
     for s in 0..NT {
         let tp = forward(disc_input(idx, msk), zeros("int64", [B]) + s, cls)
-        let p = probs(tp.z, B, st)
+        let ste = st
+        if st == 3 {                         # the schedule: temperature 1 for the first quarter of the steps, then 1/4
+            ste = 2
+            if s < NT / 4 { ste = 0 }
+        }
+        let p = probs(tp.z, B, ste)
         let u = reshape(floordiv(rand32([B, N, PP], SEED, ctr + 1 + s), 256), [B, N, PP, 1])
         let cp = reshape(reshape(p, [B * N * PP, NPAL]) @ tri, [B, N, PP, NPAL])
         let ch = min(tsum(cast(le(cp, u), "int64")), NPAL - 1)
@@ -1057,7 +1083,7 @@ fn write_groups(path, j) {
 
 print(format("hit_int: mode {} D {} H {} F {} NE {} NM {} ND {} N {} PD {} r {} B {} NT {} seed {}",
              MODE, D, H, F, NE, NM, ND, N, PD, R, B, NT, SEED))
-if MODE == 1 {
+if MODE == 1 && LOADP == "" {
     calibrate()
     print(format("calibrate: tau {}", TAU[0]))
 }
@@ -1096,6 +1122,7 @@ for t in 0..STEPS {
         tn = 0
     }
 }
+if SAVEP != "" { save_weights(SAVEP) }
 if DISC != 0 {
     let dimg = zeros("int64", [0, IMG, IMG])
     for i in 0..NEVAL { dimg = tconcat(dimg, colour_index(images(B, SEED, 9000000 + i).img), 0) }
@@ -1121,7 +1148,7 @@ if DISC != 0 {
     print(format("data: agree {} colours {}", da, dc))
     let ORD = ["confident", "random"]
     for order in 0..2 {                      # unmasking order: most confident first, or random
-        for st in 0..3 {                     # sampling temperatures 1, 1/2, 1/4
+        for st in 0..4 {                     # sampling temperatures 1, 1/2, 1/4, and the schedule (T3)
             let smp = disc_sample(9900000, st, order)
             let (sa, sc) = image_stats(smp)
             print(format("sample {} T{}: agree {} colours {}", ORD[order], st, sa, sc))

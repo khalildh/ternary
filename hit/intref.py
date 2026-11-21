@@ -741,7 +741,8 @@ class IntHiT:
             jj = np.full(c.B, s, I64)
             z, _ = self.forward(self.disc_input(idx, msk), jj, cls)
             zz = z.reshape(c.B, c.N, c.PP, NPAL)
-            e = iexp((zz - zz.max(-1, keepdims=True)) << (c.ZS + st))       # temperature 2^-st
+            ste = st if st < 3 else (0 if s < c.NT // 4 else 2)          # st 3: 1, then 1/4 after a quarter
+            e = iexp((zz - zz.max(-1, keepdims=True)) << (c.ZS + ste))      # temperature 2^-ste
             S = e.sum(-1, keepdims=True)
             p = ((e << 24) + S // 2) // S
             u = rand32((c.B, c.N, c.PP), c.seed, ctr + 1 + s) >> 8
@@ -824,7 +825,7 @@ def run(c, steps, every, neval=2, log=print):
             log("levels: " + " ".join(str(int(cor[k]) * 1000 // max(int(cnt[k]), 1)) for k in range(c.NT)))
         log(f"data: agree {da} colours {dc}")
         for order in range(2):
-            for st in range(3):
+            for st in range(4):
                 sa, sc = image_stats(net.disc_sample(9900000, st, order))
                 log(f"sample {'random' if order else 'confident'} T{st}: agree {sa} colours {sc}")
         return net
