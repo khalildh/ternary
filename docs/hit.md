@@ -159,8 +159,9 @@ keeps improving and generates.
   pairs per round (exact for average linkage, which is reducible), would cut the rounds; on the GPU it needs
   deterministic rounds like `tern/std/ic_gpu.tern`'s.
 - The exact replay matters for crowd training (docs/crowd_training.md): float agglomerative clustering is
-  tie-sensitive and flips groups across hardware, and this one is bit-identical on every device the integer
-  runtime runs on.
+  tie-sensitive and can flip groups across hardware. This one is plain integer arithmetic with fixed tie-breaking,
+  checked identical between the interpreter and the compiled x86-64 build here; Metal, wasm and WebGPU are not
+  tested yet.
 
 ## Files
 
