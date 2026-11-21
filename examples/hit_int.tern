@@ -1,0 +1,857 @@
+# Integer-only Hierarchical Diffusion Transformer (Wu, Wang, Guo et al. 2026, "Hierarchical Diffusion Transformer for
+# End-to-End Image Generation", arXiv:2611.22962; docs/hit.md). Bit for bit the spec hit/intref.py (tests/test_hit.py).
+#
+#   uv run python -m tern examples/hit_int.tern [key=value ...]
+#   uv run python -m tern.compiler examples/hit_int.tern --run -- steps=2000 every=250 mode=1
+#
+# keys: steps every neval mode (0 no grouping, 1 learned grouping (HiT), 2 a fixed grid grouping) IMG PS D H F DG
+#       (affinity width) NE NM ND (encoder, middle, decoder blocks) r (target compression) B NT (time levels) emb pins
+#       AS TR (soft weights' temperature 2^-TR) TB (the merge sigmoids' temperature 2^-TB) lam (compression loss
+#       weight 2^-lam; 40 or more: off) ncal eta gamma gstep seed; ppm=1 writes the final samples to hit_samples.ppm
+#
+# A pixel-space diffusion transformer on 16x16 RGB images: patches -> NE encoder blocks -> group -> NM middle blocks
+# on [class token, time token, the groups] -> ungroup (+ a skip) -> ND decoder blocks -> head (the clean image).
+# Grouping: unit-normalized ternary projections give the affinity S = qn kn^T + kn qn^T (Q15 cosines); the average-
+# linkage merge tree (exact integer sums) and a threshold tau, calibrated before training to keep N / r groups per
+# image on average, give the hard groups; soft weights A = softmax(mean affinity to each group / 2^-TR) pool and
+# ungroup; the compression (ratio) loss reaches the projections through sigmoids of the tree's merge heights.
+# Diffusion: x_t = t x + (1 - t) eps, t = j / NT; loss MSE / (1 - t)^2; NT Euler steps to sample.
+#
+# Integers only, as examples/lol_int.tern: ternary matrices (ptrit) trained by the trit update, int8 activations by
+# per-row power-of-two shifts (q8r), the integer softmax, gradients as (int64 tensor, exponent) pairs.
+import trit_update as U
+
+let MASKED = -2305843009213693952          # -2^61
+let NCLS = 4
+
+let STEPS = 200
+let EVERY = 50
+let NEVAL = 2
+let MODE = 1
+let IMG = 16
+let PS = 2
+let D = 32
+let H = 4
+let F = 64
+let DG = 16
+let NE = 1
+let NM = 2
+let ND = 1
+let R = 2
+let B = 16
+let NT = 16
+let EMB = 256
+let PINS = 2
+let AS = 4
+let TR = 2
+let TB = 4
+let LAM = 4
+let NCAL = 2
+let ETA = 20000
+let GAMMA = 100
+let GSTEP = 1
+let SEED = 1
+let PPM = 0
+for a in args() {
+    let kv = split(a, "=")
+    if len(kv) != 2 { panic(format("hit_int: expected key=value, got {}", a)) }
+    let k = kv[0]
+    let v = parse_int(kv[1])
+    if k == "steps" { STEPS = v } else if k == "every" { EVERY = v } else if k == "neval" { NEVAL = v
+    } else if k == "mode" { MODE = v } else if k == "IMG" { IMG = v } else if k == "PS" { PS = v
+    } else if k == "D" { D = v } else if k == "H" { H = v } else if k == "F" { F = v } else if k == "DG" { DG = v
+    } else if k == "NE" { NE = v } else if k == "NM" { NM = v } else if k == "ND" { ND = v } else if k == "r" { R = v
+    } else if k == "B" { B = v } else if k == "NT" { NT = v } else if k == "emb" { EMB = v
+    } else if k == "pins" { PINS = v } else if k == "AS" { AS = v } else if k == "TR" { TR = v
+    } else if k == "TB" { TB = v } else if k == "lam" { LAM = v } else if k == "ncal" { NCAL = v
+    } else if k == "eta" { ETA = v } else if k == "gamma" { GAMMA = v } else if k == "gstep" { GSTEP = v
+    } else if k == "seed" { SEED = v } else if k == "ppm" { PPM = v
+    } else { panic(format("hit_int: unknown key {}", k)) }
+}
+let C = 3
+let GS = IMG / PS
+let N = GS * GS
+let PD = C * PS * PS
+let L = N + 2
+let NB = NE + NM + ND
+let HD = D / H
+
+# ---------------------------------------------------------------- integer helpers (examples/lol_int.tern's)
+
+fn fdiv(a, b) {                              # floor(a / b), b > 0
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+fn pow2(k) {
+    let p = 1
+    for i in 0..k { p = p * 2 }
+    return p
+}
+fn bl(x) { return bitlen(tensor([x], "int64"))[0] }
+fn mabs(t) { return tmax(reshape(abs(t), [-1])) }
+fn total(t) { return tsum(reshape(t, [-1])) }
+fn rsh(t, s) {
+    if s <= 0 { return t }
+    return rshr(t, s)
+}
+fn rdiv(a, b) { return floordiv(a * 2 + b, b * 2) }          # round(a / b), b > 0
+fn col(v: tensor[int64, 1]) -> tensor[int64, 2] { return reshape(v, [len(v), 1]) }
+fn row(v: tensor[int64, 1]) -> tensor[int64, 2] { return reshape(v, [1, len(v)]) }
+fn r2(t: tensor[int64, 3]) -> tensor[int64, 2] { return reshape(t, [shape(t)[0] * shape(t)[1], shape(t)[2]]) }
+fn r3(t: tensor[int64, 2], b) -> tensor[int64, 3] { return reshape(t, [b, shape(t)[0] / b, shape(t)[1]]) }
+fn tr3(t: tensor[int64, 3]) -> tensor[int64, 3] { return transpose(t, [0, 2, 1]) }
+fn ternary(r, c, seed, ctr) -> tensor[ptrit, 2] {
+    let u = rand32([r, c], seed, ctr)
+    return cast(cast(lt(u, 1431655765), "int64") * 2 - cast(lt(u, 2863311531), "int64"), "ptrit")
+}
+
+fn q8r(x: tensor[int64, 2]) -> (tensor[int64, 2], tensor[int64, 2]) {
+    let k = max(bitlen(col(tmax(abs(x)))) - 7, 0)
+    return (clamp(rshr(x, k), -127, 127), k)
+}
+fn fit(g, e, bits) {
+    let m = mabs(g)
+    if m == 0 { return (g, e) }
+    let s = bl(m) - bits
+    if s > 0 { return (rshr(g, s), e - s) }
+    return (shl(g, -s), e - s)
+}
+fn sfit(x, e, bits) {                        # a scalar to `bits` bits
+    if x == 0 { return (x, e) }
+    let s = bl(x) - bits
+    if s > 0 { return (fdiv(x + pow2(s - 1), pow2(s)), e - s) }
+    return (x * pow2(-s), e - s)
+}
+fn gadd(ga, ea, gb, eb) {
+    let (a, xa) = fit(ga, ea, 40)
+    let (b, xb) = fit(gb, eb, 40)
+    let e = min(xa, xb)
+    return (rsh(a, xa - e) + rsh(b, xb - e), e)
+}
+fn q8r_bwd(G: tensor[int64, 2], e, k: tensor[int64, 2]) -> (tensor[int64, 2], int) {
+    let (g, e2) = fit(G, e, 40)
+    let live = gt(col(tmax(abs(g))), 0)
+    if tmax(reshape(cast(live, "int64"), [-1])) == 0 { return (g, e2) }
+    let kmin = tmin(reshape(where(live, k, 1099511627776), [-1]))
+    return (rshr(g, max(k - kmin, 0)), e2 + kmin)
+}
+fn keepdim4(t: tensor[int64, 3]) -> tensor[int64, 4] { return reshape(t, [shape(t)[0], shape(t)[1], shape(t)[2], 1]) }
+fn isoftmax4(s: tensor[int64, 4], keep: tensor[int64, 4]) -> tensor[int64, 4] {
+    let m = gt(keep, 0)
+    let sm = where(m, s, MASKED)
+    let e = where(m, iexp(sm - keepdim4(tmax(sm))), 0)
+    let Sm = keepdim4(tsum(e))
+    return floordiv(shl(e, 15) + floordiv(Sm, 2), Sm)
+}
+fn keepdim3(t: tensor[int64, 2]) -> tensor[int64, 3] { return reshape(t, [shape(t)[0], shape(t)[1], 1]) }
+fn isoftmax3(s: tensor[int64, 3], keep: tensor[int64, 3]) -> tensor[int64, 3] {
+    let m = gt(keep, 0)
+    let sm = where(m, s, MASKED)
+    let e = where(m, iexp(sm - keepdim3(tmax(sm))), 0)
+    let Sm = keepdim3(tsum(e))
+    return floordiv(shl(e, 15) + floordiv(Sm, 2), Sm)
+}
+fn isig(x) {                                 # sigmoid: Q16 -> Q15
+    let e = iexp(-abs(x))
+    return where(le(x, 0), floordiv(shl(e, 15), e + 1073741824), floordiv(e * 0 + 35184372088832, e + 1073741824))
+}
+
+# ---------------------------------------------------------------- the data
+
+let PAL = tensor([[64, -64, -64], [-64, 64, -64], [-64, -64, 64], [64, 64, -64], [-64, 64, 64], [64, -64, 64]], "int64")
+
+fn modn(t, m) { return t - floordiv(t, m) * m }
+fn shape_mask(cls: tensor[int64, 3], dy: tensor[int64, 3], dx: tensor[int64, 3], r: tensor[int64, 3]) -> tensor[trit, 3] {
+    let ay = abs(dy)
+    let ax = abs(dx)
+    let sq = le(max(ax, ay), r)
+    let disc = le(dx * dx + dy * dy, r * r + r)
+    let tri = ge(dy, -r) & le(dy, r) & le(ax * 2, dy + r)
+    let cross = (le(ax * 3, r) & le(ay, r)) | (le(ay * 3, r) & le(ax, r))
+    return where(eq(cls, 0), sq, where(eq(cls, 1), disc, where(eq(cls, 2), tri, cross)))
+}
+type Images = { img: tensor[int64, 4], cls: tensor[int64, 1], lab: tensor[int64, 3] }
+fn images(nb, seed, ctr) -> Images {
+    let ut = transpose(rand32([nb, 10], seed, ctr))
+    let cls = modn(ut[0], NCLS)
+    let bg = modn(ut[1], 6)
+    let yy = reshape(trange(IMG), [1, IMG, 1])
+    let xx = reshape(trange(IMG), [1, 1, IMG])
+    let img = zeros("int64", [nb, IMG, IMG, C]) + reshape(take(PAL, bg), [nb, 1, 1, C])
+    let lab = zeros("int64", [nb, IMG, IMG])
+    let c3 = reshape(cls, [nb, 1, 1])
+    for o in 0..2 {
+        let colr = modn(bg + 1 + modn(ut[2 + o], 5), 6)
+        let cy = reshape(modn(ut[4 + 3 * o], IMG - 4) + 2, [nb, 1, 1])
+        let cx = reshape(modn(ut[5 + 3 * o], IMG - 4) + 2, [nb, 1, 1])
+        let r = reshape(modn(ut[6 + 3 * o], 4) + 2, [nb, 1, 1])
+        let m = shape_mask(c3, yy - cy, xx - cx, r)
+        img = where(reshape(m, [nb, IMG, IMG, 1]), reshape(take(PAL, colr), [nb, 1, 1, C]), img)
+        lab = where(m, o + 1, lab)
+    }
+    return Images { img: img, cls: cls, lab: lab }
+}
+fn patchify(img: tensor[int64, 4]) -> tensor[int64, 3] {
+    let nb = shape(img)[0]
+    let t = transpose(reshape(img, [nb, GS, PS, GS, PS, C]), [0, 1, 3, 2, 4, 5])
+    return reshape(contiguous(t), [nb, N, PD])
+}
+fn unpatchify(p: tensor[int64, 3]) -> tensor[int64, 4] {
+    let nb = shape(p)[0]
+    let t = transpose(reshape(p, [nb, GS, GS, PS, PS, C]), [0, 1, 3, 2, 4, 5])
+    return reshape(contiguous(t), [nb, IMG, IMG, C])
+}
+fn patch_labels(lab: tensor[int64, 3]) -> tensor[int64, 2] {
+    let nb = shape(lab)[0]
+    let pl = reshape(contiguous(transpose(reshape(lab, [nb, GS, PS, GS, PS]), [0, 1, 3, 2, 4])), [nb, N, PS * PS])
+    let cnt = zeros("int64", [3, nb, N])
+    for v in 0..3 { assign(cnt[v], tsum(cast(eq(pl, v), "int64"))) }
+    return targmax(transpose(cnt, [1, 2, 0]))
+}
+fn noise(nb, seed, ctr) -> tensor[int64, 3] {
+    let n = nb * N * PD
+    let s = tsum(transpose(rand32([4, n], seed, ctr))) - 8589934592
+    return reshape(rshr(s * 111, 32), [nb, N, PD])
+}
+
+# ---------------------------------------------------------------- parameters
+
+let WTS: list[tensor[ptrit, 2]] = []
+fn mat(r, c) {
+    let i = len(WTS)
+    push(WTS, ternary(r, c, SEED, 10 + i))
+    return i
+}
+let IIN = mat(D, PD)
+let IPOS = mat(N, D)
+let ICLS = mat(NCLS, D)
+let ITIME = mat(NT, D)
+let IOUT = mat(PD, D)
+let BLK: list[list[int]] = []
+for b in 0..NB {
+    let ids: list[int] = []
+    push(ids, mat(D, D))
+    push(ids, mat(D, D))
+    push(ids, mat(D, D))
+    push(ids, mat(D, D))
+    push(ids, mat(F, D))
+    push(ids, mat(D, F))
+    push(BLK, ids)
+}
+let IGQ = -1
+let IGK = -1
+let ISK = -1
+if MODE == 1 {
+    IGQ = mat(DG, D)
+    IGK = mat(DG, D)
+}
+if MODE != 0 {
+    ISK = mat(D, D)
+    WTS[ISK] = cast(cast(eq(col(trange(D)), row(trange(D))), "int64"), "ptrit")
+}
+let ST: list[U.TState] = []
+for i in 0..len(WTS) { push(ST, U.state(WTS[i], SEED * 1000 + i)) }
+let GAIN = zeros("int64", [(NB + 1) * 2, D]) + 64
+let FBIAS = zeros("int64", [(NB + 1) * 2, D])
+let OG = zeros("int64", [PD]) + 64
+let TAU = ints_zeros(1)
+
+let GW: list[tensor[int64, 2]] = []
+let GWE = ints_zeros(len(WTS))
+let GWH = ints_zeros(len(WTS))
+for i in 0..len(WTS) { push(GW, zeros("int64", [1, 1])) }
+let GG: list[tensor[int64, 1]] = []
+let GB: list[tensor[int64, 1]] = []
+let GGE = ints_zeros((NB + 1) * 2)
+let GBE = ints_zeros((NB + 1) * 2)
+let GH = ints_zeros((NB + 1) * 2)
+for i in 0..(NB + 1) * 2 {
+    push(GG, zeros("int64", [1]))
+    push(GB, zeros("int64", [1]))
+}
+let GOG: list[tensor[int64, 1]] = [zeros("int64", [1])]
+let GOGE = ints_zeros(1)
+
+fn clear_grads() {
+    for i in 0..len(WTS) { GWH[i] = 0 }
+    for i in 0..(NB + 1) * 2 { GH[i] = 0 }
+}
+fn gw(i, g: tensor[int64, 2], e, x: tensor[int64, 2]) {
+    let dW = transpose(g) @ x
+    if GWH[i] == 0 {
+        GW[i] = dW
+        GWE[i] = e
+        GWH[i] = 1
+    } else {
+        let (s, se) = gadd(GW[i], GWE[i], dW, e)
+        GW[i] = s
+        GWE[i] = se
+    }
+}
+fn gset(i, g: tensor[int64, 2], e) {
+    GW[i] = g
+    GWE[i] = e
+    GWH[i] = 1
+}
+
+# ---------------------------------------------------------------- blocks (lol_int.tern's, bidirectional attention)
+
+type Film = { a: tensor[int64, 2], k: tensor[int64, 2], v: tensor[int64, 2], row: int }
+fn film_fwd(x: tensor[int64, 2], row) -> (tensor[int64, 2], Film) {
+    let (a, k) = q8r(x)
+    let v = rshr(a * GAIN[row] + shl(FBIAS[row], 6), 6)
+    return (clamp(v, -127, 127), Film { a: a, k: k, v: v, row: row })
+}
+fn film_bwd(G: tensor[int64, 2], e0, c: Film) -> (tensor[int64, 2], int) {
+    let (g, e) = fit(G, e0, 40)
+    let gu = where(le(abs(c.v), 127), g, 0)
+    let dg = tsum(transpose(gu * c.a))
+    let db = tsum(transpose(gu))
+    let r = c.row
+    if GH[r] == 0 {
+        GG[r] = dg
+        GGE[r] = e + 6
+        GB[r] = db
+        GBE[r] = e
+        GH[r] = 1
+    } else {
+        let (s1, x1) = gadd(GG[r], GGE[r], dg, e + 6)
+        GG[r] = s1
+        GGE[r] = x1
+        let (s2, x2) = gadd(GB[r], GBE[r], db, e)
+        GB[r] = s2
+        GBE[r] = x2
+    }
+    return q8r_bwd(gu * GAIN[r], e + 6, c.k)
+}
+fn lin(x: tensor[int64, 2], i) -> tensor[int64, 2] { return cast(x, "int8") @ transpose(WTS[i]) }
+fn lin_bwd(i, G: tensor[int64, 2], e0, x: tensor[int64, 2]) -> (tensor[int64, 2], int) {
+    let (g, e) = fit(G, e0, 30)
+    gw(i, g, e, x)
+    return (g @ WTS[i], e)
+}
+
+fn heads(t: tensor[int64, 2], nw, w) -> tensor[int64, 4] { return transpose(reshape(t, [nw, w, H, HD]), [0, 2, 1, 3]) }
+fn unheads(t: tensor[int64, 4]) -> tensor[int64, 2] {
+    return reshape(contiguous(transpose(t, [0, 2, 1, 3])), [shape(t)[0] * shape(t)[2], D])
+}
+fn tr(t: tensor[int64, 4]) -> tensor[int64, 4] { return transpose(t, [0, 1, 3, 2]) }
+
+type Att = { ca: Film, a: tensor[int64, 2], kq: tensor[int64, 2], kk: tensor[int64, 2], kv: tensor[int64, 2],
+             qh: tensor[int64, 4], kh: tensor[int64, 4], vh: tensor[int64, 4], P: tensor[int64, 4], o: tensor[int64, 2],
+             nw: int, w: int }
+# x: (nb w, D); valid: (nb, w) 1 for a real key; every query also sees itself
+fn attn_fwd(blk: list[int], slot, x: tensor[int64, 2], valid: tensor[int64, 2], w) -> (tensor[int64, 2], Att) {
+    let nw = shape(valid)[0]
+    let (a, ca) = film_fwd(x, 2 * slot)
+    let (q, kq) = q8r(lin(a, blk[0]))
+    let (k, kk) = q8r(lin(a, blk[1]))
+    let (v, kv) = q8r(lin(a, blk[2]))
+    let qh = heads(q, nw, w)
+    let kh = heads(k, nw, w)
+    let vh = heads(v, nw, w)
+    let sc = shl(qh @ tr(kh), AS)
+    let r = trange(w)
+    let eye = cast(eq(row(r), col(r)), "int64")
+    let keep = max(reshape(valid, [nw, 1, 1, w]), reshape(eye, [1, 1, w, w]))
+    let P = isoftmax4(sc, sc * 0 + keep)
+    let o = unheads(rshr(P @ vh, 15))
+    let out = lin(o, blk[3])
+    return (out, Att { ca: ca, a: a, kq: kq, kk: kk, kv: kv, qh: qh, kh: kh, vh: vh, P: P, o: o, nw: nw, w: w })
+}
+fn attn_bwd(blk: list[int], G: tensor[int64, 2], e0, c: Att) -> (tensor[int64, 2], int) {
+    let (g, e) = fit(G, e0, 30)
+    gw(blk[3], g, e, c.o)
+    let (go, eo) = fit(g @ WTS[blk[3]], e, 28)
+    let goh = heads(go, c.nw, c.w)
+    let dv = unheads(tr(c.P) @ goh)
+    let (dP, ep) = fit(goh @ tr(c.vh), eo, 28)
+    let X = c.P * (shl(dP, 15) - keepdim4(tsum(c.P * dP)))
+    let (ds, es) = fit(X, ep + 30 + 16 - AS, 28)
+    let dq = unheads(ds @ c.kh)
+    let dk = unheads(tr(ds) @ c.qh)
+    let (q1, f1) = q8r_bwd(dq, es, c.kq)
+    let (a1, x1) = lin_bwd(blk[0], q1, f1, c.a)
+    let (q2, f2) = q8r_bwd(dk, es, c.kk)
+    let (a2, x2) = lin_bwd(blk[1], q2, f2, c.a)
+    let (q3, f3) = q8r_bwd(dv, eo + 15, c.kv)
+    let (a3, x3) = lin_bwd(blk[2], q3, f3, c.a)
+    let (s12, e12) = gadd(a1, x1, a2, x2)
+    let (ga, ea) = gadd(s12, e12, a3, x3)
+    return film_bwd(ga, ea, c.ca)
+}
+
+type Mlp = { cb: Film, bb: tensor[int64, 2], z: tensor[int64, 2], u: tensor[int64, 2], ku: tensor[int64, 2] }
+fn mlp_fwd(blk: list[int], slot, h1: tensor[int64, 2]) -> (tensor[int64, 2], Mlp) {
+    let (bb, cb) = film_fwd(h1, 2 * slot + 1)
+    let z = lin(bb, blk[4])
+    let (u, ku) = q8r(max(z, 0))
+    return (lin(u, blk[5]), Mlp { cb: cb, bb: bb, z: z, u: u, ku: ku })
+}
+fn mlp_bwd(blk: list[int], G: tensor[int64, 2], e0, c: Mlp) -> (tensor[int64, 2], int) {
+    let (gu, eu) = lin_bwd(blk[5], G, e0, c.u)
+    let (gr, er) = q8r_bwd(gu, eu, c.ku)
+    let (gb, eb) = lin_bwd(blk[4], where(gt(c.z, 0), gr, 0), er, c.bb)
+    return film_bwd(gb, eb, c.cb)
+}
+
+type Blk = { b: int, ca: Att, cm: Mlp }
+fn block_fwd(b, x: tensor[int64, 2], valid: tensor[int64, 2], w) -> (tensor[int64, 2], Blk) {
+    let (att, ca) = attn_fwd(BLK[b], b, x, valid, w)
+    let (m, cm) = mlp_fwd(BLK[b], b, x + att)
+    return (att + m, Blk { b: b, ca: ca, cm: cm })
+}
+fn block_bwd(G: tensor[int64, 2], e, c: Blk) -> (tensor[int64, 2], int) {
+    let (gm, em) = mlp_bwd(BLK[c.b], G, e, c.cm)
+    let (gh, eh) = gadd(G, e, gm, em)
+    let (ga, ea) = attn_bwd(BLK[c.b], gh, eh, c.ca)
+    return gadd(gm, em, ga, ea)
+}
+fn blocks_fwd(lo, hi, s: tensor[int64, 2], valid: tensor[int64, 2], w, tape: list[Blk]) -> tensor[int64, 2] {
+    let x = s
+    for b in lo..hi {
+        let (dl, c) = block_fwd(b, x, valid, w)
+        x = x + dl
+        push(tape, c)
+    }
+    return x
+}
+fn blocks_bwd(G: tensor[int64, 2], e0, tape: list[Blk]) -> (tensor[int64, 2], int) {
+    let g = G
+    let e = e0
+    let i = len(tape) - 1
+    while i >= 0 {
+        let (gb, eb) = block_bwd(g, e, tape[i])
+        let (g2, e2) = gadd(g, e, gb, eb)
+        g = g2
+        e = e2
+        i = i - 1
+    }
+    return (g, e)
+}
+
+# ---------------------------------------------------------------- grouping
+
+type Aff = { S: tensor[int64, 3], a: tensor[int64, 2], ka: tensor[int64, 2], nq: tensor[int64, 3], nk: tensor[int64, 3],
+             qn: tensor[int64, 3], kn: tensor[int64, 3] }
+fn affinity(Hs: tensor[int64, 3]) -> Aff {
+    let nb = shape(Hs)[0]
+    let (a, ka) = q8r(r2(Hs))
+    let q = r3(lin(a, IGQ), nb)
+    let k = r3(lin(a, IGK), nb)
+    let nq = max(isqrt(keepdim3(tsum(q * q))), 1)
+    let nk = max(isqrt(keepdim3(tsum(k * k))), 1)
+    let qn = rdiv(shl(q, 7), nq)
+    let kn = rdiv(shl(k, 7), nk)
+    let S = qn @ tr3(kn) + kn @ tr3(qn)
+    return Aff { S: S, a: a, ka: ka, nq: nq, nk: nk, qn: qn, kn: kn }
+}
+
+type Tree = { hts: tensor[int64, 2], U: tensor[int64, 3], V: tensor[int64, 3], labh: tensor[int64, 2] }
+# the full average-linkage merge tree; the hard labels after the merges of height >= tau (hard: false, none kept)
+fn cluster(S: tensor[int64, 3], tau, hard: logic) -> Tree {
+    let nb = shape(S)[0]
+    let n = shape(S)[1]
+    let Ss = S + 0
+    let sz = zeros("int64", [nb, n]) + 1
+    let alive = zeros("int64", [nb, n]) + 1
+    let idx = row(trange(n))
+    let lab = zeros("int64", [nb, n]) + idx
+    let labh = lab + 0
+    let act = zeros("int64", [nb]) + 1
+    let iu = reshape(cast(lt(col(trange(n)), idx), "int64"), [1, n, n])
+    let hts = zeros("int64", [nb, n - 1])
+    let Um = zeros("int64", [nb, n - 1, n])
+    let Vm = zeros("int64", [nb, n - 1, n])
+    for m in 0..n - 1 {
+        let den = reshape(sz, [nb, n, 1]) * reshape(sz, [nb, 1, n])
+        let ok = reshape(alive, [nb, n, 1]) * reshape(alive, [nb, 1, n]) * iu
+        let mean = reshape(where(gt(ok, 0), floordiv(shl(Ss, 8), den), MASKED), [nb, n * n])
+        let f = targmax(mean)
+        let a = floordiv(f, n)
+        let b = f - a * n
+        let h = tmax(mean)
+        assign(transpose(hts)[m], h)
+        assign(transpose(Um, [1, 0, 2])[m], cast(eq(lab, col(a)), "int64"))
+        assign(transpose(Vm, [1, 0, 2])[m], cast(eq(lab, col(b)), "int64"))
+        let oa = cast(eq(idx, col(a)), "int64")
+        let ob = cast(eq(idx, col(b)), "int64")
+        Ss = Ss + reshape(oa, [nb, n, 1]) * (reshape(ob, [nb, 1, n]) @ Ss)
+        Ss = Ss + (Ss @ reshape(ob, [nb, n, 1])) * reshape(oa, [nb, 1, n])
+        sz = sz + oa * col(tsum(sz * ob))
+        alive = alive * (1 - ob)
+        lab = where(eq(lab, col(b)), col(a), lab)
+        if hard {
+            act = act * cast(ge(h, tau), "int64")
+            labh = where(gt(col(act), 0), lab, labh)
+        }
+    }
+    return Tree { hts: hts, U: Um, V: Vm, labh: labh }
+}
+
+type Grp = { Mem: tensor[int64, 3], gv: tensor[int64, 2], Kb: tensor[int64, 1], A: tensor[int64, 3], cA: tensor[int64, 2],
+             Z: tensor[int64, 3], cnt: tensor[int64, 2], af: Aff, tree: Tree }
+fn members(labh: tensor[int64, 2]) -> (tensor[int64, 3], tensor[int64, 2], tensor[int64, 1]) {
+    let nb = shape(labh)[0]
+    let rep = cast(eq(labh, row(trange(N))), "int64")
+    let Kb = tsum(rep)
+    let K = tmax(Kb)
+    let rank = rep @ cast(le(col(trange(N)), row(trange(N))), "int64") - 1
+    let slot = reshape(take(reshape(rank, [nb * N]), reshape(labh + col(trange(nb) * N), [nb * N])), [nb, N, 1])
+    let Mem = cast(eq(slot, reshape(trange(K), [1, 1, K])), "int64")
+    let gv = cast(lt(row(trange(K)), col(Kb)), "int64")
+    return (Mem, gv, Kb)
+}
+fn group_fwd(Hs: tensor[int64, 3]) -> Grp {
+    let nb = shape(Hs)[0]
+    let Mem = zeros("int64", [nb, N, N / R])
+    let gv = zeros("int64", [nb, N / R]) + 1
+    let Kb = zeros("int64", [nb]) + N / R
+    let A = zeros("int64", [nb, N, N / R])
+    let cnt = zeros("int64", [nb, N / R]) + 1
+    let af = Aff { S: zeros("int64", [1, 1, 1]), a: zeros("int64", [1, 1]), ka: zeros("int64", [1, 1]),
+                   nq: zeros("int64", [1, 1, 1]), nk: zeros("int64", [1, 1, 1]), qn: zeros("int64", [1, 1, 1]),
+                   kn: zeros("int64", [1, 1, 1]) }
+    let tree = Tree { hts: zeros("int64", [1, 1]), U: zeros("int64", [1, 1, 1]), V: zeros("int64", [1, 1, 1]),
+                      labh: zeros("int64", [1, 1]) }
+    if MODE == 1 {
+        af = affinity(Hs)
+        tree = cluster(af.S, TAU[0], true)
+        let (mem2, g2, k2) = members(tree.labh)
+        Mem = mem2
+        gv = g2
+        Kb = k2
+        let K = shape(Mem)[2]
+        cnt = max(tsum(tr3(Mem)), 1)
+        let e = floordiv(af.S @ Mem, reshape(cnt, [nb, 1, K]))
+        A = isoftmax3(shl(e, TR + 1), reshape(gv, [nb, 1, K]))
+    } else {
+        let slot = floordiv(trange(N), R)
+        Mem = zeros("int64", [nb, N, N / R]) + reshape(cast(eq(col(slot), row(trange(N / R))), "int64"), [1, N, N / R])
+        A = shl(Mem, 15)
+    }
+    let K = shape(Mem)[2]
+    let cA = max(tsum(tr3(A)), 1)
+    let cA3 = reshape(cA, [nb, K, 1])
+    let Z = floordiv(tr3(A) @ Hs + floordiv(cA3, 2), cA3)
+    return Grp { Mem: Mem, gv: gv, Kb: Kb, A: A, cA: cA, Z: Z, cnt: cnt, af: af, tree: tree }
+}
+
+# ---------------------------------------------------------------- the model
+
+type Tape = { xin: tensor[int64, 3], j: tensor[int64, 1], cls: tensor[int64, 1], enc: list[Blk], mid: list[Blk],
+              dec: list[Blk], g: list[Grp], Hs: tensor[int64, 3], Mz: tensor[int64, 3], a: tensor[int64, 2],
+              ka: tensor[int64, 2], h: tensor[int64, 2], ch: Film, z: tensor[int64, 2] }
+
+fn embed(xt: tensor[int64, 3], j: tensor[int64, 1], cls: tensor[int64, 1]) -> tensor[int64, 2] {
+    let nb = len(j)
+    let xin = clamp(xt, -127, 127)
+    let sp = r3(shl(lin(r2(xin), IIN), PINS), nb) + reshape(cast(WTS[IPOS], "int64"), [1, N, D]) * EMB
+    let sc = tconcat(reshape(cast(take(WTS[ICLS], cls), "int64"), [nb, 1, D]),
+                     reshape(cast(take(WTS[ITIME], j), "int64"), [nb, 1, D]), 1) * EMB
+    return r2(tconcat(sc, sp, 1))
+}
+fn ones_valid(nb, w) -> tensor[int64, 2] { return zeros("int64", [nb, w]) + 1 }
+fn cond_part(s: tensor[int64, 2], nb) -> tensor[int64, 3] { return contiguous(transpose(transpose(r3(s, nb), [1, 0, 2])[0..2], [1, 0, 2])) }
+fn rest_part(s: tensor[int64, 2], nb) -> tensor[int64, 3] {
+    let t = transpose(r3(s, nb), [1, 0, 2])
+    return contiguous(transpose(t[2..shape(t)[0]], [1, 0, 2]))
+}
+
+fn forward(xt: tensor[int64, 3], j: tensor[int64, 1], cls: tensor[int64, 1]) -> Tape {
+    let nb = len(j)
+    let enc: list[Blk] = []
+    let mid: list[Blk] = []
+    let dec: list[Blk] = []
+    let gl: list[Grp] = []
+    let s = blocks_fwd(0, NE, embed(xt, j, cls), ones_valid(nb, L), L, enc)
+    let Hs = zeros("int64", [1, 1, 1])
+    let Mz = zeros("int64", [1, 1, 1])
+    let a = zeros("int64", [1, 1])
+    let ka = zeros("int64", [1, 1])
+    if MODE == 0 {
+        s = blocks_fwd(NE, NB, s, ones_valid(nb, L), L, mid)
+    } else {
+        Hs = rest_part(s, nb)
+        let g = group_fwd(Hs)
+        push(gl, g)
+        let K = shape(g.Z)[1]
+        let m = r2(tconcat(cond_part(s, nb), g.Z, 1))
+        let mv = tconcat(ones_valid(nb, 2), g.gv, 1)
+        m = blocks_fwd(NE, NE + NM, m, mv, K + 2, mid)
+        Mz = rest_part(m, nb)
+        let Rr = rshr(g.A @ Mz, 15)
+        let (a2, k2) = q8r(r2(Hs))
+        a = a2
+        ka = k2
+        let skip = r3(shl(lin(a, ISK), ka), nb)
+        s = blocks_fwd(NE + NM, NB, r2(tconcat(cond_part(m, nb), Rr + skip, 1)), ones_valid(nb, L), L, dec)
+    }
+    let (h, ch) = film_fwd(r2(rest_part(s, nb)), 2 * NB)
+    let z = lin(h, IOUT)
+    return Tape { xin: clamp(xt, -127, 127), j: j, cls: cls, enc: enc, mid: mid, dec: dec, g: gl, Hs: Hs, Mz: Mz, a: a,
+                  ka: ka, h: h, ch: ch, z: z }
+}
+fn xhat_of(tp: Tape) -> tensor[int64, 3] { return r3(rshr(tp.z * OG, 8), len(tp.j)) }
+
+# ---------------------------------------------------------------- backward
+
+fn comp_grad(g: Grp) -> (tensor[int64, 3], int) {
+    let nb = shape(g.Mem)[0]
+    let SK = tsum(g.Kb)
+    let SN = nb * N
+    let sg = isig(rshr(g.tree.hts - TAU[0], 7 - TB))
+    let sp = sg * (32768 - sg)
+    let P = N * PD
+    let coef = fdiv(2048 * P * (R * SK - SN) * R * 1048576, (R - 1) * nb * N * N)
+    let (cq, ecq) = sfit(coef, 20, 24)
+    let (gx, ex) = fit(-(sp * cq), 46 + ecq + LAM + 7 - TB, 30)
+    let uv = tsum(g.tree.U) * tsum(g.tree.V)
+    let w = rdiv(shl(gx, 12), uv)
+    return (tr3(g.tree.U) @ (reshape(w, [nb, N - 1, 1]) * g.tree.V), ex + 4)
+}
+# gR: G for R (the decoder's patch input), gZ: G for Z (from the middle blocks) -> G for H
+fn group_bwd(gR: tensor[int64, 3], eR, gZ: tensor[int64, 3], eZ, g: Grp, tp: Tape) -> (tensor[int64, 2], int) {
+    let nb = shape(gR)[0]
+    let K = shape(g.Z)[1]
+    let (gs, es) = fit(r2(gR), eR, 30)
+    let kmin = tmin(reshape(tp.ka, [-1]))
+    let (gk, ek) = fit(shl(gs, tp.ka - kmin), es - kmin, 30)
+    gw(ISK, gk, ek, tp.a)
+    let gH = gs @ WTS[ISK]
+    let eH = es
+    let (g24, e24) = fit(gR, eR, 24)
+    let dA = g24 @ tr3(tp.Mz)
+    let eA = e24 + 15
+    let (gz, ez) = fit(gZ, eZ, 24)
+    let (h1, x1) = gadd(gH, eH, r2(g.A @ rdiv(shl(gz, 15), reshape(g.cA, [nb, K, 1]))), ez + 15)
+    gH = h1
+    eH = x1
+    if MODE != 1 { return (gH, eH) }
+    let (gz2, ez2) = fit(gZ, eZ, 20)
+    let num = tp.Hs @ tr3(gz2) - reshape(tsum(g.Z * gz2), [nb, 1, K])
+    let (d2, xd) = gadd(dA, eA, rdiv(num, reshape(g.cA, [nb, 1, K])), ez2)
+    let (ga, ea) = fit(d2, xd, 28)
+    let X = g.A * (shl(ga, 15) - keepdim3(tsum(g.A * ga)))
+    let (de, ee) = fit(X, ea + 31 - (TR + 1), 30)
+    let dd = rdiv(shl(de, 12), reshape(g.cnt, [nb, 1, K]))
+    let dS = dd @ tr3(g.Mem)
+    let eS = ee + 12
+    if LAM < 40 {
+        let (dc, ec) = comp_grad(g)
+        let (s2, x2) = gadd(dS, eS, dc, ec)
+        dS = s2
+        eS = x2
+    }
+    let (ds, es2) = fit(dS, eS, 24)
+    let Ds = ds + tr3(ds)
+    let (d1, e1) = fit(Ds @ g.af.kn, es2, 24)
+    let num1 = shl(d1, 14) - g.af.qn * keepdim3(tsum(g.af.qn * d1))
+    let (a1, y1) = lin_bwd(IGQ, r2(rdiv(num1, g.af.nq)), e1 + 7, g.af.a)
+    let (d2b, e2b) = fit(Ds @ g.af.qn, es2, 24)
+    let num2 = shl(d2b, 14) - g.af.kn * keepdim3(tsum(g.af.kn * d2b))
+    let (a2, y2) = lin_bwd(IGK, r2(rdiv(num2, g.af.nk)), e2b + 7, g.af.a)
+    let (sa, xa) = gadd(a1, y1, a2, y2)
+    let (qa, xq) = q8r_bwd(sa, xa, g.af.ka)
+    return gadd(gH, eH, qa, xq)
+}
+fn with_cond(gc: tensor[int64, 3], grest: tensor[int64, 3]) -> tensor[int64, 2] { return r2(tconcat(gc, grest, 1)) }
+
+fn backward(tp: Tape, G0: tensor[int64, 3], e0) {
+    let nb = len(tp.j)
+    clear_grads()
+    let (g, e) = fit(r2(G0), e0, 30)
+    GOG[0] = tsum(transpose(g * tp.z))
+    GOGE[0] = e + 8
+    let (gh, eh) = lin_bwd(IOUT, g * OG, e + 8, tp.h)
+    let (gp, ep) = film_bwd(gh, eh, tp.ch)
+    let gs = with_cond(zeros("int64", [nb, 2, D]), r3(gp, nb))
+    let es = ep
+    if MODE == 0 {
+        let (g2, e2) = blocks_bwd(gs, es, tp.mid)
+        gs = g2
+        es = e2
+    } else {
+        let gr = tp.g[0]
+        let K = shape(gr.Z)[1]
+        let (g2, e2) = blocks_bwd(gs, es, tp.dec)
+        let gR = rest_part(g2, nb)
+        let (g24, e24) = fit(gR, e2, 24)
+        let gMz = tr3(gr.A) @ g24
+        let (gm0, em0) = gadd(with_cond(cond_part(g2, nb), zeros("int64", [nb, K, D])), e2,
+                              with_cond(zeros("int64", [nb, 2, D]), gMz), e24 + 15)
+        let (gm, em) = blocks_bwd(gm0, em0, tp.mid)
+        let (gH, eH) = group_bwd(gR, e2, rest_part(gm, nb), em, gr, tp)
+        let (g3, e3) = gadd(with_cond(cond_part(gm, nb), zeros("int64", [nb, N, D])), em,
+                            with_cond(zeros("int64", [nb, 2, D]), r3(gH, nb)), eH)
+        gs = g3
+        es = e3
+    }
+    let (g4, e4) = blocks_bwd(gs, es, tp.enc)
+    let (gf, ef) = fit(g4, e4, 30)
+    let gp3 = rest_part(gf, nb)
+    gw(IIN, r2(gp3), ef, r2(tp.xin))
+    gset(IPOS, tsum(transpose(gp3, [1, 2, 0])), ef)
+    let gc = cond_part(gf, nb)
+    let gct = transpose(gc, [1, 0, 2])
+    gset(ICLS, scatter_add(zeros("int64", [NCLS, D]), tp.cls, gct[0]), ef)
+    gset(ITIME, scatter_add(zeros("int64", [NT, D]), tp.j, gct[1]), ef)
+}
+
+# ---------------------------------------------------------------- training
+
+fn weights(j: tensor[int64, 1]) -> tensor[int64, 1] { return floordiv(zeros("int64", [len(j)]) + NT * NT * 256, (NT - j) * (NT - j)) }
+type Data = { xt: tensor[int64, 3], cls: tensor[int64, 1], j: tensor[int64, 1], x: tensor[int64, 3], lab: tensor[int64, 3] }
+fn noised(x: tensor[int64, 3], j: tensor[int64, 1], eps: tensor[int64, 3]) -> tensor[int64, 3] {
+    let j3 = reshape(j, [len(j), 1, 1])
+    return floordiv(j3 * x + (NT - j3) * eps + NT / 2, NT)
+}
+fn train_batch(ctr) -> Data {
+    let im = images(B, SEED, ctr)
+    let x = patchify(im.img)
+    let j = modn(rand32([B], SEED, ctr + 1), NT)
+    return Data { xt: noised(x, j, noise(B, SEED, ctr + 2)), cls: im.cls, j: j, x: x, lab: im.lab }
+}
+
+fn calibrate() {
+    let hs = zeros("int64", [0])
+    for i in 0..NCAL {
+        let bt = train_batch(8000000 + 4 * i)
+        let enc: list[Blk] = []
+        let s = blocks_fwd(0, NE, embed(bt.xt, bt.j, bt.cls), ones_valid(B, L), L, enc)
+        let af = affinity(rest_part(s, B))
+        let tree = cluster(af.S, 0, false)
+        hs = tconcat(hs, reshape(tree.hts, [-1]), 0)
+    }
+    let m = fdiv(NCAL * B * N * (R - 1), R)
+    let top = topk(hs, m)
+    TAU[0] = hs[top[m - 1]]
+}
+
+fn train_step(ctr) -> int {
+    let bt = train_batch(ctr)
+    let tp = forward(bt.xt, bt.j, bt.cls)
+    let wq = reshape(weights(bt.j), [B, 1, 1])
+    let d = xhat_of(tp) - bt.x
+    backward(tp, d * wq, 8)
+    for i in 0..len(WTS) {
+        if GWH[i] == 1 {
+            let (g, _) = fit(GW[i], GWE[i], 30)
+            U.update(WTS[i], ST[i], g, ETA, GAMMA)
+        }
+    }
+    for r in 0..(NB + 1) * 2 {
+        if GH[r] == 1 {
+            let (g1, _) = fit(GG[r], GGE[r], GSTEP)
+            assign(GAIN[r], clamp(GAIN[r] - g1, -511, 511))
+            let (g2, _) = fit(GB[r], GBE[r], GSTEP)
+            assign(FBIAS[r], clamp(FBIAS[r] - g2, -1024, 1024))
+        }
+    }
+    let (go, _) = fit(GOG[0], GOGE[0], GSTEP)
+    assign(OG, clamp(OG - go, -4096, 4096))
+    return total(d * d * wq)
+}
+
+# ---------------------------------------------------------------- evaluation
+
+fn val_batch(i) -> Data {
+    let im = images(B, SEED, 9000000 + i)
+    let x = patchify(im.img)
+    let j = modn(trange(B) + i * B, NT)
+    return Data { xt: noised(x, j, noise(B, SEED, 9500000 + i)), cls: im.cls, j: j, x: x, lab: im.lab }
+}
+# [weighted loss sum (Q8), squared error sum, groups, purity (tokens), token-blocks]
+fn evaluate(i) -> list[int] {
+    let bt = val_batch(i)
+    let tp = forward(bt.xt, bt.j, bt.cls)
+    let d = xhat_of(tp) - bt.x
+    let wl = total(d * d * reshape(weights(bt.j), [B, 1, 1]))
+    let se = total(d * d)
+    if MODE == 0 { return [wl, se, B * N, B * N, B * NB * L] }
+    let g = tp.g[0]
+    let pl = patch_labels(bt.lab)
+    let ol = cast(eq(reshape(pl, [B, N, 1]), reshape(trange(3), [1, 1, 3])), "int64")
+    let cnt = tr3(g.Mem) @ ol
+    let pur = total(tmax(cnt))
+    let tb = B * (NE + ND) * L + NM * tsum(g.Kb + 2)
+    return [wl, se, tsum(g.Kb), pur, tb]
+}
+
+fn sample(ctr) -> (tensor[int64, 3], int) {
+    let cls = modn(trange(B), NCLS)
+    let x = noise(B, SEED, ctr)
+    for j in 0..NT {
+        let tp = forward(x, zeros("int64", [B]) + j, cls)
+        let k = NT - j
+        x = x + floordiv((xhat_of(tp) - x) * 2 + k, 2 * k)
+    }
+    x = clamp(x, -127, 127)
+    let px = reshape(unpatchify(x), [B * IMG * IMG, 1, C])
+    let df = px - reshape(PAL, [1, 6, C])
+    let dist = tmin(tsum(df * df))
+    return (x, fdiv(tsum(dist), 3 * B * IMG * IMG))
+}
+
+fn write_ppm(path, x: tensor[int64, 3]) {
+    let im = unpatchify(x)
+    let cols = 4
+    let rows = fdiv(B + cols - 1, cols)
+    let sc = 4
+    let wd = cols * (IMG + 1) * sc
+    let ht = rows * (IMG + 1) * sc
+    let px = to_ints(reshape(clamp(im + 128, 0, 255), [-1]))
+    let out: list[str] = [format("P3\n{} {}\n255\n", wd, ht)]
+    for yy in 0..ht {
+        let line: list[str] = []
+        for xx in 0..wd {
+            let ci = fdiv(xx, (IMG + 1) * sc)
+            let ri = fdiv(yy, (IMG + 1) * sc)
+            let ix = fdiv(xx - ci * (IMG + 1) * sc, sc)
+            let iy = fdiv(yy - ri * (IMG + 1) * sc, sc)
+            let b = ri * cols + ci
+            if ix >= IMG || iy >= IMG || b >= B {
+                push(line, "255 255 255")
+            } else {
+                let o = ((b * IMG + iy) * IMG + ix) * C
+                push(line, format("{} {} {}", px[o], px[o + 1], px[o + 2]))
+            }
+        }
+        push(out, join(line, " ") + "\n")
+    }
+    write_file(path, join(out, ""))
+}
+
+# ---------------------------------------------------------------- the run
+
+print(format("hit_int: mode {} D {} H {} F {} NE {} NM {} ND {} N {} PD {} r {} B {} NT {} seed {}",
+             MODE, D, H, F, NE, NM, ND, N, PD, R, B, NT, SEED))
+if MODE == 1 {
+    calibrate()
+    print(format("calibrate: tau {}", TAU[0]))
+}
+let P = N * PD
+let tl = 0
+let tn = 0
+for t in 0..STEPS {
+    tl = tl + train_step(1000 + 4 * t)
+    tn = tn + 1
+    if (t + 1) - fdiv(t + 1, EVERY) * EVERY == 0 {
+        let tot = ints_zeros(5)
+        for i in 0..NEVAL {
+            let ev = evaluate(i)
+            for k in 0..5 { tot[k] = tot[k] + ev[k] }
+        }
+        let n = NEVAL * B
+        print(format("step {}: train loss {} val loss {} mse {} groups {} purity {} tokblocks {}", t + 1,
+                     fdiv(tl * 1000, tn * B * P * 4096 * 256), fdiv(tot[0] * 1000, n * P * 4096 * 256),
+                     fdiv(tot[1] * 1000, n * P * 4096), fdiv(tot[2] * 1000, n * N), fdiv(tot[3] * 1000, n * N),
+                     fdiv(tot[4], n)))
+        tl = 0
+        tn = 0
+    }
+}
+let (xs, pd) = sample(9900000)
+print(format("sample: palette distance {}", pd))
+if PPM != 0 { write_ppm("hit_samples.ppm", xs) }
