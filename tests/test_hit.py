@@ -49,6 +49,7 @@ def run_spec(steps, every, neval, **kw):
     dict(SMALL, mode=2, disc=1, ZS=8),
     dict(SMALL, mode=1, disc=1, wq=1, alibi=65536, posfix=1, alpha=16384, nsteps=4),   # the hybrid's weights
     dict(SMALL, mode=0, pred=2, wq=1, lr=8388608),
+    dict(SMALL, mode=0, pred=1, wq=1, sched=1, start=2, total=10, warmup=3),    # the schedule, a later start
 ])
 def test_matches_spec(kw):
     want = run_spec(3, 3, 1, **kw)
@@ -126,6 +127,17 @@ def test_grouping_pools_and_calibrates():
     _, _, _, labh = net.cluster(S, net.tau)
     groups = sum(len(np.unique(l)) for l in labh)
     assert abs(groups - c.B * c.N // c.r) <= c.B
+
+
+def test_resume_is_exact(tmp_path):
+    """wq: 2 steps, a checkpoint, 2 more from it == 4 steps (the step-4 evaluation and the samples)."""
+    kw = dict(SMALL, mode=1, disc=1, wq=1, sched=1, total=4)
+    keep = lambda lines: [l for l in lines if l.startswith(("step 4", "sample"))]
+    whole = keep(run_tern(args_of(4, 2, 1, **kw)))
+    ck = str(tmp_path / "ck")
+    run_tern(args_of(2, 2, 1, **kw) + [f"save={ck}"])
+    resumed = keep(run_tern(args_of(2, 2, 1, **kw) + ["start=2", f"load={ck}"]))
+    assert resumed == whole and len(whole) > 1
 
 
 def test_discrete_masking_and_sampler():

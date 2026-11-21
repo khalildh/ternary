@@ -13,6 +13,9 @@
 #       save=P / load=P: the weights to / from P_*.npy (after training / before it; steps=0 just samples);
 #       wq=1: the integer hybrid's weights instead of trits (int16 masters, int8 copies, per-row Q32 scales; the
 #       "srm" rule of examples/int_params.tern at step lr= (Q32), weight decay lr / 10), starting from the same trits;
+#       sched=1: wq's lr on the integer hybrid's schedule (linear warmup over warmup= steps, default total / 20, then
+#       cosine to 0.1 at total=, default start + steps); start=S: the run begins at step S (its data, its schedule);
+#       with wq, save= writes the whole training state (and ckpt=K every K steps) and load= resumes it exactly;
 #       nsteps=S: the discrete sampler's steps (default NT; N / S tokens unmasked per step);
 #       alpha=A: every block's residual update scaled by A (Q15; 32768: none), as lol_int.tern's damping;
 #       alibi=S: 2-D ALiBi, head h's scores at full resolution get -(S >> h) per patch of Manhattan distance (Q16);
@@ -78,6 +81,11 @@ let LOADP = ""
 let NSTEPS = 0
 let WQ = 0
 let LR = 33554432
+let SCHED = 0
+let TOTAL = 0
+let WARMUP = -1
+let START = 0
+let CKPT = 0
 for a in args() {
     let kv = split(a, "=")
     if len(kv) != 2 { panic(format("hit_int: expected key=value, got {}", a)) }
@@ -96,7 +104,9 @@ for a in args() {
     } else if k == "TB" { TB = v } else if k == "lam" { LAM = v } else if k == "ncal" { NCAL = v
     } else if k == "eta" { ETA = v } else if k == "gamma" { GAMMA = v } else if k == "gstep" { GSTEP = v
     } else if k == "seed" { SEED = v } else if k == "ppm" { PPM = v } else if k == "pred" { PRED = v } else if k == "overfit" { OVERFIT = v } else if k == "tadd" { TADD = v } else if k == "levels" { LEVELS = v } else if k == "disc" { DISC = v } else if k == "ZS" { ZS = v
-    } else if k == "wcap" { WCAP = v } else if k == "posfix" { POSFIX = v } else if k == "alibi" { ALIBI = v } else if k == "alpha" { ALPHA = v } else if k == "nsteps" { NSTEPS = v } else if k == "wq" { WQ = v } else if k == "lr" { LR = v
+    } else if k == "wcap" { WCAP = v } else if k == "posfix" { POSFIX = v } else if k == "alibi" { ALIBI = v } else if k == "alpha" { ALPHA = v } else if k == "nsteps" { NSTEPS = v } else if k == "wq" { WQ = v } else if k == "lr" { LR = v } else if k == "sched" { SCHED = v
+    } else if k == "total" { TOTAL = v } else if k == "warmup" { WARMUP = v } else if k == "start" { START = v
+    } else if k == "ckpt" { CKPT = v
     } else { panic(format("hit_int: unknown key {}", k)) }
 }
 let C = 3
@@ -330,6 +340,14 @@ if LOADP != "" {
             PM[i] = load_tensor(format("{}_p{}.npy", LOADP, i), "int16", 2)
             PE[i] = load_tensor(format("{}_e{}.npy", LOADP, i), "int64", 1)
             RW[i] = real_w(PM[i], PE[i])
+            let m = format("{}_m{}.npy", LOADP, i)
+            if file_exists(m) {                      # the rule's state: resume exactly
+                PMOM[i] = load_tensor(m, "int16", 2)
+                let hl = load_tensor(format("{}_r{}.npy", LOADP, i), "int64", 2)
+                let r2 = shl(cast(hl[0], "int128"), 62) + cast(hl[1], "int128")
+                let ct = load_tensor(format("{}_ct{}.npy", LOADP, i), "int64", 1)
+                PST[i] = IP.pstate_at(r2, ct[0], ct[1], PST[i].seeds)
+            }
         }
     }
     assign(GAIN, load_tensor(format("{}_gain.npy", LOADP), "int64", 2))
@@ -337,12 +355,39 @@ if LOADP != "" {
     assign(OG, load_tensor(format("{}_og.npy", LOADP), "int64", 1))
     TAU[0] = load_tensor(format("{}_tau.npy", LOADP), "int64", 1)[0]
 }
+# the hybrid's schedule (examples/hybrid_int_model.tern sched): Q16 factor of step index s
+let COS = [65536, 65497, 65378, 65181, 64906, 64554, 64125, 63621, 63042, 62390, 61667, 60874, 60014, 59088, 58098,
+           57047, 55938, 54774, 53556, 52288, 50973, 49614, 48215, 46778, 45308, 43807, 42280, 40730, 39161, 37576,
+           35980, 34376, 32768, 31160, 29556, 27960, 26375, 24806, 23256, 21729, 20228, 18758, 17321, 15922, 14563,
+           13248, 11980, 10762, 9598, 8489, 7438, 6448, 5522, 4662, 3869, 3146, 2494, 1915, 1411, 982, 630, 355, 158,
+           39, 0]
+fn sched(st, total, warmup) {
+    if st < warmup { return fdiv((st + 1) * 65536, warmup) }
+    let f = min(fdiv((st - warmup) * 65536, max(1, total - warmup)), 65536)
+    let i = fdiv(f, 1024)
+    let cc = COS[64]
+    if i < 64 { cc = COS[i] - fdiv((COS[i] - COS[i + 1]) * (f - i * 1024), 1024) }
+    return 6554 + fdiv(58982 * cc, 65536)
+}
+let LRNOW = ints_zeros(1)
+LRNOW[0] = LR
+if TOTAL == 0 { TOTAL = START + STEPS }
+if WARMUP < 0 { WARMUP = fdiv(TOTAL, 20) }
 fn save_weights(prefix) {
     for i in 0..len(WTS) { save_tensor(format("{}_w{}.npy", prefix, i), WTS[i]) }
     if WQ != 0 {
         for i in 0..len(WTS) {
             save_tensor(format("{}_p{}.npy", prefix, i), PM[i])
             save_tensor(format("{}_e{}.npy", prefix, i), PE[i])
+            save_tensor(format("{}_m{}.npy", prefix, i), PMOM[i])
+            let r2 = PST[i].r2                       # int128 (up to 2^70): as two int64 rows, hi and lo 62 bits
+            let hi = floordiv(r2, cast(tensor([4611686018427387904], "int64"), "int128"))
+            let lo = r2 - shl(hi, 62)
+            let hl = zeros("int64", [2, len(r2)])
+            assign(hl[0], cast(hi, "int64"))
+            assign(hl[1], cast(lo, "int64"))
+            save_tensor(format("{}_r{}.npy", prefix, i), hl)
+            save_tensor(format("{}_ct{}.npy", prefix, i), tensor([PST[i].c, PST[i].t], "int64"))
         }
     }
     save_tensor(format("{}_gain.npy", prefix), GAIN)
@@ -1020,7 +1065,7 @@ fn train_step(ctr) -> list[int] {
         if GWH[i] == 1 {
             let (g, _) = fit(GW[i], GWE[i], 30)
             if WQ != 0 {
-                let (st2, p2, e2, _) = IP.embed16m(PST[i], PM[i], PE[i], g, [LR, fdiv(LR, 10), 1, 65536], PMOM[i])
+                let (st2, p2, e2, _) = IP.embed16m(PST[i], PM[i], PE[i], g, [LRNOW[0], fdiv(LRNOW[0], 10), 1, 65536], PMOM[i])
                 PST[i] = st2
                 PM[i] = p2
                 PE[i] = e2
@@ -1160,8 +1205,10 @@ let P = N * PD
 let tl = 0
 let tn = 0
 let trs = ints_zeros(3)
-for t in 0..STEPS {
+for t in START..START + STEPS {
+    if SCHED != 0 { LRNOW[0] = fdiv(LR * sched(t, TOTAL, WARMUP), 65536) }
     let out = train_step(1000 + 4 * t * (1 - OVERFIT))
+    if CKPT > 0 && SAVEP != "" && (t + 1) - fdiv(t + 1, CKPT) * CKPT == 0 { save_weights(SAVEP) }
     if DISC != 0 {
         for k in 0..3 { trs[k] = trs[k] + out[k] }
     } else {

@@ -34,6 +34,7 @@ purity can be measured.
 
 import numpy as np
 
+from tern.intref_trainstep import sched as lr_sched
 from lol.intref import MASKED, bl, fit, gadd, isoftmax, mabs, mm, q8r, q8r_bwd, rand32, ternary
 from tern.intref import iexp, isqrt, rshr
 from tern import intref_params as PR
@@ -152,7 +153,7 @@ def image_stats(cidx):
 
 class Config:
     def __init__(self, mode=1, IMG=16, PS=2, D=32, H=4, F=64, DG=16, NE=1, NM=2, ND=1, r=2, B=16, NT=16, emb=256,
-                 pins=2, AS=4, TR=2, TB=4, lam=4, ncal=2, eta=20000, gamma=100, gstep=1, pred=0, overfit=0, levels=0, tadd=0, disc=0, ZS=9, wcap=8, posfix=0, alibi=0, alpha=32768, nsteps=0, wq=0, lr=33554432, seed=1):
+                 pins=2, AS=4, TR=2, TB=4, lam=4, ncal=2, eta=20000, gamma=100, gstep=1, pred=0, overfit=0, levels=0, tadd=0, disc=0, ZS=9, wcap=8, posfix=0, alibi=0, alpha=32768, nsteps=0, wq=0, lr=33554432, sched=0, total=0, warmup=-1, start=0, ckpt=0, seed=1):
         self.mode, self.IMG, self.PS, self.D, self.H, self.F, self.DG = mode, IMG, PS, D, H, F, DG
         self.NE, self.NM, self.ND, self.r, self.B, self.NT, self.emb, self.pins = NE, NM, ND, r, B, NT, emb, pins
         self.AS, self.TR, self.TB, self.lam, self.ncal = AS, TR, TB, lam, ncal
@@ -160,6 +161,7 @@ class Config:
         self.levels, self.tadd = levels, tadd
         self.disc, self.ZS, self.wcap, self.posfix, self.alibi = disc, ZS, wcap, posfix, alibi
         self.alpha, self.wq, self.lr = alpha, wq, lr
+        self.sched, self.total, self.warmup, self.start = sched, total, warmup, start   # (ckpt: the program's)
         self.nsteps = nsteps or NT              # sampling steps of the discrete sampler
         self.C = 3
         self.N = (IMG // PS) ** 2
@@ -217,6 +219,7 @@ class IntHiT:
         self.OG = np.full(c.PD, 64, I64)
         self.tau = 0
         self.t = 0
+        self.lrnow = c.lr
 
     def w(self, i):
         return self.W[i].astype(I64)
@@ -713,7 +716,7 @@ class IntHiT:
             if i in self.grads:
                 g, _ = fit(*self.grads[i], 30)
                 if c.wq:
-                    PR.update(self.pst[i], g, c.lr, c.lr // 10, lag=False)
+                    PR.update(self.pst[i], g, self.lrnow, self.lrnow // 10, lag=False)
                     self.RW[i] = self.real(i)
                 else:
                     apply_update(self.W[i], self.st[i], g, c.eta, c.gamma)
@@ -829,7 +832,11 @@ def run(c, steps, every, neval=2, log=print):
     P = c.N * c.PD
     tl = tn = 0
     tr = [0, 0, 0]
-    for t in range(steps):
+    total = c.total or c.start + steps
+    warmup = c.warmup if c.warmup >= 0 else total // 20
+    for t in range(c.start, c.start + steps):
+        if c.sched:
+            net.lrnow = c.lr * lr_sched(t, total, warmup) // 65536
         out = net.step(1000 + 4 * t * (1 - c.overfit))
         if c.disc:
             tr = [a + b for a, b in zip(tr, out)]
