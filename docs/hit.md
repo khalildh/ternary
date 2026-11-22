@@ -208,9 +208,14 @@ weights in Q16, rshr(rshr(P, 8)·e, 16). The activations stay as they were (int8
 | `wq=1`, 2000 steps | 0.632 | 0.305 | 371 |
 | `wq=1`, ALiBi + posfix, 4000 steps | 0.518 | 0.266 | 220 |
 | the same, `lr=2^26` | 0.541 | 0.274 | 286 |
-| the same, D 64 F 128 | **0.468** | **0.248** | **183** |
+| the same, D 64 F 128 | 0.468 | 0.248 | 183 |
+| the same, 16000 steps, `sched=1` (warmup 5 %, cosine to 0.1) | **0.328** | **0.206** | 53 |
+| the same, B 64 | 0.337 | 0.217 | **26** |
 
-Per level (D 64), the nearly clean end (levels 12–15) is 0.16–0.60 instead of 1.0–1.2, still above the per-pixel
+The 16000-step runs (`hit/results/wq/long64*`, checkpointed every 1000 steps with `ckpt=`) were still improving at
+the end of the schedule; at B 64 most samples are one background with one or two blobs, the closest to the data so
+far, but the blobs are irregular, not the classes' shapes. Per level at 16000 steps the nearly clean end (levels
+12–15) is 0.04–0.21. At 4000 steps (D 64) it was 0.16–0.60 instead of 1.0–1.2, still above the per-pixel
 Bayes denoiser's ~0 there; the model beats it at levels 1–11 (by up to 4×) and is just above it on pure noise. The samples (`hit/results/wq/ga64/samples.png`) are the most image-like
 so far: large regions of palette colours with blobs, every background colour (no collapse). They still have more
 regions than real images and no crisp square / disc / triangle / cross. On the discrete objective `wq=1` helps less
