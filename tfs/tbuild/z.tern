@@ -1,0 +1,455 @@
+# The Z units of the unified tick (docs/reglu_incircuit_learn.md, "The Z units"): the task generator, the labeler and
+# the training buffer's writer, built on the tern ReGLU builder (builder / lo / ops: interval-tracked gates), saved as a
+# program the Python build splices into the tick (tfs/reglu_zunit.py splice).
+#
+#     z.tern BUNDLE S OUTDIR    the generator: the next buffer cell's addresses (always on, in the S unit)
+#     z.tern BUNDLE U OUTDIR    the labeler and the copy: the buffer cell's token, target and shift (the Z unit)
+#
+# A step's batch is 16 rows of T tokens, as the self-improve driver (examples/reglu_selfimprove_train.tern) assembles
+# it: rows 0..7 are the repair slots 2..5 (each an inline and a token row), rows 8..11 the agent's leaf pairs (slots 0,
+# 1), rows 12..15 its corpus (slots 6, 7). Slot j's draw is lowbias32((j + prng_key(F, ctr)) mod 2^32) (Fuzzer v1).
+# A repair row is the labeler's: the actor-local conversation of the TRAIN repair table's entry (draw mod its size;
+# the table is a ROM of TRAIN tasks only, so no other task can be drawn), written with the teacher's templates, its
+# answer from the compiled skill, its label from the codebook, its inline shift the skill's one-hot through the
+# projection. A leaf or corpus row is copied from the agent's corpus ROM.
+
+import nd
+import big
+import builder as B
+import lo as L
+import ops as O
+
+let M32 = 4294967295
+let SLOT = [2, 2, 3, 3, 4, 4, 5, 5, 0, 0, 1, 1, 6, 6, 7, 7]
+
+fn R(n) {
+    return rational(n)
+}
+
+# ---------------------------------------------------------------- the bundle (tfs/reglu_zunit.export_bundle)
+
+let KV = map_new()                 # key -> ints
+let TOKS = map_new()               # token name -> id
+let SKILL_IN = map_new()
+let SKILL_OUT = map_new()
+let OPS = []                       # (out wire, [(wire, c)], [(wire, c)])
+
+fn fields(line) {
+    let o = []
+    for f in split(line, " ") {
+        if len(f) > 0 { push(o, f) }
+    }
+    return o
+}
+
+fn ints_from(f, a) {
+    let o = []
+    for i in a..len(f) {
+        push(o, parse_int(f[i]))
+    }
+    return o
+}
+
+fn load(path) {
+    for line in read_lines(path) {
+        let f = fields(line)
+        if len(f) > 0 {
+            let k = f[0]
+            if k == "meta" || k == "tok" {
+                let i = 1
+                while i + 1 < len(f) {
+                    if k == "meta" { map_set(KV, f[i], [parse_int(f[i + 1])]) } else { map_set(TOKS, f[i], parse_int(f[i + 1])) }
+                    i = i + 2
+                }
+            } else {
+                if k == "skill_in" {
+                    map_set(SKILL_IN, f[1], parse_int(f[2]))
+                } else {
+                    if k == "skill_out" {
+                        map_set(SKILL_OUT, f[1], parse_int(f[2]))
+                    } else {
+                        if k == "op" {
+                            let w = parse_int(f[1])
+                            let nl = parse_int(f[2])
+                            let Lf = []
+                            for i in 0..nl {
+                                push(Lf, (parse_int(f[3 + 2 * i]), parse_int(f[4 + 2 * i])))
+                            }
+                            let at = 3 + 2 * nl
+                            let ng = parse_int(f[at])
+                            let Gf = []
+                            for i in 0..ng {
+                                push(Gf, (parse_int(f[at + 1 + 2 * i]), parse_int(f[at + 2 + 2 * i])))
+                            }
+                            push(OPS, (w, Lf, Gf))
+                        } else {
+                            map_set(KV, k, ints_from(f, 1))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn kv(k) {
+    return unwrap(map_get(KV, k))
+}
+
+fn k1(k) {
+    return kv(k)[0]
+}
+
+fn tok(name) {
+    return unwrap(map_get(TOKS, name))
+}
+
+# ---------------------------------------------------------------- ports and outputs (as tick.tern's LazyCircuit)
+
+let IN_NAMES = []
+let IN_IVS = []
+let OUT_NAMES = []
+let OUT_IVS = []
+
+fn port(name, s, lo, hi) {
+    let x = L.ivi(L.port(s), lo, hi)
+    push(IN_NAMES, name)
+    push(IN_IVS, x)
+    return x
+}
+
+fn oset(name, v) {
+    push(OUT_NAMES, name)
+    push(OUT_IVS, v)
+}
+
+fn sc(x) {
+    return L.rs(x, [])
+}
+
+# ---------------------------------------------------------------- 32-bit pieces
+
+fn bits32(x) {
+    let (b, _m) = O.ubits(x.w, 32)
+    return b
+}
+
+fn word(bits) {
+    let terms = []
+    for i in 0..32 {
+        push(terms, (O.mulc(bits[i], bit_shl(1, i)), 1))
+    }
+    return L.ivi(O.lin(terms), 0, M32)
+}
+
+# prng_key(F, ctr) = lowbias32(F_lo ^ lowbias32(ctr)) ^ F_hi for a wire F in [0, 2^32) (F_hi = 0)
+fn key_dyn(F, ctr) {
+    let (h, _a, _b) = O.lowbias32(bits32(ctr))
+    let fb = bits32(F)
+    let x = []
+    for i in 0..32 {
+        push(x, O.xor(h[i], fb[i]))
+    }
+    let (k, _c, _d) = O.lowbias32(x)
+    return word(k)
+}
+
+# lowbias32((key + j) mod 2^32) for a wire j >= 0
+fn draw(key, j) {
+    let s = L.add(key, j)
+    let (b, _m) = O.ubits(s.w, 33)
+    let (h, _a, _c) = O.lowbias32(b[0..32])
+    return word(h)
+}
+
+# ---------------------------------------------------------------- S: the next cell's addresses
+
+fn part_s() {
+    let T = k1("T")
+    let zrow = port("zrow", [], 0, 15)
+    let zpos = port("zpos", [], 0, T - 1)
+    let zctr = port("zctr", [], 0, bit_shl(1, 21))
+    let zF = port("zF", [], 0, M32)
+    let roh = L.onehot(zrow)
+    let j = L.pick(roh, SLOT)
+    let dr = draw(key_dyn(zF, zctr), j)
+    let qrep = L.udiv_cr(dr, k1("NTABLE"))
+    let leaves = kv("leaves")
+    let ql = L.pick(L.onehot(L.udiv_cr(dr, len(leaves))), leaves)
+    let qc = L.udiv_cr(dr, k1("NPAIRS"))
+    let lrow = L.band([L.ge(zrow, 8), L.bnot(L.ge(zrow, 12))])
+    let q = L.select(lrow, ql, qc)
+    let m = L.udiv_cr(zrow, 2)
+    let cell = L.lin([(L.mulc(q, 2 * T), 1), (L.mulc(m, T), 1), (zpos, 1)])
+    oset("addr.Z.entry", L.mulc(qrep, 5))
+    oset("addr.Z.ctok", cell)
+    oset("addr.Z.ctgt", cell)
+    oset("addr.Z.csi", cell)
+}
+
+# ---------------------------------------------------------------- U: the labeler and the copy
+
+# a template symbol: (code, constant): code 0 the constant, 1 NUM + a, 2 NUM + b, 3 BOOK_A + book, 4 the skill's
+# token, 5 the answer
+fn prompt(kind) {
+    let o = [(0, tok("BOS"))]
+    if kind > 0 {
+        let kt = [0, tok("DELEGATE"), tok("NEST"), tok("DEEP")]
+        push(o, (0, kt[kind]))
+    }
+    push(o, (3, 0))
+    push(o, (1, 0))
+    push(o, (0, tok("PLUS")))
+    push(o, (2, 0))
+    if kind == 0 { push(o, (0, tok("EQ"))) } else { push(o, (0, tok("QEND"))) }
+    return o
+}
+
+# the conversation's answer: the skill's label, or UNKNOWN when an actor of the chain below would delegate at depth 2
+# (kind steps to the leaf from depth: a non-leaf actor at depth 2 answers ERROR, and that is passed up)
+fn answer(kind, depth) {
+    if kind > 0 && kind + depth >= 3 { return (0, tok("UNKNOWN")) }
+    return (5, 0)
+}
+
+# actor_mid_data.teacher's rows for one actor-local conversation (kind, depth, mode): (symbols, learned)
+fn template(kind, depth, mode) {
+    let s = prompt(kind)
+    let lr = []
+    for _x in s {
+        push(lr, 0)
+    }
+    if kind == 0 {
+        if mode == 1 {
+            push(s, (4, 0))
+            push(lr, 0)
+        }
+    } else {
+        push(s, (0, tok("ASK")))
+        push(lr, 1)
+        for x in prompt(kind - 1) {
+            push(s, x)
+            push(lr, 1)
+        }
+        push(s, (0, tok("GO")))
+        push(lr, 1)
+        if depth == 2 {
+            push(s, (0, tok("ERROR")))
+            push(s, (0, tok("DONE")))
+            push(lr, 0)
+            push(lr, 0)
+        } else {
+            push(s, (0, tok("RESULT")))
+            push(s, answer(kind, depth))
+            push(s, (0, tok("DONE")))
+            push(lr, 0)
+            push(lr, 0)
+            push(lr, 0)
+        }
+    }
+    push(s, (0, tok("PUBLISH")))
+    push(s, answer(kind, depth))
+    push(s, (0, tok("RET")))
+    push(lr, 1)
+    push(lr, 1)
+    push(lr, 1)
+    return (s, lr)
+}
+
+# the compiled skill net, gate for gate: inputs {name: IV} -> {output name: IV} held to (lo, hi) by assumes
+fn skill(inputs, outs) {
+    let n = k1("skill_n")
+    let v0 = kv("skill_v0")
+    let ids = []
+    for i in 0..n {
+        push(ids, B.const(v0[i]))
+    }
+    for e in inputs {
+        let w = unwrap(map_get(SKILL_IN, e.0))
+        ids[w] = e.1.w.d[0]
+    }
+    for op in OPS {
+        let Lf = []
+        for t in op.1 {
+            push(Lf, (nd.scalar(ids[t.0]), t.1))
+        }
+        let Gf = []
+        for t in op.2 {
+            push(Gf, (nd.scalar(ids[t.0]), t.1))
+        }
+        if len(Lf) == 0 { push(Lf, (nd.scalar(B.ZERO), 1)) }
+        if len(Gf) == 0 { push(Gf, (nd.scalar(B.ZERO), 1)) }
+        ids[op.0] = B.gate(Lf, Gf).d[0]
+    }
+    let res = map_new()
+    for o in outs {
+        let w = ids[unwrap(map_get(SKILL_OUT, o.0))]
+        map_set(res, o.0, L.assume(L.iv(nd.scalar(w), R(0) - big.pow2(61), big.pow2(61)), o.1, o.2))
+    }
+    return res
+}
+
+fn part_u() {
+    let T = k1("T")
+    let D = k1("D")
+    let V = k1("V")
+    let zrow = port("zrow", [], 0, 15)
+    let zpos = port("zpos", [], 0, T - 1)
+    let entry = port("Z.entry", [5], 0, 30)
+    let ctok = port("Z.ctok", [], 0, V - 1)
+    let ctgt = port("Z.ctgt", [], -1, V - 1)
+    let csi = port("Z.csi", [], 0, 31)
+    let kind = L.fact(sc(L.take(entry, 0, 0)), R(0), R(3))
+    let a = sc(L.take(entry, 0, 1))
+    let b = sc(L.take(entry, 0, 2))
+    let book = L.fact(sc(L.take(entry, 0, 3)), R(0), R(2))
+    let depth = L.fact(sc(L.take(entry, 0, 4)), R(0), R(2))
+    let rep = L.bnot(L.ge(zrow, 8))
+    let m = L.udiv_cr(zrow, 2)
+    let NUM = tok("NUM")
+    # the skill on the leaf's visible question: inline [BOS, BOOK, a, +, b, =, PUBLISH], token [PAD, BOS, BOOK, a, +, b, =]
+    let na = L.addk(a, NUM)
+    let nb = L.addk(b, NUM)
+    let bk = L.addk(book, tok("BOOK_A"))
+    let ki = [L.constk(tok("BOS")), bk, na, L.constk(tok("PLUS")), nb, L.constk(tok("EQ")), L.constk(tok("PUBLISH"))]
+    let kt = [L.constk(tok("PAD")), L.constk(tok("BOS")), bk, na, L.constk(tok("PLUS")), nb, L.constk(tok("EQ"))]
+    let ins = [("live", L.constk(1)), ("token_mode", m)]
+    for i in 0..7 {
+        push(ins, (format("t{}", i), L.select(m, kt[i], ki[i])))
+    }
+    let outs = [("valid", 1, 1), ("sum", 0, 60), ("token", 0, V - 1)]
+    for i in 0..31 {
+        push(outs, (format("y{}", i), 0, 1))
+    }
+    let sk = skill(ins, outs)
+    let sm = L.mink(unwrap(map_get(sk, "sum")), 30)
+    let books = kv("books")
+    let bidx = L.lin([(L.mink(book, 1), 31), (sm, 1)])
+    let label = L.addk(L.pick(L.onehot(L.fact(bidx, R(0), R(61))), books), tok("LABEL"))
+    let ans = L.select(L.eq(book, 2), L.addk(sm, NUM), label)
+    let syms = [na, nb, bk, unwrap(map_get(sk, "token")), ans]
+    # the templates: index (kind 6 + depth 2 + mode) 41 + position, one table per symbol for this and the next position
+    let NT = 24
+    let K0 = []
+    let K1 = []
+    let C0 = []
+    let C1 = []
+    let LN = []
+    for c in 0..5 {
+        push(C0, [])
+        push(C1, [])
+    }
+    for kd in 0..4 {
+        for dp in 0..3 {
+            for md in 0..2 {
+                let (s, lr) = template(kd, dp, md)
+                for p in 0..41 {
+                    for half in 0..2 {
+                        let q = p + half
+                        let code = 0
+                        let cst = tok("PAD")
+                        let learned = 0
+                        if q < len(s) {
+                            code = s[q].0
+                            cst = s[q].1
+                            learned = lr[q]
+                        }
+                        if code != 0 { cst = 0 }
+                        if half == 0 { push(K0, cst) } else {
+                            push(K1, cst)
+                            push(LN, learned)
+                        }
+                        for c in 0..5 {
+                            let v = 0
+                            if code == c + 1 { v = 1 }
+                            if half == 0 { push(C0[c], v) } else { push(C1[c], v) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let tid = L.lin([(kind, 6), (depth, 2), (m, 1)])
+    let jx = L.fact(L.lin([(L.mulc(tid, 41), 1), (zpos, 1)]), R(0), R(NT * 41 - 1))
+    let oh = L.onehot(jx)
+    let t0 = L.pick(oh, K0)
+    let t1 = L.pick(oh, K1)
+    let tt = [(t0, 1)]
+    let tn = [(t1, 1)]
+    for c in 0..5 {
+        push(tt, (L.mul(L.pick(oh, C0[c]), syms[c]), 1))
+        push(tn, (L.mul(L.pick(oh, C1[c]), syms[c]), 1))
+    }
+    let rtok = L.lin(tt)
+    let rnext = L.lin(tn)
+    let learned = L.pick(oh, LN)
+    let rtgt = L.addk(L.mul(learned, L.addk(rnext, 1)), -1)
+    # the shift: the skill's one-hot (a leaf's inline row, at position 6), or the corpus row's projection index
+    let site = L.band([L.eq(kind, 0), L.eq(m, 0), L.eq(zpos, 6)])
+    let coh = L.onehot(csi)
+    let ys = []
+    for i in 0..31 {
+        let yr = L.mul(unwrap(map_get(sk, format("y{}", i))), site)
+        let yc = coh[i + 1].1
+        push(ys, L.select(rep, yr, yc))
+    }
+    let y = L.stack(ys, 0)
+    let pv = kv("proj")
+    let proj = L.const(nd.reshape(nd.of_list(pv), [31, D]))
+    let sh = L.rs(L.matmul(L.rs(y, [1, 31]), proj), [D])
+    oset("Z.tok", L.fact(L.select(rep, rtok, ctok), R(0), R(V - 1)))
+    oset("Z.tgt", L.fact(L.select(rep, rtgt, ctgt), R(-1), R(V - 1)))
+    oset("Z.shift", sh)
+}
+
+# ---------------------------------------------------------------- main
+
+fn rstr(x) {
+    let s = str(x)
+    let p = split(s, "/")
+    return p[0]
+}
+
+fn shape_str(s) {
+    let o = []
+    for k in s {
+        push(o, str(k))
+    }
+    return join(o, ",")
+}
+
+let a = args()
+load(a[0])
+L.reset()
+if a[1] == "S" { part_s() } else { part_u() }
+let ws = []
+let lay = []
+let at = 0
+for i in 0..len(IN_NAMES) {
+    let x = IN_IVS[i]
+    let n = len(x.w.d)
+    push(lay, format("in {} {} {} {} {} {}", IN_NAMES[i], at, at + n, rstr(x.lo), rstr(x.hi), shape_str(x.w.s)))
+    at = at + n
+}
+at = 0
+for i in 0..len(OUT_NAMES) {
+    let x = OUT_IVS[i]
+    let n = len(x.w.d)
+    push(ws, nd.flat(x.w))
+    push(lay, format("out {} {} {} {} {} {}", OUT_NAMES[i], at, at + n, rstr(x.lo), rstr(x.hi), shape_str(x.w.s)))
+    at = at + n
+}
+if len(L.viol) > 0 {
+    let vs = []
+    for v in L.viol {
+        push(vs, L.flat(v))
+    }
+    let d = L.sumax(L.cat(vs, 0), -1)
+    push(ws, nd.flat(d.w))
+    push(lay, format("out {} {} {} {} {} {}", "dom", at, at + 1, rstr(d.lo), rstr(d.hi), ""))
+}
+let pw = B.port_wires()
+let r = B.finish(nd.mk(pw, [len(pw)]), nd.cat(ws, 0), a[2])
+push(lay, format("size {}", B.nw))
+write_file(a[2] + "/layout.txt", join(lay, "\n") + "\n")
+print(format("gates {} wires {} edges {}", r.0, r.1, r.2))
