@@ -213,7 +213,7 @@ fn _form(ks: list[int], vs: list[str], c: int) -> str {
     let s = ""
     for i in 0..len(ks) { s = s + _term(ks[i], vs[i]) }
     if c != 0 || s == "" { s = s + format(" + {}", c) }
-    s = substr(s, 3, len(s) - 3)
+    s = substr(s, 3, len(s))
     if substr(s, 0, 1) == "-" { return s }
     return s
 }
@@ -284,7 +284,7 @@ fn replace_body(src: str, fname: str, body: str) -> str {
     assert(i >= 0, "search: no function " + fname)
     let j = find_from(src, "{\n", i) + 2
     let k = find_from(src, "\n}\n", j - 1) + 1
-    return substr(src, 0, j) + body + substr(src, k, len(src) - k)
+    return substr(src, 0, j) + body + substr(src, k, len(src))
 }
 
 fn find_str(s: str, p: str) -> int { return find_from(s, p, 0) }
@@ -293,7 +293,7 @@ fn find_from(s: str, p: str, from: int) -> int {
     let n = len(p)
     let i = from
     while i + n <= len(s) {
-        if substr(s, i, n) == p { return i }
+        if substr(s, i, i + n) == p { return i }
         i = i + 1
     }
     return -1
@@ -357,7 +357,7 @@ fn maze_link(b: int) -> Target {
 fn hit_str(h: Hit, ps: list[str]) -> str {
     if h.ok == false { return format("no one-unit circuit ({} passes)", h.passes) }
     let s = source(h, ps)
-    return format("{} ({} passes)", substr(s, 11, len(s) - 12), h.passes)
+    return format("{} ({} passes)", substr(s, 11, len(s) - 1), h.passes)
 }
 
 fn main() {
