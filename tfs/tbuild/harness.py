@@ -38,3 +38,18 @@ def run_tern(src, args, compiled=False, timeout=600, env=None):
     if r.returncode:
         raise RuntimeError(f'tern build failed ({r.returncode}):\n{r.stdout[-3000:]}\n{r.stderr[-3000:]}')
     return r.stdout
+
+
+def load_layout(d):
+    """(in_layout, out_layout, spans, builder size) as tfs/reglu_tick.LazyCircuit records them, from layout.txt."""
+    ins, outs, spans, size = {}, {}, [], None
+    for line in (Path(d) / 'layout.txt').read_text().splitlines():
+        f = line.split(' ')
+        if f[0] in ('in', 'out'):
+            shape = tuple(int(x) for x in f[6].split(',')) if len(f) > 6 and f[6] else ()
+            (ins if f[0] == 'in' else outs)[f[1]] = (int(f[2]), int(f[3]), shape, int(f[4]), int(f[5]))
+        elif f[0] == 'span':
+            spans.append((f[1], int(f[2])))
+        elif f[0] == 'size':
+            size = int(f[1])
+    return ins, outs, spans, size
