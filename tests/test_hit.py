@@ -19,6 +19,7 @@ native = pytest.mark.skipif(
     reason="needs clang and an ARM64 target (macOS, or Linux natively or under qemu)",
 )
 SMALL = dict(B=4, IMG=8, D=16, H=2, F=32, DG=8, NT=8, ncal=1)
+TEXT = "examples/hit_summary.tern"          # a small text corpus for the text mode
 
 
 def args_of(steps, every, neval, **kw):
@@ -50,18 +51,21 @@ def run_spec(steps, every, neval, **kw):
     dict(SMALL, mode=1, disc=1, wq=1, alibi=65536, posfix=1, alpha=16384, nsteps=4),   # the hybrid's weights
     dict(SMALL, mode=0, pred=2, wq=1, lr=8388608),
     dict(SMALL, mode=0, pred=1, wq=1, sched=1, start=2, total=10, warmup=3),    # the schedule, a later start
+    dict(SMALL, mode=1, text=1, corpus=TEXT),                                     # bytes of a text file
+    dict(SMALL, mode=0, text=1, corpus=TEXT, wq=1, levels=1, alibi=65536, posfix=1),
+    dict(SMALL, mode=2, text=1, corpus=TEXT),
 ])
 def test_matches_spec(kw):
     want = run_spec(3, 3, 1, **kw)
     assert run_tern(args_of(3, 3, 1, **kw)) == want
-    assert want[-1].startswith("sample")
+    assert want[-1].startswith("sample") or want[-1].startswith("|")
 
 
 @native
 def test_compiled_matches_interpreter(tmp_path):
     exe = str(tmp_path / "hit_int")
     build(PROG.read_text(), exe, str(PROG))
-    for kw in (dict(mode=1), dict(mode=2), dict(mode=1, disc=1)):
+    for kw in (dict(mode=1), dict(mode=2), dict(mode=1, disc=1), dict(mode=1, text=1, corpus=TEXT)):
         args = args_of(3, 3, 1, **dict(SMALL, **kw))
         assert run_tern(args, exe=exe) == run_tern(args)
 
@@ -151,6 +155,18 @@ def test_discrete_masking_and_sampler():
     assert (R.PAL[img] == R.images(c.B, c.IMG, c.seed, 1000)[0]).all()  # the indices are the image's colours
     out = net.disc_sample(5, 1)
     assert out.shape == (c.B, c.IMG, c.IMG) and out.min() >= 0 and out.max() < R.NPAL
+
+
+def test_text_data(tmp_path):
+    f = tmp_path / "t.txt"
+    f.write_bytes(b"ab\n\nlonger than four\nx\xc3\xa9")
+    L = R.text_lines(str(f), 4)
+    assert L.tolist() == [[97, 98, 10, 10], [10] * 4, list(b"long"), [120, 195, 169, 10]]
+    assert R.byte_class(np.array([32, 10, 97, 90, 48, 95, 200, 33, 123])).tolist() == [0, 0, 1, 1, 1, 1, 1, 2, 2]
+    for v in range(-128, 128):                                              # the trit code is balanced ternary
+        assert sum(int(t) * 3 ** k for k, t in enumerate(R.trit_code(np.array(v), 6))) == v
+    p = np.array([1, 2, 3, 1000, 1 << 24])
+    assert (np.abs(R.log2q10(p) / 1024 - np.log2(p)) < 2 / 1024).all()
 
 
 def test_data():

@@ -19,6 +19,10 @@
 #       nsteps=S: the discrete sampler's steps (default NT; N / S tokens unmasked per step);
 #       alpha=A: every block's residual update scaled by A (Q15; 32768: none), as lol_int.tern's damping;
 #       alibi=S: 2-D ALiBi, head h's scores at full resolution get -(S >> h) per patch of Manhattan distance (Q16);
+#       text=1 corpus=PATH: masked discrete diffusion over text (implies disc=1): a grid of IMG / PS lines of
+#       (IMG / PS) PS^2 bytes of the file PATH (lines cut and padded with newlines), a token = PS^2 bytes of a line, each
+#       byte in as its 6 balanced trits, out as a 256-way softmax; training windows from the first 90 % of the lines,
+#       validation from the rest; prints the bits per byte bound, groups and samples as text;
 #       posfix=1: the position table starts as 2-D thermometer codes (row, column) instead of random trits; ppm=1 writes the final samples to hit_samples.ppm
 #       and (grouping modes) validation images, their noised inputs and the groups to hit_groups.ppm
 #
@@ -86,12 +90,18 @@ let TOTAL = 0
 let WARMUP = -1
 let START = 0
 let CKPT = 0
+let TEXT = 0
+let CORPUS = "docs/LANGUAGE.md"
 for a in args() {
     let kv = split(a, "=")
     if len(kv) != 2 { panic(format("hit_int: expected key=value, got {}", a)) }
     let k = kv[0]
     if k == "save" || k == "load" {          # weight files <prefix>_*.npy
         if k == "save" { SAVEP = kv[1] } else { LOADP = kv[1] }
+        continue
+    }
+    if k == "corpus" {
+        CORPUS = kv[1]
         continue
     }
     let v = parse_int(kv[1])
@@ -106,7 +116,7 @@ for a in args() {
     } else if k == "seed" { SEED = v } else if k == "ppm" { PPM = v } else if k == "pred" { PRED = v } else if k == "overfit" { OVERFIT = v } else if k == "tadd" { TADD = v } else if k == "levels" { LEVELS = v } else if k == "disc" { DISC = v } else if k == "ZS" { ZS = v
     } else if k == "wcap" { WCAP = v } else if k == "posfix" { POSFIX = v } else if k == "alibi" { ALIBI = v } else if k == "alpha" { ALPHA = v } else if k == "nsteps" { NSTEPS = v } else if k == "wq" { WQ = v } else if k == "lr" { LR = v } else if k == "sched" { SCHED = v
     } else if k == "total" { TOTAL = v } else if k == "warmup" { WARMUP = v } else if k == "start" { START = v
-    } else if k == "ckpt" { CKPT = v
+    } else if k == "ckpt" { CKPT = v } else if k == "text" { TEXT = v
     } else { panic(format("hit_int: unknown key {}", k)) }
 }
 let C = 3
@@ -117,10 +127,16 @@ let NPAL = 6
 let PP = PS * PS                             # pixels per patch
 let PDIN = PD
 let PDOUT = PD
-if DISC != 0 {                               # one-hot colour or mask per pixel in; 6 logits per pixel out
-    PDIN = PP * (NPAL + 1)
-    PDOUT = PP * NPAL
+let V = NPAL                                 # the discrete alphabet: the palette colours, or bytes
+if TEXT != 0 {
+    DISC = 1
+    V = 256
 }
+if DISC != 0 {                               # one-hot colour or mask per pixel in; a logit per colour per pixel out
+    PDIN = PP * (NPAL + 1)
+    PDOUT = PP * V
+}
+if TEXT != 0 { PDIN = PP * 7 }               # text: a byte's 6 trits and the mask trit
 let L = N + 2
 let NB = NE + NM + ND
 let HD = D / H
@@ -262,6 +278,79 @@ fn noise(nb, seed, ctr) -> tensor[int64, 3] {
     let n = nb * N * PD
     let s = tsum(transpose(rand32([4, n], seed, ctr))) - 8589934592
     return reshape(rshr(s * 111, 32), [nb, N, PD])
+}
+
+# text: the file's lines as bytes (lines, W): each cut to W bytes and padded with newlines (10)
+let W = GS * PP
+fn text_lines(path) -> tensor[int64, 2] {
+    let flat: list[int] = []
+    let cur: list[int] = []
+    for b in read_bytes(path) {
+        if b == 10 {
+            for x in cur { push(flat, x) }
+            for k in len(cur)..W { push(flat, 10) }
+            cur = []
+        } else if len(cur) < W {
+            push(cur, b)
+        }
+    }
+    if len(cur) > 0 {
+        for x in cur { push(flat, x) }
+        for k in len(cur)..W { push(flat, 10) }
+    }
+    return reshape(tensor(flat, "int64"), [-1, W])
+}
+let LINES = zeros("int64", [1, W])
+let NTR = 0
+if TEXT != 0 {
+    LINES = text_lines(CORPUS)
+    NTR = fdiv(shape(LINES)[0] * 9, 10)          # training windows start in the first 90 % of the lines
+    if shape(LINES)[0] - NTR < GS { panic("hit_int: the corpus is too short") }
+}
+# the windows of GS lines from line `starts` as tokens (nb, N, PP)
+fn text_idx(starts: tensor[int64, 1]) -> tensor[int64, 3] {
+    let nb = len(starts)
+    let rows = reshape(col(starts) + row(trange(GS)), [-1])
+    return reshape(take(LINES, rows), [nb, N, PP])
+}
+# 0 whitespace and control (<= 32), 1 word bytes (letters, digits, _, >= 128: UTF-8), 2 symbols
+fn byte_class(b: tensor[int64, 3]) -> tensor[int64, 3] {
+    let word = (ge(b, 48) & le(b, 57)) | (ge(b, 65) & le(b, 90)) | (ge(b, 97) & le(b, 122)) | eq(b, 95) | ge(b, 128)
+    return where(le(b, 32), 0, 2 - cast(word, "int64"))
+}
+# each token's label: the most frequent class of its bytes (the smallest on ties)
+fn text_labels(idx: tensor[int64, 3]) -> tensor[int64, 2] {
+    let nb = shape(idx)[0]
+    let cl = byte_class(idx)
+    let cnt = zeros("int64", [3, nb, N])
+    for v in 0..3 { assign(cnt[v], tsum(cast(eq(cl, v), "int64"))) }
+    return targmax(transpose(cnt, [1, 2, 0]))
+}
+# log2 of p >= 1 in Q10: normalized to [2^30, 2^31), then 10 steps of repeated squaring
+fn log2q10(p: tensor[int64, 3]) -> tensor[int64, 3] {
+    let m = p + 0
+    let n = p * 0 + 30
+    for k in 0..31 {
+        let d = cast(lt(m, 1073741824), "int64")
+        m = m * (d + 1)
+        n = n - d
+    }
+    let f = p * 0
+    for k in 0..10 {
+        m = floordiv(m * m, 1073741824)
+        let b = cast(ge(m, 2147483648), "int64")
+        f = f * 2 + b
+        m = where(gt(b, 0), floordiv(m, 2), m)
+    }
+    return n * 1024 + f
+}
+# a line of bytes as text: printable ASCII as itself, the newline padding as a space, the rest as ?
+fn render(r: ints) -> str {
+    let out: list[str] = []
+    for b in r {
+        if b >= 32 && b < 127 { push(out, chr(b)) } else if b == 10 { push(out, " ") } else { push(out, "?") }
+    }
+    return join(out, "")
 }
 
 # ---------------------------------------------------------------- parameters
@@ -938,12 +1027,23 @@ fn masked_count(j) {
 }
 fn disc_input(idx: tensor[int64, 3], msk: tensor[int64, 2]) -> tensor[int64, 3] {
     let nb = shape(idx)[0]
+    if TEXT != 0 {                           # each byte's 6 balanced trits of (byte - 128) and a mask trit
+        let m = reshape(msk, [nb, N, 1]) + zeros("int64", [nb, N, PP])
+        let f = zeros("int64", [7, nb, N, PP])
+        let v = idx - 128
+        for k in 0..6 {
+            let r = modn(v + 1, 3) - 1
+            assign(f[k], r * (1 - m))
+            v = floordiv(v - r, 3)
+        }
+        assign(f[6], m)
+        return reshape(contiguous(transpose(f, [1, 2, 3, 0])), [nb, N, PP * 7]) * 64
+    }
     let v = where(gt(reshape(msk, [nb, N, 1]), 0), NPAL, idx)
     let oh = cast(eq(reshape(v, [nb, N, PP, 1]), reshape(trange(NPAL + 1), [1, 1, 1, NPAL + 1])), "int64")
     return reshape(oh, [nb, N, PP * (NPAL + 1)]) * 64
 }
-fn disc_data(im: Images, j: tensor[int64, 1], ctr) -> Data {
-    let idx = patch_idx(colour_index(im.img))
+fn disc_data(idx: tensor[int64, 3], cls: tensor[int64, 1], lab: tensor[int64, 3], j: tensor[int64, 1], ctr) -> Data {
     let keys = rand32([B, N], SEED, ctr)
     let k1 = reshape(keys, [B, 1, N])
     let k2 = reshape(keys, [B, N, 1])
@@ -951,26 +1051,31 @@ fn disc_data(im: Images, j: tensor[int64, 1], ctr) -> Data {
     let rank = tsum(cast(gt(k1, k2) | (eq(k1, k2) & earlier), "int64"))
     let kc = max(floordiv((NT - j) * N, NT), 1)
     let msk = cast(lt(rank, col(kc)), "int64")
-    return Data { xt: disc_input(idx, msk), cls: im.cls, j: j, x: idx, lab: im.lab, msk: msk }
+    return Data { xt: disc_input(idx, msk), cls: cls, j: j, x: idx, lab: lab, msk: msk }
 }
 fn probs(z: tensor[int64, 2], nb, st) -> tensor[int64, 4] {
-    let zz = reshape(z, [nb, N, PP, NPAL])
+    let zz = reshape(z, [nb, N, PP, V])
     let e = iexp(shl(zz - reshape(tmax(zz), [nb, N, PP, 1]), ZS + st))     # temperature 2^-st
     let S = reshape(tsum(e), [nb, N, PP, 1])
     return floordiv(shl(e, 24) + floordiv(S, 2), S)
 }
-type Read = { G: tensor[int64, 3], correct: int, pt: int, cnt: int }
+type Read = { G: tensor[int64, 3], correct: int, pt: int, cnt: int, bnd: int }
 # masked-token cross-entropy: G for z = (p - one-hot) (Q24) x the weight (Q8), exponent 48 - ZS
 fn readout(z: tensor[int64, 2], bt: Data) -> Read {
     let p = probs(z, B, 0)
-    let y = cast(eq(reshape(bt.x, [B, N, PP, 1]), reshape(trange(NPAL), [1, 1, 1, NPAL])), "int64")
+    let y = cast(eq(reshape(bt.x, [B, N, PP, 1]), reshape(trange(V), [1, 1, 1, V])), "int64")
     let w = min(floordiv(zeros("int64", [B]) + NT * 256, NT - bt.j), WCAP * 256)
     let mw = bt.msk * col(w)
     let G = reshape((p - shl(y, 24)) * reshape(mw, [B, N, 1, 1]), [B, N, PDOUT])
     let m3 = reshape(bt.msk, [B, N, 1])
-    let correct = total(cast(eq(targmax(reshape(z, [B, N, PP, NPAL])), bt.x), "int64") * m3)
-    let pt = total(tsum(p * y) * m3)
-    return Read { G: G, correct: correct, pt: pt, cnt: total(bt.msk) * PP }
+    let correct = total(cast(eq(targmax(reshape(z, [B, N, PP, V])), bt.x), "int64") * m3)
+    let pb = tsum(p * y)
+    let pt = total(pb * m3)
+    # the masked bytes' cross-entropy in bits (Q10) per example x N / (masked tokens), summed: over a validation
+    # batch with evenly spread levels, the discrete diffusion bound on the bits
+    let ce = tsum(reshape((shl(zeros("int64", [B, N, PP]) + 24, 10) - log2q10(max(pb, 1))) * m3, [B, N * PP]))
+    let bnd = tsum(floordiv(ce * N, max(tsum(bt.msk), 1)))
+    return Read { G: G, correct: correct, pt: pt, cnt: total(bt.msk) * PP, bnd: bnd }
 }
 # (adjacent pixel pairs of one colour x1000, colours per image x1000) of colour-index images
 fn image_stats(ci: tensor[int64, 3]) -> (int, int) {
@@ -991,10 +1096,10 @@ fn sample_masked(s, ns) {
     return max(1, fdiv(N * (ns - s), ns))
 }
 fn disc_sample(ctr, st, order) -> tensor[int64, 3] {
-    let cls = modn(trange(B), NCLS)
+    let cls = modn(trange(B), NCLS) * (1 - TEXT)
     let idx = zeros("int64", [B, N, PP])
     let msk = zeros("int64", [B, N]) + 1
-    let tri = cast(le(col(trange(NPAL)), row(trange(NPAL))), "int64")
+    let tri = cast(le(col(trange(V)), row(trange(V))), "int64")
     let NS = NSTEPS
     if NS == 0 { NS = NT }
     for s in 0..NS {
@@ -1006,9 +1111,9 @@ fn disc_sample(ctr, st, order) -> tensor[int64, 3] {
         }
         let p = probs(tp.z, B, ste)
         let u = reshape(floordiv(rand32([B, N, PP], SEED, ctr + 1 + s), 256), [B, N, PP, 1])
-        let cp = reshape(reshape(p, [B * N * PP, NPAL]) @ tri, [B, N, PP, NPAL])
-        let ch = min(tsum(cast(le(cp, u), "int64")), NPAL - 1)
-        let pc = tsum(tsum(p * cast(eq(reshape(ch, [B, N, PP, 1]), reshape(trange(NPAL), [1, 1, 1, NPAL])), "int64")))
+        let cp = reshape(reshape(p, [B * N * PP, V]) @ tri, [B, N, PP, V])
+        let ch = min(tsum(cast(le(cp, u), "int64")), V - 1)
+        let pc = tsum(tsum(p * cast(eq(reshape(ch, [B, N, PP, 1]), reshape(trange(V), [1, 1, 1, V])), "int64")))
         let cf = pc
         if order != 0 { cf = rand32([B, N], SEED, ctr + 1000 + s) }          # random order, as training masks
         let conf = where(gt(msk, 0), cf, -1)
@@ -1018,6 +1123,7 @@ fn disc_sample(ctr, st, order) -> tensor[int64, 3] {
         idx = where(gt(reshape(nw, [B, N, 1]), 0), ch, idx)
         msk = msk * (1 - nw)
     }
+    if TEXT != 0 { return reshape(idx, [B, GS, W]) }           # (B, lines, bytes)
     return unpatch_idx(idx)
 }
 fn noised(x: tensor[int64, 3], j: tensor[int64, 1], eps: tensor[int64, 3]) -> tensor[int64, 3] {
@@ -1025,9 +1131,13 @@ fn noised(x: tensor[int64, 3], j: tensor[int64, 1], eps: tensor[int64, 3]) -> te
     return floordiv(j3 * x + (NT - j3) * eps + NT / 2, NT)
 }
 fn train_batch(ctr) -> Data {
+    if TEXT != 0 {
+        let idx = text_idx(modn(rand32([B], SEED, ctr), NTR - GS + 1))
+        return disc_data(idx, zeros("int64", [B]), zeros("int64", [1, 1, 1]), modn(rand32([B], SEED, ctr + 1), NT), ctr + 2)
+    }
     let im = images(B, SEED, ctr)
     let j = modn(rand32([B], SEED, ctr + 1), NT)
-    if DISC != 0 { return disc_data(im, j, ctr + 2) }
+    if DISC != 0 { return disc_data(patch_idx(colour_index(im.img)), im.cls, im.lab, j, ctr + 2) }
     let x = patchify(im.img)
     return Data { xt: noised(x, j, noise(B, SEED, ctr + 2)), cls: im.cls, j: j, x: x, lab: im.lab, msk: zeros("int64", [1, 1]) }
 }
@@ -1092,9 +1202,13 @@ fn train_step(ctr) -> list[int] {
 # ---------------------------------------------------------------- evaluation
 
 fn val_batch(i) -> Data {
-    let im = images(B, SEED, 9000000 + i)
     let j = modn(trange(B) + i * B, NT)
-    if DISC != 0 { return disc_data(im, j, 9500000 + i) }
+    if TEXT != 0 {
+        let idx = text_idx(NTR + modn(rand32([B], SEED, 9000000 + i), shape(LINES)[0] - NTR - GS + 1))
+        return disc_data(idx, zeros("int64", [B]), zeros("int64", [1, 1, 1]), j, 9500000 + i)
+    }
+    let im = images(B, SEED, 9000000 + i)
+    if DISC != 0 { return disc_data(patch_idx(colour_index(im.img)), im.cls, im.lab, j, 9500000 + i) }
     let x = patchify(im.img)
     return Data { xt: noised(x, j, noise(B, SEED, 9500000 + i)), cls: im.cls, j: j, x: x, lab: im.lab,
                   msk: zeros("int64", [1, 1]) }
@@ -1107,24 +1221,27 @@ fn evaluate(i) -> list[int] {
     let wl = 0
     let se = 0
     let cnt = 0
+    let bnd = 0
     if DISC != 0 {
         let rd = readout(tp.z, bt)
         wl = rd.correct
         se = rd.pt
         cnt = rd.cnt
+        bnd = rd.bnd
     } else {
         let d = xhat_of(tp) - bt.x
         wl = total(d * d * reshape(weights(bt.j), [B, 1, 1]))
         se = total(d * d)
     }
-    if MODE == 0 { return [wl, se, B * N, B * N, B * NB * L, cnt] }
+    if MODE == 0 { return [wl, se, B * N, B * N, B * NB * L, cnt, bnd] }
     let g = tp.g[0]
-    let pl = patch_labels(bt.lab)
+    let pl = zeros("int64", [B, N])
+    if TEXT != 0 { pl = text_labels(bt.x) } else { pl = patch_labels(bt.lab) }
     let ol = cast(eq(reshape(pl, [B, N, 1]), reshape(trange(3), [1, 1, 3])), "int64")
     let pc = tr3(g.Mem) @ ol
     let pur = total(tmax(pc))
     let tb = B * (NE + ND) * L + NM * tsum(g.Kb + 2)
-    return [wl, se, tsum(g.Kb), pur, tb, cnt]
+    return [wl, se, tsum(g.Kb), pur, tb, cnt, bnd]
 }
 
 fn sample(ctr) -> (tensor[int64, 3], int) {
@@ -1216,12 +1333,19 @@ for t in START..START + STEPS {
         tn = tn + 1
     }
     if (t + 1) - fdiv(t + 1, EVERY) * EVERY == 0 {
-        let tot = ints_zeros(6)
+        let tot = ints_zeros(7)
         for i in 0..NEVAL {
             let ev = evaluate(i)
-            for k in 0..6 { tot[k] = tot[k] + ev[k] }
+            for k in 0..7 { tot[k] = tot[k] + ev[k] }
         }
         let n = NEVAL * B
+        if TEXT != 0 {
+            print(format("step {}: train acc {} val acc {} bpb {} groups {} purity {} tokblocks {}", t + 1,
+                         fdiv(trs[0] * 1000, trs[2]), fdiv(tot[0] * 1000, tot[5]), fdiv(tot[6] * 1000, n * N * PP * 1024),
+                         fdiv(tot[2] * 1000, n * N), fdiv(tot[3] * 1000, n * N), fdiv(tot[4], n)))
+            for k in 0..3 { trs[k] = 0 }
+            continue
+        }
         if DISC != 0 {
             print(format("step {}: train acc {} p {} val acc {} p {} groups {} purity {} tokblocks {}", t + 1,
                          fdiv(trs[0] * 1000, trs[2]), fdiv(trs[1] * 1000, trs[2] * 16777216), fdiv(tot[0] * 1000, tot[5]),
@@ -1239,6 +1363,53 @@ for t in START..START + STEPS {
     }
 }
 if SAVEP != "" { save_weights(SAVEP) }
+if TEXT != 0 {
+    if LEVELS != 0 {                         # masked-byte accuracy per time level (x1000)
+        let cor = ints_zeros(NT)
+        let cnl = ints_zeros(NT)
+        for i in 0..NEVAL {
+            let bt = val_batch(i)
+            let tp = forward(bt.xt, bt.j, bt.cls)
+            let hb = tsum(tsum(cast(eq(targmax(reshape(tp.z, [B, N, PP, V])), bt.x), "int64") * reshape(bt.msk, [B, N, 1])))
+            let mb = tsum(bt.msk)
+            for b in 0..B {
+                cor[bt.j[b]] = cor[bt.j[b]] + hb[b]
+                cnl[bt.j[b]] = cnl[bt.j[b]] + mb[b] * PP
+            }
+        }
+        let parts: list[str] = []
+        for k in 0..NT { push(parts, str(fdiv(cor[k] * 1000, max(cnl[k], 1)))) }
+        print("levels: " + join(parts, " "))
+    }
+    if MODE != 0 {                           # the input at level 3 NT / 4 (masked bytes _) and each token's group letter
+        let bt0 = val_batch(0)
+        let bt = disc_data(bt0.x, bt0.cls, bt0.lab, zeros("int64", [B]) + NT * 3 / 4, 9500000)
+        let tp = forward(bt.xt, bt.j, bt.cls)
+        let gid = targmax(tp.g[0].Mem)
+        let shown = reshape(where(gt(reshape(bt.msk, [B, N, 1]), 0), 95, bt.x), [B, GS, W])
+        let letters = reshape(zeros("int64", [B, N, PP]) + reshape(modn(gid, 26) + 97, [B, N, 1]), [B, GS, W])
+        for b in 0..2 {
+            print(format("groups {}:", b))
+            for r in 0..GS {
+                print("|" + render(to_ints(shown[b][r])) + "|")
+                let ls: list[str] = []
+                for c in to_ints(letters[b][r]) { push(ls, chr(c)) }
+                print("|" + join(ls, "") + "|")
+            }
+        }
+    }
+    let ORD = ["confident", "random"]
+    for order in 0..2 {
+        for st in [0, 2] {
+            let smp = disc_sample(9900000, st, order)
+            print(format("sample {} T{}:", ORD[order], st))
+            for b in 0..2 {
+                for r in 0..GS { print("|" + render(to_ints(smp[b][r])) + "|") }
+            }
+        }
+    }
+    exit(0)
+}
 if DISC != 0 {
     let dimg = zeros("int64", [0, IMG, IMG])
     for i in 0..NEVAL { dimg = tconcat(dimg, colour_index(images(B, SEED, 9000000 + i).img), 0) }
@@ -1249,7 +1420,7 @@ if DISC != 0 {
         for i in 0..NEVAL {
             let bt = val_batch(i)
             let tp = forward(bt.xt, bt.j, bt.cls)
-            let hitp = tsum(cast(eq(targmax(reshape(tp.z, [B, N, PP, NPAL])), bt.x), "int64") * reshape(bt.msk, [B, N, 1]))
+            let hitp = tsum(cast(eq(targmax(reshape(tp.z, [B, N, PP, V])), bt.x), "int64") * reshape(bt.msk, [B, N, 1]))
             let hb = tsum(hitp)
             let mb = tsum(bt.msk)
             for b in 0..B {

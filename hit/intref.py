@@ -134,6 +134,63 @@ def noise(shape, seed, ctr):
     return rshr(s * 111, 32).reshape(shape)
 
 
+def text_lines(path, W):
+    """a text file's lines as bytes (lines, W): each line cut to W bytes and padded with newlines (10)."""
+    data = open(path, "rb").read()
+    lines = data.split(b"\n")
+    if lines[-1] == b"":
+        lines = lines[:-1]
+    out = np.full((len(lines), W), 10, I64)
+    for i, ln in enumerate(lines):
+        ln = ln[:W]
+        out[i, :len(ln)] = list(ln)
+    return out
+
+
+def byte_class(b):
+    """0 whitespace and control (<= 32), 1 word bytes (letters, digits, _, and >= 128: UTF-8), 2 symbols."""
+    word = ((b >= 48) & (b <= 57)) | ((b >= 65) & (b <= 90)) | ((b >= 97) & (b <= 122)) | (b == 95) | (b >= 128)
+    return np.where(b <= 32, 0, np.where(word, 1, 2))
+
+
+def text_labels(idx):
+    """each token's label: the most frequent class of its bytes (the smallest on ties)."""
+    cl = byte_class(idx)
+    return np.stack([(cl == v).sum(-1) for v in range(3)], -1).argmax(-1)
+
+
+def trit_code(v, n):
+    """balanced-ternary digits of v (least significant first): (..., n) in {-1, 0, 1}."""
+    out = []
+    for _ in range(n):
+        r = (v + 1) % 3 - 1
+        out.append(r)
+        v = (v - r) // 3
+    return np.stack(out, -1)
+
+
+def log2q10(p):
+    """log2 of p >= 1 in Q10 (floor of the bits of a 10-step repeated squaring)."""
+    m = p.astype(I64)
+    n = np.full(m.shape, 30, I64)
+    for _ in range(31):                                 # normalize to [2^30, 2^31): p = m 2^(n - 30)
+        d = (m < (1 << 30)).astype(I64)
+        m = m << d
+        n = n - d
+    f = np.zeros_like(m)
+    for _ in range(10):
+        m = (m * m) >> 30
+        b = (m >= (1 << 31)).astype(I64)
+        f = f * 2 + b
+        m = np.where(b > 0, m >> 1, m)
+    return (n << 10) + f
+
+
+def render(row):
+    """a line of bytes as text: printable ASCII as itself, newline (the padding) as a space, the rest as ?."""
+    return "".join(chr(b) if 32 <= b < 127 else (" " if b == 10 else "?") for b in row.tolist())
+
+
 def colour_index(img):
     """palette images (..., 3) -> colour indices (...)."""
     return ((img[..., None, :] == PAL).all(-1) * np.arange(6)).sum(-1)
@@ -153,7 +210,7 @@ def image_stats(cidx):
 
 class Config:
     def __init__(self, mode=1, IMG=16, PS=2, D=32, H=4, F=64, DG=16, NE=1, NM=2, ND=1, r=2, B=16, NT=16, emb=256,
-                 pins=2, AS=4, TR=2, TB=4, lam=4, ncal=2, eta=20000, gamma=100, gstep=1, pred=0, overfit=0, levels=0, tadd=0, disc=0, ZS=9, wcap=8, posfix=0, alibi=0, alpha=32768, nsteps=0, wq=0, lr=33554432, sched=0, total=0, warmup=-1, start=0, ckpt=0, seed=1):
+                 pins=2, AS=4, TR=2, TB=4, lam=4, ncal=2, eta=20000, gamma=100, gstep=1, pred=0, overfit=0, levels=0, tadd=0, disc=0, ZS=9, wcap=8, posfix=0, alibi=0, alpha=32768, nsteps=0, wq=0, lr=33554432, sched=0, total=0, warmup=-1, start=0, ckpt=0, text=0, corpus="docs/LANGUAGE.md", seed=1):
         self.mode, self.IMG, self.PS, self.D, self.H, self.F, self.DG = mode, IMG, PS, D, H, F, DG
         self.NE, self.NM, self.ND, self.r, self.B, self.NT, self.emb, self.pins = NE, NM, ND, r, B, NT, emb, pins
         self.AS, self.TR, self.TB, self.lam, self.ncal = AS, TR, TB, lam, ncal
@@ -163,12 +220,18 @@ class Config:
         self.alpha, self.wq, self.lr = alpha, wq, lr
         self.sched, self.total, self.warmup, self.start = sched, total, warmup, start   # (ckpt: the program's)
         self.nsteps = nsteps or NT              # sampling steps of the discrete sampler
+        self.text, self.corpus = text, corpus
+        if text:                                # text: a grid of GS lines x GS PP bytes, a token = PP bytes of a line
+            disc = self.disc = 1
+        self.V = 256 if text else NPAL          # the discrete alphabet: bytes, or the palette colours
         self.C = 3
         self.N = (IMG // PS) ** 2
         self.PD = self.C * PS * PS
         self.PP = PS * PS                                   # pixels per patch
         self.PDin = self.PP * (NPAL + 1) if disc else self.PD     # discrete: one-hot colour or mask per pixel
-        self.PDout = self.PP * NPAL if disc else self.PD          # discrete: 6 logits per pixel
+        if text:
+            self.PDin = self.PP * 7                                 # text: a byte's 6 trits and the mask trit
+        self.PDout = self.PP * self.V if disc else self.PD        # discrete: a logit per colour (byte) per pixel
         self.L = self.N + 2
         self.NB = NE + NM + ND
 
@@ -219,6 +282,11 @@ class IntHiT:
         self.OG = np.full(c.PD, 64, I64)
         self.tau = 0
         self.t = 0
+        if c.text:
+            GS = c.IMG // c.PS
+            self.lines = text_lines(c.corpus, GS * c.PP)
+            self.ntr = len(self.lines) * 9 // 10                # training windows start in the first 90 % of lines
+            assert len(self.lines) - self.ntr >= GS, "the corpus is too short"
         self.lrnow = c.lr
 
     def w(self, i):
@@ -653,13 +721,23 @@ class IntHiT:
         return np.where(j >= c.NT, 0, np.maximum(1, (c.N * (c.NT - j)) // c.NT))
 
     def disc_input(self, idx, msk):
-        """pixel colour indices (B, N, PP) and the token mask (B, N) -> one-hot inputs x 64 (B, N, PP (NPAL + 1))."""
+        """pixel colour indices (B, N, PP) and the token mask (B, N) -> one-hot inputs x 64 (B, N, PP (NPAL + 1)).
+        text: each byte's 6 balanced trits of (byte - 128) and a mask trit, x 64 (masked: 0 trits, mask 1)."""
+        if self.c.text:
+            m = np.broadcast_to(msk[:, :, None], idx.shape)
+            tc = trit_code(idx - 128, 6) * (1 - m)[..., None]
+            return np.concatenate([tc, m[..., None]], -1).reshape(idx.shape[0], idx.shape[1], -1) * 64
         v = np.where(msk[:, :, None] > 0, NPAL, idx)
         return (v[..., None] == np.arange(NPAL + 1)).astype(I64).reshape(idx.shape[0], idx.shape[1], -1) * 64
 
-    def disc_batch(self, img, cls, j, ctr):
+    def text_idx(self, starts):
+        """the windows of GS lines from line `starts` (B,) as tokens (B, N, PP)."""
         c = self.c
-        idx = patchify(colour_index(img)[..., None], c.PS)                      # (B, N, PP)
+        GS = c.IMG // c.PS
+        return self.lines[starts[:, None] + np.arange(GS)].reshape(len(starts), c.N, c.PP)
+
+    def disc_batch(self, idx, j, ctr):
+        c = self.c
         keys = rand32((c.B, c.N), c.seed, ctr)
         ar = np.arange(c.N)
         rank = ((keys[:, None, :] > keys[:, :, None]) | ((keys[:, None, :] == keys[:, :, None]) &
@@ -672,26 +750,37 @@ class IntHiT:
         sum of p[target] (Q24), masked pixels)."""
         c = self.c
         B = len(j)
-        zz = z.reshape(B, c.N, c.PP, NPAL)
+        zz = z.reshape(B, c.N, c.PP, c.V)
         l = (zz - zz.max(-1, keepdims=True)) << c.ZS
         e = iexp(l)
         S = e.sum(-1, keepdims=True)
         p = ((e << 24) + S // 2) // S
-        y = (idx[..., None] == np.arange(NPAL)).astype(I64)
+        y = (idx[..., None] == np.arange(c.V)).astype(I64)
         w = np.minimum((c.NT << 8) // (c.NT - j), c.wcap << 8)
         mw = msk * w[:, None]
         G = ((p - (y << 24)) * mw[:, :, None, None]).reshape(B, c.N, c.PDout)
         m4 = np.broadcast_to(msk[:, :, None], idx.shape)
         correct = int(((zz.argmax(-1) == idx) * m4).sum())
-        pt = int(((p * y).sum(-1) * m4).sum())
-        return (G, 48 - c.ZS), correct, pt, int(m4.sum()), p
+        pb = (p * y).sum(-1)
+        pt = int((pb * m4).sum())
+        # the masked bytes' cross-entropy in bits (Q10) per example, x N / (masked tokens): summed over the examples
+        # of a validation batch whose levels are spread evenly, the discrete diffusion bound on the bits per token
+        ce = (((24 << 10) - log2q10(np.maximum(pb, 1))) * m4).sum((1, 2))
+        bnd = int((ce * c.N // np.maximum(msk.sum(1), 1)).sum())
+        return (G, 48 - c.ZS), correct, pt, int(m4.sum()), p, bnd
 
     def train_batch(self, ctr):
         c = self.c
+        if c.text:
+            idx = self.text_idx(rand32((c.B,), c.seed, ctr) % (self.ntr - c.IMG // c.PS + 1))
+            cls = np.zeros(c.B, I64)
+            j = rand32((c.B,), c.seed, ctr + 1) % c.NT
+            xin, idx, msk = self.disc_batch(idx, j, ctr + 2)
+            return xin, cls, j, idx, None, msk
         if c.disc:
             img, cls, lab = images(c.B, c.IMG, c.seed, ctr)
             j = rand32((c.B,), c.seed, ctr + 1) % c.NT
-            xin, idx, msk = self.disc_batch(img, cls, j, ctr + 2)
+            xin, idx, msk = self.disc_batch(patchify(colour_index(img)[..., None], c.PS), j, ctr + 2)
             return xin, cls, j, idx, lab, msk
         img, cls, lab = images(c.B, c.IMG, c.seed, ctr)
         x = patchify(img, c.PS)
@@ -706,7 +795,7 @@ class IntHiT:
         xt, cls, j, x = bt[:4]
         xhat, tape = self.forward(xt, j, cls)
         if c.disc:
-            G, correct, pt, cnt, _ = self.readout(xhat, x, bt[5], j)
+            G, correct, pt, cnt, _, _ = self.readout(xhat, x, bt[5], j)
             self.backward(tape, G)
         else:
             wq = self.weights(j)[:, None, None]
@@ -737,11 +826,17 @@ class IntHiT:
 
     def val_batch(self, i):
         c = self.c
+        if c.text:
+            GS = c.IMG // c.PS
+            idx = self.text_idx(self.ntr + rand32((c.B,), c.seed, 9000000 + i) % (len(self.lines) - self.ntr - GS + 1))
+            j = (np.arange(c.B) + i * c.B) % c.NT
+            xin, idx, msk = self.disc_batch(idx, j, 9500000 + i)
+            return xin, np.zeros(c.B, I64), j, idx, text_labels(idx), msk
         img, cls, lab = images(c.B, c.IMG, c.seed, 9000000 + i)
         x = patchify(img, c.PS)
         j = (np.arange(c.B) + i * c.B) % c.NT
         if c.disc:
-            xin, idx, msk = self.disc_batch(img, cls, j, 9500000 + i)
+            xin, idx, msk = self.disc_batch(patchify(colour_index(img)[..., None], c.PS), j, 9500000 + i)
             return xin, cls, j, idx, patch_labels(lab, c.PS), msk
         eps = noise(x.shape, c.seed, 9500000 + i)
         xt = (j[:, None, None] * x + (c.NT - j)[:, None, None] * eps + c.NT // 2) // c.NT
@@ -754,44 +849,45 @@ class IntHiT:
         xt, cls, j, x, pl = bt[:5]
         xhat, tape = self.forward(xt, j, cls)
         if c.disc:
-            _, wl, se, cnt, _ = self.readout(xhat, x, bt[5], j)          # correct, sum p[target]; masked pixels
+            _, wl, se, cnt, _, bnd = self.readout(xhat, x, bt[5], j)     # correct, sum p[target]; masked pixels
         else:
             d = xhat - x
             wl = int((d * d * self.weights(j)[:, None, None]).sum())
             se = int((d * d).sum())
-            cnt = 0
+            cnt = bnd = 0
         if c.mode == 0:
-            return wl, se, c.B * c.N, c.B * c.N, c.B * c.NB * c.L, cnt
+            return wl, se, c.B * c.N, c.B * c.N, c.B * c.NB * c.L, cnt, bnd
         gt = tape["g"]
         ol = (pl[:, :, None] == np.arange(3)[None, None, :]).astype(I64)
         pc = mm(gt["Mem"].transpose(0, 2, 1), ol)                                     # (B, K, 3)
         pur = int(pc.max(-1).sum())
         Kb = gt["Kb"]
         tb = int(c.B * (c.NE + c.ND) * c.L + c.NM * (Kb + 2).sum())
-        return wl, se, int(Kb.sum()), pur, tb, cnt
+        return wl, se, int(Kb.sum()), pur, tb, cnt, bnd
 
     def disc_sample(self, ctr, st=0, order=0):
         """B samples (classes 0, 1, 2, 3, 0, ...) from all-masked, NT steps: each step samples every masked pixel
         from p (Q24, by a uniform 24-bit draw against the cumulative probabilities) and unmasks the tokens with the
         largest sum of their pixels' p, down to the next level's masked count. Returns colour indices (B, IMG, IMG)."""
         c = self.c
-        cls = np.arange(c.B) % NCLS
+        cls = np.arange(c.B) % NCLS * (1 - c.text)
+        V = c.V
         idx = np.zeros((c.B, c.N, c.PP), I64)
         msk = np.ones((c.B, c.N), I64)
-        tri = np.triu(np.ones((NPAL, NPAL), I64))
+        tri = np.triu(np.ones((V, V), I64))
         NS = c.nsteps
         mc = lambda s: 0 if s >= NS else max(1, c.N * (NS - s) // NS)       # masked before step s
         for s in range(NS):
             jj = np.full(c.B, s * c.NT // NS, I64)
             z, _ = self.forward(self.disc_input(idx, msk), jj, cls)
-            zz = z.reshape(c.B, c.N, c.PP, NPAL)
+            zz = z.reshape(c.B, c.N, c.PP, V)
             ste = st if st < 3 else (0 if s < NS // 4 else 2)          # st 3: 1, then 1/4 after a quarter
             e = iexp((zz - zz.max(-1, keepdims=True)) << (c.ZS + ste))      # temperature 2^-ste
             S = e.sum(-1, keepdims=True)
             p = ((e << 24) + S // 2) // S
             u = rand32((c.B, c.N, c.PP), c.seed, ctr + 1 + s) >> 8
-            ch = np.minimum((mm(p, tri) <= u[..., None]).sum(-1), NPAL - 1)
-            conf = (p * (ch[..., None] == np.arange(NPAL))).sum((-1, -2))
+            ch = np.minimum((mm(p, tri) <= u[..., None]).sum(-1), V - 1)
+            conf = (p * (ch[..., None] == np.arange(V))).sum((-1, -2))
             if order:                                            # random order, as training masks
                 conf = rand32((c.B, c.N), c.seed, ctr + 1000 + s)
             conf = np.where(msk > 0, conf, -1)
@@ -801,6 +897,8 @@ class IntHiT:
             np.put_along_axis(new, top, 1, axis=1)
             idx = np.where(new[..., None] > 0, ch, idx)
             msk = msk * (1 - new)
+        if c.text:
+            return idx.reshape(c.B, c.IMG // c.PS, -1)                          # (B, lines, bytes)
         return unpatchify(idx[..., None], c.PS, 1)[..., 0]
 
     def sample(self, ctr):
@@ -820,6 +918,43 @@ class IntHiT:
 
 
 # ------------------------------------------------------------------ the run (the lines examples/hit_int.tern prints)
+
+
+def text_report(net, neval, log):
+    """text: the masked accuracy per level, two validation windows with their groups, samples as text."""
+    c = net.c
+    GS = c.IMG // c.PS
+    if c.levels:
+        cor = np.zeros(c.NT, I64)
+        cnt = np.zeros(c.NT, I64)
+        for i in range(neval):
+            bt = net.val_batch(i)
+            z, _ = net.forward(bt[0], bt[2], bt[1])
+            hit = (z.reshape(c.B, c.N, c.PP, c.V).argmax(-1) == bt[3]) * bt[5][:, :, None]
+            for b in range(c.B):
+                cor[bt[2][b]] += int(hit[b].sum())
+                cnt[bt[2][b]] += int(bt[5][b].sum()) * c.PP
+        log("levels: " + " ".join(str(int(cor[k]) * 1000 // max(int(cnt[k]), 1)) for k in range(c.NT)))
+    if c.mode != 0:                     # the input at level 3 NT / 4 (masked bytes _) and each token's group letter
+        bt = net.val_batch(0)
+        jj = np.full(c.B, c.NT * 3 // 4, I64)
+        xin, idx, msk = net.disc_batch(bt[3], jj, 9500000)
+        _, tape = net.forward(xin, jj, bt[1])
+        gid = tape["g"]["Mem"].argmax(-1)                                          # (B, N)
+        for b in range(2):
+            log(f"groups {b}:")
+            shown = np.where(np.broadcast_to(msk[b][:, None], idx[b].shape) > 0, 95, idx[b]).reshape(GS, -1)
+            letters = np.repeat(gid[b] % 26 + 97, c.PP).reshape(GS, -1)
+            for r in range(GS):
+                log("|" + render(shown[r]) + "|")
+                log("|" + "".join(chr(v) for v in letters[r].tolist()) + "|")
+    for order in range(2):
+        for st in (0, 2):
+            smp = net.disc_sample(9900000, st, order)
+            log(f"sample {'random' if order else 'confident'} T{st}:")
+            for b in range(2):
+                for r in range(GS):
+                    log("|" + render(smp[b, r]) + "|")
 
 
 def run(c, steps, every, neval=2, log=print):
@@ -844,8 +979,14 @@ def run(c, steps, every, neval=2, log=print):
             tl, tn = tl + out[0], tn + 1
         if (t + 1) % every == 0:
             ev = [net.evaluate(i) for i in range(neval)]
-            tot = [sum(v[k] for v in ev) for k in range(6)]
+            tot = [sum(v[k] for v in ev) for k in range(7)]
             n = neval * c.B
+            if c.text:
+                log(f"step {t + 1}: train acc {tr[0] * 1000 // tr[2]} val acc {tot[0] * 1000 // tot[5]} "
+                    f"bpb {tot[6] * 1000 // (n * c.N * c.PP << 10)} "
+                    f"groups {tot[2] * 1000 // (n * c.N)} purity {tot[3] * 1000 // (n * c.N)} tokblocks {tot[4] // n}")
+                tr = [0, 0, 0]
+                continue
             if c.disc:
                 log(f"step {t + 1}: train acc {tr[0] * 1000 // tr[2]} p {tr[1] * 1000 // (tr[2] << 24)} "
                     f"val acc {tot[0] * 1000 // tot[5]} p {tot[1] * 1000 // (tot[5] << 24)} "
@@ -857,6 +998,9 @@ def run(c, steps, every, neval=2, log=print):
                 f"groups {tot[2] * 1000 // (n * c.N)} purity {tot[3] * 1000 // (n * c.N)} "
                 f"tokblocks {tot[4] // n}")
             tl = tn = 0
+    if c.text:
+        text_report(net, neval, log)
+        return net
     if c.disc:
         da, dc = image_stats(np.concatenate([colour_index(images(c.B, c.IMG, c.seed, 9000000 + i)[0])
                                              for i in range(neval)]))
@@ -907,5 +1051,5 @@ if __name__ == "__main__":
         elif k == "neval":
             neval = int(v)
         else:
-            kw[k] = int(v)
+            kw[k] = v if k == "corpus" else int(v)
     run(Config(**kw), steps, every, neval)
