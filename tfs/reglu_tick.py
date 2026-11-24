@@ -6,9 +6,10 @@ through its ports: blocks the executor gathers at the addresses of the state's r
 after it. Every port has a declared domain; a disabled unit reads the benign page (every port at its domain's value
 nearest 0), its violations are multiplied by its enable before they reach `dom`, and its writes are dropped.
 
-`tick_circuit(sh)` builds the whole tick (one program). `gather(sh, M, tau)` is the executor's read of tick tau from the
-reference memory (the address of each port given by the reference decode), and `writes_of(sh, out, tau)` the writes
-the program's outputs make; tests/test_reglu_tick.py checks them against tfs/reglu_tick_ref.py tick by tick.
+`tick_circuit(sh)` builds the whole tick (one program). Its S unit also computes, for the next tick, every port's
+address and zero-page bit (tfs/reglu_mem_layout.py), and for this tick every write enable; the executor
+tfs/reglu_mem.py runs it over the memory, and tests/test_reglu_tick.py checks it against tfs/reglu_tick_ref.py tick by
+tick.
 
 Python, not tern: it drives the Python lowering (tfs/flat_reglu.py via tfs/reglu_block_ops.py); see the doc for the
 leaner builder this would move to.
@@ -24,6 +25,7 @@ from . import reglu_tick_ref as TR
 from .flat_reglu import Network
 from .reglu_block_ops import IV, Lo, cat, stack
 from .reglu_hybrid import E_MAX, G_MAX
+from . import reglu_mem_layout as ML
 
 I32M = (1 << 31) - 1
 M32 = (1 << 32) - 1
@@ -327,14 +329,19 @@ def tick_fn(sh, B_out=None):
         Hi = R_('H.i', 0, N - 1)
         Bl, Bpos, Bi = R_('B.l', 0, NL - 1), R_('B.pos', 0, T - 1), R_('B.i', 0, N - 1)
         Di, Dl = R_('DW.i', 0, N - 1), R_('DW.l', 0, NL - 1)
-        Usw = R_('U.sweep', 0, 1)
+        R_('U.sweep', 0, 1)
         slot_regs = []
         for kind, tens, k in (('w', wide, sh.kw), ('c', ctens, sh.kc)):
             for s in range(k):
                 rows = max(mats[n][0] for n in tens)
                 slot_regs.append((kind, s, tens, R_(f'U.{kind}{s}.tid', 0, len(tens) - 1),
                                   R_(f'U.{kind}{s}.r', 0, rows - 1), R_(f'U.{kind}{s}.ok', 0, 1)))
-        gtid, gok = R_('U.g.tid', 0, len(gains) - 1), R_('U.g.ok', 0, 1)
+                R_(f'U.{kind}{s}.g', 0, sum(mats[n][0] for n in tens) - 1)
+        gtid = R_('U.g.tid', 0, len(gains) - 1)
+        R_('U.g.ok', 0, 1)
+        mode, traj = R_('mode', 0, 1), R_('traj', ML.CAND, ML.NV - 1)
+        R_('tpar', 0, 1)
+        R_('tparw', 0, 1)
         viol = {}
 
         def unit(name):
@@ -350,12 +357,42 @@ def tick_fn(sh, B_out=None):
         c0 = L.mulc(t1, HY.CTR_STRIDE)
         ekey = {(j, w): L.key(sh.se, L.addk(c0, 2 * j + w)) for j in range(4 * NL + 1) for w in (0, 1)}
         rkey = {n: L.key(sh.seed + ((1000 + HY.rule_index(c, n)) << 32), t1) for n in list(mats) + gains}
-        nxt = decode_gates(L, sh, L.addk(tau, 1))
-        last = L.eq(tau, sh.ticks - 1)
-        out['reg.t'] = L.add(t, last)
-        out['reg.tau'] = L.mul(L.addk(tau, 1), L.bnot(last))
+        # the mode: training ticks advance tau; an idle tick holds it at 0; the judge's request (a protected region the
+        # program only reads) takes effect at a step boundary
+        mode_req = port('S.mode_req', (1,), 0, 1).reshape(())
+        last = L.band(L.eq(tau, sh.ticks - 1), mode)
+        tau1 = L.fact(L.mul(L.mul(L.addk(tau, 1), L.bnot(last)), mode), 0, sh.ticks - 1)
+        mode1 = L.select(L.eq(tau1, 0), mode_req, mode)
+        t_1 = L.add(t, last)
+        nxt = decode_gates(L, sh, tau1)
+        for u in UNITS:
+            nxt['en.' + u] = L.mul(nxt['en.' + u], mode1)
+        tp = L.udiv_c(t_1, 2)[1]
+        nxt.update(mode=mode1, traj=traj, tpar=tp, tparw=L.bnot(tp))
+        out['reg.t'], out['reg.tau'] = t_1, tau1
         for k_, v in nxt.items():
             out['reg.' + k_] = v
+        lay = ML.Layout(sh)
+
+        def affine(spec, regs):
+            terms = [(regs[r], c_) for c_, r in spec['terms'] if regs[r].hi != 0 or regs[r].lo != 0]
+            return L.addk(L.lin(*terms), spec['const']) if terms else L.const(spec['const'])
+
+        def cond(cd, regs):
+            if cd[0] == 'reg':
+                return regs[cd[1]]
+            if cd[0] == 'not':
+                return L.bnot(regs[cd[1]])
+            v = regs[cd[1]]
+            return {'eq': lambda: L.eq(v, cd[2]), 'lt': lambda: L.bnot(L.ge(v, cd[2])), 'ge': lambda: L.ge(v, cd[2])}[cd[0]]()
+        for name, spec in lay.reads.items():
+            out['reg.addr.' + name] = affine(spec, nxt)
+            if spec['zp'] is not None:
+                out['reg.zp.' + name] = cond(spec['zp'], nxt)
+        for name, spec in lay.writes.items():
+            out['reg.waddr.' + name] = affine(spec, nxt)
+            out['wen.' + name] = L.band(*[cond(cd, reg) for cd in spec['en']]) if len(spec['en']) > 1 else \
+                cond(spec['en'][0], reg)
 
         def lkeys(l_oh, w):
             """the error keys of the four sites of the layer selected by l_oh."""
@@ -367,7 +404,9 @@ def tick_fn(sh, B_out=None):
         l0 = loh[0]
         lat = loh[sh.latent] if sh.latent is not None else L.zeros(())
         x = port('F.x', (D,), -I32M, I32M)
-        E8, eE = port('F.E8', (D,), *W8B), port('F.eE', (), 1, E_MAX)
+        toh = stack(onehot_list(L, port('F.tok', (), 0, V - 1), V))       # (the token's row by its one-hot: no
+        E8 = pick_row(L, port('F.E8', (V, D), *W8B), toh)                  # data-dependent address)
+        eE = pick_row(L, port('F.eE', (V, 1), 1, E_MAX), toh).reshape(())
         x0 = L.clip(L.rshr_c(L.mul(E8, bc(eE, (D,))), 16), -I32M, I32M)
         xin = L.select(bc(l0, (D,)), x0, x)
         ga, gm = port('F.ga', (D,), -G_MAX, G_MAX), port('F.gm', (D,), -G_MAX, G_MAX)
@@ -482,7 +521,9 @@ def tick_fn(sh, B_out=None):
             gb = pow2_above(N * max(-dg.lo, dg.hi))
             out[f'B.g{g_}'] = L.add(port(f'B.g{g_}', (D,), -gb, gb), dg)
         deb = pow2_above(N * I32M)
-        out.update({'B.dx': dx, 'B.aK': aK, 'B.aV': aV, 'B.dE': L.add(port('B.dE', (D,), -deb, deb), dx)})
+        boh = stack(onehot_list(L, port('B.tok', (), 0, V - 1), V))
+        dEo = L.add(port('B.dE', (V, D), -deb, deb), L.mul(bc(boh.reshape(V, 1), (V, D)), bc(dx.reshape(1, D), (V, D))))
+        out.update({'B.dx': dx, 'B.aK': aK, 'B.aV': aV, 'B.dE': dEo})
         info['u'] = ub
 
         # ---------------- DW: the weight-gradient terms of one (token, layer) (and the head's)
@@ -521,7 +562,6 @@ def tick_fn(sh, B_out=None):
         over = L.ge(S2, nt * nt + 1)
         qg = L.fact(L.udiv(L.const(nt << 16), L.maxk(L.isqrt(S2), 1))[0], 0, 1 << 16)
         gmul = L.select(over, qg, L.const(1 << 16))
-        sw1 = Usw
         for kind, s, tens, tid, r, ok in slot_regs:
             cols = D if kind == 'w' else F * F
             pre = f'U.{kind}{s}.'
@@ -540,8 +580,7 @@ def tick_fn(sh, B_out=None):
             key = key_off(L, select_oh(L, [rkey[n] for n in tens], toh), L.mulc(r, cols))
             Pn, mn, en_, o, _ = HP.srm_update(L, Pm, g, nst, mm, lr, lrwd, gmul, None, t1, e=e, key=key)
             out.update({pre + 'P': Pn, pre + 'm': mn, pre + 'e': en_, pre + 'r2lo': o['r2lo'], pre + 'r2hi': o['r2hi'],
-                        pre + 'c': o['c'], pre + 'W8': HP.w8(L, Pn), pre + 'en0': L.band(ok, L.bnot(sw1)),
-                        pre + 'en1': L.band(ok, sw1), pre + 'c_en': L.band(ok, sw1, L.eq(r, 0))})
+                        pre + 'c': o['c'], pre + 'W8': HP.w8(L, Pn)})
         gtoh = onehot_list(L, gtid, len(gains))
         pre = 'U.g.'
         gab_ = max(pow2_above(N * max(-dgf.lo, dgf.hi)), max(pow2_above(N * max(-d.lo, d.hi)) for d in (dga, dgm)))
@@ -553,8 +592,7 @@ def tick_fn(sh, B_out=None):
         gkey = select_oh(L, [rkey[n] for n in gains], gtoh)
         Pn, mn, _, o, _ = HP.srm_update(L, gP, gG, gst, gm_, lr, L.zeros(()), gmul, None, t1, f=16, key=gkey)
         out.update({pre + 'P': L.assume(Pn, -G_MAX, G_MAX), pre + 'm': mn, pre + 'r2lo': o['r2lo'],   # (the gains'
-                    pre + 'r2hi': o['r2hi'], pre + 'c': o['c'], pre + 'en0': L.band(gok, L.bnot(sw1)),  # domain)
-                    pre + 'en1': L.band(gok, sw1)})
+                    pre + 'r2hi': o['r2hi'], pre + 'c': o['c']})
 
         # ---------------- dom: each unit's violations count only while the unit is enabled
         L.stage('dom')
@@ -577,7 +615,8 @@ def decode_gates(L, sh, tau):
     enables and the task registers (absent tasks: 0), with each U slot's tensor index, row and validity."""
     T, NL, B_, N = sh.T, sh.NL, sh.B, sh.N
     TL = T * NL
-    tau = L.mul(tau, L.bnot(L.eq(tau, sh.ticks)))
+    if tau.hi >= sh.ticks:
+        tau = L.mul(tau, L.bnot(L.eq(tau, sh.ticks)))
     o = {}
     inF = L.bnot(L.ge(tau, B_ * TL))
     b, r = L.udiv_c(tau, TL)
@@ -629,6 +668,7 @@ def decode_gates(L, sh, tau):
             o[f'U.{kind}{s}.tid'] = L.fact(L.mul(tid, ok), 0, len(tens) - 1)
             o[f'U.{kind}{s}.r'] = L.fact(L.mul(L.sub(g, st_), ok), 0, max(mats[n] for n in tens) - 1)
             o[f'U.{kind}{s}.ok'] = ok
+            o[f'U.{kind}{s}.g'] = L.fact(L.mul(g, ok), 0, int(bounds[-1]) - 1)
     gk = L.band(inU, L.bnot(L.ge(u, len(gains))))
     o['U.g.tid'] = L.fact(L.mul(u, gk), 0, len(gains) - 1)
     o['U.g.ok'] = gk
@@ -658,155 +698,10 @@ def regs_of(sh, tau):
             ok = bool(U) and g < len(rows)
             n, rr = rows[g] if ok else (tens[0], 0)
             r[f'U.{kind}{s}.tid'], r[f'U.{kind}{s}.r'], r[f'U.{kind}{s}.ok'] = tens.index(n), rr, int(ok)
+            r[f'U.{kind}{s}.g'] = g if ok else 0
     gk = bool(U) and U['u'] < len(gains)
     r['U.g.tid'], r['U.g.ok'] = (U['u'] if gk else 0), int(gk)
     return r, tasks
-
-
-def gather(sh, M, tau, circ):
-    """the port values of tick tau: the active units' blocks from the reference memory M (as the reference units
-    read them, zero pages included), every other port at the benign page."""
-    v = circ.benign()
-    regs, tasks = regs_of(sh, tau)
-    for k, x in regs.items():
-        v['reg.' + k] = x
-    v['reg.t'], v['reg.tau'], v['reg.dom'] = M['t'], tau, 0
-    T = sh.T
-    S = ('qkv', 'o', 'xy', 'C')
-    if 'F' in tasks:
-        k = tasks['F']
-        i, l, b = k['i'], k['l'], k['b']
-        tok = int(M['tok'][i])
-        v.update({'F.x': M['x'][i, l], 'F.E8': M['W8/E'][tok], 'F.eE': M['e/E'][tok], 'F.ga': M[f'P/{l}.ga'],
-                  'F.gm': M[f'P/{l}.gm'], 'F.cs': sh.table[k['pos']], 'F.shift': M['shift'][i],
-                  'F.K': M['K'][l, b * T:(b + 1) * T], 'F.V': M['Vv'][l, b * T:(b + 1) * T]})
-        for s in S:
-            v[f'F.W{s}'], v[f'F.e{s}'] = M[f'W8/{l}.{s}'], M[f'e/{l}.{s}']
-    if 'H' in tasks:
-        i = tasks['H']['i']
-        first = i == 0
-        v.update({'H.x': M['x'][i, sh.NL], 'H.gf': M['P/gf'], 'H.E8': M['W8/E'], 'H.eE': M['e/E'],
-                  'H.tgt': M['tgt'][i], 'H.pm': 0 if first else M['pm/E'], 'H.nm': 0 if first else M['nm/E'],
-                  'H.gacc': 0 if first else M['gacc/gf']})
-    if 'B' in tasks:
-        k = tasks['B']
-        i, l, b, first = k['i'], k['l'], k['b'], k['first']
-        for name in ('h1z', 'h1s', 'h1r', 'ha', 'q', 'p', 'ao', 'xm', 'h2z', 'h2s', 'h2r', 'ma', 'pc', 'c8', 'ac',
-                     'nn', 'axy', 'mask'):
-            v['B.' + name] = M[name][i, l]
-        reset = k['pos'] == T - 1
-        tok = int(M['tok'][i])
-        v.update({'B.x': M['x'][i, l], 'B.dxh': M['dxh'][i], 'B.dxb': M['dxb'][i], 'B.ga': M[f'P/{l}.ga'],
-                  'B.gm': M[f'P/{l}.gm'], 'B.K': M['K'][l, b * T:(b + 1) * T], 'B.V': M['Vv'][l, b * T:(b + 1) * T],
-                  'B.aK': 0 if reset else M['aK'][l], 'B.aV': 0 if reset else M['aV'][l], 'B.cs': sh.table[k['pos']],
-                  'B.gga': 0 if first else M[f'gacc/{l}.ga'], 'B.ggm': 0 if first else M[f'gacc/{l}.gm'],
-                  'B.dE': M['dE'][tok]})
-        for s in S:
-            v[f'B.W{s}'], v[f'B.e{s}'] = M[f'W8/{l}.{s}'], M[f'e/{l}.{s}']
-            v[f'B.pm{s}'] = 0 if first else M[f'pm/{l}.{s}']
-            v[f'B.nm{s}'] = 0 if first else M[f'nm/{l}.{s}']
-    if 'DW' in tasks:
-        i, l = tasks['DW']['i'], tasks['DW']['l']
-        src = {'qkv': ('uq', 'hq'), 'o': ('uo', 'o8'), 'xy': ('ux', 'mq'), 'C': ('uc', 'xy')}
-        for s in S:
-            n = f'{l}.{s}'
-            v.update({f'DW.u{s}': M[src[s][0]][i, l], f'DW.X{s}': M[src[s][1]][i, l], f'DW.pm{s}': M['pm/' + n],
-                      f'DW.nm{s}': M['nm/' + n], f'DW.G{s}': 0 if i == 0 else M['G/' + n]})
-        v.update({'DW.uE': M['uE'][i], 'DW.XE': M['fq'][i], 'DW.pmE': M['pm/E'], 'DW.nmE': M['nm/E'],
-                  'DW.GE': 0 if i == 0 else M['G/E']})
-    if 'U' in tasks:
-        u = tasks['U']['u']
-        for kind, rows, kk in (('w', sh.wide, sh.kw), ('c', sh.crow, sh.kc)):
-            for s in range(kk):
-                g = u * kk + s
-                if g >= len(rows):
-                    continue
-                n, r = rows[g]
-                pre = f'U.{kind}{s}.'
-                first = g - kk < 0 or rows[g - kk][0] != n
-                v.update({pre + 'G': M['G/' + n][r][None], pre + 'k': M['k/' + n][r], pre + 'M': M['M/' + n][r],
-                          pre + 'S2': 0 if first else M['S2/' + n][s], pre + 'P': M['P/' + n][r][None],
-                          pre + 'm': M['m/' + n][r][None], pre + 'e': M['e/' + n][r:r + 1],
-                          pre + 'r2lo': M['r2/' + n][r] & M36, pre + 'r2hi': M['r2/' + n][r] >> P.LIMB,
-                          pre + 'c': M['c/' + n][1 - (M['t'] + 1) % 2]})
-                if kind == 'w':
-                    v[pre + 'dE'] = M['dE'][r][None] if n == 'E' else 0
-        if u < len(sh.gains):
-            n = sh.gains[u]
-            v.update({'U.g.G': M['gacc/' + n][None], 'U.g.P': M['P/' + n], 'U.g.m': M['m/' + n],
-                      'U.g.r2lo': M['r2/' + n][0] & M36, 'U.g.r2hi': M['r2/' + n][0] >> P.LIMB,
-                      'U.g.c': M['c/' + n][1 - (M['t'] + 1) % 2]})
-        for n, _, _ in sh.mats:
-            v[f'U.S2.{n}'] = M['S2/' + n][:max(sh.kw, sh.kc)]
-        for n in sh.gains:
-            v[f'U.S2.{n}'] = M['S2/' + n]
-    return v, tasks
-
-
-def writes_of(sh, M, tasks, o):
-    """the (region, index) -> value writes the program's outputs o make at a tick with these tasks (as the reference
-    units write them)."""
-    w = {}
-    D = sh.D
-    if 'F' in tasks:
-        k = tasks['F']
-        i, l = k['i'], k['l']
-        if l == 0:
-            w[('x', (i, 0))] = o['F.x0']
-        for name in ('h1z', 'h1s', 'h1r', 'hq', 'ha', 'q', 'p', 'o8', 'ao', 'xm', 'h2z', 'h2s', 'h2r', 'mq', 'ma',
-                     'pc', 'c8', 'ac', 'nn', 'xy', 'axy', 'mask'):
-            w[(name, (i, l))] = o['F.' + name]
-        w[('K', (l, i))], w[('Vv', (l, i))], w[('x', (i, l + 1))] = o['F.K'], o['F.V'], o['F.x']
-    if 'H' in tasks:
-        i = tasks['H']['i']
-        w.update({('dxh', i): o['H.dx'], ('fq', i): o['H.fq'], ('uE', i): o['H.uE'], ('pm/E', None): o['H.pm'],
-                  ('nm/E', None): o['H.nm'], ('gacc/gf', None): o['H.gacc']})
-    if 'B' in tasks:
-        k = tasks['B']
-        i, l = k['i'], k['l']
-        w.update({('dxb', i): o['B.dx'], ('aK', l): o['B.aK'], ('aV', l): o['B.aV'],
-                  (f'gacc/{l}.ga', None): o['B.gga'], (f'gacc/{l}.gm', None): o['B.ggm']})
-        for s, reg in (('qkv', 'uq'), ('o', 'uo'), ('xy', 'ux'), ('C', 'uc')):
-            w[(reg, (i, l))] = o[f'B.u{s}']
-            w[(f'pm/{l}.{s}', None)], w[(f'nm/{l}.{s}', None)] = o[f'B.pm{s}'], o[f'B.nm{s}']
-        if l == 0:
-            w[('dE', int(M['tok'][i]))] = o['B.dE']
-    if 'DW' in tasks:
-        l = tasks['DW']['l']
-        sites = [(s, f'{l}.{s}') for s in ('qkv', 'o', 'xy', 'C')] + ([('E', 'E')] if l == 0 else [])
-        for s, n in sites:
-            w[('G/' + n, None)], w[('k/' + n, None)], w[('M/' + n, None)] = o[f'DW.G{s}'], o[f'DW.k{s}'], o[f'DW.M{s}']
-    if 'U' in tasks:
-        sw, u = tasks['U']['sweep'], tasks['U']['u']
-        par = (M['t'] + 1) % 2
-        for kind, rows, kk in (('w', sh.wide, sh.kw), ('c', sh.crow, sh.kc)):
-            for s in range(kk):
-                g = u * kk + s
-                if g >= len(rows):
-                    continue
-                n, r = rows[g]
-                pre = f'U.{kind}{s}.'
-                assert o[pre + ('en1' if sw else 'en0')] == 1 and o[pre + ('en0' if sw else 'en1')] == 0
-                if sw == 0:
-                    w[('S2/' + n, s)] = o[pre + 'S2']
-                    continue
-                w.update({('P/' + n, r): o[pre + 'P'][0], ('m/' + n, r): o[pre + 'm'][0], ('e/' + n, r): o[pre + 'e'][0],
-                          ('r2/' + n, r): (int(o[pre + 'r2hi'][0]) << P.LIMB) + int(o[pre + 'r2lo'][0]),
-                          ('W8/' + n, r): o[pre + 'W8'][0]})
-                assert o[pre + 'c_en'] == int(r == 0)
-                if r == 0:
-                    w[('c/' + n, par)] = int(o[pre + 'c'])
-                if n == 'E':
-                    w[('dE', r)] = np.zeros(D, np.int64)
-        if u < len(sh.gains):
-            n = sh.gains[u]
-            if sw == 0:
-                w[('S2/' + n, 0)] = o['U.g.S2']
-            else:
-                w.update({('P/' + n, 0): o['U.g.P'][0], ('m/' + n, 0): o['U.g.m'][0],
-                          ('r2/' + n, 0): (int(o['U.g.r2hi'][0]) << P.LIMB) + int(o['U.g.r2lo'][0]),
-                          ('c/' + n, par): int(o['U.g.c'])})
-    return w
 
 
 def dry_run(sh, info=None):

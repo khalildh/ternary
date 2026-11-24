@@ -121,32 +121,135 @@ def test_triadic_ffn_at_F8():
     assert bad == 0
 
 
-def norm(idx):
-    return None if isinstance(idx, slice) else idx
+def executor(shape, latent, kw=2, kc=1):
+    from tfs import reglu_mem as RM
+    sh, tr, M = setup(shape, latent, kw, kc)
+    ex = RM.MemExec(sh)
+    ex.load_ref(M)
+    return sh, tr, M, ex
 
 
-@pytest.mark.parametrize('shape,latent', [((5, 8, 2, 2, 2, 4, 2, 3), 0), ((5, 8, 2, 2, 8, 4, 2, 3), 1)])
-def test_gate_tick_lockstep(shape, latent):
-    """the gate tick equals the reference tick at every tick of a step: every write, the next tick's registers, and
-    dom = 0 (disabled units read the benign page and raise no violation)."""
-    sh, tr, M = setup(shape, latent)
-    circ = TK.tick_circuit(sh)
-    (tok, tgt, shift), = batches(sh.cfg, 1, 1)
-    TR.trainer_step(sh, tr, tok, tgt, shift)
+def run_lockstep(sh, tr, M, exs, steps=1, seed=1):
+    """steps of the executors (with and without skipping) against the reference, every tick: every region of the
+    memory, the registers the decode gives, dom = 0 and no fault; the end states against the Trainer."""
+    from tfs import reglu_mem as RM
+    for ex in exs:
+        assert not any(ex.start(skip=ex.skip).values())
+    for tok, tgt, shift in batches(sh.cfg, seed, steps):
+        TR.trainer_step(sh, tr, tok, tgt, shift)
+        TR.load_batch(M, tok, tgt, shift)
+        for ex in exs:
+            for r in ('tok', 'tgt', 'shift'):
+                ex.region(r)[...] = M[r]
+        for tau in range(sh.ticks):
+            fs = [ex.tick(skip=ex.skip) for ex in exs]
+            TR.tick(sh, M, tau)
+            nregs, _ = TK.regs_of(sh, (tau + 1) % sh.ticks)
+            for ex, f in zip(exs, fs):
+                assert not any(f.values()) and ex.reg('dom') == 0, (tau, f)
+                assert RM.diff_regions(ex, M) == [], tau
+                assert all(ex.reg(k) == v for k, v in nregs.items()), tau
+            if len(exs) == 2:
+                assert np.array_equal(exs[0].regs, exs[1].regs) and np.array_equal(exs[0].mem, exs[1].mem), tau
+        assert TR.differ(sh, M, tr) == []
+
+
+@pytest.mark.parametrize('shape,latent,kw,kc', [((5, 8, 2, 2, 2, 4, 2, 3), 0, 2, 1), ((5, 8, 2, 2, 8, 4, 2, 3), 1, 2, 1),
+                                                ((6, 8, 3, 4, 2, 1, 2, 4), None, 3, 2)])
+def test_executor_lockstep(shape, latent, kw, kc):
+    """the executor with addressed memory, with and without skipping disabled units, equals the reference memory at
+    every tick of two steps, and the two runs are bit-identical (registers and memory)."""
+    from tfs import reglu_mem as RM
+    sh, tr, M, ex0 = executor(shape, latent, kw, kc)
+    ex1 = RM.MemExec(sh, circ=ex0.circ)
+    ex1.load_ref(M)
+    ex0.skip, ex1.skip = False, True
+    run_lockstep(sh, tr, M, [ex0, ex1], steps=2)
+
+
+def at_tick(ex, sh, M, unit, cond=lambda k: True):
+    """run the executor and the reference to the first tick whose `unit` task satisfies cond (registers set for it)."""
+    ex.start()
+    (tok, tgt, shift), = batches(sh.cfg, 2, 1)
     TR.load_batch(M, tok, tgt, shift)
+    for r in ('tok', 'tgt', 'shift'):
+        ex.region(r)[...] = M[r]
     for tau in range(sh.ticks):
-        vals, tasks = TK.gather(sh, M, tau, circ)
-        o = circ.run(vals)
-        got = TK.writes_of(sh, M, tasks, o)
-        _, W = TR.tick(sh, M, tau)
-        ref = {(r, norm(i)): v for r, i, v in W.w}
-        assert set(ref) == set(got), tau
-        for k, v in ref.items():
-            assert np.array_equal(np.asarray(v, np.int64).reshape(-1), np.asarray(got[k], np.int64).reshape(-1)), (tau, k)
-        nregs, _ = TK.regs_of(sh, (tau + 1) % sh.ticks)
-        assert all(int(o['reg.' + k]) == v for k, v in nregs.items()), tau
-        assert int(o['reg.dom']) == 0 and all(int(o.get('obs.dom.' + u, 0)) == 0 for u in ('S',) + TK.UNITS), tau
-    assert TR.differ(sh, M, tr) == []
+        k = TR.decode(sh, tau).get(unit)
+        if k is not None and cond(k):
+            return tau
+        ex.tick()
+        TR.tick(sh, M, tau)
+    raise AssertionError('no such tick')
+
+
+def test_executor_faults():
+    """faults count into dom and never wrap: a read or write outside its region, a write into a protected range (a live
+    version), a written value outside its region's range, overlapping writes; a register outside its domain stops."""
+    shape = (5, 8, 2, 2, 2, 4, 2, 3)
+    sh, tr, M, ex = executor(shape, 0)
+    at_tick(ex, sh, M, 'F', lambda k: k['l'] == 0)
+    snap = ex.mem.copy(), ex.regs.copy()
+
+    def again():
+        ex.mem[...], ex.regs[...] = snap[0], snap[1]
+    ex.set_regs(**{'addr.F.x': 10 ** 9})
+    f = ex.tick()
+    assert f['read_oob'] == 1 and ex.reg('dom') == 1
+    again()
+    x0 = ex.region('x').copy()
+    ex.tick()
+    good = ex.mem.copy()
+    again()
+    target = ex.reg('waddr.F.x')
+    ex.set_regs(**{'waddr.F.x': ex.lay.size('x')})
+    f = ex.tick()
+    assert f['write_oob'] == 1 and ex.reg('dom') == 1
+    changed = np.flatnonzero(ex.mem != good)          # only the dropped block differs from a good tick: no wrap
+    base = ex.roff['x'] + target
+    assert changed.size and changed.min() >= base and changed.max() < base + sh.D
+    again()
+    ex.set_regs(**{'waddr.F.x0': ex.reg('waddr.F.x')})
+    f = ex.tick()
+    assert f['overlap'] == 1 and ex.reg('dom') == 1
+    again()
+    ex.set_range('x', -5, 5)
+    f = ex.tick()
+    assert f['range'] == 2 and ex.reg('dom') == 2 and np.array_equal(ex.region('x'), x0)
+    ex.set_range('x', *ex.rrange['x'])
+    again()
+    ex.set_regs(traj=7)
+    with pytest.raises(ArithmeticError):
+        ex.tick()
+    # a rule write aimed at a live version (0): refused, the live copy unchanged
+    sh, tr, M, ex = executor(shape, 0)
+    at_tick(ex, sh, M, 'U', lambda k: k['sweep'] == 1)
+    live = ex.region('Pw')[0].copy()
+    ex.set_regs(**{'waddr.U.w0.P': ex.reg('waddr.U.w0.P') - ML_size(ex, 'Pw') * 2})
+    f = ex.tick()
+    assert f['protected'] == 1 and ex.reg('dom') == 1 and np.array_equal(ex.region('Pw')[0], live)
+
+
+def ML_size(ex, r):
+    return ex.lay.size(r) // 5
+
+
+def test_mode_switches_at_step_boundaries():
+    """the judge's mode request (a protected region the program only reads) takes effect at the step's end: a step in
+    progress finishes, then the ticks are idle (tau held at 0, every unit disabled, t unchanged)."""
+    sh, tr, M, ex = executor((5, 8, 2, 2, 2, 4, 2, 3), 0)
+    tau = at_tick(ex, sh, M, 'B')
+    ex.region('judge')[0] = 0
+    for k in range(tau, sh.ticks):
+        assert ex.reg('mode') == 1 and ex.reg('tau') == k
+        ex.tick()
+        TR.tick(sh, M, k)
+    assert ex.reg('mode') == 0 and ex.reg('tau') == 0 and ex.reg('t') == M['t']
+    for _ in range(3):
+        ex.tick()
+        assert ex.reg('tau') == 0 and ex.reg('t') == M['t'] and not any(ex.reg('en.' + u) for u in TK.UNITS)
+    from tfs import reglu_mem as RM
+    assert RM.diff_regions(ex, M) == []
 
 
 def test_sizing_plan_and_fit(tmp_path):

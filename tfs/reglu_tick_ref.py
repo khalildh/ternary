@@ -416,9 +416,10 @@ def unit_B(sh, M, k, W, t1):
         W('nm/' + n, slice(None), np.minimum(0 if first else M['nm/' + n], u))
     W(f'gacc/{l}.gm', slice(None), (0 if first else M[f'gacc/{l}.gm']) + dgm)
     W(f'gacc/{l}.ga', slice(None), (0 if first else M[f'gacc/{l}.ga']) + dga)
-    if l == 0:
-        tok = int(M['tok'][i])
-        W('dE', tok, M['dE'][tok] + dx[0])
+    if l == 0:          # (the whole scatter block, the zero page at the step's first token: its row is data)
+        dE = np.zeros_like(M['dE']) if first else M['dE'].copy()
+        dE[int(M['tok'][i])] += dx[0]
+        W('dE', slice(None), dE)
 
 
 def unit_DW(sh, M, k, W, t1):
@@ -485,8 +486,6 @@ def unit_U(sh, M, k, W, t1, lr, lrwd):
         W('W8/' + n, r, HY.w8(Pn))
         if r == 0:
             W('c/' + n, par, c)
-        if n == 'E':
-            W('dE', r, np.zeros(sh.D, I64))     # (the scatter's sum starts over for the next step)
     if u < len(sh.gains):
         n = sh.gains[u]
         g = HY.satc(M['gacc/' + n])
