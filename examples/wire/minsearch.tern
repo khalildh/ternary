@@ -1,0 +1,475 @@
+# minsearch: exact minimum circuits for the small functions of maze_rule.tern (docs/looped_wire.md).
+#
+# The class searched (class A): one hidden layer of trit-weight ReGLU units over the function's inputs x,
+#     u_j = (a_j . x + beta_j) * relu(c_j . x + gamma_j)        a_j, c_j trits; beta_j, gamma_j in BIAS
+# and the output a linear form  sum_j s_j u_j + t . x + b  (s_j = +-1, t trits, b in OBIAS), the shape a function
+# takes inside lower.tern's linear forms. Iterative deepening on the number of units k: every k-unit circuit of
+# the class is covered (units are found by their value vectors over the domain, deduplicated), so the first k
+# that works is the minimum for the class. Unit vectors are hashed linearly mod a prime: h(r - s u) = h(r) - s h(u),
+# so the k = 2 search needs no vector arithmetic. Every hit is rebuilt as a wire circuit and compared with the
+# tern function on the whole domain (w_ref), and only then reported.
+#
+#     uv run python -m tern.compiler examples/wire/minsearch.tern && ./examples/wire/minsearch
+import wire
+import lower
+import maze_rule
+
+let BLO = -4                     # unit biases
+let BHI = 4
+let OLO = -8                     # output bias
+let OHI = 8
+let P = 2147483647               # the hash modulus (prime)
+let MAX_K3 = 2500                # k = 3 only when the distinct units are this few
+
+type Spec = { name: str, n: int, pts: list[list[int]], want: list[int], note: str }
+
+fn _tvecs(n: int) -> list[list[int]] {
+    let out: list[list[int]] = [[]]
+    for i in 0..n {
+        let nx: list[list[int]] = []
+        for v in out {
+            for t in [-1, 0, 1] {
+                let w: list[int] = []
+                for x in v { push(w, x) }
+                push(w, t)
+                push(nx, w)
+            }
+        }
+        out = nx
+    }
+    return out
+}
+
+fn _fmod(a: int, m: int) -> int {
+    let r = a % m
+    if r < 0 { r = r + m }
+    return r
+}
+
+# ---- the search ---------------------------------------------------------------------------------
+
+type Found = { k: int, us: list[(int, int)], ss: list[int], t: list[int], b: int }
+
+type Space = {
+    rows: list[(list[int], int)],    # linear forms (a, beta) of the units' two sides
+    L: tensor[int64, 2],             # their values over the domain (R, D)
+    uh: list[int],                   # distinct units: hash, left row, gate row
+    ui: list[int],
+    uj: list[int],
+    idx: map[int, int],              # hash -> position in uh
+    H: tensor[int64, 1],
+}
+
+fn _hash(v: tensor[int64, 1], H: tensor[int64, 1]) -> int { return _fmod(tsum(v * H), P) }
+
+fn space(s: Spec) -> Space {
+    let D = len(s.pts)
+    rand_seed(7)
+    let hs: list[int] = []
+    for i in 0..D { push(hs, rand_int(1, 1000003)) }
+    let H = tensor(hs, "int64")
+    let X = zeros("int64", [s.n, D])
+    for j in 0..D {
+        for i in 0..s.n { X[i][j] = s.pts[j][i] }
+    }
+    let rows: list[(list[int], int)] = []
+    let lv: list[list[int]] = []
+    for a in _tvecs(s.n) {
+        for beta in BLO..BHI + 1 {
+            push(rows, (a, beta))
+            let v: list[int] = []
+            for j in 0..D {
+                let x = beta
+                for i in 0..s.n { x = x + a[i] * s.pts[j][i] }
+                push(v, x)
+            }
+            push(lv, v)
+        }
+    }
+    let L = tensor(lv, "int64")
+    let R = len(rows)
+    let RL = max(L, 0)
+    let uh: list[int] = []
+    let ui: list[int] = []
+    let uj: list[int] = []
+    let idx: map[int, int] = map_new()
+    let zero = zeros("int64", [D])
+    let cost: list[int] = []
+    for (a, beta) in rows {
+        let n = 0
+        for x in a {
+            if x != 0 { n = n + 1 }
+        }
+        if beta != 0 { n = n + 1 }
+        push(cost, n)
+    }
+    for j in 0..R {
+        let U = L * reshape(RL[j], [1, D])
+        let hv = U @ H
+        for i in 0..R {
+            let h = _fmod(hv[i], P)
+            if h != 0 {
+                # one unit per value vector (up to sign): the one with the fewest trits
+                let at = map_get_or(idx, h, -1)
+                let neg = false
+                if at < 0 {
+                    at = map_get_or(idx, _fmod(-h, P), -1)
+                    neg = at >= 0
+                }
+                if at < 0 {
+                    map_set(idx, h, len(uh))
+                    push(uh, h)
+                    push(ui, i)
+                    push(uj, j)
+                } else {
+                    if cost[i] + cost[j] < cost[ui[at]] + cost[uj[at]] {
+                        if neg {
+                            map_remove(idx, _fmod(-h, P))
+                            map_set(idx, h, at)
+                            uh[at] = h
+                        }
+                        ui[at] = i
+                        uj[at] = j
+                    }
+                }
+            }
+        }
+    }
+    return Space { rows: rows, L: L, uh: uh, ui: ui, uj: uj, idx: idx, H: H }
+}
+
+fn _unit_vec(sp: Space, u: int) -> tensor[int64, 1] { return sp.L[sp.ui[u]] * max(sp.L[sp.uj[u]], 0) }
+
+# the unit whose hash is h or -h: (position, sign), or (-1, 0)
+fn _find(sp: Space, h: int) -> (int, int) {
+    let a = map_get_or(sp.idx, h, -1)
+    if a >= 0 { return (a, 1) }
+    let b = map_get_or(sp.idx, _fmod(-h, P), -1)
+    if b >= 0 { return (b, -1) }
+    return (-1, 0)
+}
+
+fn _check(sp: Space, r: tensor[int64, 1], us: list[int], ss: list[int]) -> logic {
+    let acc = r
+    for i in 0..len(us) { acc = acc - _unit_vec(sp, us[i]) * ss[i] }
+    return tmin(acc) == 0 && tmax(acc) == 0
+}
+
+# the trits and biases of a candidate (for the tie-break among circuits with the fewest units)
+fn _cost(sp: Space, us: list[int], t: list[int], b: int) -> int {
+    let n = 0
+    let bs: set[int] = set_new()
+    for u in us {
+        let (a, beta) = sp.rows[sp.ui[u]]
+        let (g, gamma) = sp.rows[sp.uj[u]]
+        for x in a {
+            if x != 0 { n = n + 1 }
+        }
+        for x in g {
+            if x != 0 { n = n + 1 }
+        }
+        if beta != 0 {
+            n = n + 1
+            set_add(bs, beta)
+        }
+        if gamma != 0 {
+            n = n + 1
+            set_add(bs, gamma)
+        }
+        n = n + 1
+    }
+    for x in t {
+        if x != 0 { n = n + 1 }
+    }
+    if b != 0 {
+        n = n + 1
+        set_add(bs, b)
+    }
+    return 1000 * n + len(set_items(bs))
+}
+
+fn search(s: Spec, sp: Space, kmax: int) -> Found {
+    let D = len(s.pts)
+    let want = tensor(s.want, "int64")
+    let X = zeros("int64", [s.n, D])
+    for j in 0..D {
+        for i in 0..s.n { X[i][j] = s.pts[j][i] }
+    }
+    let nu = len(sp.uh)
+    for k in 0..kmax + 1 {
+        if k == 3 && nu > MAX_K3 { return Found { k: -1, us: [], ss: [], t: [], b: 0 } }
+        let best = Found { k: -2, us: [], ss: [], t: [], b: 0 }
+        let bc = 1099511627776
+        for t in _tvecs(s.n) {
+            let lin = zeros("int64", [D])
+            for i in 0..s.n { lin = lin + X[i] * t[i] }
+            for b in OLO..OHI + 1 {
+                let r = want - lin - b
+                let hr = _hash(r, sp.H)
+                if k == 0 && tmin(r) == 0 && tmax(r) == 0 { return Found { k: 0, us: [], ss: [], t: t, b: b } }
+                if k == 1 {
+                    let (u, sg) = _find(sp, hr)
+                    if u >= 0 && _check(sp, r, [u], [sg]) && _cost(sp, [u], t, b) < bc {
+                        bc = _cost(sp, [u], t, b)
+                        best = _found(sp, [u], [sg], t, b)
+                    }
+                }
+                if k == 2 {
+                    for u1 in 0..nu {
+                        for s1 in [1, -1] {
+                            let (u2, s2) = _find(sp, _fmod(hr - s1 * sp.uh[u1], P))
+                            if u2 >= 0 && _check(sp, r, [u1, u2], [s1, s2]) && _cost(sp, [u1, u2], t, b) < bc {
+                                bc = _cost(sp, [u1, u2], t, b)
+                                best = _found(sp, [u1, u2], [s1, s2], t, b)
+                            }
+                        }
+                    }
+                }
+                if k == 3 {
+                    for u1 in 0..nu {
+                        for u2 in u1..nu {
+                            for s1 in [1, -1] {
+                                for s2 in [1, -1] {
+                                    let h = _fmod(hr - s1 * sp.uh[u1] - s2 * sp.uh[u2], P)
+                                    let (u3, s3) = _find(sp, h)
+                                    if u3 >= 0 && _check(sp, r, [u1, u2, u3], [s1, s2, s3]) {
+                                        return _found(sp, [u1, u2, u3], [s1, s2, s3], t, b)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if best.k >= 0 { return best }
+    }
+    return Found { k: -2, us: [], ss: [], t: [], b: 0 }
+}
+
+fn _found(sp: Space, us: list[int], ss: list[int], t: list[int], b: int) -> Found {
+    let pairs: list[(int, int)] = []
+    for u in us { push(pairs, (sp.ui[u], sp.uj[u])) }
+    return Found { k: len(us), us: pairs, ss: ss, t: t, b: b }
+}
+
+# ---- building, checking and measuring ------------------------------------------------------------
+
+type Size = { units: int, layers: int, trits: int, biases: int }
+
+fn _terms(xs: list[int], a: list[int]) -> list[(int, int)] {
+    let ts: list[(int, int)] = []
+    for i in 0..len(a) {
+        if a[i] != 0 { push(ts, (xs[i], a[i])) }
+    }
+    return ts
+}
+
+# The found circuit as wire operations; returns the output's form (units and inputs) for w_ref.
+fn build(s: Spec, sp: Space, f: Found, c: wire.Circuit, xs: list[int]) -> lower.Lin {
+    let out = lower.lw_const(f.b)
+    for i in 0..s.n {
+        if f.t[i] != 0 { out = lower.lw_add(out, lower.lw_scale(lower.lw_form(c, xs[i]), f.t[i])) }
+    }
+    for q in 0..f.k {
+        let (ia, ib) = f.us[q]
+        let (a, beta) = sp.rows[ia]
+        let (g, gamma) = sp.rows[ib]
+        let w = wire.w_reglu(c, _terms(xs, a), beta, _terms(xs, g), gamma)
+        out = lower.lw_add(out, lower.lw_scale(lower.lw_form(c, w), f.ss[q]))
+    }
+    return out
+}
+
+# units, layers, nonzero trits (the units' terms, their biases as terms on constant cells, the output form's
+# terms with |coefficient| copies, and its constant), distinct bias constants
+fn measure(c: wire.Circuit, out: lower.Lin, n0: int) -> Size {
+    let units = 0
+    let trits = 0
+    let used: set[int] = set_new()
+    for w in n0..len(c.kind) {
+        if c.kind[w] == 2 {
+            units = units + 1
+            for (x, k) in c.left[w] {
+                trits = trits + 1
+                if c.kind[x] == 1 { set_add(used, c.cval[x]) }
+            }
+            for (x, k) in c.gate[w] {
+                trits = trits + 1
+                if c.kind[x] == 1 { set_add(used, c.cval[x]) }
+            }
+        }
+    }
+    let layers = 0
+    for (x, k) in lower.lw_terms(out) {
+        layers = max(layers, c.depth[x])
+        trits = trits + abs(k)
+    }
+    if lower.lw_k(out) != 0 {
+        trits = trits + 1
+        set_add(used, lower.lw_k(out))
+    }
+    return Size { units: units, layers: layers, trits: trits, biases: len(set_items(used)) }
+}
+
+fn agrees(s: Spec, c: wire.Circuit, out: lower.Lin) -> logic {
+    let o = lower.lw_wire(c, out)
+    for j in 0..len(s.pts) {
+        if wire.w_ref(c, s.pts[j])[o] != s.want[j] { return false }
+    }
+    return true
+}
+
+fn size_str(z: Size) -> str { return format("{} units, {} layers, {} trits, {} biases", z.units, z.layers, z.trits, z.biases) }
+
+# ---- the functions -------------------------------------------------------------------------------
+
+fn spec_link(b: int) -> Spec {
+    let pts: list[list[int]] = []
+    let want: list[int] = []
+    for npath in 0..2 {
+        for np in 0..5 {
+            push(pts, [npath, np])
+            push(want, maze_rule.link(npath, np, b))
+        }
+    }
+    return Spec { name: format("link(npath, np, {})", b), n: 2, pts: pts, want: want, note: "npath 0..1, np 0..4" }
+}
+
+fn spec_next_d() -> Spec {
+    let pts: list[list[int]] = []
+    let want: list[int] = []
+    for x in 0..4 {
+        push(pts, [x])
+        push(want, maze_rule.next_d(x))
+    }
+    return Spec { name: "next_d(x)", n: 1, pts: pts, want: want, note: "x 0..3" }
+}
+
+fn spec_nz() -> Spec {
+    let pts: list[list[int]] = []
+    let want: list[int] = []
+    for x in -4..5 {
+        push(pts, [x])
+        push(want, maze_rule.nz(x))
+    }
+    return Spec { name: "nz(x)", n: 1, pts: pts, want: want, note: "x -4..4 (a piece of changed)" }
+}
+
+fn spec_changed() -> Spec {
+    let pts: list[list[int]] = []
+    let want: list[int] = []
+    for a in -3..4 {
+        for b in -4..5 {
+            for c in -1..2 {
+                push(pts, [a, b, c])
+                push(want, maze_rule.changed(a, b, c))
+            }
+        }
+    }
+    return Spec { name: "changed(dd, dp, dpath)", n: 3, pts: pts, want: want, note: "dd -3..3, dp -4..4, dpath -1..1" }
+}
+
+# halt on n >= 0: searched on 0..40 and multiples of the halt head's weight; the result is then proved for every
+# n >= 0 by a theorem (minsearch_proofs.tern)
+fn spec_halt() -> Spec {
+    let pts: list[list[int]] = []
+    let want: list[int] = []
+    for x in 0..41 {
+        push(pts, [x])
+        push(want, maze_rule.halt(x))
+    }
+    for k in [1, 2, 3, 1000] {
+        push(pts, [1048512 * k])
+        push(want, maze_rule.halt(1048512 * k))
+    }
+    return Spec { name: "halt(n)", n: 1, pts: pts, want: want, note: "n >= 0 (searched on 0..40 and multiples of 2^20)" }
+}
+
+# lower.tern's circuit for the same function (constant arguments folded as in the block)
+fn lowered(s: Spec, name: str, extra: list[int]) -> (Size, logic) {
+    let pr = lower.lw_parse(read_file("examples/wire/maze_rule.tern"), "rule")
+    let c = wire.w_new()
+    let n0 = len(c.kind)
+    let xs: list[int] = []
+    let args: list[lower.Lin] = []
+    for i in 0..s.n {
+        let w = wire.w_input(c)
+        push(xs, w)
+        push(args, lower.lw_form(c, w))
+    }
+    for e in extra { push(args, lower.lw_const(e)) }
+    let out = lower.lw_call_form(c, pr, name, args)
+    let z = measure(c, out, n0)
+    return (z, agrees(s, c, out))
+}
+
+fn run(s: Spec, name: str, extra: list[int], kmax: int) {
+    let (lz, lok) = lowered(s, name, extra)
+    assert(lok, "the lowered circuit differs from the function")
+    let t0 = clock_ns()
+    let sp = space(s)
+    let f = search(s, sp, kmax)
+    let ms = (clock_ns() - t0) / 1000000
+    if f.k < 0 {
+        let why = "not found"
+        if f.k == -1 { why = format("k = 3 skipped ({} distinct units)", len(sp.uh)) }
+        print(format("{} on {} ({} points): lowered {}; class A: no circuit with <= {} units ({}; {} distinct units, {} ms)",
+                     s.name, s.note, len(s.pts), size_str(lz), kmax, why, len(sp.uh), ms))
+        return ()
+    }
+    let c = wire.w_new()
+    let n0 = len(c.kind)
+    let xs: list[int] = []
+    for i in 0..s.n { push(xs, wire.w_input(c)) }
+    let out = build(s, sp, f, c, xs)
+    let oz = measure(c, out, n0)
+    assert(agrees(s, c, out), "a found circuit differs from the function")
+    print(format("{} on {} ({} points): lowered {}; minimum (class A) {} [{} distinct units, {} ms]",
+                 s.name, s.note, len(s.pts), size_str(lz), size_str(oz), len(sp.uh), ms))
+    print("    " + describe(s, sp, f))
+}
+
+fn _form_str(names: list[str], a: list[int], k: int) -> str {
+    let parts: list[str] = []
+    for i in 0..len(a) {
+        if a[i] == 1 { push(parts, "+" + names[i]) }
+        if a[i] == -1 { push(parts, "-" + names[i]) }
+    }
+    if k != 0 || len(parts) == 0 { push(parts, format("{}{}", sgn(k), abs(k))) }
+    return join(parts, " ")
+}
+
+fn sgn(k: int) -> str {
+    if k < 0 { return "-" }
+    return "+"
+}
+
+fn describe(s: Spec, sp: Space, f: Found) -> str {
+    let names = ["x", "y", "z"]
+    let parts: list[str] = []
+    for q in 0..f.k {
+        let (ia, ib) = f.us[q]
+        let (a, beta) = sp.rows[ia]
+        let (g, gamma) = sp.rows[ib]
+        push(parts, format("{}({}) relu({})", sgn(f.ss[q]), _form_str(names, a, beta), _form_str(names, g, gamma)))
+    }
+    push(parts, _form_str(names, f.t, f.b))
+    return "= " + join(parts, " ")
+}
+
+fn main() {
+    let a = args()
+    let all = len(a) == 0
+    if all || a[0] == "link" {
+        for b in [4, 3, 2, 1] { run(spec_link(b), "link", [b], 3) }
+    }
+    if all || a[0] == "next_d" { run(spec_next_d(), "next_d", [], 3) }
+    if all || a[0] == "halt" { run(spec_halt(), "halt", [], 3) }
+    if all || a[0] == "changed" {
+        run(spec_changed(), "changed", [], 3)
+        run(spec_nz(), "nz", [], 3)
+    }
+}
+
+main()

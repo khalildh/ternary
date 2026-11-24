@@ -7,7 +7,8 @@
 #   - int literals, true / false, unary -, + - *, == != < <= > >=;
 #   - for loops with constant bounds (`for i in 0..4`, `for x in xs`), unrolled; list literals of ints, read by
 #     constant index (a loop variable folds), `len`, and written by `xs[i] = v`;
-#   - assert / invariant: dropped unless they fold (a constant false is an error).
+#   - assert / invariant: dropped unless they fold (a constant false is an error);
+#   - reglu(l, g) and relu(x): one unit each (hand-written or searched pieces, minsearch.tern).
 # No while (a loop of data-dependent length has no fixed depth: it becomes the looped block's passes), no records,
 # no recursion.
 #
@@ -544,6 +545,12 @@ fn _val(c: Circuit, pr: Prog, x: SX, env: map[str, Val], depth: int) -> Val {
         let fname = sexpr.str_of(sexpr.field(callee, 0))
         let argx = sexpr.items(sexpr.field(x, 1))
         if fname == "len" && len(argx) == 1 { return VInt(_lc(len(_list_of(c, pr, argx[0], env, depth)))) }
+        # reglu(l, g) = l * relu(g) and relu(x): one unit each (a source file defines them in tern for the
+        # interpreter and the prover: `fn reglu(l, g) { if g > 0 { return l * g } return 0 }`)
+        if fname == "reglu" && len(argx) == 2 {
+            return VInt(_rg(c, _expr(c, pr, argx[0], env, depth), _expr(c, pr, argx[1], env, depth)))
+        }
+        if fname == "relu" && len(argx) == 1 { return VInt(_relu(c, _expr(c, pr, argx[0], env, depth))) }
         let args: list[Val] = []
         for a in argx { push(args, _val(c, pr, a, env, depth)) }
         return VInt(_call(c, pr, fname, args, depth + 1))
@@ -660,6 +667,10 @@ fn lw_wire(c: Circuit, a: Lin) -> int { return _wire_of(c, a) }
 fn lw_sub(a: Lin, b: Lin) -> Lin { return _lsub(a, b) }
 fn lw_neg(a: Lin) -> Lin { return _lscale(a, -1) }
 fn lw_const(k: int) -> Lin { return _lc(k) }
+fn lw_add(a: Lin, b: Lin) -> Lin { return _ladd(a, b) }
+fn lw_scale(a: Lin, s: int) -> Lin { return _lscale(a, s) }
+fn lw_terms(a: Lin) -> list[(int, int)] { return a.t }
+fn lw_k(a: Lin) -> int { return a.k }
 
 fn lw_call_form(c: Circuit, pr: Prog, name: str, args: list[Lin]) -> Lin {
     let vs: list[Val] = []

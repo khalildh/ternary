@@ -274,7 +274,7 @@ fn verify(bt: Built) {
     let rows3: list[list[int]] = []
     let want3: list[list[int]] = []
     let pm = looped.lb_mean_p(32 * 32)
-    let anys: list[int] = [-3, -2, -1, 1, 2, 3, 1 << 40]
+    let anys: list[int] = [-3, -2, -1, 1, 2, 3, 1099511627776]
     for k in 0..32 * 32 + 1 { push(anys, pm * k) }
     for a in anys {
         for done in 0..2 {
