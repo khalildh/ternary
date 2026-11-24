@@ -67,7 +67,7 @@ def main():
     ap.add_argument('--no-skip', action='store_true')
     ap.add_argument('--threads', type=int, default=1)
     ap.add_argument('--configs', default='1:1')
-    ap.add_argument('--min-width', type=int, default=512)
+    ap.add_argument('--min-width', type=int, default=1024)
     ap.add_argument('--out')
     a = ap.parse_args()
     f = open(a.out, 'a') if a.out else None

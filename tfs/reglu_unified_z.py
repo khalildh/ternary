@@ -160,7 +160,7 @@ def step0(ckpt, emit, seed=10, configs=((1, True),)):
     return row
 
 
-def timed_step(ckpt, emit, seed=10, threads=1, skip=True, min_width=512):
+def timed_step(ckpt, emit, seed=10, threads=1, skip=True, min_width=1024):
     """fill and one training step on one executor (threads, skip), no reference beside it: the step's time and its
     state hash against the ledger's."""
     sh = U.shape(seed=seed, z=True)
@@ -174,15 +174,17 @@ def timed_step(ckpt, emit, seed=10, threads=1, skip=True, min_width=512):
     fill(u, [ex], sk)
     fill_s = time.perf_counter() - t0
     s = ex.reg('t') - sh.t0
+    st0 = ex.stats()
     t0 = time.perf_counter()
     for _ in range(sh.ticks):
         f = ex.tick(skip)
         assert not any(f.values()) and not ex.reg('dom'), f
     step_s = time.perf_counter() - t0
+    st = {k: round(v - st0[k], 2) if isinstance(v, float) else v - st0[k] for k, v in ex.stats().items()}
     native = ZS.SI / f'seed{seed}' / 'cand_r1' / 'ck' / f'step_{sh.t0 + s + 1:05d}'
     row = dict(threads=threads, skip=skip, min_width=min_width, step=s, ticks=sh.ticks, fill_s=round(fill_s, 1),
                step_s=round(step_s, 1),
-               state_sha=state_sha(ex, native), ledger_sha=ledger_steps(seed)[s + 1])
+               state_sha=state_sha(ex, native), ledger_sha=ledger_steps(seed)[s + 1], **st)
     row['state_equals_ledger'] = row['state_sha'] == row['ledger_sha']
     emit(row)
     return row

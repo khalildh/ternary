@@ -47,6 +47,7 @@ def lib():
     L.reglu_mem_tick.argtypes = [ctypes.c_void_p, I64P, I64P, ctypes.c_int64, I64P]
     L.reglu_mem_tick.restype = ctypes.c_int
     L.reglu_mem_outputs.argtypes = [ctypes.c_void_p, I64P]
+    L.reglu_mem_stats.argtypes = [ctypes.c_void_p, I64P]
     L.reglu_mem_err_op.argtypes = [ctypes.c_void_p]
     L.reglu_mem_err_op.restype = ctypes.c_int64
     L.reglu_mem_levels.argtypes = [ctypes.c_void_p, I64P, I64P, ctypes.c_int64]
@@ -96,7 +97,7 @@ def unit_ranges(circ):
 
 
 class MemExec:
-    def __init__(self, sh, circ=None, traj=ML.CAND, threads=1, min_width=512, min_chunk=64):
+    def __init__(self, sh, circ=None, traj=ML.CAND, threads=1, min_width=1024, min_chunk=64):
         """threads: the executor's threads (capped at MAX_THREADS; 1: the single-threaded executor); min_width: the
         narrowest dependency level split across them; min_chunk: the fewest ops the threads take at a time."""
         self.sh, self.lay = sh, ML.Layout(sh)
@@ -264,6 +265,14 @@ class MemExec:
             for k in range(self.rsize[n]):
                 name[self.ri[n] + k] = n if self.rsize[n] == 1 else f'{n}[{k}]'
         return [(name[i], int(self.regs[i]), int(lo[i]), int(hi[i])) for i in bad]
+
+    def stats(self):
+        """cumulative seconds in ticks, in the program's evaluation, in wide levels (threads > 1); the levels run wide
+        and narrow."""
+        o = np.zeros(5, np.int64)
+        lib().reglu_mem_stats(self._ctx, ptr(o))
+        return dict(tick_s=o[0] / 1e9, eval_s=o[1] / 1e9, wide_s=o[2] / 1e9, wide_levels=int(o[3]),
+                    narrow_levels=int(o[4]))
 
     def err_op(self):
         """the op of the last tick's int64 overflow (the first in program order), -1 if none."""

@@ -23,6 +23,7 @@
  * so far (they cannot depend on it), and the smallest index wins; its code and index are reported. Reads, writes,
  * faults and dom are handled by the calling thread, as before.
  */
+#include <mach/mach_time.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>
@@ -51,6 +52,7 @@ struct ctx {
     const int64_t *reg_lo, *reg_hi, *reg_chk, *pi, *po, *rg, *prot, *un, *exports, *benign;
     int64_t *v, *next, *acc;
     int64_t err_op;                          /* the op of the last tick's overflow (-1: none) */
+    uint64_t t_tick, t_eval, t_par, n_par, n_ser;   /* cumulative: ticks, the program, wide levels (mach ticks) */
     /* the level schedule (nthreads > 1): segments, their levels, the ops in level order */
     int64_t nseg, *seg_a, *seg_b, *seg_l0, *seg_l1;
     int64_t nlev, *lev_a, *lev_b;
@@ -143,16 +145,24 @@ static void take_chunks(ctx_t *c, int64_t gen) {
     }
 }
 
-/* a worker: spin a while for the next level, then sleep until one is published */
+/* a worker: spin for the next level (up to ~2 ms since its last work: the narrow stretches between wide levels are
+   short), then sleep until one is published */
 static void *worker(void *arg) {
     worker_t *w = arg;
     ctx_t *c = w->c;
     int64_t seen = 0;
+    mach_timebase_info_data_t tb;
+    mach_timebase_info(&tb);
+    uint64_t patience = 2000000ull * tb.denom / tb.numer;
     for (;;) {
         int64_t g;
         int spins = 0;
+        uint64_t t0 = mach_absolute_time();
         while ((g = atomic_load(&c->ticket) >> 16) == seen && !c->stop) {
-            if (++spins < 20000) continue;
+            /* wait for a store to the ticket in a low-power state (WFE on the exclusive monitor) */
+            if (((uint64_t)__builtin_arm_ldaex((int64_t *)&c->ticket) >> 16) == (uint64_t)seen) __builtin_arm_wfe();
+            else __builtin_arm_clrex();
+            if ((++spins & 63) || mach_absolute_time() - t0 < patience) continue;
             pthread_mutex_lock(&c->mu);
             atomic_fetch_add(&c->sleepers, 1);
             while ((g = atomic_load(&c->ticket) >> 16) == seen && !c->stop) pthread_cond_wait(&c->cv, &c->mu);
@@ -192,8 +202,15 @@ static int eval_levels(ctx_t *c, int64_t s) {
     int64_t op = INT64_MAX, code = 0;
     for (int64_t l = c->seg_l0[s]; l < c->seg_l1[s]; ++l) {
         int64_t a = c->lev_a[l], b = c->lev_b[l];
-        if (b - a >= c->min_width) par_level(c, a, b, op, &op, &code);
-        else eval_chunk(c, a, b, op, &op, &code);
+        if (b - a >= c->min_width) {
+            uint64_t t0 = mach_absolute_time();
+            par_level(c, a, b, op, &op, &code);
+            c->t_par += mach_absolute_time() - t0;
+            c->n_par++;
+        } else {
+            eval_chunk(c, a, b, op, &op, &code);
+            c->n_ser++;
+        }
     }
     if (code) { c->err_op = op; return (int)code; }
     return 0;
@@ -207,8 +224,22 @@ static int64_t seg_of(ctx_t *c, int64_t a) {
 
 static int run_range(ctx_t *c, int64_t a, int64_t b) {
     if (a >= b) return 0;
-    if (c->nthreads == 1) return eval_ops(c, a, b);
-    return eval_levels(c, seg_of(c, a));
+    uint64_t t0 = mach_absolute_time();
+    int rc = c->nthreads == 1 ? eval_ops(c, a, b) : eval_levels(c, seg_of(c, a));
+    c->t_eval += mach_absolute_time() - t0;
+    return rc;
+}
+
+/* the cumulative timers (ns): the ticks, the program's evaluation, the wide levels; and the levels run wide, narrow */
+void reglu_mem_stats(void *p, int64_t *out) {
+    ctx_t *c = p;
+    mach_timebase_info_data_t tb;
+    mach_timebase_info(&tb);
+    out[0] = (int64_t)(c->t_tick * tb.numer / tb.denom);
+    out[1] = (int64_t)(c->t_eval * tb.numer / tb.denom);
+    out[2] = (int64_t)(c->t_par * tb.numer / tb.denom);
+    out[3] = (int64_t)c->n_par;
+    out[4] = (int64_t)c->n_ser;
 }
 
 /* levels: an op's level is 1 + the largest level of the ops it reads (inputs and constants: 0); the segments are the
@@ -370,8 +401,17 @@ static int unit_on(ctx_t *c, const int64_t *regs, int64_t u) {
 }
 
 /* one tick; faults[F_N] receives this tick's fault counts. Returns 0, or an error code. */
+static int tick(ctx_t *c, int64_t *regs, int64_t *mem, int64_t skip, int64_t *faults);
+
 int reglu_mem_tick(void *p, int64_t *regs, int64_t *mem, int64_t skip, int64_t *faults) {
     ctx_t *c = p;
+    uint64_t t0 = mach_absolute_time();
+    int rc = tick(c, regs, mem, skip, faults);
+    c->t_tick += mach_absolute_time() - t0;
+    return rc;
+}
+
+static int tick(ctx_t *c, int64_t *regs, int64_t *mem, int64_t skip, int64_t *faults) {
     int64_t *v = c->v;
     for (int64_t k = 0; k < F_N; ++k) faults[k] = 0;
     for (int64_t r = 0; r < c->nregs; ++r)
@@ -463,6 +503,7 @@ void reglu_mem_free(void *p) {
     if (c->started) {
         pthread_mutex_lock(&c->mu);
         c->stop = 1;
+        atomic_fetch_add(&c->ticket, (int64_t)1 << 16);   /* (wakes the waiters) */
         pthread_cond_broadcast(&c->cv);
         pthread_mutex_unlock(&c->mu);
         for (int64_t t = 1; t <= c->started; ++t) pthread_join(c->th[t], NULL);
