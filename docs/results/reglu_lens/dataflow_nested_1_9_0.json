@@ -1,0 +1,2027 @@
+{
+ "case": [
+  "nested",
+  1,
+  9,
+  0
+ ],
+ "tokens": [
+  "BOS",
+  "NEST",
+  "BOOK_A",
+  "1",
+  "+",
+  "9",
+  "QEND",
+  "ASK",
+  "BOS",
+  "DELEGATE",
+  "BOOK_A",
+  "1",
+  "+",
+  "9",
+  "QEND",
+  "GO",
+  "BOS",
+  "DELEGATE",
+  "BOOK_A",
+  "1",
+  "+",
+  "9",
+  "QEND",
+  "ASK",
+  "BOS",
+  "BOOK_A",
+  "1",
+  "+",
+  "9",
+  "=",
+  "GO",
+  "BOS",
+  "BOOK_A",
+  "1",
+  "+",
+  "9",
+  "=",
+  "PUBLISH",
+  "label5",
+  "RET",
+  "RESULT",
+  "label5",
+  "DONE",
+  "PUBLISH",
+  "label5",
+  "RET",
+  "RESULT",
+  "label5",
+  "DONE",
+  "PUBLISH",
+  "label5",
+  "RET"
+ ],
+ "owners": [
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  1,
+  1,
+  1,
+  1,
+  1,
+  1,
+  1,
+  1,
+  1,
+  1,
+  1,
+  1,
+  1,
+  1,
+  1,
+  2,
+  2,
+  2,
+  2,
+  2,
+  2,
+  2,
+  2,
+  2,
+  1,
+  1,
+  1,
+  1,
+  1,
+  1,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0
+ ],
+ "kind": [
+  "prompt",
+  "prompt",
+  "prompt",
+  "prompt",
+  "prompt",
+  "prompt",
+  "prompt",
+  "learned",
+  "learned",
+  "learned",
+  "learned",
+  "learned",
+  "learned",
+  "learned",
+  "learned",
+  "learned",
+  "copy",
+  "copy",
+  "copy",
+  "copy",
+  "copy",
+  "copy",
+  "copy",
+  "learned",
+  "learned",
+  "learned",
+  "learned",
+  "learned",
+  "learned",
+  "learned",
+  "learned",
+  "copy",
+  "copy",
+  "copy",
+  "copy",
+  "copy",
+  "copy",
+  "learned",
+  "learned",
+  "learned",
+  "copy",
+  "copy",
+  "copy",
+  "learned",
+  "learned",
+  "learned",
+  "copy",
+  "copy",
+  "copy",
+  "learned",
+  "learned",
+  "learned"
+ ],
+ "answer_position": 50,
+ "answer": "label5",
+ "rows": [
+  {
+   "pos": 0,
+   "token": "BOS",
+   "owner": 0,
+   "kind": "prompt",
+   "memory": {
+    "first": 0,
+    "answer": false,
+    "changed": [
+     0
+    ],
+    "n_changed": 1
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 1,
+   "token": "NEST",
+   "owner": 0,
+   "kind": "prompt",
+   "memory": {
+    "first": 1,
+    "answer": false,
+    "changed": [
+     1
+    ],
+    "n_changed": 1
+   },
+   "cache": {
+    "first": 9,
+    "answer": true,
+    "changed": [
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16,
+     17,
+     18,
+     19,
+     20
+    ],
+    "n_changed": 22
+   },
+   "cache_layers": {
+    "block1": {
+     "first": 9,
+     "answer": true
+    },
+    "block2": {
+     "first": null,
+     "answer": false
+    },
+    "block3": {
+     "first": null,
+     "answer": false
+    },
+    "block4": {
+     "first": null,
+     "answer": false
+    }
+   }
+  },
+  {
+   "pos": 2,
+   "token": "BOOK_A",
+   "owner": 0,
+   "kind": "prompt",
+   "memory": {
+    "first": 2,
+    "answer": false,
+    "changed": [
+     2
+    ],
+    "n_changed": 1
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 3,
+   "token": "1",
+   "owner": 0,
+   "kind": "prompt",
+   "memory": {
+    "first": 3,
+    "answer": false,
+    "changed": [
+     3
+    ],
+    "n_changed": 1
+   },
+   "cache": {
+    "first": 11,
+    "answer": true,
+    "changed": [
+     11,
+     19,
+     26,
+     33,
+     38,
+     41,
+     44,
+     47,
+     50
+    ],
+    "n_changed": 9
+   },
+   "cache_layers": {
+    "block1": {
+     "first": null,
+     "answer": false
+    },
+    "block2": {
+     "first": 11,
+     "answer": true
+    },
+    "block3": {
+     "first": null,
+     "answer": false
+    },
+    "block4": {
+     "first": null,
+     "answer": false
+    }
+   }
+  },
+  {
+   "pos": 4,
+   "token": "+",
+   "owner": 0,
+   "kind": "prompt",
+   "memory": {
+    "first": 4,
+    "answer": false,
+    "changed": [
+     4
+    ],
+    "n_changed": 1
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 5,
+   "token": "9",
+   "owner": 0,
+   "kind": "prompt",
+   "memory": {
+    "first": 5,
+    "answer": false,
+    "changed": [
+     5
+    ],
+    "n_changed": 1
+   },
+   "cache": {
+    "first": 13,
+    "answer": true,
+    "changed": [
+     13,
+     21,
+     28,
+     35,
+     38,
+     41,
+     44,
+     47,
+     50
+    ],
+    "n_changed": 9
+   },
+   "cache_layers": {
+    "block1": {
+     "first": null,
+     "answer": false
+    },
+    "block2": {
+     "first": 13,
+     "answer": true
+    },
+    "block3": {
+     "first": null,
+     "answer": false
+    },
+    "block4": {
+     "first": null,
+     "answer": false
+    }
+   }
+  },
+  {
+   "pos": 6,
+   "token": "QEND",
+   "owner": 0,
+   "kind": "prompt",
+   "memory": {
+    "first": 6,
+    "answer": false,
+    "changed": [
+     6
+    ],
+    "n_changed": 1
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 7,
+   "token": "ASK",
+   "owner": 0,
+   "kind": "learned",
+   "memory": {
+    "first": 7,
+    "answer": false,
+    "changed": [
+     7
+    ],
+    "n_changed": 1
+   },
+   "cache": {
+    "first": 15,
+    "answer": true,
+    "changed": [
+     15,
+     17,
+     18,
+     19,
+     20,
+     21,
+     22,
+     23,
+     24,
+     29,
+     30,
+     37
+    ],
+    "n_changed": 27
+   },
+   "cache_layers": {
+    "block1": {
+     "first": null,
+     "answer": false
+    },
+    "block2": {
+     "first": null,
+     "answer": false
+    },
+    "block3": {
+     "first": 15,
+     "answer": true
+    },
+    "block4": {
+     "first": null,
+     "answer": false
+    }
+   }
+  },
+  {
+   "pos": 8,
+   "token": "BOS",
+   "owner": 0,
+   "kind": "learned",
+   "memory": {
+    "first": 8,
+    "answer": true,
+    "changed": [
+     8,
+     16,
+     45,
+     46,
+     47,
+     48,
+     49,
+     50,
+     51,
+     52
+    ],
+    "n_changed": 10
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 9,
+   "token": "DELEGATE",
+   "owner": 0,
+   "kind": "learned",
+   "memory": {
+    "first": 9,
+    "answer": false,
+    "changed": [
+     9,
+     17
+    ],
+    "n_changed": 2
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 10,
+   "token": "BOOK_A",
+   "owner": 0,
+   "kind": "learned",
+   "memory": {
+    "first": 10,
+    "answer": true,
+    "changed": [
+     10,
+     18,
+     25,
+     32,
+     38,
+     41,
+     44,
+     47,
+     50
+    ],
+    "n_changed": 9
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 11,
+   "token": "1",
+   "owner": 0,
+   "kind": "learned",
+   "memory": {
+    "first": 11,
+    "answer": true,
+    "changed": [
+     11,
+     19,
+     26,
+     33,
+     38,
+     41,
+     44,
+     47,
+     50
+    ],
+    "n_changed": 9
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 12,
+   "token": "+",
+   "owner": 0,
+   "kind": "learned",
+   "memory": {
+    "first": 12,
+    "answer": false,
+    "changed": [
+     12,
+     20
+    ],
+    "n_changed": 2
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 13,
+   "token": "9",
+   "owner": 0,
+   "kind": "learned",
+   "memory": {
+    "first": 13,
+    "answer": true,
+    "changed": [
+     13,
+     21,
+     28,
+     35,
+     38,
+     41,
+     44,
+     47,
+     50
+    ],
+    "n_changed": 9
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 14,
+   "token": "QEND",
+   "owner": 0,
+   "kind": "learned",
+   "memory": {
+    "first": 14,
+    "answer": true,
+    "changed": [
+     14,
+     22,
+     23,
+     24,
+     25,
+     27,
+     28,
+     29,
+     30,
+     31,
+     32,
+     34
+    ],
+    "n_changed": 30
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 15,
+   "token": "GO",
+   "owner": 0,
+   "kind": "learned",
+   "memory": {
+    "first": 15,
+    "answer": false,
+    "changed": [
+     15
+    ],
+    "n_changed": 1
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 16,
+   "token": "BOS",
+   "owner": 1,
+   "kind": "copy",
+   "memory": {
+    "first": 16,
+    "answer": false,
+    "changed": [
+     16
+    ],
+    "n_changed": 1
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 17,
+   "token": "DELEGATE",
+   "owner": 1,
+   "kind": "copy",
+   "memory": {
+    "first": 17,
+    "answer": false,
+    "changed": [
+     17
+    ],
+    "n_changed": 1
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 18,
+   "token": "BOOK_A",
+   "owner": 1,
+   "kind": "copy",
+   "memory": {
+    "first": 18,
+    "answer": false,
+    "changed": [
+     18
+    ],
+    "n_changed": 1
+   },
+   "cache": {
+    "first": 25,
+    "answer": true,
+    "changed": [
+     25,
+     32,
+     38,
+     41,
+     44,
+     47,
+     50
+    ],
+    "n_changed": 7
+   },
+   "cache_layers": {
+    "block1": {
+     "first": 25,
+     "answer": true
+    },
+    "block2": {
+     "first": null,
+     "answer": false
+    },
+    "block3": {
+     "first": null,
+     "answer": false
+    },
+    "block4": {
+     "first": null,
+     "answer": false
+    }
+   }
+  },
+  {
+   "pos": 19,
+   "token": "1",
+   "owner": 1,
+   "kind": "copy",
+   "memory": {
+    "first": 19,
+    "answer": false,
+    "changed": [
+     19
+    ],
+    "n_changed": 1
+   },
+   "cache": {
+    "first": 26,
+    "answer": true,
+    "changed": [
+     26,
+     33,
+     38,
+     41,
+     44,
+     47,
+     50
+    ],
+    "n_changed": 7
+   },
+   "cache_layers": {
+    "block1": {
+     "first": null,
+     "answer": false
+    },
+    "block2": {
+     "first": 26,
+     "answer": true
+    },
+    "block3": {
+     "first": null,
+     "answer": false
+    },
+    "block4": {
+     "first": null,
+     "answer": false
+    }
+   }
+  },
+  {
+   "pos": 20,
+   "token": "+",
+   "owner": 1,
+   "kind": "copy",
+   "memory": {
+    "first": 20,
+    "answer": false,
+    "changed": [
+     20
+    ],
+    "n_changed": 1
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 21,
+   "token": "9",
+   "owner": 1,
+   "kind": "copy",
+   "memory": {
+    "first": 21,
+    "answer": false,
+    "changed": [
+     21
+    ],
+    "n_changed": 1
+   },
+   "cache": {
+    "first": 28,
+    "answer": true,
+    "changed": [
+     28,
+     35,
+     38,
+     41,
+     44,
+     47,
+     50
+    ],
+    "n_changed": 7
+   },
+   "cache_layers": {
+    "block1": {
+     "first": null,
+     "answer": false
+    },
+    "block2": {
+     "first": 28,
+     "answer": true
+    },
+    "block3": {
+     "first": null,
+     "answer": false
+    },
+    "block4": {
+     "first": null,
+     "answer": false
+    }
+   }
+  },
+  {
+   "pos": 22,
+   "token": "QEND",
+   "owner": 1,
+   "kind": "copy",
+   "memory": {
+    "first": 22,
+    "answer": false,
+    "changed": [
+     22
+    ],
+    "n_changed": 1
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 23,
+   "token": "ASK",
+   "owner": 1,
+   "kind": "learned",
+   "memory": {
+    "first": 23,
+    "answer": false,
+    "changed": [
+     23
+    ],
+    "n_changed": 1
+   },
+   "cache": {
+    "first": 27,
+    "answer": true,
+    "changed": [
+     27,
+     28,
+     29,
+     30,
+     35,
+     37,
+     38,
+     39,
+     40,
+     41,
+     42,
+     43
+    ],
+    "n_changed": 21
+   },
+   "cache_layers": {
+    "block1": {
+     "first": 29,
+     "answer": true
+    },
+    "block2": {
+     "first": null,
+     "answer": false
+    },
+    "block3": {
+     "first": 29,
+     "answer": true
+    },
+    "block4": {
+     "first": null,
+     "answer": false
+    }
+   }
+  },
+  {
+   "pos": 24,
+   "token": "BOS",
+   "owner": 1,
+   "kind": "learned",
+   "memory": {
+    "first": 24,
+    "answer": true,
+    "changed": [
+     24,
+     31,
+     38,
+     39,
+     40,
+     41,
+     42,
+     43,
+     44,
+     45,
+     46,
+     47
+    ],
+    "n_changed": 17
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 25,
+   "token": "BOOK_A",
+   "owner": 1,
+   "kind": "learned",
+   "memory": {
+    "first": 25,
+    "answer": true,
+    "changed": [
+     25,
+     32,
+     38,
+     41,
+     44,
+     47,
+     50
+    ],
+    "n_changed": 7
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 26,
+   "token": "1",
+   "owner": 1,
+   "kind": "learned",
+   "memory": {
+    "first": 26,
+    "answer": true,
+    "changed": [
+     26,
+     33,
+     38,
+     41,
+     44,
+     47,
+     50
+    ],
+    "n_changed": 7
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 27,
+   "token": "+",
+   "owner": 1,
+   "kind": "learned",
+   "memory": {
+    "first": 27,
+    "answer": true,
+    "changed": [
+     27,
+     34,
+     38,
+     41,
+     44,
+     47,
+     50
+    ],
+    "n_changed": 7
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 28,
+   "token": "9",
+   "owner": 1,
+   "kind": "learned",
+   "memory": {
+    "first": 28,
+    "answer": true,
+    "changed": [
+     28,
+     35,
+     38,
+     41,
+     44,
+     47,
+     50
+    ],
+    "n_changed": 7
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 29,
+   "token": "=",
+   "owner": 1,
+   "kind": "learned",
+   "memory": {
+    "first": 29,
+    "answer": true,
+    "changed": [
+     29,
+     36,
+     37,
+     38,
+     40,
+     41,
+     42,
+     43,
+     44,
+     45,
+     46,
+     47
+    ],
+    "n_changed": 17
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 30,
+   "token": "GO",
+   "owner": 1,
+   "kind": "learned",
+   "memory": {
+    "first": 30,
+    "answer": false,
+    "changed": [
+     30
+    ],
+    "n_changed": 1
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 31,
+   "token": "BOS",
+   "owner": 2,
+   "kind": "copy",
+   "memory": {
+    "first": 31,
+    "answer": true,
+    "changed": [
+     31,
+     38,
+     41,
+     44,
+     47,
+     50
+    ],
+    "n_changed": 6
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 32,
+   "token": "BOOK_A",
+   "owner": 2,
+   "kind": "copy",
+   "memory": {
+    "first": 32,
+    "answer": true,
+    "changed": [
+     32,
+     38,
+     41,
+     44,
+     47,
+     50
+    ],
+    "n_changed": 6
+   },
+   "cache": {
+    "first": 38,
+    "answer": true,
+    "changed": [
+     38,
+     41,
+     44,
+     47,
+     50
+    ],
+    "n_changed": 5
+   },
+   "cache_layers": {
+    "block1": {
+     "first": null,
+     "answer": false
+    },
+    "block2": {
+     "first": null,
+     "answer": false
+    },
+    "block3": {
+     "first": null,
+     "answer": false
+    },
+    "block4": {
+     "first": 38,
+     "answer": true
+    }
+   }
+  },
+  {
+   "pos": 33,
+   "token": "1",
+   "owner": 2,
+   "kind": "copy",
+   "memory": {
+    "first": 33,
+    "answer": true,
+    "changed": [
+     33,
+     38,
+     41,
+     44,
+     47,
+     50
+    ],
+    "n_changed": 6
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 34,
+   "token": "+",
+   "owner": 2,
+   "kind": "copy",
+   "memory": {
+    "first": 34,
+    "answer": true,
+    "changed": [
+     34,
+     38,
+     41,
+     44,
+     47,
+     50
+    ],
+    "n_changed": 6
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 35,
+   "token": "9",
+   "owner": 2,
+   "kind": "copy",
+   "memory": {
+    "first": 35,
+    "answer": true,
+    "changed": [
+     35,
+     38,
+     41,
+     44,
+     47,
+     50
+    ],
+    "n_changed": 6
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 36,
+   "token": "=",
+   "owner": 2,
+   "kind": "copy",
+   "memory": {
+    "first": 36,
+    "answer": true,
+    "changed": [
+     36,
+     38,
+     41,
+     44,
+     47,
+     50
+    ],
+    "n_changed": 6
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 37,
+   "token": "PUBLISH",
+   "owner": 2,
+   "kind": "learned",
+   "memory": {
+    "first": 37,
+    "answer": false,
+    "changed": [
+     37
+    ],
+    "n_changed": 1
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 38,
+   "token": "label5",
+   "owner": 2,
+   "kind": "learned",
+   "memory": {
+    "first": 38,
+    "answer": true,
+    "changed": [
+     38,
+     41,
+     44,
+     47,
+     50
+    ],
+    "n_changed": 5
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 39,
+   "token": "RET",
+   "owner": 2,
+   "kind": "learned",
+   "memory": {
+    "first": 39,
+    "answer": false,
+    "changed": [
+     39
+    ],
+    "n_changed": 1
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 40,
+   "token": "RESULT",
+   "owner": 1,
+   "kind": "copy",
+   "memory": {
+    "first": 40,
+    "answer": false,
+    "changed": [
+     40
+    ],
+    "n_changed": 1
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 41,
+   "token": "label5",
+   "owner": 1,
+   "kind": "copy",
+   "memory": {
+    "first": 41,
+    "answer": false,
+    "changed": [
+     41
+    ],
+    "n_changed": 1
+   },
+   "cache": {
+    "first": 44,
+    "answer": true,
+    "changed": [
+     44,
+     47,
+     50
+    ],
+    "n_changed": 3
+   },
+   "cache_layers": {
+    "block1": {
+     "first": 44,
+     "answer": true
+    },
+    "block2": {
+     "first": null,
+     "answer": false
+    },
+    "block3": {
+     "first": null,
+     "answer": false
+    },
+    "block4": {
+     "first": null,
+     "answer": false
+    }
+   }
+  },
+  {
+   "pos": 42,
+   "token": "DONE",
+   "owner": 1,
+   "kind": "copy",
+   "memory": {
+    "first": 42,
+    "answer": false,
+    "changed": [
+     42
+    ],
+    "n_changed": 1
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 43,
+   "token": "PUBLISH",
+   "owner": 1,
+   "kind": "learned",
+   "memory": {
+    "first": 43,
+    "answer": false,
+    "changed": [
+     43
+    ],
+    "n_changed": 1
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 44,
+   "token": "label5",
+   "owner": 1,
+   "kind": "learned",
+   "memory": {
+    "first": 44,
+    "answer": true,
+    "changed": [
+     44,
+     47,
+     50
+    ],
+    "n_changed": 3
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 45,
+   "token": "RET",
+   "owner": 1,
+   "kind": "learned",
+   "memory": {
+    "first": 45,
+    "answer": false,
+    "changed": [
+     45
+    ],
+    "n_changed": 1
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 46,
+   "token": "RESULT",
+   "owner": 0,
+   "kind": "copy",
+   "memory": {
+    "first": 46,
+    "answer": false,
+    "changed": [
+     46
+    ],
+    "n_changed": 1
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 47,
+   "token": "label5",
+   "owner": 0,
+   "kind": "copy",
+   "memory": {
+    "first": 47,
+    "answer": false,
+    "changed": [
+     47
+    ],
+    "n_changed": 1
+   },
+   "cache": {
+    "first": 50,
+    "answer": true,
+    "changed": [
+     50
+    ],
+    "n_changed": 1
+   },
+   "cache_layers": {
+    "block1": {
+     "first": 50,
+     "answer": true
+    },
+    "block2": {
+     "first": null,
+     "answer": false
+    },
+    "block3": {
+     "first": null,
+     "answer": false
+    },
+    "block4": {
+     "first": null,
+     "answer": false
+    }
+   }
+  },
+  {
+   "pos": 48,
+   "token": "DONE",
+   "owner": 0,
+   "kind": "copy",
+   "memory": {
+    "first": 48,
+    "answer": false,
+    "changed": [
+     48
+    ],
+    "n_changed": 1
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 49,
+   "token": "PUBLISH",
+   "owner": 0,
+   "kind": "learned",
+   "memory": {
+    "first": 49,
+    "answer": false,
+    "changed": [
+     49
+    ],
+    "n_changed": 1
+   },
+   "cache": {
+    "first": null,
+    "answer": false,
+    "changed": [],
+    "n_changed": 0
+   }
+  },
+  {
+   "pos": 50,
+   "token": "label5",
+   "owner": 0,
+   "kind": "learned",
+   "memory": {
+    "first": 50,
+    "answer": true,
+    "changed": [
+     50
+    ],
+    "n_changed": 1
+   }
+  }
+ ],
+ "copies": {
+  "16": {
+   "value": 0,
+   "token": "BOS",
+   "leaves": {}
+  },
+  "17": {
+   "value": 17,
+   "token": "DELEGATE",
+   "leaves": {
+    "state.t[9]": {
+     "coefficient": 1,
+     "term": 17
+    }
+   }
+  },
+  "18": {
+   "value": 12,
+   "token": "BOOK_A",
+   "leaves": {
+    "state.t[10]": {
+     "coefficient": 1,
+     "term": 12
+    }
+   }
+  },
+  "19": {
+   "value": 24,
+   "token": "1",
+   "leaves": {
+    "state.t[11]": {
+     "coefficient": 1,
+     "term": 24
+    }
+   }
+  },
+  "20": {
+   "value": 15,
+   "token": "+",
+   "leaves": {
+    "state.t[12]": {
+     "coefficient": 1,
+     "term": 15
+    }
+   }
+  },
+  "21": {
+   "value": 32,
+   "token": "9",
+   "leaves": {
+    "state.t[13]": {
+     "coefficient": 1,
+     "term": 32
+    }
+   }
+  },
+  "22": {
+   "value": 9,
+   "token": "QEND",
+   "leaves": {
+    "state.t[14]": {
+     "coefficient": 1,
+     "term": 9
+    }
+   }
+  },
+  "31": {
+   "value": 0,
+   "token": "BOS",
+   "leaves": {}
+  },
+  "32": {
+   "value": 12,
+   "token": "BOOK_A",
+   "leaves": {
+    "state.t[25]": {
+     "coefficient": 1,
+     "term": 12
+    }
+   }
+  },
+  "33": {
+   "value": 24,
+   "token": "1",
+   "leaves": {
+    "state.t[26]": {
+     "coefficient": 1,
+     "term": 24
+    }
+   }
+  },
+  "34": {
+   "value": 15,
+   "token": "+",
+   "leaves": {
+    "state.t[27]": {
+     "coefficient": 1,
+     "term": 15
+    }
+   }
+  },
+  "35": {
+   "value": 32,
+   "token": "9",
+   "leaves": {
+    "state.t[28]": {
+     "coefficient": 1,
+     "term": 32
+    }
+   }
+  },
+  "36": {
+   "value": 16,
+   "token": "=",
+   "leaves": {
+    "state.t[29]": {
+     "coefficient": 1,
+     "term": 16
+    }
+   }
+  },
+  "40": {
+   "value": 5,
+   "token": "RESULT",
+   "leaves": {
+    "const@clock.decision": {
+     "coefficient": -1,
+     "term": 4
+    },
+    "const@actor.control_read": {
+     "coefficient": 6,
+     "term": 1
+    }
+   }
+  },
+  "41": {
+   "value": 59,
+   "token": "label5",
+   "leaves": {
+    "state.t[38]": {
+     "coefficient": 1,
+     "term": 59
+    }
+   }
+  },
+  "42": {
+   "value": 6,
+   "token": "DONE",
+   "leaves": {
+    "const@actor.control_read": {
+     "coefficient": 30,
+     "term": 6
+    }
+   }
+  },
+  "46": {
+   "value": 5,
+   "token": "RESULT",
+   "leaves": {
+    "const@actor.control_read": {
+     "coefficient": 28,
+     "term": 5
+    }
+   }
+  },
+  "47": {
+   "value": 59,
+   "token": "label5",
+   "leaves": {
+    "state.t[44]": {
+     "coefficient": 1,
+     "term": 59
+    }
+   }
+  },
+  "48": {
+   "value": 6,
+   "token": "DONE",
+   "leaves": {
+    "const@actor.control_read": {
+     "coefficient": 30,
+     "term": 6
+    }
+   }
+  }
+ },
+ "edges": [
+  {
+   "source": "cache[1]",
+   "reader": 9,
+   "via": "block1"
+  },
+  {
+   "source": "cache[3]",
+   "reader": 11,
+   "via": "block2"
+  },
+  {
+   "source": "cache[5]",
+   "reader": 13,
+   "via": "block2"
+  },
+  {
+   "source": "cache[7]",
+   "reader": 15,
+   "via": "block3"
+  },
+  {
+   "source": "memory[8]",
+   "reader": 16,
+   "via": "token memory (compiled read)"
+  },
+  {
+   "source": "memory[10]",
+   "reader": 18,
+   "via": "token memory (compiled read)"
+  },
+  {
+   "source": "memory[11]",
+   "reader": 19,
+   "via": "token memory (compiled read)"
+  },
+  {
+   "source": "memory[13]",
+   "reader": 21,
+   "via": "token memory (compiled read)"
+  },
+  {
+   "source": "memory[14]",
+   "reader": 22,
+   "via": "token memory (compiled read)"
+  },
+  {
+   "source": "cache[18]",
+   "reader": 25,
+   "via": "block1"
+  },
+  {
+   "source": "cache[19]",
+   "reader": 26,
+   "via": "block2"
+  },
+  {
+   "source": "cache[21]",
+   "reader": 28,
+   "via": "block2"
+  },
+  {
+   "source": "cache[23]",
+   "reader": 27,
+   "via": "block1+block3"
+  },
+  {
+   "source": "memory[24]",
+   "reader": 31,
+   "via": "token memory (compiled read)"
+  },
+  {
+   "source": "memory[25]",
+   "reader": 32,
+   "via": "token memory (compiled read)"
+  },
+  {
+   "source": "memory[26]",
+   "reader": 33,
+   "via": "token memory (compiled read)"
+  },
+  {
+   "source": "memory[27]",
+   "reader": 34,
+   "via": "token memory (compiled read)"
+  },
+  {
+   "source": "memory[28]",
+   "reader": 35,
+   "via": "token memory (compiled read)"
+  },
+  {
+   "source": "memory[29]",
+   "reader": 36,
+   "via": "token memory (compiled read)"
+  },
+  {
+   "source": "memory[31]",
+   "reader": 38,
+   "via": "token memory (compiled read)"
+  },
+  {
+   "source": "memory[32]",
+   "reader": 38,
+   "via": "token memory (compiled read)"
+  },
+  {
+   "source": "cache[32]",
+   "reader": 38,
+   "via": "block4"
+  },
+  {
+   "source": "memory[33]",
+   "reader": 38,
+   "via": "token memory (compiled read)"
+  },
+  {
+   "source": "memory[34]",
+   "reader": 38,
+   "via": "token memory (compiled read)"
+  },
+  {
+   "source": "memory[35]",
+   "reader": 38,
+   "via": "token memory (compiled read)"
+  },
+  {
+   "source": "memory[36]",
+   "reader": 38,
+   "via": "token memory (compiled read)"
+  },
+  {
+   "source": "memory[38]",
+   "reader": 41,
+   "via": "token memory (compiled read)"
+  },
+  {
+   "source": "cache[41]",
+   "reader": 44,
+   "via": "block1"
+  },
+  {
+   "source": "memory[44]",
+   "reader": 47,
+   "via": "token memory (compiled read)"
+  },
+  {
+   "source": "cache[47]",
+   "reader": 50,
+   "via": "block1"
+  },
+  {
+   "source": "memory[50]",
+   "reader": null,
+   "via": "token memory (compiled read)"
+  },
+  {
+   "source": "memory[9]",
+   "reader": 17,
+   "via": "compiled copy (coefficient 1)"
+  },
+  {
+   "source": "memory[10]",
+   "reader": 18,
+   "via": "compiled copy (coefficient 1)"
+  },
+  {
+   "source": "memory[11]",
+   "reader": 19,
+   "via": "compiled copy (coefficient 1)"
+  },
+  {
+   "source": "memory[12]",
+   "reader": 20,
+   "via": "compiled copy (coefficient 1)"
+  },
+  {
+   "source": "memory[13]",
+   "reader": 21,
+   "via": "compiled copy (coefficient 1)"
+  },
+  {
+   "source": "memory[14]",
+   "reader": 22,
+   "via": "compiled copy (coefficient 1)"
+  },
+  {
+   "source": "memory[25]",
+   "reader": 32,
+   "via": "compiled copy (coefficient 1)"
+  },
+  {
+   "source": "memory[26]",
+   "reader": 33,
+   "via": "compiled copy (coefficient 1)"
+  },
+  {
+   "source": "memory[27]",
+   "reader": 34,
+   "via": "compiled copy (coefficient 1)"
+  },
+  {
+   "source": "memory[28]",
+   "reader": 35,
+   "via": "compiled copy (coefficient 1)"
+  },
+  {
+   "source": "memory[29]",
+   "reader": 36,
+   "via": "compiled copy (coefficient 1)"
+  },
+  {
+   "source": "memory[38]",
+   "reader": 41,
+   "via": "compiled copy (coefficient 1)"
+  },
+  {
+   "source": "memory[44]",
+   "reader": 47,
+   "via": "compiled copy (coefficient 1)"
+  }
+ ],
+ "carriers_tested": {
+  "memory": 51,
+  "cache": 50,
+  "cache_layers": 44
+ },
+ "answer_carriers": {
+  "memory": 20,
+  "cache": 11
+ },
+ "seconds": 1310.1
+}

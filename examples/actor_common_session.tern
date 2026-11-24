@@ -1,0 +1,79 @@
+# Mechanical descriptor binding for compiled common TOKEN/SPAN/WAIT plans.
+# All token, role, ownership, ticket and completion choices are graph outputs.
+# This module never feeds the LM or parses JSON, integers, strings or tool names.
+import skill_runtime as S
+import skill_session_v2 as Q
+
+type Binding = { graph: S.Engine,input: tensor[int64,1],terminal: tensor[int64,1],
+                 token: tensor[int64,1],role: tensor[int64,1],outer: tensor[int64,1],ir: tensor[int64,1],
+                 grants: tensor[int64,1],tickets: tensor[int64,1] }
+fn load(path: str,caps: int) -> Binding {
+    let e = S.load(path)
+    assert(e.inputs == 36 & len(e.output) == 12+2*caps & caps > 0 & caps <= 64,"common Session2 dispatch ABI")
+    let terminal = zeros("int64",[13])
+    terminal[3] = -1
+    terminal[12] = -1
+    return Binding { graph: e,input: zeros("int64",[36]),terminal: terminal,
+        token: zeros("int64",[1]),role: zeros("int64",[1]),outer: zeros("int64",[1]),ir: zeros("int64",[3]),
+        grants: zeros("int64",[caps]),tickets: zeros("int64",[caps]) }
+}
+fn new_context(parent: Binding) -> Binding {
+    let terminal = zeros("int64",[13])
+    terminal[3] = -1
+    terminal[12] = -1
+    return Binding { graph: S.new_context(parent.graph),input: zeros("int64",[36]),terminal: terminal,
+        token: zeros("int64",[1]),role: zeros("int64",[1]),outer: zeros("int64",[1]),ir: zeros("int64",[3]),
+        grants: zeros("int64",[len(parent.grants)]),tickets: zeros("int64",[len(parent.tickets)]) }
+}
+gpu kernel prepare(input: buf[int64],plan: buf[int64],control: buf[int64],terminal: buf[int64],
+                   binding: buf[int64],outer: buf[int64],grants: buf[int64],tickets: buf[int64],caps: int64) group 1 {
+    for i in uint32(0)..12 { input[i] = plan[i];input[14+i] = terminal[i] }
+    input[12] = control[0]
+    input[13] = control[1]
+    for i in uint32(0)..6 { input[26+i] = binding[i] }
+    input[32] = terminal[12]
+    input[33] = outer[0]
+    input[34] = 0
+    input[35] = -1
+    if plan[5] >= 0 & plan[5] < caps { input[34] = grants[plan[5]];input[35] = tickets[plan[5]] }
+}
+gpu kernel unpack(output: buf[int64],token: buf[int64],role: buf[int64],outer: buf[int64],ir: buf[int64],
+                  grants: buf[int64],tickets: buf[int64],caps: int64) group 1 {
+    token[0] = output[1]
+    role[0] = output[2]
+    outer[0] = output[3]
+    for i in uint32(0)..3 { ir[i] = output[4+i] }
+    for cap in int64(0)..caps { grants[cap] = output[12+cap];tickets[cap] = output[12+caps+cap] }
+}
+gpu kernel latch(event: buf[int64],input: buf[int64],terminal: buf[int64]) group 1 {
+    for i in uint32(0)..12 { terminal[i] = event[i] }
+    terminal[12] = input[7]
+}
+fn queue(b: Binding,s: Q.Session,plan: tensor[int64,1],permission: tensor[int64,1],outer: tensor[int64,1],grant: tensor[int64,1],tickets: tensor[int64,1]) {
+    assert(len(plan) == 12 & len(permission) == 6 & len(outer) == 1,"common native plan/binding shape")
+    assert(len(grant) == s.caps & len(tickets) == s.caps & len(b.grants) == s.caps,"common private grant scope")
+    launch(prepare,1,b.input,plan,s.control,b.terminal,permission,outer,grant,tickets,s.caps)
+    launch(S.begin_position,1,b.graph.clock,0)
+    S.execute(b.graph,0,b.input)
+    launch(unpack,1,b.graph.output,b.token,b.role,b.outer,b.ir,b.grants,b.tickets,s.caps)
+}
+# Call after the caller-owned batch ends. Only the bounded compiled micro-op
+# kind crosses to the host. grant/tickets come from the SAME accepted ledger.
+# Completion/error/quiet never clock Session2 or overwrite the terminal latch.
+fn execute(b: Binding,s: Q.Session,bytes: tensor[int64,1]) -> tensor[int64,1] {
+    let kind = b.graph.output[0]
+    assert(kind == 0 | kind == 1 | kind == 2 | kind == 4 | kind == 5,"common native micro-op descriptor")
+    if kind == 1 | kind == 2 {
+        gpu_batch_begin()
+        if kind == 1 {
+            Q.queue_preview(s,b.token,b.role,b.outer)
+            Q.queue_prepare(s,b.grants,b.tickets)
+        } else { Q.queue_common_span(s,bytes,b.ir,b.grants,b.tickets,b.outer) }
+        gpu_batch_end()
+        if kind == 1 { let result = Q.execute(s) } else { let result = Q.execute_common_span(s,bytes) }
+        gpu_batch_begin()
+        launch(latch,1,s.event,b.input,b.terminal)
+        gpu_batch_end()
+    }
+    return b.graph.output
+}

@@ -1,0 +1,10 @@
+Training finished 699.5973492909689
+Structural checks passed
+leaf: {'inline': {'total': 72, 'correct': 72, 'exact_execution': 72}, 'token': {'total': 72, 'correct': 72, 'exact_execution': 72}}
+delegate: {'inline': {'total': 72, 'correct': 72, 'exact_execution': 72}, 'token': {'total': 72, 'correct': 72, 'exact_execution': 72}}
+nested: {'inline': {'total': 72, 'correct': 72, 'exact_execution': 72}, 'token': {'total': 72, 'correct': 72, 'exact_execution': 72}}
+deep: {'inline': {'total': 72, 'correct': 72, 'exact_execution': 72}, 'token': {'total': 72, 'correct': 72, 'exact_execution': 72}}
+chain: {'inline': {'total': 64, 'correct': 64, 'exact_execution': 64}, 'token': {'total': 64, 'correct': 64, 'exact_execution': 64}}
+siblings: {'inline': {'total': 72, 'correct': 72, 'exact_execution': 72}, 'token': {'total': 72, 'correct': 72, 'exact_execution': 72}}
+ood_nested: {'inline': {'total': 60, 'correct': 0, 'exact_execution': 0}, 'token': {'total': 60, 'correct': 0, 'exact_execution': 0}}
+Causal and disabled-port controls complete

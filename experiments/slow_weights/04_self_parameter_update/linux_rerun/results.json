@@ -1,0 +1,889 @@
+{
+ "note": "SYNTHETIC facts; active predictor tensors changed only via commit() of neural-graph proposals",
+ "config": {
+  "V": 16,
+  "D": 32,
+  "K": 32,
+  "F": 96,
+  "lr": 0.5,
+  "enc_seed": 0,
+  "n_old": 40,
+  "n_new": 12,
+  "n_heldout": 20,
+  "wake_steps": 3000,
+  "sleep_steps": 800,
+  "replay_frac": 0.5,
+  "seeds": [
+   0,
+   1,
+   2
+  ]
+ },
+ "runs": [
+  {
+   "seed": 0,
+   "readout": {
+    "init": {
+     "old": {
+      "acc": 0.05,
+      "loss": 0.5
+     },
+     "new": {
+      "acc": 0.0,
+      "loss": 0.5
+     },
+     "heldout": {
+      "acc": 0.05,
+      "loss": 0.5
+     }
+    },
+    "wake_time_s": 0.24536354199972266,
+    "after_wake": {
+     "old": {
+      "acc": 1.0,
+      "loss": 0.0015769286119349565
+     },
+     "new": {
+      "acc": 0.0,
+      "loss": 1.1527996743659201
+     },
+     "heldout": {
+      "acc": 0.1,
+      "loss": 1.0006094989891463
+     }
+    },
+    "fast_store": {
+     "admitted": 12,
+     "rejected": 12
+    },
+    "pre_sleep_new_acc_with_fast": 1.0,
+    "sleep_commit_on_time_s": 0.06341275899922039,
+    "after_sleep_commit_on": {
+     "old": {
+      "acc": 1.0,
+      "loss": 0.05463250210791284
+     },
+     "new": {
+      "acc": 1.0,
+      "loss": 0.01566832489672381
+     },
+     "heldout": {
+      "acc": 0.15,
+      "loss": 0.9346161076301144
+     }
+    },
+    "tensors": {
+     "active_param_hash_changed_by_sleep": {
+      "W": true
+     },
+     "active_param_hash_changed_by_wake": {
+      "W": true
+     },
+     "same_param_objects_and_buffers": true,
+     "entries_changed_by_sleep": {
+      "W": 1536
+     },
+     "n_active_params": 1536,
+     "protected_hashes_unchanged": true,
+     "updater_sha256": "515456a8928b933226fe8062ac005837c836bb81fea9a6afea09df415a27779b",
+     "active_hashes_after_sleep": {
+      "W": "aaf41b9ddda011e09c421cf871e37f7a29bbc54ec4ed02d052a381afe71404df"
+     },
+     "active_hashes_after_wake": {
+      "W": "33264bfb462cda6bceaad5a5e04d5f97554654e215f1e4c566bdeb44955816bf"
+     },
+     "commits": {
+      "accepted": 3800,
+      "rejected": 0
+     }
+    },
+    "fresh_reload": {
+     "predictions_identical": true,
+     "differs_from_pre_sleep": true,
+     "param_hashes_match": true,
+     "eval": {
+      "old": {
+       "acc": 1.0,
+       "loss": 0.05463250210791284
+      },
+      "new": {
+       "acc": 1.0,
+       "loss": 0.01566832489672381
+      },
+      "heldout": {
+       "acc": 0.15,
+       "loss": 0.9346161076301144
+      }
+     }
+    },
+    "invalid_proposal": {
+     "accepted": false,
+     "params_unchanged": true,
+     "predictions_unchanged": true
+    },
+    "reset_to_snapshot": {
+     "predictions_equal_pre_sleep": true,
+     "hashes_equal_wake": true,
+     "eval": {
+      "old": {
+       "acc": 1.0,
+       "loss": 0.0015769286119349565
+      },
+      "new": {
+       "acc": 0.0,
+       "loss": 1.1527996743659201
+      },
+      "heldout": {
+       "acc": 0.1,
+       "loss": 1.0006094989891463
+      }
+     }
+    },
+    "commit_off": {
+     "time_s": 0.06290027100021689,
+     "first_proposal_identical_to_commit_on": true,
+     "first_proposal_differs_from_params": true,
+     "params_unchanged": true,
+     "predictions_equal_pre_sleep": true,
+     "eval": {
+      "old": {
+       "acc": 1.0,
+       "loss": 0.0015769286119349565
+      },
+      "new": {
+       "acc": 0.0,
+       "loss": 1.1527996743659201
+      },
+      "heldout": {
+       "acc": 0.1,
+       "loss": 1.0006094989891463
+      }
+     }
+    }
+   },
+   "twolayer": {
+    "init": {
+     "old": {
+      "acc": 0.05,
+      "loss": 0.5
+     },
+     "new": {
+      "acc": 0.0,
+      "loss": 0.5
+     },
+     "heldout": {
+      "acc": 0.05,
+      "loss": 0.5
+     }
+    },
+    "wake_time_s": 0.3779966689999128,
+    "after_wake": {
+     "old": {
+      "acc": 1.0,
+      "loss": 0.001300275094035395
+     },
+     "new": {
+      "acc": 0.0,
+      "loss": 1.256104351930152
+     },
+     "heldout": {
+      "acc": 0.0,
+      "loss": 1.075891270199166
+     }
+    },
+    "fast_store": {
+     "admitted": 12,
+     "rejected": 12
+    },
+    "pre_sleep_new_acc_with_fast": 1.0,
+    "sleep_commit_on_time_s": 0.09826219000024139,
+    "after_sleep_commit_on": {
+     "old": {
+      "acc": 1.0,
+      "loss": 0.04703271634932106
+     },
+     "new": {
+      "acc": 1.0,
+      "loss": 0.013264610364849114
+     },
+     "heldout": {
+      "acc": 0.05,
+      "loss": 1.1116185756480081
+     }
+    },
+    "tensors": {
+     "active_param_hash_changed_by_sleep": {
+      "W1": true,
+      "W2": true
+     },
+     "active_param_hash_changed_by_wake": {
+      "W1": true,
+      "W2": true
+     },
+     "same_param_objects_and_buffers": true,
+     "entries_changed_by_sleep": {
+      "W1": 1024,
+      "W2": 512
+     },
+     "n_active_params": 1536,
+     "protected_hashes_unchanged": true,
+     "updater_sha256": "c5dc197e588f9b6b37e69cb80bbd40a37398ef57a8cfe91cd34d639c3c8a1e7c",
+     "active_hashes_after_sleep": {
+      "W1": "aaab50639747cbb38161c1cb39fa37c598dcb25b9a175b9a6ac6476dae46acb3",
+      "W2": "df3a0317e531aa4ff2d051787a1e8a99bafbd42c7e3a3d1f602031ff262d8710"
+     },
+     "active_hashes_after_wake": {
+      "W1": "d29cdc17d0510dab3aa809f86c7c9b49c49062cd27ee5f0c61acd0042c5dc42a",
+      "W2": "b95f942955320fd3bef5977637588085ef22deb759ba9ad07893ede729fc8a13"
+     },
+     "commits": {
+      "accepted": 3800,
+      "rejected": 0
+     }
+    },
+    "fresh_reload": {
+     "predictions_identical": true,
+     "differs_from_pre_sleep": true,
+     "param_hashes_match": true,
+     "eval": {
+      "old": {
+       "acc": 1.0,
+       "loss": 0.04703271634932106
+      },
+      "new": {
+       "acc": 1.0,
+       "loss": 0.013264610364849114
+      },
+      "heldout": {
+       "acc": 0.05,
+       "loss": 1.1116185756480081
+      }
+     }
+    },
+    "invalid_proposal": {
+     "accepted": false,
+     "params_unchanged": true,
+     "predictions_unchanged": true
+    },
+    "reset_to_snapshot": {
+     "predictions_equal_pre_sleep": true,
+     "hashes_equal_wake": true,
+     "eval": {
+      "old": {
+       "acc": 1.0,
+       "loss": 0.001300275094035395
+      },
+      "new": {
+       "acc": 0.0,
+       "loss": 1.256104351930152
+      },
+      "heldout": {
+       "acc": 0.0,
+       "loss": 1.075891270199166
+      }
+     }
+    },
+    "commit_off": {
+     "time_s": 0.09347416800028441,
+     "first_proposal_identical_to_commit_on": true,
+     "first_proposal_differs_from_params": true,
+     "params_unchanged": true,
+     "predictions_equal_pre_sleep": true,
+     "eval": {
+      "old": {
+       "acc": 1.0,
+       "loss": 0.001300275094035395
+      },
+      "new": {
+       "acc": 0.0,
+       "loss": 1.256104351930152
+      },
+      "heldout": {
+       "acc": 0.0,
+       "loss": 1.075891270199166
+      }
+     }
+    }
+   }
+  },
+  {
+   "seed": 1,
+   "readout": {
+    "init": {
+     "old": {
+      "acc": 0.025,
+      "loss": 0.5
+     },
+     "new": {
+      "acc": 0.16666666666666666,
+      "loss": 0.5
+     },
+     "heldout": {
+      "acc": 0.0,
+      "loss": 0.5
+     }
+    },
+    "wake_time_s": 0.24207568199926754,
+    "after_wake": {
+     "old": {
+      "acc": 1.0,
+      "loss": 0.0006328660300441741
+     },
+     "new": {
+      "acc": 0.0,
+      "loss": 1.0903728428447101
+     },
+     "heldout": {
+      "acc": 0.0,
+      "loss": 0.8749570067972703
+     }
+    },
+    "fast_store": {
+     "admitted": 12,
+     "rejected": 12
+    },
+    "pre_sleep_new_acc_with_fast": 1.0,
+    "sleep_commit_on_time_s": 0.06366995499956829,
+    "after_sleep_commit_on": {
+     "old": {
+      "acc": 1.0,
+      "loss": 0.04553072078166355
+     },
+     "new": {
+      "acc": 1.0,
+      "loss": 0.015006628536219549
+     },
+     "heldout": {
+      "acc": 0.0,
+      "loss": 0.8907619757633185
+     }
+    },
+    "tensors": {
+     "active_param_hash_changed_by_sleep": {
+      "W": true
+     },
+     "active_param_hash_changed_by_wake": {
+      "W": true
+     },
+     "same_param_objects_and_buffers": true,
+     "entries_changed_by_sleep": {
+      "W": 1536
+     },
+     "n_active_params": 1536,
+     "protected_hashes_unchanged": true,
+     "updater_sha256": "515456a8928b933226fe8062ac005837c836bb81fea9a6afea09df415a27779b",
+     "active_hashes_after_sleep": {
+      "W": "a4429e1c1927cbac94d5f521120d6a4c263b909f9200939c7552c78ca06ea418"
+     },
+     "active_hashes_after_wake": {
+      "W": "d72ca7993cf773509cded0f85fab084966fa41035a9b769333c31f724c542045"
+     },
+     "commits": {
+      "accepted": 3800,
+      "rejected": 0
+     }
+    },
+    "fresh_reload": {
+     "predictions_identical": true,
+     "differs_from_pre_sleep": true,
+     "param_hashes_match": true,
+     "eval": {
+      "old": {
+       "acc": 1.0,
+       "loss": 0.04553072078166355
+      },
+      "new": {
+       "acc": 1.0,
+       "loss": 0.015006628536219549
+      },
+      "heldout": {
+       "acc": 0.0,
+       "loss": 0.8907619757633185
+      }
+     }
+    },
+    "invalid_proposal": {
+     "accepted": false,
+     "params_unchanged": true,
+     "predictions_unchanged": true
+    },
+    "reset_to_snapshot": {
+     "predictions_equal_pre_sleep": true,
+     "hashes_equal_wake": true,
+     "eval": {
+      "old": {
+       "acc": 1.0,
+       "loss": 0.0006328660300441741
+      },
+      "new": {
+       "acc": 0.0,
+       "loss": 1.0903728428447101
+      },
+      "heldout": {
+       "acc": 0.0,
+       "loss": 0.8749570067972703
+      }
+     }
+    },
+    "commit_off": {
+     "time_s": 0.0603659210000842,
+     "first_proposal_identical_to_commit_on": true,
+     "first_proposal_differs_from_params": true,
+     "params_unchanged": true,
+     "predictions_equal_pre_sleep": true,
+     "eval": {
+      "old": {
+       "acc": 1.0,
+       "loss": 0.0006328660300441741
+      },
+      "new": {
+       "acc": 0.0,
+       "loss": 1.0903728428447101
+      },
+      "heldout": {
+       "acc": 0.0,
+       "loss": 0.8749570067972703
+      }
+     }
+    }
+   },
+   "twolayer": {
+    "init": {
+     "old": {
+      "acc": 0.025,
+      "loss": 0.5
+     },
+     "new": {
+      "acc": 0.16666666666666666,
+      "loss": 0.5
+     },
+     "heldout": {
+      "acc": 0.0,
+      "loss": 0.5
+     }
+    },
+    "wake_time_s": 0.37326367700006813,
+    "after_wake": {
+     "old": {
+      "acc": 1.0,
+      "loss": 0.0018715211534657214
+     },
+     "new": {
+      "acc": 0.08333333333333333,
+      "loss": 1.088615470570723
+     },
+     "heldout": {
+      "acc": 0.25,
+      "loss": 0.8155184622293039
+     }
+    },
+    "fast_store": {
+     "admitted": 12,
+     "rejected": 12
+    },
+    "pre_sleep_new_acc_with_fast": 1.0,
+    "sleep_commit_on_time_s": 0.10049901599995792,
+    "after_sleep_commit_on": {
+     "old": {
+      "acc": 1.0,
+      "loss": 0.053696116664082826
+     },
+     "new": {
+      "acc": 1.0,
+      "loss": 0.013101986465233832
+     },
+     "heldout": {
+      "acc": 0.1,
+      "loss": 0.9609696245249675
+     }
+    },
+    "tensors": {
+     "active_param_hash_changed_by_sleep": {
+      "W1": true,
+      "W2": true
+     },
+     "active_param_hash_changed_by_wake": {
+      "W1": true,
+      "W2": true
+     },
+     "same_param_objects_and_buffers": true,
+     "entries_changed_by_sleep": {
+      "W1": 1024,
+      "W2": 512
+     },
+     "n_active_params": 1536,
+     "protected_hashes_unchanged": true,
+     "updater_sha256": "c5dc197e588f9b6b37e69cb80bbd40a37398ef57a8cfe91cd34d639c3c8a1e7c",
+     "active_hashes_after_sleep": {
+      "W1": "b356c50322c5bc4a79b71ee350f3a71a466231827c903d1dd4a3cd035297aea9",
+      "W2": "a953b8df958e6c4adf5a7064a66c101926aa9b7b308f9c4d69cf116d51e385dc"
+     },
+     "active_hashes_after_wake": {
+      "W1": "ee8efc68cbe2467c72357b7d0388e045f0e3a71acb3a818a55fa8db91604dbd7",
+      "W2": "b5d775b332e6d5cee2458597ce7fdeb65bb87fd2eeba278d02ec552e00611ca9"
+     },
+     "commits": {
+      "accepted": 3800,
+      "rejected": 0
+     }
+    },
+    "fresh_reload": {
+     "predictions_identical": true,
+     "differs_from_pre_sleep": true,
+     "param_hashes_match": true,
+     "eval": {
+      "old": {
+       "acc": 1.0,
+       "loss": 0.053696116664082826
+      },
+      "new": {
+       "acc": 1.0,
+       "loss": 0.013101986465233832
+      },
+      "heldout": {
+       "acc": 0.1,
+       "loss": 0.9609696245249675
+      }
+     }
+    },
+    "invalid_proposal": {
+     "accepted": false,
+     "params_unchanged": true,
+     "predictions_unchanged": true
+    },
+    "reset_to_snapshot": {
+     "predictions_equal_pre_sleep": true,
+     "hashes_equal_wake": true,
+     "eval": {
+      "old": {
+       "acc": 1.0,
+       "loss": 0.0018715211534657214
+      },
+      "new": {
+       "acc": 0.08333333333333333,
+       "loss": 1.088615470570723
+      },
+      "heldout": {
+       "acc": 0.25,
+       "loss": 0.8155184622293039
+      }
+     }
+    },
+    "commit_off": {
+     "time_s": 0.09289159099989774,
+     "first_proposal_identical_to_commit_on": true,
+     "first_proposal_differs_from_params": true,
+     "params_unchanged": true,
+     "predictions_equal_pre_sleep": true,
+     "eval": {
+      "old": {
+       "acc": 1.0,
+       "loss": 0.0018715211534657214
+      },
+      "new": {
+       "acc": 0.08333333333333333,
+       "loss": 1.088615470570723
+      },
+      "heldout": {
+       "acc": 0.25,
+       "loss": 0.8155184622293039
+      }
+     }
+    }
+   }
+  },
+  {
+   "seed": 2,
+   "readout": {
+    "init": {
+     "old": {
+      "acc": 0.075,
+      "loss": 0.5
+     },
+     "new": {
+      "acc": 0.08333333333333333,
+      "loss": 0.5
+     },
+     "heldout": {
+      "acc": 0.0,
+      "loss": 0.5
+     }
+    },
+    "wake_time_s": 0.24276869899949816,
+    "after_wake": {
+     "old": {
+      "acc": 1.0,
+      "loss": 0.0012520008125186774
+     },
+     "new": {
+      "acc": 0.16666666666666666,
+      "loss": 1.0864958151253392
+     },
+     "heldout": {
+      "acc": 0.0,
+      "loss": 1.2303987687080393
+     }
+    },
+    "fast_store": {
+     "admitted": 12,
+     "rejected": 12
+    },
+    "pre_sleep_new_acc_with_fast": 1.0,
+    "sleep_commit_on_time_s": 0.06312739000077272,
+    "after_sleep_commit_on": {
+     "old": {
+      "acc": 1.0,
+      "loss": 0.04650522618596925
+     },
+     "new": {
+      "acc": 1.0,
+      "loss": 0.018607658260067474
+     },
+     "heldout": {
+      "acc": 0.0,
+      "loss": 1.2097303556956494
+     }
+    },
+    "tensors": {
+     "active_param_hash_changed_by_sleep": {
+      "W": true
+     },
+     "active_param_hash_changed_by_wake": {
+      "W": true
+     },
+     "same_param_objects_and_buffers": true,
+     "entries_changed_by_sleep": {
+      "W": 1440
+     },
+     "n_active_params": 1536,
+     "protected_hashes_unchanged": true,
+     "updater_sha256": "515456a8928b933226fe8062ac005837c836bb81fea9a6afea09df415a27779b",
+     "active_hashes_after_sleep": {
+      "W": "04114413d1603c364f8a17e5013d8d2f2ae0d19e2ee65104d6adebdcacd82ae2"
+     },
+     "active_hashes_after_wake": {
+      "W": "922b1898e7920153e7de8199e53db928ee0ceee43b65132df17dad3cf77a7d0d"
+     },
+     "commits": {
+      "accepted": 3800,
+      "rejected": 0
+     }
+    },
+    "fresh_reload": {
+     "predictions_identical": true,
+     "differs_from_pre_sleep": true,
+     "param_hashes_match": true,
+     "eval": {
+      "old": {
+       "acc": 1.0,
+       "loss": 0.04650522618596925
+      },
+      "new": {
+       "acc": 1.0,
+       "loss": 0.018607658260067474
+      },
+      "heldout": {
+       "acc": 0.0,
+       "loss": 1.2097303556956494
+      }
+     }
+    },
+    "invalid_proposal": {
+     "accepted": false,
+     "params_unchanged": true,
+     "predictions_unchanged": true
+    },
+    "reset_to_snapshot": {
+     "predictions_equal_pre_sleep": true,
+     "hashes_equal_wake": true,
+     "eval": {
+      "old": {
+       "acc": 1.0,
+       "loss": 0.0012520008125186774
+      },
+      "new": {
+       "acc": 0.16666666666666666,
+       "loss": 1.0864958151253392
+      },
+      "heldout": {
+       "acc": 0.0,
+       "loss": 1.2303987687080393
+      }
+     }
+    },
+    "commit_off": {
+     "time_s": 0.06637575800050399,
+     "first_proposal_identical_to_commit_on": true,
+     "first_proposal_differs_from_params": true,
+     "params_unchanged": true,
+     "predictions_equal_pre_sleep": true,
+     "eval": {
+      "old": {
+       "acc": 1.0,
+       "loss": 0.0012520008125186774
+      },
+      "new": {
+       "acc": 0.16666666666666666,
+       "loss": 1.0864958151253392
+      },
+      "heldout": {
+       "acc": 0.0,
+       "loss": 1.2303987687080393
+      }
+     }
+    }
+   },
+   "twolayer": {
+    "init": {
+     "old": {
+      "acc": 0.075,
+      "loss": 0.5
+     },
+     "new": {
+      "acc": 0.08333333333333333,
+      "loss": 0.5
+     },
+     "heldout": {
+      "acc": 0.0,
+      "loss": 0.5
+     }
+    },
+    "wake_time_s": 0.3890277889995559,
+    "after_wake": {
+     "old": {
+      "acc": 1.0,
+      "loss": 0.001240903874776433
+     },
+     "new": {
+      "acc": 0.08333333333333333,
+      "loss": 1.6414233902279347
+     },
+     "heldout": {
+      "acc": 0.05,
+      "loss": 1.3012625695318731
+     }
+    },
+    "fast_store": {
+     "admitted": 12,
+     "rejected": 12
+    },
+    "pre_sleep_new_acc_with_fast": 1.0,
+    "sleep_commit_on_time_s": 0.09958371499942587,
+    "after_sleep_commit_on": {
+     "old": {
+      "acc": 1.0,
+      "loss": 0.05747133168373677
+     },
+     "new": {
+      "acc": 1.0,
+      "loss": 0.01823305498571442
+     },
+     "heldout": {
+      "acc": 0.15,
+      "loss": 1.1631321348524364
+     }
+    },
+    "tensors": {
+     "active_param_hash_changed_by_sleep": {
+      "W1": true,
+      "W2": true
+     },
+     "active_param_hash_changed_by_wake": {
+      "W1": true,
+      "W2": true
+     },
+     "same_param_objects_and_buffers": true,
+     "entries_changed_by_sleep": {
+      "W1": 1024,
+      "W2": 480
+     },
+     "n_active_params": 1536,
+     "protected_hashes_unchanged": true,
+     "updater_sha256": "c5dc197e588f9b6b37e69cb80bbd40a37398ef57a8cfe91cd34d639c3c8a1e7c",
+     "active_hashes_after_sleep": {
+      "W1": "37e86812e56768025eafbb3dc001882ba2b8b92e8351308e6708386afd8c0feb",
+      "W2": "c36f51a64867a3b8251a31a88dd65e6072e27c048b0bfa3e69a0729b5ff2cb95"
+     },
+     "active_hashes_after_wake": {
+      "W1": "8ce6419c3454a0d3402a63f64defbe28a4288dd6bf48b88a6dcec257af542b76",
+      "W2": "610cfed52f7a1b47d76224fed4631e5a74c897ffd383da31604dc8fcb97fba3e"
+     },
+     "commits": {
+      "accepted": 3800,
+      "rejected": 0
+     }
+    },
+    "fresh_reload": {
+     "predictions_identical": true,
+     "differs_from_pre_sleep": true,
+     "param_hashes_match": true,
+     "eval": {
+      "old": {
+       "acc": 1.0,
+       "loss": 0.05747133168373677
+      },
+      "new": {
+       "acc": 1.0,
+       "loss": 0.01823305498571442
+      },
+      "heldout": {
+       "acc": 0.15,
+       "loss": 1.1631321348524364
+      }
+     }
+    },
+    "invalid_proposal": {
+     "accepted": false,
+     "params_unchanged": true,
+     "predictions_unchanged": true
+    },
+    "reset_to_snapshot": {
+     "predictions_equal_pre_sleep": true,
+     "hashes_equal_wake": true,
+     "eval": {
+      "old": {
+       "acc": 1.0,
+       "loss": 0.001240903874776433
+      },
+      "new": {
+       "acc": 0.08333333333333333,
+       "loss": 1.6414233902279347
+      },
+      "heldout": {
+       "acc": 0.05,
+       "loss": 1.3012625695318731
+      }
+     }
+    },
+    "commit_off": {
+     "time_s": 0.09429002999968361,
+     "first_proposal_identical_to_commit_on": true,
+     "first_proposal_differs_from_params": true,
+     "params_unchanged": true,
+     "predictions_equal_pre_sleep": true,
+     "eval": {
+      "old": {
+       "acc": 1.0,
+       "loss": 0.001240903874776433
+      },
+      "new": {
+       "acc": 0.08333333333333333,
+       "loss": 1.6414233902279347
+      },
+      "heldout": {
+       "acc": 0.05,
+       "loss": 1.3012625695318731
+      }
+     }
+    }
+   }
+  }
+ ],
+ "total_wall_s": 3.1430627310001,
+ "env": {
+  "python": "3.11.18",
+  "numpy": "2.4.3",
+  "node": "<linux-host-redacted>",
+  "threads": "1"
+ }
+}

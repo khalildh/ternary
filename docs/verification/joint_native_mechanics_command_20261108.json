@@ -1,0 +1,28 @@
+{
+  "command": [
+    "/Volumes/PRO-G40/Code/ternary/.venv/bin/python",
+    "-m",
+    "crowd.verify_joint_native_mechanics",
+    "--source",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-schedule-runtime/build/portability_gpu_evidence/first/step_3",
+    "--expected-source-inventory-sha256",
+    "41170659839be7323a63f3eb96ba1d3d70fc27ec44dbf4caf71446e744eaf8cd",
+    "--data-root",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-schedule-runtime/build/portability_gpu_evidence/relocated",
+    "--out",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-agent-joint-donor/build/agent_joint_donor/native_mechanics_v1/proof",
+    "--opt-in"
+  ],
+  "source_inventory_sha256": "41170659839be7323a63f3eb96ba1d3d70fc27ec44dbf4caf71446e744eaf8cd",
+  "limits": {
+    "seconds": 45,
+    "minimum_free_percent": 25,
+    "maximum_owned_rss_kib": 1048576
+  },
+  "environment": {
+    "TERN_THREADS": "1",
+    "TERN_GC_MAX_MB": "256",
+    "TERN_GPU_LOG": "1",
+    "TERN_METAL_LOG": "1"
+  }
+}

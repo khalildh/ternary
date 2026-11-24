@@ -1,0 +1,22 @@
+# Generic Stage1 descriptor memory transport. Space4 reads the private protected
+# result-token bank; space3 retains prompt meaning. No protocol/value decisions.
+gpu kernel copy_segments(plan: buf[int64],arena: buf[int64],table: buf[int64],prompt: buf[int64],results: buf[int64],
+    header: int64,segments: int64,width: int64,dimensions: buf[int64]) group 64 {
+    let i = int64(global_id())
+    let row = quot(i,width)
+    let offset = i-row*width
+    if row < segments {
+        let base = header+4*row
+        let space = plan[base]
+        let src = plan[base+1]
+        let dest = plan[base+2]+offset
+        let count = plan[base+3]
+        if offset < count & dest >= 0 & dest < dimensions[0] {
+            if space == 0 { arena[dest] = src }
+            if space == 1 & src+offset >= 0 & src+offset < dimensions[0] { arena[dest] = arena[src+offset] }
+            if space == 2 & src+offset >= 0 & src+offset < dimensions[1] { arena[dest] = table[src+offset] }
+            if space == 3 & src+offset >= 0 & src+offset < dimensions[2] { arena[dest] = prompt[src+offset] }
+            if space == 4 & src+offset >= 0 & src+offset < dimensions[3] { arena[dest] = results[src+offset] }
+        }
+    }
+}

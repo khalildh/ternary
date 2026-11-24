@@ -1,6 +1,6 @@
 # HTM with ternary synapses
 
-**Status: provisional** — one synthetic benchmark, 3 seeds, untuned parameters; not run on NAB. The compiled detector has now run on x86-64 Linux (2026-10-19, `htm.check_tern --compiled --steps 2000`, both `int` and `ternary` modes): bit-identical to Python, 12.9 s / 19.1 s against Python's 13.7 s / 16.0 s on a heavily loaded 4-core machine; the native ARM64 run and its timing are still to do. See [research_status.md](research_status.md).
+**Status: provisional** — one synthetic benchmark, 3 seeds, untuned parameters (the e-means section: 5–15 seeds and a sweep of the pooler constants); NAB run once (seed 0), where this HTM scores near NAB's random baseline. The compiled detector has now run on x86-64 Linux (2026-10-19, `htm.check_tern --compiled --steps 2000`, both `int` and `ternary` modes): bit-identical to Python, 12.9 s / 19.1 s against Python's 13.7 s / 16.0 s on a heavily loaded 4-core machine; the native ARM64 run and its timing are still to do. See [research_status.md](research_status.md).
 
 Question: can a Hierarchical Temporal Memory (Numenta's HTM: sparse distributed
 representations, a spatial pooler, a temporal memory of sequences, anomaly = what was not
@@ -144,6 +144,199 @@ both runs.
    (84–92% against 19–65%). HTM also adapts to the change of regime with fewer false alarms
    (0–2% against 7–9%).
 
+## e-means: the pooler as online k-means
+
+Question: e-means (Meta, 2026; [e-means.github.io](https://e-means.github.io), FAISS `faiss.contrib.e_means`)
+replaces Lloyd's k-means update with an exponential moving average on mini-batches and sets its two
+hyperparameters by scaling laws instead of tuning. The spatial pooler is a cousin of online k-means.
+Does an e-means-style learning rule improve it?
+
+**The rule.** Each cluster j keeps a sum S_j and a count N_j. For a mini-batch with s_j / n_j the sum
+and count of the points assigned to j, *every* cluster is updated:
+S_j ← (1−α)S_j + α s_j, N_j ← (1−α)N_j + α n_j, centroid c_j = S_j / N_j. The batch size and initial
+step come from laws fitted over (n points, k clusters, T epochs):
+B = 0.035 k^0.13 n^0.88 T^0.81 and α0 = min(0.824 k^−0.46 B^0.90 n^−0.45 T^−0.11, 1), with α
+cosine-annealed from α0 to α0/10. Dead clusters (< 10 points) are revived by splitting a large one.
+e-means reports matching 25 epochs of Lloyd in 1.6–2.4 epochs.
+
+**The mapping onto the pooler** (`SpatialPooler(learn="emeans")` in `htm/core.py`):
+
+| k-means | spatial pooler |
+|---|---|
+| cluster, centroid | column; its centroid over the 170 input bits = how often each bit is on when the column wins (S / N) |
+| assignment | the k = 20 winners; every winner counts the input, so each step makes 20 assignments |
+| Hebbian ± permanence steps | the EMA: a winner's centroid moves by α n_j / N_j toward its inputs; a loser's stays put (S and N decay together) |
+| connected synapse | centroid ≥ 1/2 (the existing threshold); ternary −1 where it is < 1/8 |
+| n, k, T | n = the stream length (20,000) or a window (2,000), k = 1024 columns, T = 1 (one pass) |
+| dead-cluster split | boosting is the pooler's balance mechanism (option `boost`) |
+
+With n = 20,000, k = 1024 the law gives **B = 525, α0 = 0.111**; for a per-step EMA (B = 1) it gives
+α = 3.9·10⁻⁴, which is an effective step of α / N ≈ 0.02 per win for a column winning its share 20/1024
+of the time. The classic float rule's +0.05 / −0.01 is the same order. The integer and ternary
+poolers keep S (per synapse) and N (per column) as integers in units of 2^−28, and α is the nearest
+power of two (B = 525: 2^−3; B = 1: 2^−11). Every multiply is a rounding shift (`rshr`), so the rule is
+exact integer arithmetic. A trit is +1 where 2S ≥ N and −1 (ternary) where 8S < N, with no division.
+
+What doesn't carry over:
+
+- **The data aren't static.** The laws are fitted for epochs over a fixed set; a stream is one pass,
+  and it changes (here, a new grammar at step 12,000). Annealing α toward α0/10 assumes training
+  ends, while an online detector has to keep adapting. Both n = stream and n = 2,000 were tried.
+- **Multiple winners.** k-means assigns a point to one cluster; the pooler gives it to 20. The update
+  is applied per winner and n counts steps, not the 20 n assignments.
+- **The asymmetric Hebbian rule isn't an EMA.** +0.05 on / −0.01 off connects a bit that is on in
+  more than 1/6 of the column's wins, and permanences saturate at 0 and 1. The EMA estimates the
+  frequency itself, and connects at 1/2.
+- **Dead columns are harmless here.** Only 65–175 of the 1024 columns ever win: the scalar encoder
+  has 130 buckets, so there are few distinct inputs. Splitting busy columns would duplicate their
+  codes, which hurts the temporal memory. Boosting is the pooler's own balance mechanism and was
+  tried instead.
+- **State.** S needs a wide integer per synapse (int32 range) where the latent-free rule needs a trit
+  and an int8: 4 B instead of 1 B per synapse.
+
+**Benchmark.** `scripts/research_htm_emeans/grid.py`: htm/run.py's series (noise 0.02, 20,000 steps).
+Each pooler runs with a temporal memory of the same kind. The grid includes the current pooler and a
+sweep of its constants. Float: inc / dec ×2, ×½, and ratios 2:1 and 1:1 (1:1 connects at 1/2, like
+the EMA). Integer: τ = 5 and 20 (faster or slower), and DEC = 2 or 5 (the 1/6 frequency threshold
+moved to 2/7 or 1/2). The e-means variants are (a) the per-step EMA with the law's α (n = stream or
+n = 2,000), (b) the mini-batch EMA with the law's B and α (`batch=auto`; float also with cosine
+annealing), and (c) boosting (strength 0.05 on exp(−β(duty/target − 1)) over a 1000-step duty cycle),
+with and without e-means. Churn is 1 − the mean Jaccard overlap of every bucket's winning columns
+between probes 500 steps apart, measured without learning. Entropy is the column usage over 1000-step
+windows, divided by log 1024. ± is a 95% t-interval over seeds; Δ is paired, the same seeds against
+that mode's current pooler.
+
+The whole grid, 5 seeds (0–4):
+
+| pooler | AUROC, likelihood | Δ | AUROC, raw | Δ | churn, steps 3k–12k | churn, 12k–14k | usage entropy | SP s / 1k steps |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| float (current) | 0.755 ± 0.074 |  | 0.692 ± 0.072 |  | 2.0% | 2.5% | 0.557 | 0.19 |
+| float, e-means per step | 0.717 ± 0.038 | −0.038 ± 0.105 | 0.606 ± 0.049 | −0.085 ± 0.097 | 1.2% | 2.9% | 0.635 | 0.63 |
+| float, e-means per step, n = 2000 | 0.691 ± 0.047 | −0.064 ± 0.098 | 0.615 ± 0.051 | −0.077 ± 0.088 | 1.9% | 4.9% | 0.633 | 0.62 |
+| float, e-means batch | 0.761 ± 0.068 | +0.006 ± 0.098 | 0.622 ± 0.031 | −0.070 ± 0.079 | 1.4% | 1.3% | 0.701 | 0.19 |
+| float, e-means batch, annealed | 0.733 ± 0.087 | −0.022 ± 0.126 | 0.601 ± 0.055 | −0.091 ± 0.124 | 1.4% | 0.8% | 0.701 | 0.17 |
+| float, boost | 0.661 ± 0.035 | −0.094 ± 0.095 | 0.536 ± 0.010 | −0.155 ± 0.073 | 9.9% | 9.3% | 0.723 | 0.23 |
+| float, e-means per step + boost | 0.717 ± 0.079 | −0.037 ± 0.098 | 0.524 ± 0.005 | −0.168 ± 0.072 | 7.5% | 7.9% | 0.754 | 0.67 |
+| float, inc 0.1 / dec 0.02 | 0.737 ± 0.057 | −0.018 ± 0.117 | 0.647 ± 0.073 | −0.045 ± 0.084 | 4.7% | 5.6% | 0.575 | 0.19 |
+| float, inc 0.025 / dec 0.005 | 0.677 ± 0.049 | −0.078 ± 0.099 | 0.645 ± 0.076 | −0.047 ± 0.039 | 1.4% | 1.7% | 0.566 | 0.17 |
+| float, inc 0.05 / dec 0.025 | 0.723 ± 0.045 | −0.031 ± 0.099 | 0.608 ± 0.051 | −0.083 ± 0.071 | 3.4% | 4.8% | 0.609 | 0.17 |
+| float, inc 0.05 / dec 0.05 | 0.711 ± 0.041 | −0.044 ± 0.066 | 0.651 ± 0.095 | −0.041 ± 0.130 | 3.5% | 8.0% | 0.637 | 0.17 |
+| int (current) | 0.708 ± 0.045 |  | 0.654 ± 0.071 |  | 7.0% | 8.6% | 0.590 | 0.20 |
+| int, e-means per step | 0.674 ± 0.050 | −0.034 ± 0.019 | 0.647 ± 0.043 | −0.007 ± 0.082 | 1.9% | 10.6% | 0.688 | 0.68 |
+| int, e-means per step, n = 2000 | 0.584 ± 0.078 | −0.124 ± 0.095 | 0.540 ± 0.017 | −0.113 ± 0.083 | 16.7% | 3.9% | 0.771 | 0.68 |
+| int, e-means batch | **0.782 ± 0.042** | +0.074 ± 0.078 | 0.633 ± 0.022 | −0.020 ± 0.058 | 1.5% | 1.5% | 0.704 | 0.18 |
+| int, boost | 0.679 ± 0.063 | −0.028 ± 0.063 | 0.561 ± 0.014 | −0.093 ± 0.064 | 11.5% | 11.2% | 0.729 | 0.33 |
+| int, e-means per step + boost | 0.655 ± 0.028 | −0.052 ± 0.058 | 0.519 ± 0.018 | −0.134 ± 0.075 | 8.8% | 19.9% | 0.801 | 1.47 |
+| int, τ = 5 | 0.699 ± 0.038 | −0.009 ± 0.037 | 0.641 ± 0.050 | −0.012 ± 0.037 | 13.1% | 17.8% | 0.600 | 0.45 |
+| int, τ = 20 | 0.718 ± 0.034 | +0.010 ± 0.070 | 0.684 ± 0.067 | +0.031 ± 0.028 | 2.3% | 3.3% | 0.576 | 0.36 |
+| int, DEC = 2 | 0.706 ± 0.033 | −0.001 ± 0.053 | 0.621 ± 0.088 | −0.033 ± 0.093 | 8.8% | 12.9% | 0.613 | 0.35 |
+| int, DEC = 5 | 0.682 ± 0.022 | −0.026 ± 0.051 | 0.619 ± 0.045 | −0.034 ± 0.049 | 14.5% | 19.4% | 0.649 | 0.36 |
+| ternary (current) | 0.696 ± 0.070 |  | 0.653 ± 0.108 |  | 5.2% | 6.7% | 0.628 | 0.31 |
+| ternary, e-means per step | 0.640 ± 0.065 | −0.057 ± 0.109 | 0.618 ± 0.043 | −0.035 ± 0.092 | 3.4% | 12.6% | 0.707 | 1.25 |
+| ternary, e-means per step, n = 2000 | 0.608 ± 0.060 | −0.088 ± 0.091 | 0.548 ± 0.021 | −0.105 ± 0.109 | 17.5% | 3.5% | 0.793 | 1.24 |
+| ternary, e-means batch | 0.735 ± 0.065 | +0.038 ± 0.097 | 0.606 ± 0.051 | −0.047 ± 0.146 | 2.0% | 1.1% | 0.712 | 0.26 |
+| ternary, boost | 0.650 ± 0.056 | −0.046 ± 0.104 | 0.515 ± 0.026 | −0.137 ± 0.129 | 10.2% | 8.2% | 0.754 | 0.36 |
+| ternary, e-means per step + boost | 0.644 ± 0.057 | −0.052 ± 0.109 | 0.502 ± 0.019 | −0.151 ± 0.127 | 9.0% | 18.4% | 0.811 | 1.35 |
+| ternary, τ = 5 | 0.659 ± 0.072 | −0.037 ± 0.074 | 0.625 ± 0.070 | −0.028 ± 0.129 | 9.4% | 16.5% | 0.652 | 0.36 |
+| ternary, τ = 20 | 0.715 ± 0.081 | +0.019 ± 0.118 | 0.618 ± 0.071 | −0.035 ± 0.109 | 2.3% | 4.2% | 0.611 | 0.38 |
+| ternary, DEC = 2 | 0.715 ± 0.087 | +0.019 ± 0.078 | 0.664 ± 0.055 | +0.011 ± 0.141 | 6.3% | 11.7% | 0.674 | 0.35 |
+| ternary, DEC = 5 | 0.670 ± 0.071 | −0.026 ± 0.122 | 0.589 ± 0.075 | −0.064 ± 0.177 | 11.1% | 12.1% | 0.723 | 0.35 |
+
+The finalists, 10 more seeds (5–14, `grid.py more`), pooled with seeds 0–4 (15 seeds; the last row
+has seeds 5–14 only). B = 64 takes the law's α for that batch, 2^−6:
+
+| pooler | AUROC, likelihood | Δ | AUROC, raw | Δ | churn, 3k–12k | churn, 12k–14k |
+|---|---:|---:|---:|---:|---:|---:|
+| float (current) | 0.721 ± 0.027 |  | 0.668 ± 0.025 |  | 1.8% | 2.4% |
+| float, e-means batch | 0.755 ± 0.025 | +0.034 ± 0.030 | 0.611 ± 0.020 | **−0.057 ± 0.032** | 1.3% | 1.3% |
+| int (current) | 0.693 ± 0.032 |  | 0.637 ± 0.026 |  | 7.1% | 8.3% |
+| int, τ = 20 (the sweep's best) | 0.687 ± 0.025 | −0.006 ± 0.031 | 0.637 ± 0.026 | −0.001 ± 0.027 | 2.0% | 3.1% |
+| int, e-means batch | **0.757 ± 0.028** | **+0.064 ± 0.031** | 0.629 ± 0.019 | −0.008 ± 0.025 | 1.4% | 1.5% |
+| int, e-means batch B = 64 | 0.743 ± 0.050 | +0.057 ± 0.056 | 0.648 ± 0.064 | +0.018 ± 0.044 | 1.1% | 1.7% |
+| ternary (current) | 0.675 ± 0.031 |  | 0.613 ± 0.038 |  | 5.1% | 6.4% |
+| ternary, e-means batch | 0.739 ± 0.027 | **+0.064 ± 0.025** | 0.618 ± 0.022 | +0.004 ± 0.043 | 1.9% | 1.3% |
+
+Recall at 1% false positives by the likelihood, mean over the 15 seeds (spike / order / stuck / warp,
+post-change FP):
+
+| pooler | spike | order | stuck | warp | post-change FP |
+|---|---:|---:|---:|---:|---:|
+| float (current) | 99% | 15% | 14% | 40% | 1% |
+| float, e-means batch | 77% | 28% | 46% | 73% | 6% |
+| int (current) | 95% | 6% | 27% | 50% | 1% |
+| int, e-means batch | 79% | 28% | 39% | 80% | 6% |
+| ternary (current) | 91% | 15% | 22% | 61% | 1% |
+| ternary, e-means batch | 70% | 25% | 48% | 67% | 6% |
+
+By the raw score, the e-means batch pooler's recall at 1% is 0%. That comes from ties, not from
+missed events: its raw anomaly is exactly 1.0 (every active column bursts) on 1.4% of normal steps,
+against 0.5% for the current pooler (int, seed 0). So the 1% threshold is 1.0, and nothing exceeds it.
+These full bursts are not tied to the batch updates. They are as frequent right after an update as
+between updates. The mean raw score on normal steps is higher too, 0.090 against 0.064.
+
+**NAB** (`htm/nab.py`; NAB's data and labels fetched from github.com/numenta/NAB into `data/nab/`,
+9.6 MB). There are 58 streams, each with a fresh HTM; seed 0. The scorer is a reimplementation of
+NAB's. On Numenta's own published detector outputs (`results/numenta/`) it gives 69.3 / 62.4 / 73.8
+(standard / low FP / low FN), against NAB's published 70.5 / 62.6 / 75.2, so it is close but not exact.
+This HTM is far weaker on NAB than Numenta's: it has no time-of-day encoding, a plain scalar encoder,
+and an untuned likelihood. It scores at the level of NAB's random detector, and e-means doesn't change
+that:
+
+| pooler (likelihood) | standard | reward low FP | reward low FN | detector s (58 streams) |
+|---|---:|---:|---:|---:|
+| int (current) | 9.4 | 0.0 | 18.3 | 2315 |
+| int, e-means batch | 5.8 | 0.0 | 13.9 | 2212 |
+| float (current) | 3.9 | 0.0 | 15.0 | 1481 |
+| float, e-means batch | 4.1 | 0.0 | 14.0 | 1251 |
+
+(raw score: 0–8 everywhere). One seed. These differences are noise around a detector that NAB
+doesn't reward.
+
+**Runtime.** The mini-batch rule costs what the current pooler costs: 0.2–0.3 s per 1000 steps. Most
+steps only add the winners' inputs to the batch sums. The per-step EMA decays every column's S at every
+step, which is 3× slower (0.6–1.3 s). Boosting with e-means is slower still. The temporal memory
+dominates the detector either way, at 90–250 s per 20,000 steps. The timings are noisy: other jobs
+loaded the machine to 15–20.
+
+### Verdict
+
+- **The mini-batch e-means rule helps, by the likelihood: +0.06 window AUROC for the integer and
+  ternary poolers** (+0.064 ± 0.031 and +0.064 ± 0.025, paired, 15 seeds). For float the gain is
+  +0.034 ± 0.030. It makes the integer pooler the best HTM on this benchmark (0.757, against 0.721 for
+  float HTM). No inc / dec / τ setting of the current rule came close: the integer sweep's best,
+  τ = 20, is +0.010 on 5 seeds and −0.006 on 15. So a principled schedule beat tuning here. This
+  is under the docs' own caveat that HTM differences under ~0.1 have moved between runs. The gain
+  holds over 15 seeds, and B = 64 gives the same gain as the law's B = 525.
+- **It is a trade, not a free win.** The raw score doesn't improve (int / ternary ±0.01, float −0.057).
+  Spikes are caught less often (70–79% against 91–99%), and false alarms after the change of regime
+  go from 1% to 6%. What it gains is in the contextual kinds: order 6–15% → 25–28%, stuck 14–27% →
+  39–48%, warp 40–61% → 67–80%.
+- **The pooler settles, which is the part of e-means that carries over.** The current integer pooler
+  never stops changing its code book (7% churn per 500 steps through the whole first regime; ternary
+  5%). With the mini-batch rule churn is 1.4–2%, and it re-settles after the change of regime at
+  1.5% where the current pooler churns at 8%. The float pooler was already stable (2%).
+- **What doesn't help:** the per-step EMA with the law's α (−0.03 to −0.06; it settles, but
+  relearns hard after the change), the window law n = 2,000 (α too large: 17% churn, −0.09 to −0.12),
+  cosine annealing (no gain on a stream), and boosting in any form (−0.03 to −0.17). Boosting keeps the
+  code book churning at 8–12% and the temporal memory never catches up. Why batching matters more
+  than the step size is not settled. At the law's α, per-step and batch updates differ by about 2× in
+  the effective step per win, and the sweep's τ = 20 halves the current rule's step without gaining.
+- **Cost:** 4 B of state per synapse (S, int32 range) instead of 1 B (trit + accumulator), for the
+  same speed.
+
+**In tern.** `examples/htm.tern` takes the integer rule as `emeans B shift`, the trailing optional
+arguments; `htm.check_tern --sp-options learn=emeans,batch=auto` and the `tern-*` detectors (`htm.run
+--detectors tern-int-int/learn=emeans,batch=auto`) pass them through. It is bit-identical to Python:
+`tests/test_htm.py` checks int with B = 16 and ternary with B = 1 in the interpreter, and ternary with
+the law's B compiled. The default pooler is unchanged in both, and the old checks still pass.
+
+```sh
+uv run python scripts/research_htm_emeans/grid.py                  # the grid, seeds 0-4 (~60 min on 4 cores, loaded)
+uv run python scripts/research_htm_emeans/grid.py more 5 6 7 8 9 10 11 12 13 14
+uv run python scripts/research_htm_emeans/summary.py emeans emeans_more
+uv run python -m htm.nab --detectors htm-int-int htm-int-int/learn=emeans,batch=auto   # needs data/nab/
+```
+
 ## HTM in tern
 
 `examples/htm.tern` is the whole `int` / `ternary` detector, learning online at every step:
@@ -232,8 +425,9 @@ uv run python -m htm.sam_ae sweep && uv run python -m htm.sam_ae eval    # ~20 m
 ## Caveats and next steps
 
 - One synthetic benchmark, 3 seeds, hand-set HTM parameters taken from Numenta's usual values
-  (not tuned, for any variant). HTM's published results are on NAB, the Numenta Anomaly
-  Benchmark (real streams, an earliness-weighted score); a NAB run is the obvious next test.
+  (not tuned, for any variant). On NAB (`htm/nab.py`, see "e-means") this HTM scores 4–9
+  (standard profile) against 70 for Numenta's detector: the missing pieces are a time-of-day encoding,
+  a better encoder and Numenta's likelihood; the pooler's rule is not what limits it.
 - The temporal-memory accumulator threshold is τ = 3 levels, and the false-prediction pressure
   probability is 0.04. Neither was swept, and they set how quickly vetoes form.
 - An ensemble: HTM (or the z-score) for out-of-range spikes, the autoencoder for the rest. The
@@ -247,6 +441,7 @@ uv run python -m htm.run --tag noise02                 # ~15 min on 4 cores
 uv run python -m htm.run --noise 0 --tag noise0
 uv run python -m htm.check_tern [--sp int --tm int] [--steps 2000] [--compiled]   # the whole detector in tern
 uv run python -m htm.check_tern --sp-only [--mode int]                             # the spatial pooler alone
+uv run python -m htm.nab --detectors htm-int-int --seeds 0      # NAB (data/nab/ from github.com/numenta/NAB)
 uv run pytest -q tests/test_htm.py
 ```
 

@@ -1,0 +1,182 @@
+# A scripted day for the always-on loop (docs/tfs_loop.md "A scripted day"): a user who talks to the loop's chat
+# server over HTTP (POST /api/generate, server-sent events) and waits for its idle states (GET /api/loop).
+#
+#   tfs_loop_day URL SCRIPT OUT
+#
+# SCRIPT: {"events": [EVENT...]}; an event is one of
+#   {"say": TEXT, "session": S [, "expect": WORDS] [, "old": WORDS] [, "during": "reflect" | "sleep"] [, "tag": T]}
+#       a user turn in conversation S (its earlier turns are sent again, as a chat client does); expect: the reply
+#       must hold WORDS; old: a stale value that must not be in it; during: wait until the loop is in that state
+#       first (to show the preemption)
+#   {"wait": "reflected" | "slept" [, "round": N]}   until the loop finishes a reflection / a sleep after the last
+#                                     user turn (with round: until it has finished N sleeps)
+#   {"note": TEXT}                    a mark in the output
+# OUT: {"turns": [{session, say, reply, expect, ok, stale, ms, tag}], "waits": [...], "status": the last /api/loop}.
+# Exit 1 if the loop stopped on an error.
+
+import http
+import json
+from json import Json, JNull, JBool, JInt, JFloat, JStr, JArr, JObj
+
+fn now_ms() { return clock_ns() / 1000000 }
+fn if_str(c: logic, a: str, b: str) -> str {
+    if c { return a }
+    return b
+}
+
+fn if_int(c: logic, a: int, b: int) -> int {
+    if c { return a }
+    return b
+}
+
+fn jstr(v, k) { return unwrap_or(json.as_str(unwrap_or(json.get(v, k), JNull)), "") }
+fn jint(v, k) { return unwrap_or(json.as_int(unwrap_or(json.get(v, k), JNull)), 0) }
+
+fn status(url) -> Json {
+    return match http.get(url + "/api/loop") {
+        Ok(r) => unwrap_or(ok_value(json.parse(r.body)), JNull),
+        Err(e) => JNull
+    }
+}
+
+fn ok_value(r) {
+    return match r { Ok(v) => Some(v), Err(e) => None }
+}
+
+fn check_stopped(st: Json) {
+    if jstr(st, "state") == "stopped" {
+        print("the loop stopped: " + jstr(st, "error"))
+        exit(1)
+    }
+    return ()
+}
+
+fn wait_state(url, want) {
+    let t0 = now_ms()
+    while now_ms() - t0 < 600000 {
+        let st = status(url)
+        check_stopped(st)
+        if jstr(st, "state") == want { return now_ms() - t0 }
+        sleep_ms(20)
+    }
+    print("timed out waiting for state " + want)
+    exit(1)
+    return 0
+}
+
+fn wait_count(url, key, base) {
+    let t0 = now_ms()
+    while now_ms() - t0 < 3600000 {
+        let st = status(url)
+        check_stopped(st)
+        if jint(st, key) > base { return now_ms() - t0 }
+        sleep_ms(250)
+    }
+    print("timed out waiting for " + key)
+    exit(1)
+    return 0
+}
+
+fn say(url, session, msgs: list[Json]) -> (str, int) {
+    let params = JObj([("temp", JFloat(0.0)), ("max_new", JInt(60)), ("top_k", JInt(0)), ("seed", JInt(1))])
+    let body = JObj([("messages", JArr(msgs)), ("mode", JStr("chat")), ("fs_user", JStr("default")),
+                     ("fs_session", JStr(session)), ("params", params)])
+    let t0 = now_ms()
+    let s = unwrap(http.open("POST", url + "/api/generate", json.dump(body), [("Content-Type", "application/json")],
+                             http.TIMEOUT_MS))
+    let text = ""
+    while true {
+        let line = match unwrap(http.read_line(s)) {
+            Some(l) => l,
+            None => break
+        }
+        if starts_with(line, "data: ") {
+            let ev = unwrap(json.parse(substr(line, 6, len(line))))
+            let ty = jstr(ev, "type")
+            if ty == "delta" { text = text + jstr(ev, "text") }
+            if ty == "error" {
+                print("error from the server: " + jstr(ev, "message"))
+                exit(1)
+            }
+            if ty == "done" { break }
+        }
+    }
+    http.close(s)
+    return (trim(text), now_ms() - t0)
+}
+
+let a = args()
+if len(a) != 3 {
+    print("usage: tfs_loop_day URL SCRIPT OUT")
+    exit(2)
+}
+let url = a[0]
+let script = unwrap(json.read(a[1]))
+let events = unwrap(json.as_list(unwrap(json.get(script, "events"))))
+let convs = map_new()
+let turns = []
+let waits = []
+let base_refl = jint(status(url), "reflections_done")
+let base_rounds = jint(status(url), "rounds")
+let n_ok = 0
+let n_exp = 0
+let n_stale = 0
+for ev in events {
+    let line = jstr(ev, "say")
+    let w = jstr(ev, "wait")
+    let note = jstr(ev, "note")
+    if note != "" {
+        print("# " + note)
+        push(waits, JObj([("note", JStr(note))]))
+    }
+    if w == "reflected" {
+        let ms = wait_count(url, "reflections_done", base_refl)
+        print(format("(reflected after {} ms)", ms))
+        push(waits, JObj([("wait", JStr(w)), ("ms", JInt(ms))]))
+        base_refl = jint(status(url), "reflections_done")
+    } else if w == "slept" {
+        let r = jint(ev, "round")
+        let ms = wait_count(url, "rounds", if_int(r > 0, r - 1, base_rounds))
+        print(format("(slept after {} ms)", ms))
+        push(waits, JObj([("wait", JStr(w)), ("ms", JInt(ms))]))
+        base_rounds = jint(status(url), "rounds")
+        base_refl = jint(status(url), "reflections_done")
+    }
+    if line != "" {
+        let session = jstr(ev, "session")
+        let during = jstr(ev, "during")
+        let waited = 0
+        if during != "" { waited = wait_state(url, during) }
+        let msgs = match map_get(convs, session) {
+            Some(m) => m,
+            None => {
+                let m: list[Json] = []
+                map_set(convs, session, m)
+                m
+            }
+        }
+        push(msgs, JObj([("role", JStr("user")), ("content", JStr(line))]))
+        let (reply, ms) = say(url, session, msgs)
+        push(msgs, JObj([("role", JStr("assistant")), ("content", JStr(reply))]))
+        let expect = jstr(ev, "expect")
+        let old = jstr(ev, "old")
+        let ok = expect == "" || contains(reply, expect)
+        let stale = old != "" && contains(reply, old)
+        if expect != "" {
+            n_exp = n_exp + 1
+            if ok { n_ok = n_ok + 1 }
+        }
+        if stale { n_stale = n_stale + 1 }
+        print(format("[{}] user: {}\n[{}] model: {}{}", session, line, session, reply,
+                     if_str(expect == "", "", if_str(ok, "   (ok)", "   (MISSING " + expect + ")")) + if_str(stale, "   (STALE)", "")))
+        push(turns, JObj([("session", JStr(session)), ("say", JStr(line)), ("reply", JStr(reply)),
+                          ("expect", JStr(expect)), ("ok", JBool(ok)), ("stale", JBool(stale)), ("ms", JInt(ms)),
+                          ("during", JStr(during)), ("waited_ms", JInt(waited)), ("tag", JStr(jstr(ev, "tag")))]))
+        base_refl = jint(status(url), "reflections_done")
+        base_rounds = jint(status(url), "rounds")
+    }
+}
+let st = status(url)
+write_file(a[2], json.dump(JObj([("turns", JArr(turns)), ("waits", JArr(waits)), ("expected", JInt(n_exp)),
+                                 ("ok", JInt(n_ok)), ("stale", JInt(n_stale)), ("status", st)])))
+print(format("turns with an expected answer: {} / {} right, {} stale", n_ok, n_exp, n_stale))

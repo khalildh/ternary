@@ -12,6 +12,11 @@ mod field;
 mod merkle;
 mod net;
 mod ntt;
+mod reglu;
+mod reglu_air;
+mod reglu_cli;
+mod reglu_tick;
+mod seg;
 mod sha256;
 mod stark;
 
@@ -287,6 +292,12 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        "reglu-stats" => reglu_cli::stats(&o.pos),
+        "reglu-calibrate" => reglu_tick::calibrate(&reglu_tick::args(&args[1..])),
+        "reglu-setup" => reglu_tick::setup(&reglu_tick::args(&args[1..])),
+        "reglu-prove" => reglu_tick::prove(&reglu_tick::args(&args[1..])),
+        "reglu-verify" => reglu_tick::verify(&reglu_tick::args(&args[1..])),
+        "reglu-commit" => reglu_tick::commit(&reglu_tick::args(&args[1..])),
         _ => die("unknown command"),
     }
 }

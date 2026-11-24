@@ -1,0 +1,190 @@
+# The echo tool on the front net (docs/tools_front.md): echo_net.tern with its preliminaries removed. The per-group
+# latest open / close / break heads and the quoting test (`inside`) are no longer computed here: they are the front
+# net's published wires, imported as features F_lop{g}, F_lcl{g}, F_lbr{g}, F_inside (tfs/front.py FrontCircuit fills
+# them at every position from the front net's values). What stays is what only the echo knows: the lead flag read at
+# the span's start, the result marker that carries the span, the latest <|result|>, and the copy head. The spec, the
+# tokens and the output are the echo's (tfs/echo.py): the two nets force the same token at every position
+# (tests/test_tfs_front.py). No port groups (docs/ttl_port.md): the port part is unchanged in echo_net.tern.
+#
+#     uv run python -m tern examples/wire/echo_front_net.tern LO V G [OUT_DIR]
+import wire
+import toolnet
+from wire import w_lin, w_reglu
+from toolnet import tok_feat, pos_feat, latest, abs_head, kr, eqb, geb, leb, andb, gate_by
+
+fn flags(G: int) -> list[str] {
+    let out = ["RES", "EMARK", "F_inside"]
+    for k in 0..G {
+        for f in ["O", "C", "X", "LD"] { push(out, format("{}{}", f, k)) }      # (O, X: unread; the echo's table)
+        for f in ["F_lop", "F_lcl", "F_lbr"] { push(out, format("{}{}", f, k)) }
+    }
+    return out
+}
+
+# base-32 digits of 0 <= x < 32768 and the sum of their squares (terms); echo_net.tern's
+fn digits(c: wire.Circuit, x: int) -> (int, int, int, list[(int, int)]) {
+    let au: list[(int, int)] = []
+    let rs: list[(int, int)] = [(x, 1)]
+    for m in 1..32 {
+        push(au, (kr(c, 1, [(x, 1)], 1 - 1024 * m), 1))
+        push(au, (kr(c, 1, [(x, 1)], -1024 * m), -1))
+        push(rs, (kr(c, 1024, [(x, 1)], 1 - 1024 * m), -1))
+        push(rs, (kr(c, 1024, [(x, 1)], -1024 * m), 1))
+    }
+    let a = w_lin(c, au, 0)
+    let r = w_lin(c, rs, 0)
+    let bu: list[(int, int)] = []
+    let cs: list[(int, int)] = [(r, 1)]
+    for m in 1..32 {
+        push(bu, (kr(c, 1, [(r, 1)], 1 - 32 * m), 1))
+        push(bu, (kr(c, 1, [(r, 1)], -32 * m), -1))
+        push(cs, (kr(c, 32, [(r, 1)], 1 - 32 * m), -1))
+        push(cs, (kr(c, 32, [(r, 1)], -32 * m), 1))
+    }
+    let b = w_lin(c, bu, 0)
+    let cc = w_lin(c, cs, 0)
+    let sq: list[(int, int)] = []
+    for d in [a, b, cc] { push(sq, (w_reglu(c, [(d, 1)], 0, [(d, 1)], 0), 1)) }   # d relu(d) = d^2 (d >= 0)
+    return (a, b, cc, sq)
+}
+
+fn build(lo: int, V: int, G: int) -> toolnet.Built {
+    assert(1 <= G & G <= 64, "echo_front_net: G is 1..64")
+    let nb = toolnet.bitlen_of(V - 1)
+    let gr = toolnet.new_graph(nb, flags(G), [])
+    let c = gr.c
+    let pos = pos_feat(gr, "pos")
+
+    # 1. per group: the latest open, close, break: the front net's
+    let lop: list[int] = []
+    let lcl: list[int] = []
+    let lbr: list[int] = []
+    for k in 0..G {
+        push(lop, tok_feat(gr, format("F_lop{}", k)))
+        push(lcl, tok_feat(gr, format("F_lcl{}", k)))
+        push(lbr, tok_feat(gr, format("F_lbr{}", k)))
+    }
+
+    # 2. at a close: the span's open, whether it is unbroken and clean; live (the front's `inside`)
+    let o_t: list[(int, int)] = []
+    let ok_t: list[(int, int)] = []
+    let isc: list[int] = []
+    for k in 0..G {
+        let cl = tok_feat(gr, format("C{}", k))
+        push(isc, cl)
+        let unbroken = geb(c, w_lin(c, [(lop[k], 1), (lbr[k], -1)], 0), 1)          # [open > break]
+        push(o_t, (gate_by(c, lop[k], cl), 1))
+        push(ok_t, (andb(c, [cl, unbroken], []), 1))
+    }
+    let o = w_lin(c, o_t, 0)
+    let okc = w_lin(c, ok_t, 0)
+    let clean = geb(c, w_lin(c, [(o, 1), (lop[0], -1)], 0), 0)                    # the latest <|result|> <= o
+    let (la, lb, lc, lsq) = digits(c, w_lin(c, [(o, 1)], 1))
+    let ldv: list[int] = []
+    for k in 0..G { push(ldv, tok_feat(gr, format("LD{}", k))) }
+    let ld = abs_head(gr, "lead", la, lb, lc, lsq, ldv)
+    let lead_t: list[(int, int)] = []
+    for k in 0..G { push(lead_t, (andb(c, [isc[k], ld[k]], []), 1)) }
+    let lead = w_lin(c, lead_t, 0)
+    let s = w_lin(c, [(o, 1), (lead, 1)], 1)
+    let L = w_lin(c, [(pos, 1), (s, -1)], 0)
+    let good = andb(c, [okc, clean], [])
+    let live = andb(c, [tok_feat(gr, "RES")], [tok_feat(gr, "F_inside")])
+
+    # 3. the latest result marker; 4. the latest <|result|>
+    let e = latest(gr, "result_mark", tok_feat(gr, "EMARK"), [good, s, L])
+    let rr = latest(gr, "result", tok_feat(gr, "RES"), [live, e[0], e[1], e[2], pos])
+    let live_r = rr[0]
+    let good_r = rr[1]
+    let i = w_lin(c, [(pos, 1), (rr[4], -1)], 0)
+    let d = w_lin(c, [(i, 1), (rr[3], -1)], 0)                                     # i - L
+    let lt = leb(c, d, -1)
+    let at_end = eqb(c, d, 0)
+    let i0 = eqb(c, i, 0)
+    let c_copy = andb(c, [live_r, good_r, lt], [])
+    let c_end = andb(c, [live_r, good_r, at_end], [])
+    let c_none = andb(c, [live_r, i0], [good_r])
+    let (sa, sb, sc, ssq) = digits(c, w_lin(c, [(rr[2], 1), (i, 1)], 0))
+    let cp: list[int] = []
+    for b in 0..nb { push(cp, tok_feat(gr, format("code{}", b))) }
+    let cpy = abs_head(gr, "echo_src", sa, sb, sc, ssq, cp)
+
+    let ot: list[list[(int, int)]] = []
+    for b in 0..nb { push(ot, [(gate_by(c, cpy[b], c_copy), 1)]) }
+    toolnet.emit(ot, c_end, lo + 1)
+    toolnet.emit(ot, c_none, lo + 2)
+    let fire = w_lin(c, [(c_copy, 1), (c_end, 1), (c_none, 1)], 0)
+    let out: list[int] = []
+    for b in 0..nb { push(out, w_lin(c, ot[b], 0)) }
+    let notfire = kr(c, nb, [(fire, -1)], 1)                                       # nb * (1 - fire)
+    for x in [("o", o), ("okc", okc), ("clean", clean), ("lead", lead), ("s", s), ("L", L), ("good", good),
+        ("live", live), ("live_r", live_r), ("good_r", good_r), ("r_pos", rr[4]), ("i", i),
+        ("c_copy", c_copy), ("c_end", c_end), ("c_none", c_none), ("fire", fire)] { toolnet.name(gr, x.0, x.1) }
+    return toolnet.built(gr, "echo_front", nb, lo, 3, out, fire, notfire)
+}
+
+# ---- silence: the echo's own theorems (echo_net.tern), unchanged -----------------------------------------------------
+# Every case bit is an AND over 0/1 bits with live_r among them; live = AND(RES; not F_inside), and F_inside is the
+# front net's 0/1 bit (front_net.tern `and_bit`): where the latest <|result|> is quoted or none, every case is 0
+# (`and_off`), the copied code bits are x relu(0) = 0 (`gated`), code and fire are exactly 0 (`not_fired`); past the
+# echo [i - L <= -1] = 0 and [i - L == 0] = 0 (`past_end`, `eq_bit`); at most one case is 1 (`one_case`).
+fn relu(x) {
+    if x > 0 { return x }
+    return 0
+}
+fn eq_ref(d, v) {
+    if d == v { return 1 }
+    return 0
+}
+fn le1(x) {
+    if x <= 1 { return 1 }
+    return 0
+}
+theorem and_off(s, z, n) {
+    requires 1 <= n & n <= 100
+    requires 0 <= s & s <= n - 1
+    requires 0 <= z & z <= 100
+    ensures relu(s - z - n + 1) == 0
+}
+theorem eq_bit(d, v) {
+    requires -1000000 <= d & d <= 1000000
+    requires -1000000 <= v & v <= 1000000
+    ensures relu(d - v + 1) - relu(d - v) + relu(v - d + 1) - relu(v - d) - 1 == eq_ref(d, v)
+}
+theorem past_end(d) {
+    requires 1 <= d & d <= 1000000
+    ensures relu(0 - d) - relu(0 - d - 1) == 0
+}
+theorem gated(x, g) {
+    requires -1000000 <= x & x <= 1000000
+    requires g == 0
+    ensures x * relu(g) == 0
+}
+theorem not_fired(nb) {
+    requires 1 <= nb & nb <= 64
+    ensures nb * relu(0 - 0 + 1) == nb
+}
+theorem one_case(lv, g, lt, at, z) {
+    requires 0 <= lv & lv <= 1
+    requires 0 <= g & g <= 1
+    requires 0 <= lt & lt <= 1
+    requires 0 <= at & at <= 1 - lt
+    requires 0 <= z & z <= 1
+    ensures le1(relu(lv + g + lt - 2) + relu(lv + g + at - 2) + relu(lv + z - g - 1)) == 1
+}
+
+let argv = args()
+let lo0 = 512
+let vv = 515
+let gg = 1
+if len(argv) >= 3 {
+    lo0 = unwrap(try_parse_int(argv[0]))
+    vv = unwrap(try_parse_int(argv[1]))
+    gg = unwrap(try_parse_int(argv[2]))
+}
+let bt = build(lo0, vv, gg)
+print(toolnet.summary(bt), format("({} span groups, on the front net)", gg))
+if len(argv) >= 4 {
+    toolnet.export(bt, argv[3])
+    print("exported to", argv[3])
+}

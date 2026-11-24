@@ -1,0 +1,536 @@
+{
+  "device": "cpu",
+  "gpu_used": false,
+  "training_updates": 0,
+  "source_sha256": "f01d9db286da21189c7cdbbd790a2d74487f5c4e8266f5c7e47f844b68815a37",
+  "export": {
+    "format": "standalone-reglu-c-v1",
+    "source_sha256": "f01d9db286da21189c7cdbbd790a2d74487f5c4e8266f5c7e47f844b68815a37",
+    "gates": 5908241,
+    "wires": 6091150,
+    "inputs": 170370,
+    "outputs": 171752,
+    "arithmetic_functions": 23,
+    "chunk_gates": 8192,
+    "meta": {
+      "capacity": 160,
+      "vocabulary": 85,
+      "width": 128,
+      "layers": 4,
+      "heads": 4,
+      "mode": "inline",
+      "ticks_per_token": 6,
+      "inline_stage": "publish",
+      "format": "flat-recurrent-reglu-v1",
+      "lowered": {
+        "norm": 3,
+        "levels": 2,
+        "div": 4,
+        "iexp": 1,
+        "probabilities": 1,
+        "quant": 1,
+        "codes": 1,
+        "cube": 1
+      },
+      "arithmetic": {
+        "div63": {
+          "wires": 1260,
+          "ops": 1183,
+          "heads": 0,
+          "levels": 519,
+          "trits": 3153
+        },
+        "div32": {
+          "wires": 671,
+          "ops": 625,
+          "heads": 0,
+          "levels": 271,
+          "trits": 1665
+        },
+        "sqrt63": {
+          "wires": 965,
+          "ops": 889,
+          "heads": 0,
+          "levels": 383,
+          "trits": 2381
+        },
+        "small3": {
+          "wires": 96,
+          "ops": 79,
+          "heads": 0,
+          "levels": 34,
+          "trits": 207
+        },
+        "small6": {
+          "wires": 129,
+          "ops": 109,
+          "heads": 0,
+          "levels": 52,
+          "trits": 285
+        },
+        "small16": {
+          "wires": 239,
+          "ops": 209,
+          "heads": 0,
+          "levels": 112,
+          "trits": 545
+        },
+        "small19": {
+          "wires": 272,
+          "ops": 239,
+          "heads": 0,
+          "levels": 130,
+          "trits": 623
+        },
+        "small26": {
+          "wires": 349,
+          "ops": 309,
+          "heads": 0,
+          "levels": 172,
+          "trits": 805
+        },
+        "small33": {
+          "wires": 426,
+          "ops": 379,
+          "heads": 0,
+          "levels": 214,
+          "trits": 987
+        },
+        "gain": {
+          "wires": 362,
+          "ops": 311,
+          "heads": 0,
+          "levels": 205,
+          "trits": 828
+        },
+        "setup": {
+          "wires": 165,
+          "ops": 116,
+          "heads": 0,
+          "levels": 9,
+          "trits": 364
+        },
+        "round32": {
+          "wires": 97,
+          "ops": 73,
+          "heads": 0,
+          "levels": 49,
+          "trits": 195
+        },
+        "exp": {
+          "wires": 98,
+          "ops": 75,
+          "heads": 0,
+          "levels": 43,
+          "trits": 196
+        }
+      },
+      "arithmetic_domain": "signed magnitudes <= INT64_MAX; int32 residuals/gains; fixed d128 toy",
+      "lowered_tensor_ops": {
+        "take": 175,
+        "pack": 9,
+        "reglu_init": 6,
+        "reglu_level": 144,
+        "sum": 6,
+        "matmul": 15,
+        "sub": 40,
+        "mul": 97,
+        "add": 57,
+        "maximum": 11,
+        "reshape": 47,
+        "reglu_network": 41,
+        "tuple_item": 115,
+        "abs": 17,
+        "max": 13,
+        "expand": 12,
+        "sign": 7,
+        "tuple": 5,
+        "linear": 4,
+        "slice": 7,
+        "rshr": 12,
+        "concat": 2,
+        "clip": 7,
+        "einsum": 7,
+        "cast": 13,
+        "transpose": 3,
+        "where": 3,
+        "round_shift": 1,
+        "floor_shift": 1,
+        "pair": 1
+      },
+      "scalar_wires": 6091150,
+      "scalar_gates": 5908241,
+      "nonzero_trits": 15593046,
+      "runtime_opcodes": [
+        "affine_times_relu_affine"
+      ]
+    },
+    "workspace_bytes": 48729200,
+    "exporter_sha256": "9a39ba73f587f1163a7471a50a4f7978ccc4353c7bad11228fc062440b950095",
+    "source_bytes": 347999165,
+    "export_seconds": 58.96132079092786,
+    "semantics": "Ordered checked int64 negation/addition; left then gate affine; ReLU then checked product. Constants then inputs; outputs committed only on success."
+  },
+  "build": {
+    "compiler": "Apple clang version 17.0.0 (clang-1700.6.4.2)\nTarget: arm64-apple-darwin25.1.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin\n",
+    "flags": [
+      "-O1",
+      "-std=c11",
+      "-fPIC",
+      "-fno-inline-functions"
+    ],
+    "jobs": 8,
+    "platform": "macOS-26.1-arm64-arm-64bit",
+    "source_manifest_sha256": "4544795872d9b06b889d828990390896b6338a2fa14a90873b9532df9339bddd",
+    "library_sha256": "d351085364cf8c1f50e7b1cb49a5275b87c5cb4910401a5d818da643b06f7a9a",
+    "library_bytes": 173166832,
+    "object_bytes": 219518208,
+    "seconds": 1519.408948458964
+  },
+  "memory": {
+    "packed": {
+      "kind": "packed",
+      "baseline_rss_bytes": 41697280,
+      "baseline_peak_bytes": 41877504,
+      "loaded_rss_bytes": 219693056,
+      "load_peak_rss_bytes": 219693056,
+      "after_run_rss_bytes": 245841920,
+      "peak_rss_bytes": 274481152,
+      "load_seconds": 0.8663109159097075,
+      "diagnostic_seconds": [
+        15.180070708040148,
+        15.367017874959856
+      ],
+      "program_array_bytes": 136745556,
+      "persistent_executor_bytes": 0,
+      "library_bytes": 33424,
+      "microticks": 313,
+      "answer": [
+        72
+      ],
+      "final_state_sha256": "2d5c0a794d6287eca24c8bf70672eee5a47dafc2fdd57cae45bf97ec1806d98b",
+      "method": "Fresh process, same imports, load then two complete conversations. RSS via ps; high-water mark via getrusage. Loaded RSS may exclude executable pages not yet faulted in. Peak includes validation/load transients. No subtraction of baseline from reported totals."
+    },
+    "exported": {
+      "kind": "exported",
+      "baseline_rss_bytes": 42893312,
+      "baseline_peak_bytes": 43073536,
+      "loaded_rss_bytes": 47300608,
+      "load_peak_rss_bytes": 47677440,
+      "after_run_rss_bytes": 256327680,
+      "peak_rss_bytes": 272007168,
+      "load_seconds": 2.6223186671268195,
+      "diagnostic_seconds": [
+        44.07167837489396,
+        46.23707487503998
+      ],
+      "program_array_bytes": 0,
+      "persistent_executor_bytes": 0,
+      "library_bytes": 173166832,
+      "microticks": 313,
+      "answer": [
+        72
+      ],
+      "final_state_sha256": "2d5c0a794d6287eca24c8bf70672eee5a47dafc2fdd57cae45bf97ec1806d98b",
+      "method": "Fresh process, same imports, load then two complete conversations. RSS via ps; high-water mark via getrusage. Loaded RSS may exclude executable pages not yet faulted in. Peak includes validation/load transients. No subtraction of baseline from reported totals."
+    },
+    "incremental": {
+      "kind": "incremental",
+      "baseline_rss_bytes": 42156032,
+      "baseline_peak_bytes": 42336256,
+      "loaded_rss_bytes": 319504384,
+      "load_peak_rss_bytes": 319504384,
+      "after_run_rss_bytes": 325058560,
+      "peak_rss_bytes": 372424704,
+      "load_seconds": 0.9074539158027619,
+      "diagnostic_seconds": [
+        13.108550916891545,
+        13.23100366606377
+      ],
+      "program_array_bytes": 136745556,
+      "persistent_executor_bytes": 136204524,
+      "library_bytes": 33616,
+      "microticks": 313,
+      "answer": [
+        72
+      ],
+      "final_state_sha256": "2d5c0a794d6287eca24c8bf70672eee5a47dafc2fdd57cae45bf97ec1806d98b",
+      "method": "Fresh process, same imports, load then two complete conversations. RSS via ps; high-water mark via getrusage. Loaded RSS may exclude executable pages not yet faulted in. Peak includes validation/load transients. No subtraction of baseline from reported totals."
+    }
+  },
+  "validation": {
+    "trajectories": 19,
+    "raw_microticks": 4689,
+    "raw_scalar_values_compared": 805345128,
+    "all_exact": true,
+    "standalone": {
+      "ticks": 313,
+      "output_sha256": "9ba23ffeca4c6f38018c72a3610c16b6d70c36bbdbd5b393b45609119a3cad9e",
+      "gpu_used": false,
+      "exact": true,
+      "isolated": true,
+      "site_packages": false,
+      "archive_present": false,
+      "repository_imports": false,
+      "files": [
+        "program.py",
+        "program.so",
+        "manifest.json",
+        "build.json"
+      ]
+    }
+  },
+  "summary": {
+    "packed": {
+      "total_seconds": 187.5347849985119,
+      "median_seconds": 7.179936500149779,
+      "total_cpu_seconds": 170.38784000000027,
+      "median_cpu_seconds": 6.963549999999998
+    },
+    "exported": {
+      "total_seconds": 361.2885581685696,
+      "median_seconds": 14.549448833568022,
+      "total_cpu_seconds": 347.3109650000001,
+      "median_cpu_seconds": 14.415366000000006
+    },
+    "incremental": {
+      "total_seconds": 153.54867674969137,
+      "median_seconds": 5.9376759375445545,
+      "total_cpu_seconds": 141.8842499999995,
+      "median_cpu_seconds": 5.8110774999999535
+    },
+    "speedup": 0.5190720291535281,
+    "speedup_vs_incremental": 0.42500287727918806,
+    "cpu_speedup": 0.49059159419283005,
+    "cpu_speedup_vs_incremental": 0.4085222302152178,
+    "pairs": 28,
+    "correct_pairs": 24
+  },
+  "families": {
+    "leaf": {
+      "packed": {
+        "total_seconds": 5.125319708837196,
+        "median_seconds": 1.2797808960312977,
+        "total_cpu_seconds": 5.0141720000000305,
+        "median_cpu_seconds": 1.2467945000000213
+      },
+      "exported": {
+        "total_seconds": 10.251665708143264,
+        "median_seconds": 2.5517374995397404,
+        "total_cpu_seconds": 10.137246999999832,
+        "median_cpu_seconds": 2.533369499999935
+      },
+      "incremental": {
+        "total_seconds": 4.541548668174073,
+        "median_seconds": 1.1527288755169138,
+        "total_cpu_seconds": 4.338250000000016,
+        "median_cpu_seconds": 1.1041689999999562
+      },
+      "speedup": 0.49994994518461244,
+      "speedup_vs_incremental": 0.4430059267896883,
+      "cpu_speedup": 0.4946285712482012,
+      "cpu_speedup_vs_incremental": 0.42795149412854283,
+      "pairs": 4,
+      "correct_pairs": 4
+    },
+    "delegate": {
+      "packed": {
+        "total_seconds": 23.0639782899525,
+        "median_seconds": 4.220473999506794,
+        "total_cpu_seconds": 17.50739500000003,
+        "median_cpu_seconds": 4.058144499999969
+      },
+      "exported": {
+        "total_seconds": 32.824650041991845,
+        "median_seconds": 8.288787208497524,
+        "total_cpu_seconds": 32.577760999999896,
+        "median_cpu_seconds": 8.254695499999968
+      },
+      "incremental": {
+        "total_seconds": 13.434700582642108,
+        "median_seconds": 3.3379388749599457,
+        "total_cpu_seconds": 12.926183000000094,
+        "median_cpu_seconds": 3.2412780000000225
+      },
+      "speedup": 0.7026420163032132,
+      "speedup_vs_incremental": 0.40928694031635965,
+      "cpu_speedup": 0.5374032610773983,
+      "cpu_speedup_vs_incremental": 0.39677935509441964,
+      "pairs": 4,
+      "correct_pairs": 4
+    },
+    "nested": {
+      "packed": {
+        "total_seconds": 29.67477949988097,
+        "median_seconds": 7.312553041963838,
+        "total_cpu_seconds": 28.393222999999978,
+        "median_cpu_seconds": 7.1098039999999685
+      },
+      "exported": {
+        "total_seconds": 64.55021629203111,
+        "median_seconds": 15.867181083420292,
+        "total_cpu_seconds": 59.97709000000003,
+        "median_cpu_seconds": 15.064059000000015
+      },
+      "incremental": {
+        "total_seconds": 26.100573748815805,
+        "median_seconds": 6.442164791515097,
+        "total_cpu_seconds": 24.80998299999993,
+        "median_cpu_seconds": 6.155824499999994
+      },
+      "speedup": 0.4597161900376838,
+      "speedup_vs_incremental": 0.4043452562689242,
+      "cpu_speedup": 0.47340114367002406,
+      "cpu_speedup_vs_incremental": 0.41365766495173273,
+      "pairs": 4,
+      "correct_pairs": 4
+    },
+    "deep": {
+      "packed": {
+        "total_seconds": 33.79049929091707,
+        "median_seconds": 8.449607978924178,
+        "total_cpu_seconds": 33.14991699999996,
+        "median_cpu_seconds": 8.267196499999955
+      },
+      "exported": {
+        "total_seconds": 68.88542824983597,
+        "median_seconds": 17.262513333465904,
+        "total_cpu_seconds": 68.26370200000008,
+        "median_cpu_seconds": 17.08115250000003
+      },
+      "incremental": {
+        "total_seconds": 27.77813354204409,
+        "median_seconds": 6.749806292005815,
+        "total_cpu_seconds": 27.297034999999937,
+        "median_cpu_seconds": 6.722673499999985
+      },
+      "speedup": 0.490531889681582,
+      "speedup_vs_incremental": 0.4032512281305333,
+      "cpu_speedup": 0.4856155764889505,
+      "cpu_speedup_vs_incremental": 0.39987627685354515,
+      "pairs": 4,
+      "correct_pairs": 4
+    },
+    "chain": {
+      "packed": {
+        "total_seconds": 38.952608542051166,
+        "median_seconds": 7.244634645991027,
+        "total_cpu_seconds": 30.519834000000117,
+        "median_cpu_seconds": 7.000488500000017
+      },
+      "exported": {
+        "total_seconds": 68.6138093341142,
+        "median_seconds": 14.723540603998117,
+        "total_cpu_seconds": 61.54705000000013,
+        "median_cpu_seconds": 14.478891000000033
+      },
+      "incremental": {
+        "total_seconds": 34.00327941705473,
+        "median_seconds": 5.860367292072624,
+        "total_cpu_seconds": 25.67138599999987,
+        "median_cpu_seconds": 5.762508999999966
+      },
+      "speedup": 0.567708001058094,
+      "speedup_vs_incremental": 0.49557486673675455,
+      "cpu_speedup": 0.4958780965131563,
+      "cpu_speedup_vs_incremental": 0.41710181072853725,
+      "pairs": 4,
+      "correct_pairs": 4
+    },
+    "siblings": {
+      "packed": {
+        "total_seconds": 28.80353912478313,
+        "median_seconds": 7.241639729007147,
+        "total_cpu_seconds": 28.283228000000122,
+        "median_cpu_seconds": 7.1046850000000745
+      },
+      "exported": {
+        "total_seconds": 60.69033912522718,
+        "median_seconds": 15.189635104034096,
+        "total_cpu_seconds": 59.65564200000006,
+        "median_cpu_seconds": 14.948110999999983
+      },
+      "incremental": {
+        "total_seconds": 24.224401999032125,
+        "median_seconds": 6.026094416039996,
+        "total_cpu_seconds": 24.01742399999989,
+        "median_cpu_seconds": 5.972200999999927
+      },
+      "speedup": 0.4745984210987931,
+      "speedup_vs_incremental": 0.39914758012882406,
+      "cpu_speedup": 0.47410818242472513,
+      "cpu_speedup_vs_incremental": 0.4026010481959086,
+      "pairs": 4,
+      "correct_pairs": 4
+    },
+    "ood_nested": {
+      "packed": {
+        "total_seconds": 28.124060542089865,
+        "median_seconds": 7.058728146017529,
+        "total_cpu_seconds": 27.52007100000003,
+        "median_cpu_seconds": 6.944315000000017
+      },
+      "exported": {
+        "total_seconds": 55.47244941722602,
+        "median_seconds": 13.842740104650147,
+        "total_cpu_seconds": 55.1524730000001,
+        "median_cpu_seconds": 13.75291900000002
+      },
+      "incremental": {
+        "total_seconds": 23.46603879192844,
+        "median_seconds": 5.816287833498791,
+        "total_cpu_seconds": 22.823988999999756,
+        "median_cpu_seconds": 5.722627999999929
+      },
+      "speedup": 0.5069915036662581,
+      "speedup_vs_incremental": 0.4230215005548586,
+      "cpu_speedup": 0.4989816322470251,
+      "cpu_speedup_vs_incremental": 0.41383437148864954,
+      "pairs": 4,
+      "correct_pairs": 0
+    }
+  },
+  "timing": {
+    "seed": 92104,
+    "repeats": 2,
+    "distinct_cases": 14,
+    "paired_conversations": 28,
+    "backends": [
+      "packed",
+      "exported",
+      "incremental"
+    ],
+    "available_cases": 484,
+    "started_unix": 1794990767.057965,
+    "load_before": [
+      187.830078125,
+      166.85302734375,
+      192.86376953125
+    ],
+    "load_after": [
+      15.072265625,
+      37.12353515625,
+      101.17578125
+    ],
+    "platform": "macOS-26.1-arm64-arm-64bit",
+    "threads": {
+      "TERN_THREADS": "1",
+      "OMP_NUM_THREADS": "1",
+      "OPENBLAS_NUM_THREADS": "1",
+      "VECLIB_MAXIMUM_THREADS": "1"
+    },
+    "method": "Warm full free-generation conversations, seven families, first and last cases; randomized case order, counterbalanced executor order. Construction, load, export, build and comparisons excluded. Identical Run diagnostics. Single CPU thread per executor. Wall time via perf_counter; process CPU time via process_time. Shared workstation with active unrelated workloads."
+  },
+  "baseline_kernel_sha256": "cb78d2caeb9c55334b2bc5b4d14df83231bd6d0c51b99bc9626a0171fe178ba8",
+  "incremental_kernel_sha256": "3901237efa58de80d749fe1cbb25dd0e48433f8b8d4ea74e19b2c69111efe641",
+  "evaluation_sha256": "a62cc8277b2b8e5e14d228bbbcdacf377c597155a3bd2fe65aec9f52c3db2d70",
+  "case_catalog_sha256": "758aff4e81a5694948c81182cde4794e236adaf2670bfa3ef2c39fec1be8764d",
+  "limitations": [
+    "Full shipped bounded inline toy: four layers, width 128, one addition skill and actors; not M5c or the full skill inventory.",
+    "Literal gate-to-code export, not recovery of high-level symbolic knowledge or learned semantic rules.",
+    "Observed equality on finite trajectories and boundary tests is not a formal proof for all int64 states.",
+    "Native CPU arithmetic and an external recurrence invocation loop remain; no graph tables or weight archive are loaded by the generated program.",
+    "Packed production executor is compiled at -O3; direct source uses -O1 with no inlining to keep compilation practical.",
+    "Single machine; process RSS includes Python and load transients. Executable code occupies RAM and disk; zero program arrays does not mean zero model memory."
+  ]
+}

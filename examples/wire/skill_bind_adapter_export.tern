@@ -1,0 +1,3 @@
+import skill_bind_adapter as A
+let a=args()
+A.export(A.build(),a[0])

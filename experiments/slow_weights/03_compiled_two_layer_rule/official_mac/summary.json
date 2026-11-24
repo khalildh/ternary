@@ -1,0 +1,1173 @@
+{
+ "readout": {
+  "n_mutable_params": 1536,
+  "wake": {
+   "old_acc": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "heldout_acc": [
+    0.06666666666666667,
+    0.05,
+    0.1
+   ],
+   "loss_first100": [
+    0.34402553691473886,
+    0.3137274754633435,
+    0.3690824468382665
+   ],
+   "loss_last100": [
+    0.0016390342332969654,
+    0.0010112322427402063,
+    0.0019860406939312845
+   ],
+   "time_s": [
+    0.16506209732809415,
+    0.16384054202353582,
+    0.16612237499793991
+   ]
+  },
+  "cycles": [
+   {
+    "replay": {
+     "pre_sleep_newest_overwrite_acc_no_fast": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "pre_sleep_newest_overwrite_acc_with_fast": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "newest_overwrite_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "newest_overwrite_stale_rate": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "all_overwrites_current_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "this_cycle_new_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "prior_new_acc": null,
+     "unaffected_old_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "heldout_acc": [
+      0.016666666666666666,
+      0.0,
+      0.05
+     ],
+     "sleep_loss_first100": [
+      0.2760721287499018,
+      0.26171585459607255,
+      0.3025555766893106
+     ],
+     "sleep_loss_last100": [
+      0.02959886920016136,
+      0.023033692458353447,
+      0.03443910840984096
+     ],
+     "sleep_time_s": [
+      0.04396816669031978,
+      0.043416458007413894,
+      0.044615750026423484
+     ]
+    },
+    "no_replay": {
+     "pre_sleep_newest_overwrite_acc_no_fast": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "pre_sleep_newest_overwrite_acc_with_fast": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "newest_overwrite_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "newest_overwrite_stale_rate": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "all_overwrites_current_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "this_cycle_new_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "prior_new_acc": null,
+     "unaffected_old_acc": [
+      0.9259259259259259,
+      0.8611111111111112,
+      0.9722222222222222
+     ],
+     "heldout_acc": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "sleep_loss_first100": [
+      0.26294027516451574,
+      0.2426482073014985,
+      0.2756919266583279
+     ],
+     "sleep_loss_last100": [
+      1.2222738616250539e-06,
+      2.0111061646827446e-08,
+      3.614148447844398e-06
+     ],
+     "sleep_time_s": [
+      0.04399915266549215,
+      0.04377908300375566,
+      0.0442907499964349
+     ]
+    },
+    "lr0_replay": {
+     "pre_sleep_newest_overwrite_acc_no_fast": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "pre_sleep_newest_overwrite_acc_with_fast": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "newest_overwrite_acc": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "newest_overwrite_stale_rate": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "all_overwrites_current_acc": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "this_cycle_new_acc": [
+      0.041666666666666664,
+      0.0,
+      0.125
+     ],
+     "prior_new_acc": null,
+     "unaffected_old_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "heldout_acc": [
+      0.06666666666666667,
+      0.05,
+      0.1
+     ],
+     "sleep_loss_first100": [
+      0.5336649073524233,
+      0.5034098038760849,
+      0.5490090639846471
+     ],
+     "sleep_loss_last100": [
+      0.5550381925856169,
+      0.5162643209525425,
+      0.5817668771691062
+     ],
+     "sleep_time_s": [
+      0.04310652763039494,
+      0.042333624965976924,
+      0.04352874995674938
+     ]
+    }
+   },
+   {
+    "replay": {
+     "pre_sleep_newest_overwrite_acc_no_fast": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "pre_sleep_newest_overwrite_acc_with_fast": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "newest_overwrite_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "newest_overwrite_stale_rate": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "all_overwrites_current_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "this_cycle_new_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "prior_new_acc": [
+      0.9444444444444445,
+      0.8333333333333334,
+      1.0
+     ],
+     "unaffected_old_acc": [
+      0.9895833333333334,
+      0.96875,
+      1.0
+     ],
+     "heldout_acc": [
+      0.03333333333333333,
+      0.0,
+      0.1
+     ],
+     "sleep_loss_first100": [
+      0.2681109902731434,
+      0.2178146618437239,
+      0.30450657540736564
+     ],
+     "sleep_loss_last100": [
+      0.04100352882224345,
+      0.02723721412201836,
+      0.04805716501883772
+     ],
+     "sleep_time_s": [
+      0.043797375013430916,
+      0.043511625030077994,
+      0.04417266696691513
+     ]
+    },
+    "no_replay": {
+     "pre_sleep_newest_overwrite_acc_no_fast": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "pre_sleep_newest_overwrite_acc_with_fast": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "newest_overwrite_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "newest_overwrite_stale_rate": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "all_overwrites_current_acc": [
+      0.9166666666666666,
+      0.875,
+      1.0
+     ],
+     "this_cycle_new_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "prior_new_acc": [
+      0.8888888888888888,
+      0.6666666666666666,
+      1.0
+     ],
+     "unaffected_old_acc": [
+      0.8088792335115865,
+      0.7647058823529411,
+      0.84375
+     ],
+     "heldout_acc": [
+      0.016666666666666666,
+      0.0,
+      0.05
+     ],
+     "sleep_loss_first100": [
+      0.25223570693865427,
+      0.21749801834084884,
+      0.270482422446313
+     ],
+     "sleep_loss_last100": [
+      6.306123700134505e-07,
+      1.7612092132153995e-07,
+      1.216200278834694e-06
+     ],
+     "sleep_time_s": [
+      0.04349838897663479,
+      0.042869666998740286,
+      0.04388966696569696
+     ]
+    },
+    "lr0_replay": {
+     "pre_sleep_newest_overwrite_acc_no_fast": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "pre_sleep_newest_overwrite_acc_with_fast": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "newest_overwrite_acc": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "newest_overwrite_stale_rate": [
+      0.75,
+      0.5,
+      1.0
+     ],
+     "all_overwrites_current_acc": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "this_cycle_new_acc": [
+      0.08333333333333333,
+      0.0,
+      0.125
+     ],
+     "prior_new_acc": [
+      0.05555555555555555,
+      0.0,
+      0.16666666666666666
+     ],
+     "unaffected_old_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "heldout_acc": [
+      0.06666666666666667,
+      0.05,
+      0.1
+     ],
+     "sleep_loss_first100": [
+      0.6226673671797512,
+      0.5982732586902546,
+      0.6391951953965541
+     ],
+     "sleep_loss_last100": [
+      0.6437490598550366,
+      0.587514461157445,
+      0.6762020872906876
+     ],
+     "sleep_time_s": [
+      0.04254322235162059,
+      0.042244042037054896,
+      0.04303499998059124
+     ]
+    }
+   },
+   {
+    "replay": {
+     "pre_sleep_newest_overwrite_acc_no_fast": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "pre_sleep_newest_overwrite_acc_with_fast": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "newest_overwrite_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "newest_overwrite_stale_rate": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "all_overwrites_current_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "this_cycle_new_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "prior_new_acc": [
+      0.9722222222222222,
+      0.9166666666666666,
+      1.0
+     ],
+     "unaffected_old_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "heldout_acc": [
+      0.016666666666666666,
+      0.0,
+      0.05
+     ],
+     "sleep_loss_first100": [
+      0.27264461062204665,
+      0.2574690212153995,
+      0.29162802751209355
+     ],
+     "sleep_loss_last100": [
+      0.05613375535781969,
+      0.050034547458946844,
+      0.06526698716260039
+     ],
+     "sleep_time_s": [
+      0.04402668065934753,
+      0.04398008296266198,
+      0.04409579199273139
+     ]
+    },
+    "no_replay": {
+     "pre_sleep_newest_overwrite_acc_no_fast": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "pre_sleep_newest_overwrite_acc_with_fast": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "newest_overwrite_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "newest_overwrite_stale_rate": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "all_overwrites_current_acc": [
+      0.8333333333333334,
+      0.8333333333333334,
+      0.8333333333333334
+     ],
+     "this_cycle_new_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "prior_new_acc": [
+      0.7031746031746032,
+      0.6428571428571429,
+      0.8
+     ],
+     "unaffected_old_acc": [
+      0.7809626436781608,
+      0.71875,
+      0.9
+     ],
+     "heldout_acc": [
+      0.08333333333333333,
+      0.0,
+      0.15
+     ],
+     "sleep_loss_first100": [
+      0.26696882916740405,
+      0.25278413111746434,
+      0.2814309292252186
+     ],
+     "sleep_loss_last100": [
+      9.241729100645594e-07,
+      6.965855484139467e-08,
+      2.0043940467167737e-06
+     ],
+     "sleep_time_s": [
+      0.0436907636661393,
+      0.043450958968605846,
+      0.04392866604030132
+     ]
+    },
+    "lr0_replay": {
+     "pre_sleep_newest_overwrite_acc_no_fast": [
+      0.08333333333333333,
+      0.0,
+      0.25
+     ],
+     "pre_sleep_newest_overwrite_acc_with_fast": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "newest_overwrite_acc": [
+      0.08333333333333333,
+      0.0,
+      0.25
+     ],
+     "newest_overwrite_stale_rate": [
+      0.6666666666666666,
+      0.5,
+      1.0
+     ],
+     "all_overwrites_current_acc": [
+      0.027777777777777776,
+      0.0,
+      0.08333333333333333
+     ],
+     "this_cycle_new_acc": [
+      0.08333333333333333,
+      0.0,
+      0.125
+     ],
+     "prior_new_acc": [
+      0.07777777777777778,
+      0.0,
+      0.16666666666666666
+     ],
+     "unaffected_old_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "heldout_acc": [
+      0.06666666666666667,
+      0.05,
+      0.1
+     ],
+     "sleep_loss_first100": [
+      0.6401695025968314,
+      0.6130246124396866,
+      0.6839737406475942
+     ],
+     "sleep_loss_last100": [
+      0.6679125012351882,
+      0.6256380331864788,
+      0.7012195822977618
+     ],
+     "sleep_time_s": [
+      0.04273627766330416,
+      0.04251275002025068,
+      0.042901124979835004
+     ]
+    }
+   }
+  ],
+  "checkpoints_reload_identical": true
+ },
+ "twolayer": {
+  "n_mutable_params": 1536,
+  "wake": {
+   "old_acc": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "heldout_acc": [
+    0.08333333333333333,
+    0.05,
+    0.15
+   ],
+   "loss_first100": [
+    0.3964119415218385,
+    0.37308609093912737,
+    0.4211918207275231
+   ],
+   "loss_last100": [
+    0.001806576774765668,
+    0.0010173998656908838,
+    0.0026871203964464107
+   ],
+   "time_s": [
+    0.23905277801289535,
+    0.23853608401259407,
+    0.23965250002220273
+   ]
+  },
+  "cycles": [
+   {
+    "replay": {
+     "pre_sleep_newest_overwrite_acc_no_fast": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "pre_sleep_newest_overwrite_acc_with_fast": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "newest_overwrite_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "newest_overwrite_stale_rate": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "all_overwrites_current_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "this_cycle_new_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "prior_new_acc": null,
+     "unaffected_old_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "heldout_acc": [
+      0.06666666666666667,
+      0.0,
+      0.1
+     ],
+     "sleep_loss_first100": [
+      0.27608081793625255,
+      0.24479648823860958,
+      0.3108835968967158
+     ],
+     "sleep_loss_last100": [
+      0.02280472758146254,
+      0.020104931589839427,
+      0.026432756242483826
+     ],
+     "sleep_time_s": [
+      0.06316383369266987,
+      0.06281908403616399,
+      0.06351529201492667
+     ]
+    },
+    "no_replay": {
+     "pre_sleep_newest_overwrite_acc_no_fast": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "pre_sleep_newest_overwrite_acc_with_fast": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "newest_overwrite_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "newest_overwrite_stale_rate": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "all_overwrites_current_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "this_cycle_new_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "prior_new_acc": null,
+     "unaffected_old_acc": [
+      0.8240740740740741,
+      0.75,
+      0.8888888888888888
+     ],
+     "heldout_acc": [
+      0.03333333333333333,
+      0.0,
+      0.05
+     ],
+     "sleep_loss_first100": [
+      0.2603050776646782,
+      0.2397180761838044,
+      0.28643623850917843
+     ],
+     "sleep_loss_last100": [
+      2.3165010346529475e-06,
+      1.6022207029759031e-07,
+      4.790903924720766e-06
+     ],
+     "sleep_time_s": [
+      0.06316795832632731,
+      0.06253529101377353,
+      0.06369770900346339
+     ]
+    },
+    "lr0_replay": {
+     "pre_sleep_newest_overwrite_acc_no_fast": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "pre_sleep_newest_overwrite_acc_with_fast": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "newest_overwrite_acc": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "newest_overwrite_stale_rate": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "all_overwrites_current_acc": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "this_cycle_new_acc": [
+      0.20833333333333334,
+      0.125,
+      0.375
+     ],
+     "prior_new_acc": null,
+     "unaffected_old_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "heldout_acc": [
+      0.08333333333333333,
+      0.05,
+      0.15
+     ],
+     "sleep_loss_first100": [
+      0.5989416753790909,
+      0.5337422782624747,
+      0.6382950993626949
+     ],
+     "sleep_loss_last100": [
+      0.577805743665251,
+      0.555780035930104,
+      0.6099101702142466
+     ],
+     "sleep_time_s": [
+      0.06267440266674384,
+      0.06207187502877787,
+      0.0633796249749139
+     ]
+    }
+   },
+   {
+    "replay": {
+     "pre_sleep_newest_overwrite_acc_no_fast": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "pre_sleep_newest_overwrite_acc_with_fast": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "newest_overwrite_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "newest_overwrite_stale_rate": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "all_overwrites_current_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "this_cycle_new_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "prior_new_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "unaffected_old_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "heldout_acc": [
+      0.016666666666666666,
+      0.0,
+      0.05
+     ],
+     "sleep_loss_first100": [
+      0.2770529167119768,
+      0.2552542609695408,
+      0.31789325663214635
+     ],
+     "sleep_loss_last100": [
+      0.03540131038649307,
+      0.028791814056612696,
+      0.03897072782495065
+     ],
+     "sleep_time_s": [
+      0.0635790276962022,
+      0.06319850002182648,
+      0.06388983305078
+     ]
+    },
+    "no_replay": {
+     "pre_sleep_newest_overwrite_acc_no_fast": [
+      0.08333333333333333,
+      0.0,
+      0.25
+     ],
+     "pre_sleep_newest_overwrite_acc_with_fast": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "newest_overwrite_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "newest_overwrite_stale_rate": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "all_overwrites_current_acc": [
+      0.9166666666666666,
+      0.875,
+      1.0
+     ],
+     "this_cycle_new_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "prior_new_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "unaffected_old_acc": [
+      0.5669563279857398,
+      0.45454545454545453,
+      0.6875
+     ],
+     "heldout_acc": [
+      0.03333333333333333,
+      0.0,
+      0.1
+     ],
+     "sleep_loss_first100": [
+      0.2520716237693121,
+      0.23966133978262844,
+      0.25928401812371815
+     ],
+     "sleep_loss_last100": [
+      2.834230985536078e-06,
+      3.440058056907595e-07,
+      4.285155664092652e-06
+     ],
+     "sleep_time_s": [
+      0.06312227800178032,
+      0.06285004201345146,
+      0.06334454199532047
+     ]
+    },
+    "lr0_replay": {
+     "pre_sleep_newest_overwrite_acc_no_fast": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "pre_sleep_newest_overwrite_acc_with_fast": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "newest_overwrite_acc": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "newest_overwrite_stale_rate": [
+      0.8333333333333334,
+      0.75,
+      1.0
+     ],
+     "all_overwrites_current_acc": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "this_cycle_new_acc": [
+      0.041666666666666664,
+      0.0,
+      0.125
+     ],
+     "prior_new_acc": [
+      0.20039682539682538,
+      0.125,
+      0.3333333333333333
+     ],
+     "unaffected_old_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "heldout_acc": [
+      0.08333333333333333,
+      0.05,
+      0.15
+     ],
+     "sleep_loss_first100": [
+      0.7167735437404493,
+      0.6622210152617043,
+      0.7880151879356981
+     ],
+     "sleep_loss_last100": [
+      0.7306923733393313,
+      0.688659502473016,
+      0.7584477785162852
+     ],
+     "sleep_time_s": [
+      0.062321652677686266,
+      0.061656458012294024,
+      0.06266541697550565
+     ]
+    }
+   },
+   {
+    "replay": {
+     "pre_sleep_newest_overwrite_acc_no_fast": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "pre_sleep_newest_overwrite_acc_with_fast": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "newest_overwrite_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "newest_overwrite_stale_rate": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "all_overwrites_current_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "this_cycle_new_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "prior_new_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "unaffected_old_acc": [
+      0.9885057471264368,
+      0.9655172413793104,
+      1.0
+     ],
+     "heldout_acc": [
+      0.03333333333333333,
+      0.0,
+      0.1
+     ],
+     "sleep_loss_first100": [
+      0.27716860848487623,
+      0.24325268532311228,
+      0.2955236056645012
+     ],
+     "sleep_loss_last100": [
+      0.04382619865823938,
+      0.03874753112168205,
+      0.047877118531048056
+     ],
+     "sleep_time_s": [
+      0.06323698601530243,
+      0.06310874997870997,
+      0.0633207080536522
+     ]
+    },
+    "no_replay": {
+     "pre_sleep_newest_overwrite_acc_no_fast": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "pre_sleep_newest_overwrite_acc_with_fast": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "newest_overwrite_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "newest_overwrite_stale_rate": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "all_overwrites_current_acc": [
+      0.7222222222222222,
+      0.6666666666666666,
+      0.75
+     ],
+     "this_cycle_new_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "prior_new_acc": [
+      0.8746031746031746,
+      0.8333333333333334,
+      0.9333333333333333
+     ],
+     "unaffected_old_acc": [
+      0.47080938697318003,
+      0.3103448275862069,
+      0.6333333333333333
+     ],
+     "heldout_acc": [
+      0.08333333333333333,
+      0.05,
+      0.1
+     ],
+     "sleep_loss_first100": [
+      0.2864293100641491,
+      0.24710526459187337,
+      0.3107575527895644
+     ],
+     "sleep_loss_last100": [
+      1.0479055743259502e-05,
+      3.9816082167624085e-07,
+      2.1054530045272087e-05
+     ],
+     "sleep_time_s": [
+      0.06313684734050184,
+      0.06274054199457169,
+      0.06355191703187302
+     ]
+    },
+    "lr0_replay": {
+     "pre_sleep_newest_overwrite_acc_no_fast": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "pre_sleep_newest_overwrite_acc_with_fast": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "newest_overwrite_acc": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "newest_overwrite_stale_rate": [
+      0.6666666666666666,
+      0.5,
+      1.0
+     ],
+     "all_overwrites_current_acc": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "this_cycle_new_acc": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "prior_new_acc": [
+      0.1253968253968254,
+      0.06666666666666667,
+      0.16666666666666666
+     ],
+     "unaffected_old_acc": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "heldout_acc": [
+      0.08333333333333333,
+      0.05,
+      0.15
+     ],
+     "sleep_loss_first100": [
+      0.7380991638895712,
+      0.6985191112923094,
+      0.8010988214431809
+     ],
+     "sleep_loss_last100": [
+      0.7609364652902598,
+      0.733436595961031,
+      0.8064785775943745
+     ],
+     "sleep_time_s": [
+      0.06295179166287805,
+      0.06261787499533966,
+      0.06346762500470504
+     ]
+    }
+   }
+  ],
+  "checkpoints_reload_identical": true
+ },
+ "format": "[mean, min, max] over seeds [0, 1, 2]"
+}

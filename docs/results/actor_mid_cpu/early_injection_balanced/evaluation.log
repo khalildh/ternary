@@ -1,0 +1,9 @@
+Structural checks passed
+leaf: {'inline': {'total': 72, 'correct': 17, 'exact_execution': 17}, 'token': {'total': 72, 'correct': 51, 'exact_execution': 51}}
+delegate: {'inline': {'total': 72, 'correct': 14, 'exact_execution': 12}, 'token': {'total': 72, 'correct': 27, 'exact_execution': 27}}
+nested: {'inline': {'total': 72, 'correct': 11, 'exact_execution': 9}, 'token': {'total': 72, 'correct': 20, 'exact_execution': 17}}
+deep: {'inline': {'total': 72, 'correct': 72, 'exact_execution': 64}, 'token': {'total': 72, 'correct': 72, 'exact_execution': 64}}
+chain: {'inline': {'total': 64, 'correct': 21, 'exact_execution': 11}, 'token': {'total': 64, 'correct': 29, 'exact_execution': 28}}
+siblings: {'inline': {'total': 72, 'correct': 0, 'exact_execution': 0}, 'token': {'total': 72, 'correct': 0, 'exact_execution': 0}}
+ood_nested: {'inline': {'total': 60, 'correct': 0, 'exact_execution': 0}, 'token': {'total': 60, 'correct': 0, 'exact_execution': 0}}
+Causal and disabled-port controls complete

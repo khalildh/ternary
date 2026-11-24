@@ -82,6 +82,10 @@ input[type=number], input[type=text] { font: inherit; color: var(--ink); backgro
 label.check { flex-direction: row; align-items: center; gap: 8px; }
 label.check input { accent-color: var(--accent); }
 label .row span.changed { color: var(--accent); font-weight: 600; }
+#fs-files { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+#fs-files .file { border: 1px solid var(--line, #8884); border-radius: 6px; padding: 6px 8px; }
+#fs-files .path { font-family: ui-monospace, monospace; font-weight: 600; }
+#fs-files .text { font-family: ui-monospace, monospace; white-space: pre-wrap; word-break: break-word; color: var(--muted); }
 #evals { display: flex; flex-direction: column; gap: 10px; font-size: 13px; }
 .eval { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
 .eval .top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
@@ -156,6 +160,16 @@ label .row span.changed { color: var(--accent); font-weight: 600; }
   <!-- claude: on a phone the entry point is here (the header is full) -->
   <a class="btn ghost small" id="ask-claude-narrow" href="/inspect#claude" target="_blank" hidden>Ask Claude about the latest reply</a>
   <!-- claude end -->
+  <!-- tfs: a merged checkpoint's filesystem (tfs/chat.py, docs/tfs.md) -->
+  <div id="fs-panel" hidden>
+    <div class="h2row"><h2>Filesystem</h2>
+      <button class="btn ghost small" id="fs-save" type="button">Save image</button></div>
+    <label id="fs-user-row" hidden>User <input id="fs-user" type="text" maxlength="64" placeholder="default"
+      title="whose image (DIR/USER.tfs on the server, --fs-dir)"></label>
+    <p class="hint" id="fs-note"></p>
+    <div id="fs-files"></div>
+  </div>
+  <!-- tfs end -->
   <h2>Benchmarks</h2>
   <div id="evals"><p class="hint">No results yet.</p></div>
   <div class="h2row"><h2>Sampling</h2>
@@ -382,6 +396,7 @@ async function run() {
     const res = await fetch("/api/generate", {
       method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
       body: JSON.stringify({ mode, model: info.id, system: $("system").value, params: params(), steer: steerReq(),
+                             ...fsReq(),
                              messages: history.map(({ role, content }) => ({ role, content })) }),
     });
     const reader = res.body.getReader(), dec = new TextDecoder();
@@ -416,6 +431,7 @@ async function run() {
   $("send").textContent = "Send"; $("send").classList.remove("ghost");
   store.set("messages", messages.map(({ streaming, ...m }) => m));
   render();
+  if (info && info.fs) fsRefresh();             // ---- tfs
 }
 
 $("form").onsubmit = (e) => {
@@ -485,6 +501,7 @@ function showInfo(i) {
   sel.replaceChildren(...(i.models || [i.id]).map(m => { const o = document.createElement("option"); o.value = o.textContent = m; return o; }));
   sel.value = i.id; sel.hidden = false;
   renderEvals(i.evals);
+  $("fs-panel").hidden = !i.fs; if (i.fs) fsRefresh();   // ---- tfs
   steerShown();                                 // ---- steer
 }
 async function loadModel(name) {
@@ -510,6 +527,64 @@ $("model-select").onchange = async (e) => { if (!controller && await loadModel(e
   loadSettings(); setMode(mode);
 })();
 render();
+// ---- tfs: the files as the net's state holds them after the last reply (decoded by the server, not kept here)
+// the user (--fs-dir: whose image) and the conversation (a new id per conversation: it mounts a fresh snapshot)
+function fsUser() { return ($("fs-user").value || "").trim() || null; }
+function fsSession(fresh) {
+  let id = store.get("fs.session", null);
+  if (!id || fresh) { id = Math.random().toString(36).slice(2, 12); store.set("fs.session", id); }
+  return id;
+}
+function fsReq() { return info && info.fs ? { fs_user: fsUser(), fs_session: fsSession() } : {}; }
+$("fs-user").value = store.get("fs.user", "");
+$("fs-user").onchange = () => { store.set("fs.user", $("fs-user").value); fsSession(true); fsRefresh(); };
+$("clear").addEventListener("click", () => fsSession(true));
+async function fsRefresh() {
+  $("fs-user-row").hidden = !(info && info.fs_dir);
+  try {
+    const u = fsUser();
+    const r = await fetch("/api/fs?model=" + encodeURIComponent(info.id) + (u ? "&user=" + encodeURIComponent(u) : ""));
+    const s = await r.json();
+    if (!r.ok) throw new Error(s.error || r.statusText);
+    $("fs-note").textContent = `${s.files.length} file${s.files.length === 1 ? "" : "s"}` +
+      (s.image ? ` · image ${s.image}` : " · no image (Save needs --fs-image)") +
+      (s.persist ? " · saved after every reply" : "") +
+      (s.paged && s.paged.length ? ` · paged in from disk: ${s.paged.join(", ")}` : "");
+    $("fs-files").replaceChildren(...s.files.map(f => {
+      const d = document.createElement("div"); d.className = "file";
+      const p = document.createElement("div"); p.className = "path";
+      p.textContent = `${f.index}  ${f.path}` + (f.reads ? `  (read ${f.reads}x)` : "");
+      const t = document.createElement("div"); t.className = "text"; t.textContent = f.text || "(empty)";
+      const x = document.createElement("button"); x.className = "btn ghost small"; x.type = "button";
+      x.textContent = "Delete"; x.title = "append <|fs_delete|> PATH <|fs_end|> to the conversation";
+      x.onclick = () => fsDelete(f.index);
+      d.append(p, t, x); return d;
+    }));
+  } catch (e) { $("fs-note").textContent = "filesystem: " + e.message; }
+}
+// Delete: the server appends the delete call to the conversation's context (the net forces <|fs_del_k|>); its text
+// goes at the end of the last reply, so the next prompt carries it and the model sees the file was deleted.
+async function fsDelete(index) {
+  const r = await fetch("/api/fs/delete", { method: "POST", headers: { "Content-Type": "application/json" },
+                                            body: JSON.stringify({ model: info.id, index, fs_user: fsUser() }) });
+  const s = await r.json();
+  if (!r.ok) { $("fs-note").textContent = "delete: " + s.error; return; }
+  let k = -1;
+  messages.forEach((m, i) => { if (m.role === "assistant" && !m.error && (m.mode || "chat") === mode) k = i; });
+  if (k >= 0 && s.text) {
+    messages[k].content += s.text;
+    store.set("messages", messages.map(({ streaming, ...m }) => m)); render();
+  }
+  fsRefresh();
+}
+$("fs-save").onclick = async () => {
+  const r = await fetch("/api/fs/save", { method: "POST", headers: { "Content-Type": "application/json" },
+                                          body: JSON.stringify({ model: info.id, fs_user: fsUser() }) });
+  const s = await r.json();
+  $("fs-note").textContent = !r.ok ? "save: " + s.error : `saved ${s.files} files to ${s.saved}` +
+    (s.merged ? `, merged with other saves` : "") + (s.conflicts && s.conflicts.length ? ` (conflicts: ${s.conflicts.join(", ")})` : "");
+};
+// ---- tfs end
 // ---- steer: activation steering (lens/steer.py, docs/steering.md); a session per model and conversation
 function steerSession(fresh) {
   const k = "steer." + (info ? info.id : "");

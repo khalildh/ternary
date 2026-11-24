@@ -1,0 +1,4 @@
+import actor_external_validate as E
+let a = args()
+assert(len(a) == 1, "actor_external_validate_export OUT")
+E.export(E.build(8, 32, 32, 16, 8, 2147483647), a[0])

@@ -1,0 +1,51 @@
+gpu: Apple M4 Pro
+gpu: kernel hybrid_int_kernels.w2h, 3 x 729 x 1 groups of 256 x 1 x 1, GPU 98.8 us
+gpu: kernel hybrid_int_kernels.w2h, 3 x 2304 x 1 groups of 256 x 1 x 1, GPU 280.7 us
+gpu: kernel hybrid_int_kernels.w2h, 3 x 768 x 1 groups of 256 x 1 x 1, GPU 102.3 us
+gpu: kernel hybrid_int_kernels.w2h, 3 x 160 x 1 groups of 256 x 1 x 1, GPU 30.0 us
+gpu: kernel hybrid_int_kernels.w2h, 25 x 768 x 1 groups of 256 x 1 x 1, GPU 759.4 us
+gpu: kernel hybrid_int_kernels.w2h, 3 x 2304 x 1 groups of 256 x 1 x 1, GPU 281.2 us
+gpu: kernel hybrid_int_kernels.w2h, 3 x 768 x 1 groups of 256 x 1 x 1, GPU 102.0 us
+gpu: kernel hybrid_int_kernels.w2h, 3 x 160 x 1 groups of 256 x 1 x 1, GPU 29.7 us
+gpu: kernel hybrid_int_kernels.w2h, 25 x 768 x 1 groups of 256 x 1 x 1, GPU 766.3 us
+gpu: kernel hybrid_int_kernels.w2h, 3 x 2304 x 1 groups of 256 x 1 x 1, GPU 279.7 us
+gpu: kernel hybrid_int_kernels.w2h, 3 x 768 x 1 groups of 256 x 1 x 1, GPU 101.8 us
+gpu: kernel hybrid_int_kernels.w2h, 3 x 160 x 1 groups of 256 x 1 x 1, GPU 30.0 us
+gpu: kernel hybrid_int_kernels.w2h, 25 x 768 x 1 groups of 256 x 1 x 1, GPU 757.4 us
+gpu: kernel hybrid_int_kernels.w2h, 3 x 2304 x 1 groups of 256 x 1 x 1, GPU 280.5 us
+gpu: kernel hybrid_int_kernels.w2h, 3 x 768 x 1 groups of 256 x 1 x 1, GPU 101.2 us
+gpu: kernel hybrid_int_kernels.w2h, 3 x 160 x 1 groups of 256 x 1 x 1, GPU 30.0 us
+gpu: kernel hybrid_int_kernels.w2h, 25 x 768 x 1 groups of 256 x 1 x 1, GPU 762.0 us
+gpu: kernel hybrid_int_kernels.w2h, 3 x 2304 x 1 groups of 256 x 1 x 1, GPU 281.3 us
+gpu: kernel hybrid_int_kernels.w2h, 3 x 768 x 1 groups of 256 x 1 x 1, GPU 102.4 us
+gpu: kernel hybrid_int_kernels.w2h, 3 x 160 x 1 groups of 256 x 1 x 1, GPU 30.2 us
+gpu: kernel hybrid_int_kernels.w2h, 25 x 768 x 1 groups of 256 x 1 x 1, GPU 764.6 us
+gpu: kernel hybrid_int_kernels.w2h, 3 x 2304 x 1 groups of 256 x 1 x 1, GPU 281.6 us
+gpu: kernel hybrid_int_kernels.w2h, 3 x 768 x 1 groups of 256 x 1 x 1, GPU 103.2 us
+gpu: kernel hybrid_int_kernels.w2h, 3 x 160 x 1 groups of 256 x 1 x 1, GPU 29.8 us
+gpu: kernel hybrid_int_kernels.w2h, 25 x 768 x 1 groups of 256 x 1 x 1, GPU 755.1 us
+gpu: kernel hybrid_int_kernels.w2h, 3 x 2304 x 1 groups of 256 x 1 x 1, GPU 282.2 us
+gpu: kernel hybrid_int_kernels.w2h, 3 x 768 x 1 groups of 256 x 1 x 1, GPU 103.3 us
+gpu: kernel hybrid_int_kernels.w2h, 3 x 160 x 1 groups of 256 x 1 x 1, GPU 29.8 us
+gpu: kernel hybrid_int_kernels.w2h, 25 x 768 x 1 groups of 256 x 1 x 1, GPU 758.0 us
+gpu: kernel hybrid_int_kernels.w2h, 3 x 2304 x 1 groups of 256 x 1 x 1, GPU 281.5 us
+gpu: kernel hybrid_int_kernels.w2h, 3 x 768 x 1 groups of 256 x 1 x 1, GPU 102.4 us
+gpu: kernel hybrid_int_kernels.w2h, 3 x 160 x 1 groups of 256 x 1 x 1, GPU 30.1 us
+        1.03 real         1.26 user         0.27 sys
+           780648448  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+               48825  page reclaims
+                   7  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   2  voluntary context switches
+               13175  involuntary context switches
+         20809971676  instructions retired
+          4362581647  cycles elapsed
+           921978224  peak memory footprint

@@ -1,0 +1,14 @@
+{
+  "format": "tern-current-native-adapter-merged-fixture-verification-v1",
+  "tested_merge_commit": "9a31ed8078f833c1958e44f435c2054fcc6115e8",
+  "integrated_main": "97b816f222a5c24705a67c3cfc3aa4a803880179",
+  "scope": "Focused CPU adapter/operator/witness/continuation/guard fixtures after main integration; no full pre-merge suite",
+  "tests": 94,
+  "failures": 0,
+  "errors": 0,
+  "seconds": 21.184,
+  "junit_sha256": "c859ba91e88f5bf9869d68bf3279f2967e677ef16e5847a97fd1c9089dc907c2",
+  "native_forward_imports_unchanged": true,
+  "compiler_runtime_stdlib_unchanged": true,
+  "model_or_GPU_rerun": false
+}

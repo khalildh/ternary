@@ -59,8 +59,8 @@ INVERT = {"e": "ne", "ne": "e", "l": "ge", "ge": "l", "g": "le", "le": "g", "ae"
 # stack, below the ones ARM already passes there (tests/test_x86.py checks the list against the C sources).
 STACK_ARGS = {"rt_batch_op", "rt_bl_bwd_gpu", "rt_bl_glu_gpu", "rt_bq_dot", "rt_bq_ew", "rt_bq_norm",
               "rt_bq_norm_bwd", "rt_bq_rope", "rt_bq_tu_update", "rt_gpu_par_reduce", "rt_iattn_gpu",
-              "rt_ihead_gpu", "rt_scatter_wadd_gpu", "rt_spawn", "rt_t_gpu_fused", "rt_take_wsum_gpu",
-              "rt_tgpu_bitlinear_bwd", "rt_tgpu_glu_bwd", "rt_tmm_gpu"}
+              "rt_ic_reduce_native", "rt_ihead_gpu", "rt_scatter_wadd_gpu", "rt_spawn", "rt_t_gpu_fused",
+              "rt_take_wsum_gpu", "rt_tgpu_bitlinear_bwd", "rt_tgpu_glu_bwd", "rt_tmm_gpu"}
 
 FLAG_READERS = {"cset", "csetm", "csel", "cneg", "cinc", "ccmn", "ccmp"}
 FLAG_WRITERS = {"cmp", "cmn", "tst", "adds", "subs", "ands", "fcmp", "ccmn", "ccmp"}

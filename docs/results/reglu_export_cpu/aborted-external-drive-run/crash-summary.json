@@ -1,0 +1,11 @@
+{
+  "signal": "SIGBUS",
+  "exception": "EXC_BAD_ACCESS / KERN_MEMORY_ERROR",
+  "instruction_abort": true,
+  "code_page_offset": "0x5c4",
+  "packed_instruction_at_offset": "adds x17, x17, x2",
+  "diagnosis": "Faulting mapped executable page and register values match the packed baseline. This points to a code-page fetch failure; the underlying OS/storage cause is not established.",
+  "exported_library_unchanged": true,
+  "completed_exact_trajectories": 5,
+  "action": "Repeat the complete validation and benchmark from an internal-disk snapshot of the same sources, dependencies and native libraries."
+}

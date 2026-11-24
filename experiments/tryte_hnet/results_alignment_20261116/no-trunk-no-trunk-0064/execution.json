@@ -1,0 +1,18 @@
+{
+  "returncode": 0,
+  "seconds": 16.157250292017125,
+  "min_free_percent": 46,
+  "peak_group_rss_kib": 695216,
+  "stop_reason": null,
+  "leftover_owned_pids": [],
+  "observed_processes": {
+    "6313": {
+      "rss_kib": 1184,
+      "identity": "Mon Nov 16 07:14:20 2026"
+    },
+    "6315": {
+      "rss_kib": 694032,
+      "identity": "Mon Nov 16 07:14:20 2026"
+    }
+  }
+}

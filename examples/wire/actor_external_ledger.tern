@@ -1,0 +1,142 @@
+# Ephemeral pending physical requests, compiled to trit ReGLU weights.
+# No provider/application decision is made here. Intent service/target/payload
+# must already have been produced and authorized by the actor/tool controller.
+import wire as W
+import actor_control as C
+
+type Ledger = { c: W.Circuit, inputs: list[int], outputs: list[int], size: int }
+let GLOBAL = 7
+let STRIDE = 58
+# globals initialized,next_request_id,nonce[4],last_tick
+# slot status(0free,1pending,2ready,3cancelled),issued_tick,Intent32,Result24
+# inputs state,event,Intent32,Result24,tick,authorized,intent_ok,result_ok,
+#        actor,epoch,ack_request_id
+# events init0,issue1,result2,tick3,cancel_actor4,ack5
+# outputs state,admittedIntent32,result_accepted,ready[actors],cancel_ids[slots],
+#         error,selected_slot. A ready actor is a notification to the actor
+# controller, not a host scheduler operation. ACK follows opaque projection.
+fn build(slots: int, actors: int, max_requests: int) -> Ledger {
+    assert(slots > 0 & slots <= 32 & actors > 0 & actors <= 64, "ledger shape")
+    assert(max_requests > 0 & max_requests <= 1048576, "request bound")
+    let c = W.w_new()
+    let n = GLOBAL + slots * STRIDE
+    let x: list[int] = []
+    for i in 0..n + 64 { push(x, W.w_input(c)) }
+    let out: list[int] = []
+    for i in 0..n { push(out, x[i]) }
+    let event = x[n]
+    let ib = n + 1
+    let rb = n + 33
+    let tick = x[n + 57]
+    let authorized = x[n + 58]
+    let intent_ok = x[n + 59]
+    let result_ok = x[n + 60]
+    let actor = x[n + 61]
+    let epoch = x[n + 62]
+    let ack_id = x[n + 63]
+    let zero = C.kon(c, 0)
+    let one = C.kon(c, 1)
+    let tick_bounded = C.band(c, W.w_ge(c, tick, zero), W.w_le(c, tick, C.kon(c, 2147483647)))
+    let init = C.band(c, tick_bounded, C.band(c, C.eqk(c, event, 0), C.eqk(c, x[0], 0)))
+    let clock_ok = C.band(c, W.w_ge(c, tick, x[6]), W.w_le(c, tick, C.kon(c, 2147483647)))
+    let event_ok = C.band(c, W.w_ge(c, event, zero), W.w_le(c, event, C.kon(c, 5)))
+    let active = C.band(c, event_ok, C.band(c, C.eqk(c, x[0], 1), clock_ok))
+    let issue0 = C.band(c, active, C.eqk(c, event, 1))
+    let free = zero
+    let selected = C.kon(c, -1)
+    for j in 0..slots {
+        let available = C.eqk(c, x[GLOBAL + STRIDE * j], 0)
+        let first = C.band(c, available, C.inv(c, free))
+        selected = C.choose(c, first, C.kon(c, j), selected)
+        free = C.bor(c, free, available)
+    }
+    let nonce_ok = one
+    for k in 0..4 { nonce_ok = C.band(c, nonce_ok, W.w_eq(c, x[2 + k], x[ib + 24 + k])) }
+    let request_ok = C.band(c, W.w_ge(c, x[1], one), W.w_le(c, x[1], C.kon(c, max_requests)))
+    let issue = C.band(c, issue0, C.band(c, free, C.band(c, request_ok,
+        C.band(c, nonce_ok, C.band(c, C.eqk(c, authorized, 1), C.eqk(c, intent_ok, 1))))))
+    let admitted: list[int] = []
+    for f in 0..32 {
+        let value = x[ib + f]
+        if f == 2 { value = x[1] }
+        push(admitted, C.choose(c, issue, value, zero))
+    }
+    let accepted = zero
+    let ready: list[int] = []
+    for a in 0..actors { push(ready, zero) }
+    let cancel_ids: list[int] = []
+    for j in 0..slots {
+        let base = GLOBAL + STRIDE * j
+        let si = base + 2
+        let sr = si + 32
+        let pending = C.eqk(c, x[base], 1)
+        let is_actor = C.band(c, W.w_eq(c, x[si + 3], actor), W.w_eq(c, x[si + 4], epoch))
+        let cancel = C.band(c, active, C.band(c, C.eqk(c, event, 4), C.band(c, C.bor(c, pending, C.eqk(c, x[base], 2)), is_actor)))
+        push(cancel_ids, C.choose(c, C.band(c, cancel, pending), x[si + 2], zero))
+        let matches = one
+        # Exact pending identity; no host transport cache is authority.
+        for pair in [(2,2),(3,3),(4,4),(7,5),(9,7),(15,8),(24,14),(25,15),(26,17),(27,18),(28,20),(29,21),(30,22)] {
+            matches = C.band(c, matches, W.w_eq(c, x[si + pair.0], x[rb + pair.1]))
+        }
+        matches = C.band(c, matches, W.w_eq(c, x[si + 16], x[rb + 9]))
+        let span_ok = C.band(c, W.w_ge(c, x[rb + 12], x[base + 1]), C.band(c, W.w_le(c, x[rb + 11], x[si + 17]),
+            W.w_le(c, W.w_add(c, x[si + 13], x[rb + 11]), x[si + 20])))
+        let has_deadline = W.w_ge(c, x[si + 19], zero)
+        let past = C.band(c, has_deadline, W.w_gt(c, tick, x[si + 19]))
+        let result_time_ok = C.bor(c, C.inv(c, has_deadline), W.w_le(c, x[rb + 12], x[si + 19]))
+        let receive = C.band(c, active, C.band(c, C.eqk(c, event, 2), C.band(c, pending,
+            C.band(c, C.eqk(c, result_ok, 1), C.band(c, matches,
+            C.band(c, span_ok, C.band(c, result_time_ok, C.inv(c, past))))))))
+        let expire = C.band(c, active, C.band(c, C.eqk(c, event, 3), C.band(c, pending, past)))
+        let completed = C.bor(c, receive, expire)
+        accepted = C.bor(c, accepted, receive)
+        let born = C.band(c, issue, C.eqk(c, selected, j))
+        let ack = C.band(c, active, C.band(c, C.eqk(c, event, 5), C.band(c, is_actor,
+            C.band(c, W.w_eq(c, x[si + 2], ack_id), C.bor(c, C.eqk(c, x[base], 2), C.eqk(c, x[base], 3))))))
+        C.set_if(c, out, base, completed, C.kon(c, 2))
+        C.set_if(c, out, base, cancel, C.kon(c, 3))
+        C.set_if(c, out, base, born, one)
+        C.set_if(c, out, base + 1, born, tick)
+        for f in 0..32 { C.set_if(c, out, si + f, born, admitted[f]) }
+        for f in 0..24 {
+            C.set_if(c, out, sr + f, receive, x[rb + f])
+            let timeout = zero
+            if f == 0 | f == 1 { timeout = one }
+            if f == 6 { timeout = C.kon(c, 3) }
+            if f == 9 { timeout = x[si + 16] }
+            if f == 12 { timeout = tick }
+            if f == 13 | f == 19 { timeout = C.kon(c, -1) }
+            for pair in [(2,2),(3,3),(4,4),(7,5),(9,7),(15,8),(24,14),(25,15),(26,17),(27,18),(28,20),(29,21),(30,22)] {
+                if f == pair.1 { timeout = x[si + pair.0] }
+            }
+            C.set_if(c, out, sr + f, expire, timeout)
+            C.set_if(c, out, sr + f, born, zero)
+        }
+        for f in 0..STRIDE {
+            C.set_if(c, out, base + f, C.bor(c, init, ack), zero)
+        }
+        for a in 0..actors {
+            let wake = C.band(c, completed, C.band(c, C.eqk(c, x[si + 3], a), C.eqk(c, x[si + 18], 1)))
+            ready[a] = C.bor(c, ready[a], wake)
+        }
+    }
+    C.set_if(c, out, 0, init, one)
+    C.set_if(c, out, 1, init, one)
+    C.set_if(c, out, 1, issue, W.w_addk(c, x[1], 1))
+    for k in 0..4 { C.set_if(c, out, 2 + k, init, x[ib + 24 + k]) }
+    C.set_if(c, out, 6, C.bor(c, init, active), tick)
+    let error = zero
+    error = C.choose(c, C.band(c, C.inv(c, init), C.inv(c, active)), one, error)
+    error = C.choose(c, C.band(c, issue0, C.inv(c, issue)), C.kon(c, 2), error)
+    error = C.choose(c, C.band(c, issue0, C.inv(c, free)), C.kon(c, 3), error)
+    error = C.choose(c, C.band(c, issue0, C.inv(c, request_ok)), C.kon(c, 4), error)
+    error = C.choose(c, C.band(c, active, C.band(c, C.eqk(c, event, 2), C.inv(c, accepted))), C.kon(c, 5), error)
+    for value in admitted { push(out, value) }
+    push(out, accepted)
+    for value in ready { push(out, value) }
+    for value in cancel_ids { push(out, value) }
+    push(out, error)
+    push(out, C.choose(c, issue, selected, C.kon(c, -1)))
+    return Ledger { c: c, inputs: x, outputs: out, size: n }
+}
+fn export(net: Ledger, directory: str) { C.export_graph(net.c, net.inputs, net.outputs, [net.size, STRIDE], directory) }

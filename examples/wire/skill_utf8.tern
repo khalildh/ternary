@@ -1,0 +1,39 @@
+# Streaming UTF8 validation for canonical native fields. Partial BPE byte pieces
+# may end between code units; final is asserted only at a field delimiter.
+# State need/min/max/error; inputs append byte,has_byte,final. Error100 is sticky.
+import wire as W
+import actor_control as C
+type Validator = { c: W.Circuit, inputs: list[int], outputs: list[int] }
+fn between(c: W.Circuit, value: int, lo: int, hi: int) -> int {
+    return C.band(c, W.w_ge(c, value, C.kon(c, lo)), W.w_le(c, value, C.kon(c, hi)))
+}
+fn build() -> Validator {
+    let c = W.w_new()
+    let x: list[int] = []
+    for i in 0..7 { push(x, W.w_input(c)) }
+    let z = C.kon(c, 0)
+    let active = C.band(c, C.eqk(c, x[3], 0), x[5])
+    let leading = C.band(c, active, C.eqk(c, x[0], 0))
+    let continuation = C.band(c, active, W.w_gt(c, x[0], z))
+    let ascii = between(c, x[4], 0, 127)
+    let two = between(c, x[4], 194, 223)
+    let three = between(c, x[4], 224, 239)
+    let four = between(c, x[4], 240, 244)
+    let lead_ok = C.bor(c, ascii, C.bor(c, two, C.bor(c, three, four)))
+    let continuation_ok = C.band(c, W.w_ge(c, x[4], x[1]), W.w_le(c, x[4], x[2]))
+    let need = C.choose(c, leading, W.w_lin(c, [(two, 1), (three, 2), (four, 3)], 0), x[0])
+    need = C.choose(c, continuation, W.w_addk(c, x[0], -1), need)
+    let minimum = C.choose(c, leading, C.choose(c, C.eqk(c, x[4], 224), C.kon(c, 160),
+        C.choose(c, C.eqk(c, x[4], 240), C.kon(c, 144), C.kon(c, 128))), x[1])
+    let maximum = C.choose(c, leading, C.choose(c, C.eqk(c, x[4], 237), C.kon(c, 159),
+        C.choose(c, C.eqk(c, x[4], 244), C.kon(c, 143), C.kon(c, 191))), x[2])
+    minimum = C.choose(c, continuation, C.kon(c, 128), minimum)
+    maximum = C.choose(c, continuation, C.kon(c, 191), maximum)
+    let bad = C.bor(c, C.band(c, leading, C.inv(c, lead_ok)),
+        C.band(c, continuation, C.inv(c, continuation_ok)))
+    bad = C.bor(c, bad, C.band(c, x[6], W.w_gt(c, need, z)))
+    let error = C.choose(c, C.band(c, C.eqk(c, x[3], 0), bad), C.kon(c, 100), x[3])
+    return Validator { c: c, inputs: x, outputs: [need, minimum, maximum, error,
+        C.band(c, active, C.eqk(c, error, 0))] }
+}
+fn export(net: Validator, dir: str) { C.export_graph(net.c, net.inputs, net.outputs, [], dir) }

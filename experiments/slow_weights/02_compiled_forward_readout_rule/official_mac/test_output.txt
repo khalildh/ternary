@@ -1,0 +1,22 @@
+test_evaluator_allowlist (test_compiled.T.test_evaluator_allowlist) ... <mac_run_root>/compiled_forward/validate.py:15: ResourceWarning: unclosed file <_io.TextIOWrapper name='evaluator.py' mode='r' encoding='UTF-8'>
+  src = open(f).read(); tree = ast.parse(src)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<mac_run_root>/compiled_forward/validate.py:15: ResourceWarning: unclosed file <_io.TextIOWrapper name='runtime.py' mode='r' encoding='UTF-8'>
+  src = open(f).read(); tree = ast.parse(src)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<mac_run_root>/compiled_forward/validate.py:15: ResourceWarning: unclosed file <_io.TextIOWrapper name='experiment.py' mode='r' encoding='UTF-8'>
+  src = open(f).read(); tree = ast.parse(src)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<mac_run_root>/compiled_forward/validate.py:24: ResourceWarning: unclosed file <_io.TextIOWrapper name='evaluator.py' mode='r' encoding='UTF-8'>
+  tree = ast.parse(open("evaluator.py").read())
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+ok
+test_not_ternary (test_compiled.T.test_not_ternary) ... ok
+test_one_step_matches_oracle_dense_inputs (test_compiled.T.test_one_step_matches_oracle_dense_inputs) ... ok
+test_weights_read_only_and_hash_stable (test_compiled.T.test_weights_read_only_and_hash_stable) ... ok
+test_zero_lr_graph_is_identity_on_W (test_compiled.T.test_zero_lr_graph_is_identity_on_W) ... ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 0.027s
+
+OK

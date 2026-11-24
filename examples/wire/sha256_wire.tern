@@ -1,0 +1,791 @@
+# sha256_wire: the SHA-256 compression function (FIPS 180-4) as an exact wire circuit (docs/wire_sha256.md).
+#
+# Every value is a bit (a wire holding 0 or 1); every weight a trit. A 32-bit word is 32 bit wires, least
+# significant first. The gadgets:
+#
+#   xor of 3 bits (Σ0, Σ1, σ0, σ1)   y - 2 relu(y - 1) + 2 relu(y - 2),     y = x1 + x2 + x3
+#   Maj(a, b, c)                     relu(y - 1) - relu(y - 2),             y = a + b + c
+#   Ch(e, f, g)                      relu(e + f - 1) + relu(g - e)
+#
+# A modular add of n words (with a constant) never builds a carry chain. With col_j the sum of the n bits of place
+# j and L_{k+1} = Σ_{j<=k} 2^j col_j (+ the constant's low k+1 bits), bit k of the sum is
+#
+#     floor(L_{k+1} / 2^k) mod 2 = Σ_{m=1..M} (-1)^(m+1) [L_{k+1} >= m 2^k],   [x >= T] = relu(x - T + 1) - relu(x - T)
+#
+# (M = floor(max L_{k+1} / 2^k) <= 2n - 1), so all 32 bits come out in parallel. The scaled pieces 2^j·relu(form)
+# take their power of two from a constant cell (the left form is the cell, weight +1), so no coefficient leaves
+# the trits. Levels per add: the pieces (Σ / Maj / Ch fold into them: 2^j·Σ_j is three scaled relus of the same
+# y), L, the thresholds, the bit; one round of the compression function is 4 levels (5 with 16-bit limbs).
+#
+# Limbs: with `limb` 32 the L wires reach 7·2^32 (fine for the int64 runners); with `limb` 16 a word is added as two
+# 16-bit halves, the high half's thresholds reading H + c (c = the low half's carry out, from the same thresholds
+# that make bit 15), so every wire value stays below 2^20, which wire_stark's range checks need (docs/wire_stark.md).
+#
+# Inputs of the block circuit: 512 message bits (W_0 .. W_15, each least significant first), then 256 bits of the
+# chaining value (H_0 .. H_7). Outputs: the next chaining value's 256 bits, in the same order. A message is padded
+# and its blocks chained by the host (`hash_bytes`), one forward pass per block.
+import wire
+from wire import w_new, w_input, w_reglu, w_lin
+
+let M32 = 4294967295
+let K = [1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221,
+         3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580,
+         3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986,
+         2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895,
+         666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037,
+         2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344,
+         430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779,
+         1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298]
+let IV = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
+
+# A bit form: a sum of terms mult * relu(gate + gk), the gate over bit wires (trits). A word's bits as forms:
+# list (32) of list of (mult, gate, gk).
+type Piece = { m: int, g: list[(int, int)], k: int }
+
+type Sha = {
+    c: wire.Circuit,
+    limb: int,
+    thr: map[str, (int, int)],     # (wire, T) -> the two relus of [x >= T]
+    adds: list[int],               # per add: its number of addends (for the stats)
+    nrelu: list[int],
+}
+
+fn sha_new(limb: int) -> Sha {
+    assert(limb == 16 | limb == 32, "sha256_wire: limb is 16 or 32")
+    return sha_on(w_new(), limb)
+}
+
+# the gadgets over an existing circuit (a tool net's, examples/wire/sha_tool_net.tern)
+fn sha_on(c: wire.Circuit, limb: int) -> Sha {
+    assert(limb == 16 | limb == 32, "sha256_wire: limb is 16 or 32")
+    return Sha { c: c, limb: limb, thr: map_new(), adds: [], nrelu: [0] }
+}
+
+fn pow2(k: int) -> int { return bit_shl(1, k) }
+fn bit_of(x: int, j: int) -> int { return bit_and(bit_shr(x, j), 1) }
+# a mod n in 0 .. n - 1 (tern's % is balanced)
+fn md(a: int, n: int) -> int {
+    let r = a % n
+    if r < 0 { return r + n }
+    return r
+}
+
+# ---- bit forms of the gadgets ---------------------------------------------------------------------------------
+
+fn piece(m: int, g: list[(int, int)], k: int) -> Piece { return Piece { m: m, g: g, k: k } }
+
+fn plain(b: int) -> list[Piece] { return [Piece { m: 1, g: [(b, 1)], k: 0 }] }
+
+# xor of the bits ws (1 to 3 of them)
+fn xor_form(ws: list[int]) -> list[Piece] {
+    if len(ws) == 1 { return plain(ws[0]) }
+    let y: list[(int, int)] = []
+    for w in ws { push(y, (w, 1)) }
+    let out = [Piece { m: 1, g: y, k: 0 }, Piece { m: -2, g: y, k: -1 }]
+    if len(ws) == 3 { push(out, Piece { m: 2, g: y, k: -2 }) }
+    return out
+}
+
+fn maj_form(a: int, b: int, c: int) -> list[Piece] {
+    let y = [(a, 1), (b, 1), (c, 1)]
+    return [Piece { m: 1, g: y, k: -1 }, Piece { m: -1, g: y, k: -2 }]
+}
+
+fn ch_form(e: int, f: int, g: int) -> list[Piece] {
+    return [Piece { m: 1, g: [(e, 1), (f, 1)], k: -1 }, Piece { m: 1, g: [(g, 1), (e, -1)], k: 0 }]
+}
+
+fn word_plain(x: list[int]) -> list[list[Piece]] {
+    let out: list[list[Piece]] = []
+    for j in 0..32 { push(out, plain(x[j])) }
+    return out
+}
+
+# ROTR / SHR as bit indices: bit j of ROTR(x, n) is x[(j + n) mod 32]; of SHR(x, n), x[j + n] or nothing.
+fn big_sigma(x: list[int], r1: int, r2: int, r3: int) -> list[list[Piece]] {
+    let out: list[list[Piece]] = []
+    for j in 0..32 { push(out, xor_form([x[md(j + r1, 32)], x[md(j + r2, 32)], x[md(j + r3, 32)]])) }
+    return out
+}
+
+fn small_sigma(x: list[int], r1: int, r2: int, s: int) -> list[list[Piece]] {
+    let out: list[list[Piece]] = []
+    for j in 0..32 {
+        let ws = [x[md(j + r1, 32)], x[md(j + r2, 32)]]
+        if j + s < 32 { push(ws, x[j + s]) }
+        push(out, xor_form(ws))
+    }
+    return out
+}
+
+fn word_maj(a: list[int], b: list[int], c: list[int]) -> list[list[Piece]] {
+    let out: list[list[Piece]] = []
+    for j in 0..32 { push(out, maj_form(a[j], b[j], c[j])) }
+    return out
+}
+
+fn word_ch(e: list[int], f: list[int], g: list[int]) -> list[list[Piece]] {
+    let out: list[list[Piece]] = []
+    for j in 0..32 { push(out, ch_form(e[j], f[j], g[j])) }
+    return out
+}
+
+# ---- the modular add -------------------------------------------------------------------------------------------
+
+# The scaled pieces of an addend: per place j, wires 2^(j mod limb) · mult · relu(gate).
+fn scale(s: Sha, x: list[list[Piece]]) -> list[list[int]] {
+    let out: list[list[int]] = []
+    for j in 0..32 {
+        let ws: list[int] = []
+        for p in x[j] {
+            push(ws, w_reglu(s.c, [], p.m * pow2(md(j, s.limb)), p.g, p.k))
+            s.nrelu[0] = s.nrelu[0] + 1
+        }
+        push(out, ws)
+    }
+    return out
+}
+
+# the two relus of [x >= T] for the wire x, cached
+fn step(s: Sha, x: int, t: int) -> (int, int) {
+    let key = format("{}:{}", x, t)
+    return match map_get(s.thr, key) {
+        Some(r) => r
+        None => new_step(s, x, t, key)
+    }
+}
+
+fn new_step(s: Sha, x: int, t: int, key: str) -> (int, int) {
+    let r = (w_reglu(s.c, [], 1, [(x, 1)], 1 - t), w_reglu(s.c, [], 1, [(x, 1)], -t))
+    map_set(s.thr, key, r)
+    return r
+}
+
+# [X >= T] for X = x + extra (extra: terms over earlier wires, not cached)
+fn step_terms(s: Sha, x: int, extra: list[(int, int)], t: int) -> list[(int, int)] {
+    if len(extra) == 0 {
+        let r = step(s, x, t)
+        return [(r.0, 1), (r.1, -1)]
+    }
+    let g: list[(int, int)] = [(x, 1)]
+    for e in extra { push(g, e) }
+    let p = w_reglu(s.c, [], 1, g, 1 - t)
+    let q = w_reglu(s.c, [], 1, g, -t)
+    return [(p, 1), (q, -1)]
+}
+
+# bit k' of X = x + extra, X in 0 .. xmax: Σ_{m=1..M} (-1)^(m+1) [X >= m 2^k']
+fn bit_terms(s: Sha, x: int, extra: list[(int, int)], kk: int, xmax: int) -> list[(int, int)] {
+    let p = pow2(kk)
+    let mm = xmax / p
+    while mm * p > xmax { mm = mm - 1 }
+    while (mm + 1) * p <= xmax { mm = mm + 1 }
+    let out: list[(int, int)] = []
+    for m in 1..mm + 1 {
+        let sg = 1
+        if m % 2 == 0 { sg = -1 }
+        for t in step_terms(s, x, extra, m * p) { push(out, (t.0, t.1 * sg)) }
+    }
+    return out
+}
+
+# (x1 + .. + xn + kc) mod 2^32 for addends given as scaled pieces (`scale`), n = len(xs); kc a constant.
+fn add(s: Sha, xs: list[list[list[int]]], kc: int) -> list[int] {
+    let c = s.c
+    push(s.adds, len(xs))
+    let n = len(xs)
+    let bits: list[int] = []
+    let lo = s.limb
+    # low limb (all 32 places when limb = 32)
+    let lw: list[int] = []                 # L_{k+1} wires
+    let lmax: list[int] = []
+    let terms: list[(int, int)] = []
+    let kcum = 0
+    let mx = 0
+    for k in 0..lo {
+        for xi in xs {
+            for w in xi[k] { push(terms, (w, 1)) }
+        }
+        kcum = kcum + pow2(k) * bit_of(kc, k)
+        mx = mx + pow2(k) * (n + bit_of(kc, k))
+        let ts: list[(int, int)] = []
+        for t in terms { push(ts, t) }
+        let l = w_lin(c, ts, kcum)
+        push(lw, l)
+        push(lmax, mx)
+        push(bits, w_lin(c, bit_terms(s, l, [], k, mx), 0))
+    }
+    if lo == 32 { return bits }
+    # high limb: X_{k+1} = H_{k+1} + carry, carry = floor(L_16 / 2^16) = Σ_t [L_16 >= t 2^16]
+    let l16 = lw[15]
+    let cmax = lmax[15] / pow2(16)
+    while cmax * pow2(16) > lmax[15] { cmax = cmax - 1 }
+    let carry: list[(int, int)] = []
+    for t in 1..cmax + 1 {
+        let r = step(s, l16, t * pow2(16))
+        push(carry, (r.0, 1))
+        push(carry, (r.1, -1))
+    }
+    terms = []
+    kcum = 0
+    mx = cmax
+    for k in 16..32 {
+        let kk = k - 16
+        for xi in xs {
+            for w in xi[k] { push(terms, (w, 1)) }
+        }
+        kcum = kcum + pow2(kk) * bit_of(kc, k)
+        mx = mx + pow2(kk) * (n + bit_of(kc, k))
+        let ts: list[(int, int)] = []
+        for t in terms { push(ts, t) }
+        let h = w_lin(c, ts, kcum)
+        push(bits, w_lin(c, bit_terms(s, h, carry, kk, mx), 0))
+    }
+    return bits
+}
+
+# ---- the compression function ------------------------------------------------------------------------------------
+
+type Block = { s: Sha, msg: list[int], hin: list[int], hout: list[int] }
+
+fn word_of(ws: list[int], i: int) -> list[int] { return ws[32 * i..32 * i + 32] }
+
+# The block circuit: inputs W_0..W_15 bits, then H_0..H_7 bits; outputs the next H (bits).
+fn compress_circuit(limb: int) -> Block { return compress_rounds(limb, 64) }
+
+# `rounds` < 64: the first rounds of the schedule and the compression only (fast tests in the interpreter, against
+# `ref_compress`); 64 is SHA-256.
+fn compress_rounds(limb: int, rounds: int) -> Block {
+    let s = sha_new(limb)
+    let c = s.c
+    let msg: list[int] = []
+    for _ in 0..512 { push(msg, w_input(c)) }
+    let hin: list[int] = []
+    for _ in 0..256 { push(hin, w_input(c)) }
+    let hout = compress(s, msg, hin, rounds)
+    return Block { s: s, msg: msg, hin: hin, hout: hout }
+}
+
+fn compress(s: Sha, msg: list[int], hin: list[int], rounds: int) -> list[int] {
+    let w = schedule(s, msg, rounds)
+    let st: list[list[int]] = []
+    for i in 0..8 { push(st, word_of(hin, i)) }
+    return finish(s, hin, run_rounds(s, st, w, 0, rounds))
+}
+
+# the message schedule W_0 .. W_{n-1} (bits) from the 512 message bits
+fn schedule(s: Sha, msg: list[int], n: int) -> list[list[int]] {
+    let w: list[list[int]] = []
+    for t in 0..16 { push(w, word_of(msg, t)) }
+    for t in 16..n {
+        let x = [scale(s, small_sigma(w[t - 2], 17, 19, 10)), scale(s, word_plain(w[t - 7])),
+            scale(s, small_sigma(w[t - 15], 7, 18, 3)), scale(s, word_plain(w[t - 16]))]
+        push(w, add(s, x, 0))
+    }
+    return w
+}
+
+# rounds t0 .. t1 - 1 on the state st = [a, b, c, d, e, f, g, h] (words of bits); w[t] is W_t
+fn run_rounds(s: Sha, st: list[list[int]], w: list[list[int]], t0: int, t1: int) -> list[list[int]] {
+    let a = st[0]
+    let b = st[1]
+    let cc = st[2]
+    let d = st[3]
+    let e = st[4]
+    let f = st[5]
+    let g = st[6]
+    let h = st[7]
+    for t in t0..t1 {
+        let ph = scale(s, word_plain(h))
+        let ps1 = scale(s, big_sigma(e, 6, 11, 25))
+        let pch = scale(s, word_ch(e, f, g))
+        let pw = scale(s, word_plain(w[t]))
+        let ps0 = scale(s, big_sigma(a, 2, 13, 22))
+        let pmj = scale(s, word_maj(a, b, cc))
+        let pd = scale(s, word_plain(d))
+        let na = add(s, [ph, ps1, pch, pw, ps0, pmj], K[t])
+        let ne = add(s, [pd, ph, ps1, pch, pw], K[t])
+        h = g
+        g = f
+        f = e
+        e = ne
+        d = cc
+        cc = b
+        b = a
+        a = na
+    }
+    return [a, b, cc, d, e, f, g, h]
+}
+
+# H + state, word by word: the next chaining value's bits
+fn finish(s: Sha, hin: list[int], st: list[list[int]]) -> list[int] {
+    let out: list[int] = []
+    for i in 0..8 {
+        let r = add(s, [scale(s, word_plain(word_of(hin, i))), scale(s, word_plain(st[i]))], 0)
+        for x in r { push(out, x) }
+    }
+    return out
+}
+
+# ---- segments: the block circuit cut into pieces with public bits between them (for proofs of bounded size) ------
+#
+# seg 0: the schedule (inputs W_0..15, outputs W_16..63); seg i (1 .. 64 / per): rounds (i-1)·per .. i·per - 1, inputs
+# the state (256 bits) and their W_t (32 bits each), outputs the state; the last one also takes H and outputs the next
+# H. Chained, they compute exactly what the block circuit computes (`sha256_net.tern seg`).
+
+type Seg = { s: Sha, ins: list[int], outs: list[int] }
+
+fn segment(limb: int, i: int, per: int) -> Seg {
+    let s = sha_new(limb)
+    let c = s.c
+    let ins: list[int] = []
+    if i == 0 {
+        for _ in 0..512 { push(ins, w_input(c)) }
+        let w = schedule(s, ins, 64)
+        let outs: list[int] = []
+        for t in 16..64 {
+            for x in w[t] { push(outs, x) }
+        }
+        return Seg { s: s, ins: ins, outs: outs }
+    }
+    let t0 = (i - 1) * per
+    let t1 = t0 + per
+    for _ in 0..256 + 32 * per { push(ins, w_input(c)) }
+    let st: list[list[int]] = []
+    for k in 0..8 { push(st, word_of(ins, k)) }
+    let w: list[list[int]] = []
+    for t in 0..t1 {
+        if t < t0 {
+            push(w, [])
+        } else {
+            push(w, word_of(ins, 8 + t - t0))
+        }
+    }
+    let r = run_rounds(s, st, w, t0, t1)
+    let outs: list[int] = []
+    if t1 == 64 {
+        let hin: list[int] = []
+        for _ in 0..256 { push(hin, w_input(c)) }
+        for x in hin { push(ins, x) }
+        outs = finish(s, hin, r)
+    } else {
+        for x in r {
+            for y in x { push(outs, y) }
+        }
+    }
+    return Seg { s: s, ins: ins, outs: outs }
+}
+
+# ---- host side: words, bits, padding -----------------------------------------------------------------------------
+
+fn word_bits(x: int, out: list[int]) {
+    for j in 0..32 { push(out, bit_of(x, j)) }
+}
+
+fn bits_word(v: list[int], ws: list[int], i: int) -> int {
+    let x = 0
+    for j in 0..32 { x = x + pow2(j) * v[ws[32 * i + j]] }
+    return x
+}
+
+# the padded message (FIPS 180-4 5.1.1) as 32-bit big-endian words
+fn pad_words(b: list[int]) -> list[int] {
+    let n = len(b)
+    let total = n + 9
+    while total % 64 != 0 { total = total + 1 }
+    let m: list[int] = []
+    for i in 0..total { push(m, 0) }
+    for i in 0..n { m[i] = b[i] }
+    m[n] = 128
+    let nbits = n * 8
+    for i in 0..8 { m[total - 1 - i] = bit_and(bit_shr(nbits, 8 * i), 255) }
+    let w: list[int] = []
+    for t in 0..total / 4 {
+        let j = 4 * t
+        push(w, bit_shl(m[j], 24) + bit_shl(m[j + 1], 16) + bit_shl(m[j + 2], 8) + m[j + 3])
+    }
+    return w
+}
+
+fn block_inputs(w: list[int], off: int, h: list[int]) -> list[int] {
+    let xs: list[int] = []
+    for t in 0..16 { word_bits(w[off + t], xs) }
+    for i in 0..8 { word_bits(h[i], xs) }
+    return xs
+}
+
+fn str_list(s: str) -> list[int] {
+    let out: list[int] = []
+    for x in str_bytes(s) { push(out, x) }
+    return out
+}
+
+fn hex8(x: int) -> str {
+    let d = "0123456789abcdef"
+    let out = ""
+    let i = 28
+    while i >= 0 {
+        let k = bit_and(bit_shr(x, i), 15)
+        out = out + substr(d, k, k + 1)
+        i = i - 4
+    }
+    return out
+}
+
+fn digest_hex(h: list[int]) -> str {
+    let out = ""
+    for x in h { out = out + hex8(x) }
+    return out
+}
+
+# ---- a forward pass: the circuit's operations as sparse layers (one per level) -----------------------------------
+#
+# Per level d: v[idx] = (Wl @ v) * relu(Wg @ v), with Wl / Wg as (row, wire, trit) lists gathered with `take` and
+# summed with `scatter_add`: the dense w_compile layout would be wires^2 per layer.
+
+type SLayer = { idx: tensor[int64, 1], lrow: tensor[int64, 1], lsrc: tensor[int64, 1], lco: tensor[int64, 1],
+    grow: tensor[int64, 1], gsrc: tensor[int64, 1], gco: tensor[int64, 1], n: int }
+
+type SNet = { n: int, layers: list[SLayer], inputs: tensor[int64, 1], cw: tensor[int64, 1], cv: tensor[int64, 1] }
+
+fn snet(c: wire.Circuit) -> SNet {
+    let n = wire.w_size(c)
+    let nl = wire.w_layers(c)
+    let by: list[list[int]] = []
+    for _ in 0..nl + 1 { push(by, []) }
+    let cw: list[int] = []
+    let cv: list[int] = []
+    for w in 0..n {
+        if c.kind[w] == 2 { push(by[c.depth[w]], w) }
+        if c.kind[w] == 1 {
+            push(cw, w)
+            push(cv, c.cval[w])
+        }
+    }
+    let layers: list[SLayer] = []
+    for d in 1..nl + 1 {
+        let lr: list[int] = []
+        let ls: list[int] = []
+        let lc: list[int] = []
+        let gr: list[int] = []
+        let gs: list[int] = []
+        let gc: list[int] = []
+        let ws = by[d]
+        for i in 0..len(ws) {
+            for t in c.left[ws[i]] {
+                push(lr, i)
+                push(ls, t.0)
+                push(lc, t.1)
+            }
+            for t in c.gate[ws[i]] {
+                push(gr, i)
+                push(gs, t.0)
+                push(gc, t.1)
+            }
+        }
+        push(layers, SLayer { idx: tensor(ws, "int64"), lrow: tensor(lr, "int64"), lsrc: tensor(ls, "int64"),
+            lco: tensor(lc, "int64"), grow: tensor(gr, "int64"), gsrc: tensor(gs, "int64"),
+            gco: tensor(gc, "int64"), n: len(ws) })
+    }
+    return SNet { n: n, layers: layers, inputs: tensor(c.inputs, "int64"), cw: tensor(cw, "int64"),
+        cv: tensor(cv, "int64") }
+}
+
+fn s_run(net: SNet, xs: list[int]) -> tensor[int64, 1] {
+    let v = zeros("int64", [net.n])
+    v = scatter_add(v, net.cw, net.cv)
+    v = scatter_add(v, net.inputs, tensor(xs, "int64"))
+    for l in net.layers {
+        let lv = scatter_add(zeros("int64", [l.n]), l.lrow, take(v, l.lsrc) * l.lco)
+        let gv = scatter_add(zeros("int64", [l.n]), l.grow, take(v, l.gsrc) * l.gco)
+        v = scatter_add(v, l.idx, lv * max(gv, 0))
+    }
+    return v
+}
+
+# The digest of the bytes b through the net, one forward pass per block. Checks that every output wire is a bit.
+fn hash_bytes(blk: Block, net: SNet, b: list[int]) -> list[int] {
+    let w = pad_words(b)
+    let h: list[int] = []
+    for x in IV { push(h, x) }
+    let off = 0
+    while off < len(w) {
+        let v = s_run(net, block_inputs(w, off, h))
+        for o in blk.hout { assert(v[o] == 0 | v[o] == 1, "sha256_wire: an output wire is not a bit") }
+        let ob = int_list(v, blk.hout)
+        let nh: list[int] = []
+        for i in 0..8 { push(nh, bits_list_word(ob, i)) }
+        h = nh
+        off = off + 16
+    }
+    return h
+}
+
+# the values of the wires ws
+fn int_list(v: tensor[int64, 1], ws: list[int]) -> list[int] {
+    let out: list[int] = []
+    for w in ws { push(out, v[w]) }
+    return out
+}
+
+# word i of a list of bit values (32 per word, least significant first)
+fn bits_list_word(v: list[int], i: int) -> int {
+    let x = 0
+    for j in 0..32 { x = x + pow2(j) * v[32 * i + j] }
+    return x
+}
+
+# ---- a flat evaluator: w_ref on int vectors (the fast path for long messages) -----------------------------------
+
+type FNet = { n: int, kind: ints, cval: ints, lo: ints, lsrc: ints, lco: ints, go: ints, gsrc: ints, gco: ints,
+    inputs: ints }
+
+fn fnet(c: wire.Circuit) -> FNet {
+    let n = wire.w_size(c)
+    let nt = 0
+    let ng = 0
+    for w in 0..n {
+        nt = nt + len(c.left[w])
+        ng = ng + len(c.gate[w])
+    }
+    let f = FNet { n: n, kind: ints_zeros(n), cval: ints_zeros(n), lo: ints_zeros(n + 1), lsrc: ints_zeros(nt),
+        lco: ints_zeros(nt), go: ints_zeros(n + 1), gsrc: ints_zeros(ng), gco: ints_zeros(ng),
+        inputs: ints_zeros(len(c.inputs)) }
+    let a = 0
+    let b = 0
+    for w in 0..n {
+        f.kind[w] = c.kind[w]
+        f.cval[w] = c.cval[w]
+        f.lo[w] = a
+        f.go[w] = b
+        for t in c.left[w] {
+            f.lsrc[a] = t.0
+            f.lco[a] = t.1
+            a = a + 1
+        }
+        for t in c.gate[w] {
+            f.gsrc[b] = t.0
+            f.gco[b] = t.1
+            b = b + 1
+        }
+    }
+    f.lo[n] = a
+    f.go[n] = b
+    for i in 0..len(c.inputs) { f.inputs[i] = c.inputs[i] }
+    return f
+}
+
+# every wire's value, in build order (a topological order)
+fn f_run(f: FNet, xs: list[int]) -> ints {
+    let v = ints_zeros(f.n)
+    for i in 0..len(xs) { v[f.inputs[i]] = xs[i] }
+    for w in 0..f.n {
+        let k = f.kind[w]
+        if k == 1 { v[w] = f.cval[w] }
+        if k == 2 {
+            let l = 0
+            for i in f.lo[w]..f.lo[w + 1] { l = l + f.lco[i] * v[f.lsrc[i]] }
+            let g = 0
+            for i in f.go[w]..f.go[w + 1] { g = g + f.gco[i] * v[f.gsrc[i]] }
+            if g > 0 { v[w] = l * g }
+        }
+    }
+    return v
+}
+
+# hash_bytes on the flat evaluator
+fn hash_bytes_flat(blk: Block, f: FNet, b: list[int]) -> list[int] {
+    let w = pad_words(b)
+    let h: list[int] = []
+    for x in IV { push(h, x) }
+    let off = 0
+    while off < len(w) {
+        let v = f_run(f, block_inputs(w, off, h))
+        let ob: list[int] = []
+        for o in blk.hout {
+            assert(v[o] == 0 | v[o] == 1, "sha256_wire: an output wire is not a bit")
+            push(ob, v[o])
+        }
+        let nh: list[int] = []
+        for i in 0..8 { push(nh, bits_list_word(ob, i)) }
+        h = nh
+        off = off + 16
+    }
+    return h
+}
+
+# ---- the reference, in plain tern (FIPS 180-4; tern/std/sha256.tern's loop, with `rounds`) -----------------------
+
+fn rotr(x: int, n: int) -> int { return bit_or(bit_shr(x, n), bit_and(bit_shl(x, 32 - n), M32)) }
+
+# the compression of one block (16 words) into the chaining value h, `rounds` rounds
+fn ref_compress(h: list[int], m: list[int], rounds: int) -> list[int] {
+    let w: list[int] = []
+    for t in 0..16 { push(w, m[t]) }
+    for t in 16..rounds {
+        let x = w[t - 15]
+        let y = w[t - 2]
+        let s0 = bit_xor(bit_xor(rotr(x, 7), rotr(x, 18)), bit_shr(x, 3))
+        let s1 = bit_xor(bit_xor(rotr(y, 17), rotr(y, 19)), bit_shr(y, 10))
+        push(w, bit_and(w[t - 16] + s0 + w[t - 7] + s1, M32))
+    }
+    let st: list[int] = []
+    for x in h { push(st, x) }
+    for t in 0..rounds {
+        let a = st[0]
+        let e = st[4]
+        let S1 = bit_xor(bit_xor(rotr(e, 6), rotr(e, 11)), rotr(e, 25))
+        let ch = bit_xor(bit_and(e, st[5]), bit_and(bit_xor(e, M32), st[6]))
+        let t1 = bit_and(st[7] + S1 + ch + K[t] + w[t], M32)
+        let S0 = bit_xor(bit_xor(rotr(a, 2), rotr(a, 13)), rotr(a, 22))
+        let mj = bit_xor(bit_xor(bit_and(a, st[1]), bit_and(a, st[2])), bit_and(st[1], st[2]))
+        let t2 = bit_and(S0 + mj, M32)
+        st = [bit_and(t1 + t2, M32), st[0], st[1], st[2], bit_and(st[3] + t1, M32), st[4], st[5], st[6]]
+    }
+    let out: list[int] = []
+    for i in 0..8 { push(out, bit_and(h[i] + st[i], M32)) }
+    return out
+}
+
+# ---- stats and the STARK export ---------------------------------------------------------------------------------
+
+fn n_trits(c: wire.Circuit) -> int {
+    let n = 0
+    for w in 0..wire.w_size(c) {
+        n = n + len(c.left[w]) + len(c.gate[w])
+    }
+    return n
+}
+
+fn n_ops(c: wire.Circuit) -> int {
+    let n = 0
+    for k in c.kind {
+        if k == 2 { n = n + 1 }
+    }
+    return n
+}
+
+fn stats(blk: Block) -> str {
+    let c = blk.s.c
+    return format("sha256 block circuit (limb {}): {} wires, {} ReGLU operations, {} trits, {} levels, {} adds",
+        blk.s.limb, wire.w_size(c), n_ops(c), n_trits(c), wire.w_layers(c), len(blk.s.adds))
+}
+
+fn terms_str(ts: list[(int, int)]) -> str {
+    let parts = [str(len(ts))]
+    for t in ts { push(parts, format("{} {}", t.0, t.1)) }
+    return join(parts, " ")
+}
+
+# wire_stark's .wnet (examples/wire/stark_export.tern's format) of the block circuit and one run on xs
+fn stark_export(c: wire.Circuit, outs: list[int], xs: list[int], v: tensor[int64, 1], path: str) {
+    let n = wire.w_size(c)
+    let lines = ["wirenet 1", "name sha256", format("wires {}", n)]
+    for w in c.inputs { push(lines, format("input {}", w)) }
+    for w in 0..n {
+        if c.kind[w] == 1 { push(lines, format("const {} {}", w, c.cval[w])) }
+    }
+    let nl = wire.w_layers(c)
+    let by: list[list[int]] = []
+    for _ in 0..nl + 1 { push(by, []) }
+    for w in 0..n {
+        if c.kind[w] == 2 { push(by[c.depth[w]], w) }
+    }
+    for d in 1..nl + 1 {
+        push(lines, format("layer {}", d))
+        for w in by[d] {
+            push(lines, format("op {} L {} G {}", w, terms_str(c.left[w]), terms_str(c.gate[w])))
+        }
+    }
+    for o in outs { push(lines, format("output {}", o)) }
+    push(lines, "trace")
+    let ins = [format("inputs {}", len(xs))]
+    for x in xs { push(ins, str(x)) }
+    push(lines, join(ins, " "))
+    let vals = [format("values {}", n)]
+    for w in 0..n { push(vals, str(v[w])) }
+    push(lines, join(vals, " "))
+    push(lines, "end")
+    write_file(path, join(lines, "\n") + "\n")
+}
+
+# ---- why every bit wire holds 0 or 1 (proved when this file loads) ------------------------------------------------
+# By induction over the levels, from input bits. The gadgets on bits are bits: `xor3`, `xor2`, `maj`, `ch` (each the
+# sum of its pieces' relus, as `scale` builds them). So a column sum is an integer in 0 .. n (+ the constant's bit)
+# and L_{k+1} (or H_{k+1} + carry) an integer X in 0 .. Xmax, Xmax computed exactly by `add`. A bit wire is
+# Σ_{m=1..M} (-1)^(m+1) [X >= m 2^k] with M = floor(Xmax / 2^k): `step` makes each term a 0/1 step, `pair` makes
+# each odd / even pair the indicator of [m 2^k, (m + 1) 2^k), and a last unpaired step (M odd) is the indicator of
+# [M 2^k, (M + 1) 2^k) since X <= Xmax < (M + 1) 2^k; `disjoint`: those intervals do not overlap, so the bit is 0
+# or 1, and it is floor(X / 2^k) mod 2 (X lies in exactly one of them iff that quotient is odd). The carry into the
+# high limb is Σ_t [L_16 >= t 2^16] = floor(L_16 / 2^16) (steps at a multiple's bounds). Checked on every run too
+# (hash_bytes asserts that every output wire is 0 or 1).
+fn relu(x) {
+    if x > 0 { return x }
+    return 0
+}
+fn ge_ref(x, t) {
+    if x >= t { return 1 }
+    return 0
+}
+fn inr(x, lo, hi) {
+    if lo <= x & x <= hi { return 1 }
+    return 0
+}
+fn xor3_ref(a, b, c) {
+    let y = a + b + c
+    if y == 1 | y == 3 { return 1 }
+    return 0
+}
+fn xor2_ref(a, b) {
+    if a == b { return 0 }
+    return 1
+}
+fn maj_ref(a, b, c) {
+    if a + b + c >= 2 { return 1 }
+    return 0
+}
+fn ch_ref(e, f, g) {
+    if e == 1 { return f }
+    return g
+}
+theorem xor3(a, b, c) {
+    requires a == 0 | a == 1
+    requires b == 0 | b == 1
+    requires c == 0 | c == 1
+    ensures relu(a + b + c) - 2 * relu(a + b + c - 1) + 2 * relu(a + b + c - 2) == xor3_ref(a, b, c)
+}
+theorem xor2(a, b) {
+    requires a == 0 | a == 1
+    requires b == 0 | b == 1
+    ensures relu(a + b) - 2 * relu(a + b - 1) == xor2_ref(a, b)
+}
+theorem maj(a, b, c) {
+    requires a == 0 | a == 1
+    requires b == 0 | b == 1
+    requires c == 0 | c == 1
+    ensures relu(a + b + c - 1) - relu(a + b + c - 2) == maj_ref(a, b, c)
+}
+theorem ch(e, f, g) {
+    requires e == 0 | e == 1
+    requires f == 0 | f == 1
+    requires g == 0 | g == 1
+    ensures relu(e + f - 1) + relu(g - e) == ch_ref(e, f, g)
+}
+theorem step(x, t) {
+    requires -1000000000000 <= x & x <= 1000000000000
+    requires -1000000000000 <= t & t <= 1000000000000
+    ensures relu(x - t + 1) - relu(x - t) == ge_ref(x, t)
+}
+theorem pair(x, t, s) {
+    requires 1 <= s & s <= 1000000000000
+    requires -1000000000000 <= x & x <= 1000000000000
+    requires -1000000000000 <= t & t <= 1000000000000
+    ensures relu(x - t + 1) - relu(x - t) - relu(x - t - s + 1) + relu(x - t - s) == inr(x, t, t + s - 1)
+}
+theorem disjoint(x, t, s, d) {
+    requires 1 <= s & s <= 1000000000000
+    requires s <= d & d <= 1000000000000
+    requires -1000000000000 <= x & x <= 1000000000000
+    requires -1000000000000 <= t & t <= 1000000000000
+    ensures inr(x, t, t + s - 1) * inr(x, t + d, t + d + s - 1) == 0
+}

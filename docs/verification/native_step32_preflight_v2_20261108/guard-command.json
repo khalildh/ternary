@@ -1,0 +1,15 @@
+{
+  "command": [
+    "/Volumes/PRO-G40/Code/ternary/.venv/bin/python",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-joint-native-binding-adapter/scripts/local_native_archive.py",
+    "preflight",
+    "docs/verification/native_local_archive_request_20261108.json",
+    "be47e900f47f97a31d5c349995da459e5fb4c456a862ecf655f4e0f4ce30053a",
+    "build/native_training_archive/step32_preflight_v2"
+  ],
+  "lease": "MAIN_GRANTED_PREFLIGHT_V2_WINDOW",
+  "seconds": 45,
+  "group_rss_limit_kib": 524288,
+  "minimum_free_percent": 25,
+  "device": "cpu"
+}

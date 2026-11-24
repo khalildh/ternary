@@ -1,0 +1,23 @@
+gpu: Apple M4 Pro
+gpu: kernel hybrid_int_kernels.w2h, 3 x 729 x 1 groups of 256 x 1 x 1, GPU 103.1 us
+gpu: kernel hybrid_int_kernels.w2h, 3 x 2304 x 1 groups of 256 x 1 x 1, GPU 289.5 us
+gpu: kernel hybrid_int_kernels.w2h, 3 x 768 x 1 groups of 256 x 1 x 1, GPU 105.9 us
+gpu: kernel hybrid_int_kernels.w2h, 3 x 160 x 1 groups of 256 x 1 x 1, GPU 30.8 us
+        4.86 real         7.69 user         0.55 sys
+          1142177792  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+               70560  page reclaims
+                  88  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   7  voluntary context switches
+               45574  involuntary context switches
+        103586652703  instructions retired
+         17292196104  cycles elapsed
+          1283376808  peak memory footprint

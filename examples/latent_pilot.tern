@@ -1,0 +1,76 @@
+# BASE_STEP INITIAL_LATENT_STEP DATA_DIR OUT_DIR -- one frozen-base context.
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+import latent_runtime as Lat
+import latent_train as LT
+let a = args()
+assert(env("TERN_DEVICE") == "gpu", "full latent pilot requires native GPU")
+let tokens = load_tensor(a[2] + "/tokens.npy", "int64", 1)
+let c0 = Dec.load_cfg(a[0])
+let c = Dec.with_bt(c0, 1, len(tokens))
+assert(c.B == 1 & c.T <= 64 & c.NG > 0, "pilot bounded grouped prefix")
+Dec.load_window(c, a[0])
+let rg = Dec.load_rope_glob(a[0])
+HM.set_rope_glob(rg[0], rg[1])
+for dir in [a[0] + "/..", a[0]] {
+    if file_exists(dir + "/ropeint.npy") { HM.set_rope_int(load_tensor(dir + "/ropeint.npy", "int64", 1)[0]) }
+    if file_exists(dir + "/qlevels.npy") { HM.set_qlevels(load_tensor(dir + "/qlevels.npy", "int64", 1)[0]) }
+    if file_exists(dir + "/rope.npy") {
+        let r = load_tensor(dir + "/rope.npy", "int64", 1)
+        if r[0] > 0 { HM.set_yarn(r[0], r[1]) }
+    }
+    if file_exists(dir + "/codegate.npy") { HM.set_codegate_rec(load_tensor(dir + "/codegate.npy", "int64", 1)) }
+}
+let base = Dec.load_params_frozen(c, a[0])
+let lp = Lat.load_training(a[1], c)
+let tr = LT.create(c, base, lp, true, 2, 0)
+let ledger = load_tensor(a[2] + "/ledger.npy", "int32", 2)
+let z0 = load_tensor(a[2] + "/z0.npy", "int32", 2)
+let targets = load_tensor(a[2] + "/targets.npy", "int64", 2)
+let final = load_tensor(a[2] + "/final.npy", "int64", 2)
+let baseline = LT.forward(tr, tokens, final, ledger, z0)
+let one = LT.forward(tr, tokens, load_tensor(a[2] + "/zero1.npy", "int64", 2), ledger, z0)
+let two = LT.forward(tr, tokens, load_tensor(a[2] + "/zero2.npy", "int64", 2), ledger, z0)
+assert(baseline.h[0] == one.h[1] & baseline.h[0] == two.h[2], "zero-update extra-pass hidden parity")
+assert(baseline.losses[0] == one.losses[1] & baseline.losses[0] == two.losses[2], "zero-update extra-pass grouped CE parity")
+save_tensor(a[3] + "/base.h.npy", baseline.h)
+save_tensor(a[3] + "/base.loss.npy", baseline.losses)
+save_tensor(a[3] + "/zero1.h.npy", one.h)
+save_tensor(a[3] + "/zero2.h.npy", two.h)
+print(format("loaded D{} NL{} V{} NG{} N{}; K0/K1/K2 zero parity", c.D, c.NL, c.V, c.NG, c.T))
+for i in 0..2 {
+    let tape = LT.forward(tr, tokens, targets, ledger, z0)
+    LT.backward(tr, tape, tr.counters[0] + 1)
+    assert(tmax(tmax(abs(tr.grad))) > 0, "full model has no latent gradient")
+    save_tensor(a[3] + "/" + str(i) + ".h.npy", tape.h)
+    save_tensor(a[3] + "/" + str(i) + ".z.npy", tape.z)
+    save_tensor(a[3] + "/" + str(i) + ".loss.npy", tape.losses)
+    save_tensor(a[3] + "/" + str(i) + ".grad.npy", tr.grad)
+    save_tensor(a[3] + "/" + str(i) + ".dg.npy", tr.gain_grad)
+    let flips = LT.update(tr, 65536, 0)
+    assert(flips > 0, "full model has no effective trit updates")
+    print(format("native latent update {}: {} flips, phase CE sum {}", tr.counters[0], flips, tsum(reshape(tape.losses, [-1]))))
+    LT.save(tr, a[3] + "/step" + str(i + 1))
+}
+let after = LT.forward(tr, tokens, load_tensor(a[2] + "/zero2.npy", "int64", 2), ledger, z0)
+assert(tmax(tmax(abs(after.z))) > 0, "trained module has no working-state effect")
+assert(-(after.h[2] == baseline.h[0]), "trained module has no residual effect")
+let after_base = LT.forward(tr, tokens, final, ledger, z0)
+assert(after_base.h[0] == baseline.h[0] & after_base.losses[0] == baseline.losses[0], "frozen base K0 changed")
+save_tensor(a[3] + "/after.h.npy", after.h)
+save_tensor(a[3] + "/after.z.npy", after.z)
+save_tensor(a[3] + "/after.loss.npy", after.losses)
+let expected_master = contiguous(tr.lp.matrix.P)
+let expected_acc = contiguous(tr.state.acc[0])
+let expected_stats = load_tensor(a[3] + "/step2/latent/trit.meta.npy", "int64", 1)
+LT.restore(tr, a[3] + "/step1")
+let replay = LT.step(tr, tokens, targets, ledger, z0, 65536, 0)
+# Read snapshots from disk because contiguous may share already-contiguous storage.
+assert(tr.lp.matrix.P == load_tensor(a[3] + "/step2/latent/lat.npy", "int16", 2), "resumed master differs")
+assert(tr.state.acc[0] == load_tensor(a[3] + "/step2/latent/trit.acc.npy", "int8", 2), "resumed accumulator differs")
+LT.save(tr, a[3] + "/resumed2")
+assert(load_tensor(a[3] + "/resumed2/latent/trit.meta.npy", "int64", 1) == expected_stats, "resumed optimizer metadata differs")
+save_tensor(a[3] + "/replayed.h.npy", replay.h)
+assert(replay.h == load_tensor(a[3] + "/1.h.npy", "int32", 2), "resumed forward differs")
+write_file(a[3] + "/complete.txt", "full model native latent structural pilot PASS\n")
+print("PASS full model latent native load/controls/backward/update/output/resume")

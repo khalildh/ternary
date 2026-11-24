@@ -1,0 +1,10 @@
+{
+  "output": "n12_minimal_results",
+  "seed": 20261109,
+  "roles": 12,
+  "load": 1600,
+  "matchings": 1,
+  "reps": 3,
+  "queries": 64,
+  "cell_loss": 0.0
+}

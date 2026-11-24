@@ -1,0 +1,5 @@
+seed 0 43.3 s
+seed 1 81.9 s
+seed 2 118.3 s
+seed 3 154.4 s
+seed 4 190.7 s

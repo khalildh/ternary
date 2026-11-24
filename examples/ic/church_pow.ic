@@ -1,0 +1,3 @@
+# Church numerals, each dup unlabeled (a fresh label per inlined copy): 2^2^2 = 16 through (+ n 1).
+@c2 = λf !{a b} = f; λx (a (b x))
+@main = (@c2 @c2 @c2 λn (+ n 1) 0)

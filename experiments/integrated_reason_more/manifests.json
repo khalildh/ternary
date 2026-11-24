@@ -1,0 +1,662 @@
+{
+ "v1": [
+  {
+   "id": 697,
+   "verb": "add",
+   "mod": "id",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 509,
+   "verb": "add",
+   "mod": "neg",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 211,
+   "verb": "add",
+   "mod": "dbl",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 634,
+   "verb": "add",
+   "mod": "sq",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 62,
+   "verb": "sub",
+   "mod": "id",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 578,
+   "verb": "sub",
+   "mod": "neg",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 65,
+   "verb": "sub",
+   "mod": "dbl",
+   "order": "xy",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 730,
+   "verb": "sub",
+   "mod": "dec",
+   "order": "xy",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 561,
+   "verb": "sub",
+   "mod": "sq",
+   "order": "xy",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 100,
+   "verb": "mul",
+   "mod": "id",
+   "order": "xy",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 382,
+   "verb": "mul",
+   "mod": "neg",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 193,
+   "verb": "mul",
+   "mod": "dbl",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 655,
+   "verb": "mul",
+   "mod": "inc",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 596,
+   "verb": "mul",
+   "mod": "dec",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 106,
+   "verb": "max",
+   "mod": "id",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 186,
+   "verb": "max",
+   "mod": "neg",
+   "order": "xy",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 699,
+   "verb": "max",
+   "mod": "inc",
+   "order": "xy",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 836,
+   "verb": "max",
+   "mod": "dec",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 574,
+   "verb": "max",
+   "mod": "sq",
+   "order": "xy",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 316,
+   "verb": "min",
+   "mod": "id",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 585,
+   "verb": "min",
+   "mod": "inc",
+   "order": "xy",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 121,
+   "verb": "min",
+   "mod": "dec",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 554,
+   "verb": "min",
+   "mod": "sq",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 148,
+   "verb": "rem",
+   "mod": "id",
+   "order": "xy",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 430,
+   "verb": "rem",
+   "mod": "neg",
+   "order": "xy",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 297,
+   "verb": "rem",
+   "mod": "inc",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 137,
+   "verb": "rem",
+   "mod": "dec",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 880,
+   "verb": "rem",
+   "mod": "sq",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  }
+ ],
+ "v2": [
+  {
+   "id": 697,
+   "verb": "add",
+   "mod": "id",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 509,
+   "verb": "add",
+   "mod": "neg",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 211,
+   "verb": "add",
+   "mod": "dbl",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 634,
+   "verb": "add",
+   "mod": "sq",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 62,
+   "verb": "sub",
+   "mod": "id",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 578,
+   "verb": "sub",
+   "mod": "neg",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 65,
+   "verb": "sub",
+   "mod": "dbl",
+   "order": "xy",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 730,
+   "verb": "sub",
+   "mod": "dec",
+   "order": "xy",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 561,
+   "verb": "sub",
+   "mod": "sq",
+   "order": "xy",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 100,
+   "verb": "mul",
+   "mod": "id",
+   "order": "xy",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 382,
+   "verb": "mul",
+   "mod": "neg",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 193,
+   "verb": "mul",
+   "mod": "dbl",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 655,
+   "verb": "mul",
+   "mod": "inc",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 596,
+   "verb": "mul",
+   "mod": "dec",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 106,
+   "verb": "max",
+   "mod": "id",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 186,
+   "verb": "max",
+   "mod": "neg",
+   "order": "xy",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 699,
+   "verb": "max",
+   "mod": "inc",
+   "order": "xy",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 836,
+   "verb": "max",
+   "mod": "dec",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 574,
+   "verb": "max",
+   "mod": "sq",
+   "order": "xy",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 316,
+   "verb": "min",
+   "mod": "id",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 585,
+   "verb": "min",
+   "mod": "inc",
+   "order": "xy",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 121,
+   "verb": "min",
+   "mod": "dec",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 554,
+   "verb": "min",
+   "mod": "sq",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 148,
+   "verb": "rem",
+   "mod": "id",
+   "order": "xy",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 430,
+   "verb": "rem",
+   "mod": "neg",
+   "order": "xy",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 297,
+   "verb": "rem",
+   "mod": "inc",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 137,
+   "verb": "rem",
+   "mod": "dec",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 880,
+   "verb": "rem",
+   "mod": "sq",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "train"
+  },
+  {
+   "id": 571,
+   "verb": "min",
+   "mod": "id",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "alias"
+  },
+  {
+   "id": 48,
+   "verb": "max",
+   "mod": "sq",
+   "order": "xy",
+   "sig": "int,int->int",
+   "cat": "alias"
+  },
+  {
+   "id": 227,
+   "verb": "add",
+   "mod": "dbl",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "alias"
+  },
+  {
+   "id": 1000,
+   "verb": "sub",
+   "mod": "sq",
+   "order": "xy",
+   "sig": "int,int->int",
+   "cat": "alias"
+  },
+  {
+   "id": 51,
+   "verb": "min",
+   "mod": "sq",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "alias"
+  },
+  {
+   "id": 407,
+   "verb": "add",
+   "mod": "neg",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "alias"
+  },
+  {
+   "id": 600,
+   "verb": "max",
+   "mod": "dbl",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "heldout_combo"
+  },
+  {
+   "id": 591,
+   "verb": "sub",
+   "mod": "inc",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "heldout_combo"
+  },
+  {
+   "id": 64,
+   "verb": "min",
+   "mod": "neg",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "heldout_combo"
+  },
+  {
+   "id": 643,
+   "verb": "add",
+   "mod": "inc",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "heldout_combo"
+  },
+  {
+   "id": 646,
+   "verb": "add",
+   "mod": "dec",
+   "order": "xy",
+   "sig": "int,int->int",
+   "cat": "heldout_combo"
+  },
+  {
+   "id": 229,
+   "verb": "min",
+   "mod": "dbl",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "heldout_combo"
+  },
+  {
+   "id": 971,
+   "verb": "mul",
+   "mod": "sq",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "heldout_combo"
+  },
+  {
+   "id": 127,
+   "verb": "rem",
+   "mod": "dbl",
+   "order": "xy",
+   "sig": "int,int->int",
+   "cat": "heldout_combo"
+  },
+  {
+   "id": 580,
+   "verb": "fdiv",
+   "mod": "id",
+   "order": "xy",
+   "sig": "int,int->int",
+   "cat": "unseen_verb"
+  },
+  {
+   "id": 847,
+   "verb": "fdiv",
+   "mod": "neg",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "unseen_verb"
+  },
+  {
+   "id": 61,
+   "verb": "fdiv",
+   "mod": "dbl",
+   "order": "xy",
+   "sig": "int,int->int",
+   "cat": "unseen_verb"
+  },
+  {
+   "id": 435,
+   "verb": "fdiv",
+   "mod": "inc",
+   "order": "xy",
+   "sig": "int,int->int",
+   "cat": "unseen_verb"
+  },
+  {
+   "id": 565,
+   "verb": "fdiv",
+   "mod": "dec",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "unseen_verb"
+  },
+  {
+   "id": 93,
+   "verb": "fdiv",
+   "mod": "sq",
+   "order": "xy",
+   "sig": "int,int->int",
+   "cat": "unseen_verb"
+  },
+  {
+   "id": 247,
+   "verb": "gcd",
+   "mod": "id",
+   "order": "xy",
+   "sig": "int,int->int",
+   "cat": "unseen_verb"
+  },
+  {
+   "id": 72,
+   "verb": "gcd",
+   "mod": "neg",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "unseen_verb"
+  },
+  {
+   "id": 429,
+   "verb": "gcd",
+   "mod": "dbl",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "unseen_verb"
+  },
+  {
+   "id": 445,
+   "verb": "gcd",
+   "mod": "inc",
+   "order": "yx",
+   "sig": "int,int->int",
+   "cat": "unseen_verb"
+  },
+  {
+   "id": 89,
+   "verb": "gcd",
+   "mod": "dec",
+   "order": "xy",
+   "sig": "int,int->int",
+   "cat": "unseen_verb"
+  },
+  {
+   "id": 39,
+   "verb": "gcd",
+   "mod": "sq",
+   "order": "xy",
+   "sig": "int,int->int",
+   "cat": "unseen_verb"
+  }
+ ]
+}

@@ -1,0 +1,717 @@
+# Integer-only Library of Layers (Rahmani, McLeish et al. 2026, "Library of Layers: adaptively ordering transformer
+# layers at runtime", arXiv:2611.03526; docs/lol.md). Bit for bit the spec lol/intref.py (tests/test_lol.py).
+#
+#   uv run python -m tern examples/lol_int.tern [key=value ...]
+#   uv run python -m tern.compiler examples/lol_int.tern --run -- steps=2000 every=100
+#
+# keys: steps every neval D H F NP (prelude blocks) NC (coda blocks) DEPTH (routed depth) LIB (library size) W S
+#       (window, stride) n M (task: n digits 0..M-1) B emb AS ZS RZ noise brate eta gamma gstep estep grow seed
+#       fixed (1: a plain stack, depth d runs block d mod LIB with alpha 1, no router: the baseline) falpha (its alpha, Q15)
+#
+# A prelude and a coda with full causal attention around a routed core: at routed depth d the sequence is cut into
+# windows of W tokens shifted by (d S) mod W; a top-1 router picks one block per window from a library of LIB
+# blocks shared by every depth; the block's attention is causal inside the window; the window's rows move by
+# s <- s + alpha Delta (alpha: the router's probability, Q15). Router input: the mean over the earlier windows of
+# their mean hidden state (window 0: the mean of a learned e_d and the first token's state). Loss-free balancing
+# (a per-expert bias for the choice only), integer noise on the router logits while training, FiLM gains and
+# biases per depth, growing (grow=G: the core grows from 1 to DEPTH over G steps).
+#
+# Integers only: trit weights (ptrit) trained by the trit update (examples/trit_update.tern) on gradients fitted to
+# 30 bits; activations int8 by per-row power-of-two shifts (q8r); the integer softmax (iexp); gradients carried as
+# (int64 tensor, exponent e), value g 2^-e (lol/intref.py has the formulas).
+#
+# The task: [OP a_1..a_n SEP b_1..b_n], b = op(a) for op in copy, reverse, add1, rotate; the loss on the b's. The
+# report: each depth's expert use, each op's mode path (the last window's expert at every depth), and forcing each
+# op's mode path on every window: per prompt op, the answer accuracy against the prompt's op and against the
+# forced path's op.
+import trit_update as U
+
+let NOPS = 4
+let OPS = ["copy", "reverse", "add1", "rotate"]
+let MASKED = -2305843009213693952          # -2^61: the score of a masked position
+
+let STEPS = 1500
+let EVERY = 250
+let NEVAL = 4
+let D = 32
+let H = 4
+let F = 64
+let NP = 1
+let NC = 1
+let DEPTH = 4
+let LIB = 4
+let W = 8
+let S = 4
+let NDIG = 7
+let M = 8
+let B = 32
+let EMB = 256
+let AS = 4
+let ZS = 9
+let RZ = 8
+let NOISE = 256
+let BRATE = 32
+let ETA = 20000
+let GAMMA = 100
+let GSTEP = 1
+let ESTEP = 3
+let GROW = 0
+let FIXED = 0
+let FALPHA = 32768
+let SEED = 1
+for a in args() {
+    let kv = split(a, "=")
+    if len(kv) != 2 { panic(format("lol_int: expected key=value, got {}", a)) }
+    let k = kv[0]
+    let v = parse_int(kv[1])
+    if k == "steps" { STEPS = v } else if k == "every" { EVERY = v } else if k == "neval" { NEVAL = v
+    } else if k == "D" { D = v } else if k == "H" { H = v } else if k == "F" { F = v } else if k == "NP" { NP = v
+    } else if k == "NC" { NC = v } else if k == "DEPTH" { DEPTH = v } else if k == "LIB" { LIB = v
+    } else if k == "W" { W = v } else if k == "S" { S = v } else if k == "n" { NDIG = v } else if k == "M" { M = v
+    } else if k == "B" { B = v } else if k == "emb" { EMB = v } else if k == "AS" { AS = v } else if k == "ZS" { ZS = v
+    } else if k == "RZ" { RZ = v } else if k == "noise" { NOISE = v } else if k == "brate" { BRATE = v
+    } else if k == "eta" { ETA = v } else if k == "gamma" { GAMMA = v } else if k == "gstep" { GSTEP = v
+    } else if k == "estep" { ESTEP = v } else if k == "grow" { GROW = v } else if k == "seed" { SEED = v
+    } else if k == "fixed" { FIXED = v } else if k == "falpha" { FALPHA = v
+    } else { panic(format("lol_int: unknown key {}", k)) }
+}
+let V = M + NOPS + 1
+let T = 2 * NDIG + 1
+let HD = D / H
+let NSLOT = NP + DEPTH + NC + 1
+
+# ---------------------------------------------------------------- integer helpers
+
+fn fdiv(a, b) {                              # floor(a / b), b > 0
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+fn bl(x) { return bitlen(tensor([x], "int64"))[0] }
+fn mabs(t) { return tmax(reshape(abs(t), [-1])) }
+fn rsh(t, s) {                               # rshr by s >= 0 (s = 0: t)
+    if s <= 0 { return t }
+    return rshr(t, s)
+}
+fn col(v: tensor[int64, 1]) -> tensor[int64, 2] { return reshape(v, [len(v), 1]) }
+fn ternary(r, c, seed, ctr) -> tensor[ptrit, 2] {
+    let u = rand32([r, c], seed, ctr)
+    return cast(cast(lt(u, 1431655765), "int64") * 2 - cast(lt(u, 2863311531), "int64"), "ptrit")
+}
+fn wide(w: tensor[ptrit, 2]) -> tensor[int64, 2] { return cast(w, "int64") }
+fn fmt_list(v) -> str {
+    let parts: list[str] = []
+    for x in v { push(parts, str(x)) }
+    return "[" + join(parts, ", ") + "]"
+}
+fn tlist(t: tensor[int64, 1]) -> list[int] {
+    let out: list[int] = []
+    for i in 0..len(t) { push(out, t[i]) }
+    return out
+}
+
+# per row int8: (clamp(rshr(x, k), -127, 127), k), k = max(0, bitlen(max|x_r|) - 7)
+fn q8r(x: tensor[int64, 2]) -> (tensor[int64, 2], tensor[int64, 2]) {
+    let k = max(bitlen(col(tmax(abs(x)))) - 7, 0)
+    return (clamp(rshr(x, k), -127, 127), k)
+}
+# (g, e) rescaled exactly to max|g| of `bits` bits
+fn fit(g, e, bits) {
+    let m = mabs(g)
+    if m == 0 { return (g, e) }
+    let s = bl(m) - bits
+    if s > 0 { return (rshr(g, s), e - s) }
+    return (shl(g, -s), e - s)
+}
+fn gadd(ga, ea, gb, eb) {
+    let (a, xa) = fit(ga, ea, 40)
+    let (b, xb) = fit(gb, eb, 40)
+    let e = min(xa, xb)
+    return (rsh(a, xa - e) + rsh(b, xb - e), e)
+}
+# through y = rshr(x, k) per row: rows aligned to the smallest k among rows with a gradient
+fn q8r_bwd(G: tensor[int64, 2], e, k: tensor[int64, 2]) -> (tensor[int64, 2], int) {
+    let (g, e2) = fit(G, e, 40)
+    let live = gt(col(tmax(abs(g))), 0)
+    if tmax(reshape(cast(live, "int64"), [-1])) == 0 { return (g, e2) }
+    let kmin = tmin(reshape(where(live, k, 1099511627776), [-1]))
+    return (rshr(g, max(k - kmin, 0)), e2 + kmin)
+}
+# Q16 scores -> Q15 probabilities over the last axis
+fn isoftmax2(s: tensor[int64, 2]) -> tensor[int64, 2] {
+    let e = iexp(s - col(tmax(s)))
+    let Sm = col(tsum(e))
+    return floordiv(shl(e, 15) + floordiv(Sm, 2), Sm)
+}
+fn keepdim4(t: tensor[int64, 3]) -> tensor[int64, 4] { return reshape(t, [shape(t)[0], shape(t)[1], shape(t)[2], 1]) }
+fn isoftmax4(s: tensor[int64, 4], keep: tensor[int64, 4]) -> tensor[int64, 4] {
+    let m = gt(keep, 0)
+    let sm = where(m, s, MASKED)
+    let e = where(m, iexp(sm - keepdim4(tmax(sm))), 0)
+    let Sm = keepdim4(tsum(e))
+    return floordiv(shl(e, 15) + floordiv(Sm, 2), Sm)
+}
+
+# ---------------------------------------------------------------- the task
+
+fn modn(t: tensor[int64, 2], m) -> tensor[int64, 2] { return t - floordiv(t, m) * m }
+fn colsel(a: tensor[int64, 2], idx: tensor[int64, 1]) -> tensor[int64, 2] {     # a[:, idx]
+    return transpose(take(contiguous(transpose(a)), idx))
+}
+fn transform(a: tensor[int64, 2], op: tensor[int64, 1]) -> tensor[int64, 2] {
+    let n = shape(a)[1]
+    let r = trange(n)
+    let rev = colsel(a, (n - 1) - r)
+    let rotl = colsel(a, r + 1 - floordiv(r + 1, n) * n)
+    let o = col(op)
+    return where(eq(o, 0), a, where(eq(o, 1), rev, where(eq(o, 2), modn(a + 1, M), rotl)))
+}
+type Batch = { tok: tensor[int64, 2], tgt: tensor[int64, 2], mask: tensor[int64, 2], op: tensor[int64, 1] }
+fn batch(nb, seed, ctr) -> Batch {
+    let u = rand32([nb, NDIG + 1], seed, ctr)
+    let ut = transpose(u)
+    let op = ut[0] - floordiv(ut[0], NOPS) * NOPS
+    let a = modn(transpose(ut[1..NDIG + 1]), M)
+    let b = transform(contiguous(a), op)
+    let seqT = zeros("int64", [2 * NDIG + 2, nb])
+    assign(seqT[0], op + M)
+    assign(seqT[1..NDIG + 1], transpose(a))
+    assign(seqT[NDIG + 1], M + NOPS)
+    assign(seqT[NDIG + 2..2 * NDIG + 2], transpose(b))
+    let mask = zeros("int64", [T, nb])
+    assign(mask[NDIG + 1..T], 1)
+    return Batch { tok: contiguous(transpose(seqT[0..T])), tgt: contiguous(transpose(seqT[1..T + 1])),
+                   mask: contiguous(transpose(mask)), op: op }
+}
+
+# ---------------------------------------------------------------- parameters
+
+let WTS: list[tensor[ptrit, 2]] = []
+let NAMES: list[str] = []
+fn mat(name, r, c) {
+    let i = len(WTS)
+    push(WTS, ternary(r, c, SEED, 10 + i))
+    push(NAMES, name)
+    return i
+}
+let IE = mat("embed", V, D)
+let IPOS = mat("pos", T, D)
+let IOUT = mat("out", V, D)
+let BLK: list[list[int]] = []
+for b in 0..NP + LIB + NC {
+    let ids: list[int] = []
+    push(ids, mat("q", D, D))
+    push(ids, mat("k", D, D))
+    push(ids, mat("v", D, D))
+    push(ids, mat("o", D, D))
+    push(ids, mat("1", F, D))
+    push(ids, mat("2", D, F))
+    push(BLK, ids)
+}
+let RTR: list[int] = []
+for d in 0..DEPTH { push(RTR, mat("router", LIB, D)) }
+let ST: list[U.TState] = []
+for i in 0..len(WTS) { push(ST, U.state(WTS[i], SEED * 1000 + i)) }
+let GAIN = zeros("int64", [NSLOT * 2, D]) + 64       # FiLM scale (Q6), row 2 slot + which (0 attention, 1 FFN)
+let FBIAS = zeros("int64", [NSLOT * 2, D])           # FiLM bias
+let EVEC = floordiv(rand32([DEPTH, D], SEED, 7), 8388608) - 256
+let BIAS = zeros("int64", [LIB])                     # loss-free balancing (Q15)
+let TSTEP = ints_zeros(1)
+
+fn depth_now() {
+    let t = TSTEP[0]
+    if GROW == 0 || t >= GROW { return DEPTH }
+    return min(DEPTH, 1 + fdiv((DEPTH - 1) * t, GROW))
+}
+
+# gradient accumulators, cleared every step: matrices, FiLM gains / biases (per row 2 slot + which), e_d
+let GW: list[tensor[int64, 2]] = []
+let GWE = ints_zeros(len(WTS))
+let GWH = ints_zeros(len(WTS))
+for i in 0..len(WTS) { push(GW, zeros("int64", [1, 1])) }
+let GG: list[tensor[int64, 1]] = []
+let GB: list[tensor[int64, 1]] = []
+let GGE = ints_zeros(NSLOT * 2)
+let GBE = ints_zeros(NSLOT * 2)
+let GH = ints_zeros(NSLOT * 2)
+for i in 0..NSLOT * 2 {
+    push(GG, zeros("int64", [1]))
+    push(GB, zeros("int64", [1]))
+}
+let GEV: list[tensor[int64, 1]] = []
+let GEE = ints_zeros(DEPTH)
+let GEH = ints_zeros(DEPTH)
+for d in 0..DEPTH { push(GEV, zeros("int64", [1])) }
+
+fn clear_grads() {
+    for i in 0..len(WTS) { GWH[i] = 0 }
+    for i in 0..NSLOT * 2 { GH[i] = 0 }
+    for d in 0..DEPTH { GEH[d] = 0 }
+}
+fn gw(i, g: tensor[int64, 2], e, x: tensor[int64, 2]) {
+    let dW = transpose(g) @ x
+    if GWH[i] == 0 {
+        GW[i] = dW
+        GWE[i] = e
+        GWH[i] = 1
+    } else {
+        let (s, se) = gadd(GW[i], GWE[i], dW, e)
+        GW[i] = s
+        GWE[i] = se
+    }
+}
+
+# ---------------------------------------------------------------- forward / backward pieces
+
+type Film = { a: tensor[int64, 2], k: tensor[int64, 2], v: tensor[int64, 2], row: int }
+fn film_fwd(x: tensor[int64, 2], row) -> (tensor[int64, 2], Film) {
+    let (a, k) = q8r(x)
+    let v = rshr(a * GAIN[row] + shl(FBIAS[row], 6), 6)
+    return (clamp(v, -127, 127), Film { a: a, k: k, v: v, row: row })
+}
+fn film_bwd(G: tensor[int64, 2], e0, c: Film) -> (tensor[int64, 2], int) {
+    let (g, e) = fit(G, e0, 40)
+    let gu = where(le(abs(c.v), 127), g, 0)
+    let dg = tsum(transpose(gu * c.a))
+    let db = tsum(transpose(gu))
+    let r = c.row
+    if GH[r] == 0 {
+        GG[r] = dg
+        GGE[r] = e + 6
+        GB[r] = db
+        GBE[r] = e
+        GH[r] = 1
+    } else {
+        let (s1, x1) = gadd(GG[r], GGE[r], dg, e + 6)
+        GG[r] = s1
+        GGE[r] = x1
+        let (s2, x2) = gadd(GB[r], GBE[r], db, e)
+        GB[r] = s2
+        GBE[r] = x2
+    }
+    return q8r_bwd(gu * GAIN[r], e + 6, c.k)
+}
+fn lin(x: tensor[int64, 2], i) -> tensor[int64, 2] { return cast(x, "int8") @ transpose(WTS[i]) }
+# G for y = x W_i^T -> G for x, accumulating dW_i
+fn lin_bwd(i, G: tensor[int64, 2], e0, x: tensor[int64, 2]) -> (tensor[int64, 2], int) {
+    let (g, e) = fit(G, e0, 30)
+    gw(i, g, e, x)
+    return (g @ WTS[i], e)
+}
+
+fn heads(t: tensor[int64, 2], nw, w) -> tensor[int64, 4] { return transpose(reshape(t, [nw, w, H, HD]), [0, 2, 1, 3]) }
+fn unheads(t: tensor[int64, 4]) -> tensor[int64, 2] {
+    return reshape(contiguous(transpose(t, [0, 2, 1, 3])), [shape(t)[0] * shape(t)[2], D])
+}
+fn tr(t: tensor[int64, 4]) -> tensor[int64, 4] { return transpose(t, [0, 1, 3, 2]) }
+
+type Att = { ca: Film, a: tensor[int64, 2], kq: tensor[int64, 2], kk: tensor[int64, 2], kv: tensor[int64, 2],
+             qh: tensor[int64, 4], kh: tensor[int64, 4], vh: tensor[int64, 4], P: tensor[int64, 4], o: tensor[int64, 2],
+             nw: int, w: int }
+# x: (nw w, D) rows of nw windows of w tokens; valid: (nw, w) 1 for a real token, 0 for padding
+fn attn_fwd(blk: list[int], slot, x: tensor[int64, 2], valid: tensor[int64, 2], w) -> (tensor[int64, 2], Att) {
+    let nw = shape(valid)[0]
+    let (a, ca) = film_fwd(x, 2 * slot)
+    let (q, kq) = q8r(lin(a, blk[0]))
+    let (k, kk) = q8r(lin(a, blk[1]))
+    let (v, kv) = q8r(lin(a, blk[2]))
+    let qh = heads(q, nw, w)
+    let kh = heads(k, nw, w)
+    let vh = heads(v, nw, w)
+    let sc = shl(qh @ tr(kh), AS)
+    let r = trange(w)
+    let causal = cast(le(reshape(r, [1, w]), col(r)), "int64")
+    let eye = cast(eq(reshape(r, [1, w]), col(r)), "int64")
+    let keep = reshape(causal, [1, 1, w, w]) * max(reshape(valid, [nw, 1, 1, w]), reshape(eye, [1, 1, w, w]))
+    let P = isoftmax4(sc, sc * 0 + keep)
+    let o = unheads(rshr(P @ vh, 15))
+    let out = lin(o, blk[3])
+    return (out, Att { ca: ca, a: a, kq: kq, kk: kk, kv: kv, qh: qh, kh: kh, vh: vh, P: P, o: o, nw: nw, w: w })
+}
+fn attn_bwd(blk: list[int], G: tensor[int64, 2], e0, c: Att) -> (tensor[int64, 2], int) {
+    let (g, e) = fit(G, e0, 30)
+    gw(blk[3], g, e, c.o)
+    let (go, eo) = fit(g @ WTS[blk[3]], e, 28)
+    let goh = heads(go, c.nw, c.w)
+    let dv = unheads(tr(c.P) @ goh)
+    let (dP, ep) = fit(goh @ tr(c.vh), eo, 28)
+    let X = c.P * (shl(dP, 15) - keepdim4(tsum(c.P * dP)))
+    let (ds, es) = fit(X, ep + 30 + 16 - AS, 28)
+    let dq = unheads(ds @ c.kh)
+    let dk = unheads(tr(ds) @ c.qh)
+    let (q1, f1) = q8r_bwd(dq, es, c.kq)
+    let (a1, x1) = lin_bwd(blk[0], q1, f1, c.a)
+    let (q2, f2) = q8r_bwd(dk, es, c.kk)
+    let (a2, x2) = lin_bwd(blk[1], q2, f2, c.a)
+    let (q3, f3) = q8r_bwd(dv, eo + 15, c.kv)
+    let (a3, x3) = lin_bwd(blk[2], q3, f3, c.a)
+    let (s12, e12) = gadd(a1, x1, a2, x2)
+    let (ga, ea) = gadd(s12, e12, a3, x3)
+    return film_bwd(ga, ea, c.ca)
+}
+
+type Mlp = { cb: Film, bb: tensor[int64, 2], z: tensor[int64, 2], u: tensor[int64, 2], ku: tensor[int64, 2] }
+fn mlp_fwd(blk: list[int], slot, h1: tensor[int64, 2]) -> (tensor[int64, 2], Mlp) {
+    let (bb, cb) = film_fwd(h1, 2 * slot + 1)
+    let z = lin(bb, blk[4])
+    let (u, ku) = q8r(max(z, 0))
+    return (lin(u, blk[5]), Mlp { cb: cb, bb: bb, z: z, u: u, ku: ku })
+}
+fn mlp_bwd(blk: list[int], G: tensor[int64, 2], e0, c: Mlp) -> (tensor[int64, 2], int) {
+    let (gu, eu) = lin_bwd(blk[5], G, e0, c.u)
+    let (gr, er) = q8r_bwd(gu, eu, c.ku)
+    let (gb, eb) = lin_bwd(blk[4], where(gt(c.z, 0), gr, 0), er, c.bb)
+    return film_bwd(gb, eb, c.cb)
+}
+
+type Blk = { b: int, ca: Att, cm: Mlp }
+fn block_fwd(b, slot, x: tensor[int64, 2], valid: tensor[int64, 2], w) -> (tensor[int64, 2], Blk) {
+    let (att, ca) = attn_fwd(BLK[b], slot, x, valid, w)
+    let (m, cm) = mlp_fwd(BLK[b], slot, x + att)
+    return (att + m, Blk { b: b, ca: ca, cm: cm })
+}
+# G for Delta -> the block's own contribution to G for x (the identity path excluded)
+fn block_bwd(G: tensor[int64, 2], e, c: Blk) -> (tensor[int64, 2], int) {
+    let (gm, em) = mlp_bwd(BLK[c.b], G, e, c.cm)
+    let (gh, eh) = gadd(G, e, gm, em)
+    let (ga, ea) = attn_bwd(BLK[c.b], gh, eh, c.ca)
+    return gadd(gm, em, ga, ea)
+}
+
+# ---------------------------------------------------------------- the model
+
+type Exp = { ws: tensor[int64, 1], rows: tensor[int64, 1], dl: tensor[int64, 2], c: Blk }
+type Core = { d: int, K: int, rq: tensor[int64, 2], kr: tensor[int64, 2], A: tensor[int64, 2], sel: tensor[int64, 1],
+              alpha: tensor[int64, 1], exps: list[Exp] }
+type Tape = { tok: tensor[int64, 2], pre: list[Blk], core: list[Core], post: list[Blk], h: tensor[int64, 2], ch: Film,
+              z: tensor[int64, 2], sels: list[tensor[int64, 1]] }
+
+fn ones_valid(nb) -> tensor[int64, 2] { return zeros("int64", [nb, T]) + 1 }
+
+# force: [] (route) or one expert per depth
+fn forward(tok: tensor[int64, 2], train: logic, force: list[int]) -> Tape {
+    let nb = shape(tok)[0]
+    let N = nb * T
+    let flat = reshape(tok, [-1])
+    let posi = trange(N) - floordiv(trange(N), T) * T
+    let s = (cast(take(WTS[IE], flat), "int64") + cast(take(WTS[IPOS], posi), "int64")) * EMB
+    let pre: list[Blk] = []
+    for b in 0..NP {
+        let (dl, c) = block_fwd(b, b, s, ones_valid(nb), T)
+        s = s + dl
+        push(pre, c)
+    }
+    let core: list[Core] = []
+    let sels: list[tensor[int64, 1]] = []
+    for d in 0..depth_now() {
+        let delta = d * S - fdiv(d * S, W) * W
+        let K = fdiv(T - 1 + delta, W) + 1
+        let pos = reshape(trange(K * W), [K, W]) - delta
+        let validk = cast(ge(pos, 0), "int64") * cast(lt(pos, T), "int64")              # (K, W)
+        let bi = reshape(floordiv(trange(nb * K), K) * T, [nb * K, 1])
+        let kidx = trange(nb * K) - floordiv(trange(nb * K), K) * K
+        let validw = take(validk, kidx)                                                # (nb K, W)
+        let idx = where(gt(validw, 0), bi + take(pos, kidx), N)                         # (nb K, W)
+        let ext = scatter_add(zeros("int64", [N + 1, D]), trange(N), s)
+        let cnt = col(tsum(validw))
+        let mu = floordiv(tsum(transpose(take(ext, idx), [0, 2, 1])), cnt)              # (nb K, D)
+        let mu3 = reshape(mu, [nb, K, D])
+        let r = zeros("int64", [nb, K, D])
+        let rk = transpose(r, [1, 0, 2])
+        let first = take(s, trange(nb) * T)
+        assign(rk[0], floordiv(reshape(EVEC[d], [1, D]) + first, 2))
+        let cum = zeros("int64", [nb, D])
+        for k in 1..K {
+            cum = cum + transpose(mu3, [1, 0, 2])[k - 1]
+            assign(rk[k], floordiv(cum, k))
+        }
+        let (rq, kr) = q8r(reshape(r, [nb * K, D]))
+        let z = lin(rq, RTR[d])
+        if train && NOISE != 0 {
+            let u1 = reshape(rand32([nb, K, LIB], SEED, 5000000 + 100 * TSTEP[0] + 2 * d), [nb * K, LIB])
+            let u2 = reshape(rand32([nb, K, LIB], SEED, 5000001 + 100 * TSTEP[0] + 2 * d), [nb * K, LIB])
+            z = z + rshr((u1 - u2) * NOISE, 32)
+        }
+        let A = isoftmax2(shl(z, RZ))
+        let sel = targmax(A + reshape(BIAS, [1, LIB]))
+        if len(force) > 0 {
+            sel = zeros("int64", [nb * K]) + force[d]
+        } else if FIXED != 0 {
+            sel = zeros("int64", [nb * K]) + (d - fdiv(d, LIB) * LIB)
+        }
+        let oh = cast(eq(reshape(trange(LIB), [1, LIB]), col(sel)), "int64")
+        let alpha = tsum(A * oh)
+        if FIXED != 0 { alpha = zeros("int64", [nb * K]) + FALPHA }       # a plain stack: no router, alpha constant (Q15)
+        push(sels, sel)
+        let upd = zeros("int64", [N + 1, D])
+        let exps: list[Exp] = []
+        let seli = tlist(sel)
+        for m in 0..LIB {
+            let wl: list[int] = []
+            for j in 0..nb * K { if seli[j] == m { push(wl, j) } }
+            if len(wl) > 0 {
+                let ws = tensor(wl, "int64")
+                let nw = len(wl)
+                let rows = reshape(take(idx, ws), [-1])
+                let (dl, c) = block_fwd(NP + m, NP + d, take(ext, rows), take(validw, ws), W)
+                let sc = reshape(rshr(reshape(dl, [nw, W * D]) * col(take(alpha, ws)), 15), [nw * W, D])
+                upd = scatter_add(upd, rows, sc)
+                push(exps, Exp { ws: ws, rows: rows, dl: dl, c: c })
+            }
+        }
+        s = s + upd[0..N]
+        push(core, Core { d: d, K: K, rq: rq, kr: kr, A: A, sel: sel, alpha: alpha, exps: exps })
+    }
+    let post: list[Blk] = []
+    for j in 0..NC {
+        let (dl, c) = block_fwd(NP + LIB + j, NP + DEPTH + j, s, ones_valid(nb), T)
+        s = s + dl
+        push(post, c)
+    }
+    let (h, ch) = film_fwd(s, 2 * (NSLOT - 1))
+    return Tape { tok: tok, pre: pre, core: core, post: post, h: h, ch: ch, z: lin(h, IOUT), sels: sels }
+}
+
+type Read = { G: tensor[int64, 2], correct: int, pt: int, cnt: int }
+fn readout(z: tensor[int64, 2], tgt: tensor[int64, 1], mask: tensor[int64, 1]) -> Read {
+    let e = iexp(shl(z - col(tmax(z)), ZS))
+    let Sm = col(tsum(e))
+    let p = floordiv(shl(e, 24) + floordiv(Sm, 2), Sm)
+    let onehot = cast(eq(reshape(trange(V), [1, V]), col(tgt)), "int64")
+    let G = (p - shl(onehot, 24)) * col(mask)
+    let correct = tsum(cast(eq(targmax(z), tgt), "int64") * mask)
+    let pt = tsum(tsum(p * onehot) * mask)
+    return Read { G: G, correct: correct, pt: pt, cnt: tsum(mask) }
+}
+
+fn backward(tp: Tape, G0: tensor[int64, 2], e0) {
+    let nb = shape(tp.tok)[0]
+    let N = nb * T
+    clear_grads()
+    let (gh, ehh) = lin_bwd(IOUT, G0, e0, tp.h)
+    let (gs, es) = film_bwd(gh, ehh, tp.ch)
+    let j = NC - 1
+    while j >= 0 {
+        let (gb, eb) = block_bwd(gs, es, tp.post[j])
+        let (g2, e2) = gadd(gs, es, gb, eb)
+        gs = g2
+        es = e2
+        j = j - 1
+    }
+    let ci = len(tp.core) - 1
+    while ci >= 0 {
+        let cr = tp.core[ci]
+        let K = cr.K
+        let gext = scatter_add(zeros("int64", [N + 1, D]), trange(N), gs)
+        let dmax = 0
+        for x in cr.exps { dmax = max(dmax, mabs(x.dl)) }
+        let ab = min(28, 60 - bl(dmax) - bl(W * D))
+        let (g40, e40) = fit(gext, es, 40)
+        let (gab, eab) = fit(gext, es, ab)
+        let dalpha = zeros("int64", [nb * K, 1])
+        let accH = 0
+        let acc = zeros("int64", [N + 1, D])
+        let accE = 0
+        for x in cr.exps {
+            let nw = len(x.ws)
+            let da = tsum(reshape(take(gab, x.rows) * x.dl, [nw, W * D]))
+            dalpha = scatter_add(dalpha, x.ws, col(da))
+            let al = col(take(cr.alpha, x.ws))
+            let gd = reshape(reshape(take(g40, x.rows), [nw, W * D]) * al, [nw * W, D])
+            let (gx, ex) = block_bwd(gd, e40 + 15, x.c)
+            let full = scatter_add(zeros("int64", [N + 1, D]), x.rows, gx)
+            if accH == 0 {
+                acc = full
+                accE = ex
+                accH = 1
+            } else {
+                let (s2, x2) = gadd(acc, accE, full, ex)
+                acc = s2
+                accE = x2
+            }
+        }
+        let (g2, e2) = gadd(gs, es, acc[0..N], accE)
+        gs = g2
+        es = e2
+        if FIXED != 0 {
+            ci = ci - 1
+            continue
+        }
+        # the router: alpha = A[sel] (Q15) of softmax(z << RZ) (Q16)
+        let (da, ea) = fit(reshape(dalpha, [-1]), eab, 24)
+        let oh = cast(eq(reshape(trange(LIB), [1, LIB]), col(cr.sel)), "int64")
+        let dz = col(da) * col(cr.alpha) * (shl(oh, 15) - cr.A)
+        let (gr0, er0) = lin_bwd(RTR[cr.d], dz, ea + 30 + 16 - RZ, cr.rq)
+        let (gr, er) = q8r_bwd(gr0, er0, cr.kr)
+        GEV[cr.d] = tsum(transpose(take(gr, trange(nb) * K)))
+        GEE[cr.d] = er + 1
+        GEH[cr.d] = 1
+        ci = ci - 1
+    }
+    let b = NP - 1
+    while b >= 0 {
+        let (gb, eb) = block_bwd(gs, es, tp.pre[b])
+        let (g2, e2) = gadd(gs, es, gb, eb)
+        gs = g2
+        es = e2
+        b = b - 1
+    }
+    let (g, e) = fit(gs, es, 30)
+    let flat = reshape(tp.tok, [-1])
+    GW[IE] = scatter_add(zeros("int64", [V, D]), flat, g)
+    GWE[IE] = e
+    GWH[IE] = 1
+    GW[IPOS] = scatter_add(zeros("int64", [T, D]), trange(N) - floordiv(trange(N), T) * T, g)
+    GWE[IPOS] = e
+    GWH[IPOS] = 1
+}
+
+fn train_step(bt: Batch) -> (int, int, int) {
+    let tp = forward(bt.tok, true, [])
+    let rd = readout(tp.z, reshape(bt.tgt, [-1]), reshape(bt.mask, [-1]))
+    backward(tp, rd.G, 40 - ZS)
+    for i in 0..len(WTS) {
+        if GWH[i] == 1 {
+            let (g, _) = fit(GW[i], GWE[i], 30)
+            U.update(WTS[i], ST[i], g, ETA, GAMMA)
+        }
+    }
+    for r in 0..NSLOT * 2 {
+        if GH[r] == 1 {
+            let (g1, _) = fit(GG[r], GGE[r], GSTEP)
+            assign(GAIN[r], clamp(GAIN[r] - g1, -511, 511))
+            let (g2, _) = fit(GB[r], GBE[r], GSTEP)
+            assign(FBIAS[r], clamp(FBIAS[r] - g2, -1024, 1024))
+        }
+    }
+    for d in 0..DEPTH {
+        if GEH[d] == 1 {
+            let (g, _) = fit(GEV[d], GEE[d], ESTEP)
+            assign(EVEC[d], EVEC[d] - g)
+        }
+    }
+    let load = zeros("int64", [LIB])
+    for sel in tp.sels { load = load + tsum(transpose(cast(eq(col(sel), reshape(trange(LIB), [1, LIB])), "int64"))) }
+    if FIXED == 0 { assign(BIAS, BIAS + sign(tsum(load) - load * LIB) * BRATE) }
+    TSTEP[0] = TSTEP[0] + 1
+    return (rd.correct, rd.pt, rd.cnt)
+}
+
+# ---------------------------------------------------------------- the run
+
+print(format("lol_int: D {} H {} F {} prelude {} core {} library {} coda {} W {} S {} T {} V {} B {} fixed {} falpha {}",
+             D, H, F, NP, DEPTH, LIB, NC, W, S, T, V, B, FIXED, FALPHA))
+let EV: list[Batch] = []
+for i in 0..NEVAL { push(EV, batch(B, SEED, 9000000 + i)) }
+
+fn evaluate(bt: Batch, force: list[int]) -> (Tape, Read) {
+    let tp = forward(bt.tok, false, force)
+    return (tp, readout(tp.z, reshape(bt.tgt, [-1]), reshape(bt.mask, [-1])))
+}
+
+let cor = 0
+let pts = 0
+let cnt = 0
+for t in 0..STEPS {
+    let (a, p, n) = train_step(batch(B, SEED, 1000 + t))
+    cor = cor + a
+    pts = pts + p
+    cnt = cnt + n
+    if (t + 1) - fdiv(t + 1, EVERY) * EVERY == 0 {
+        let ec = 0
+        let ep = 0
+        let en = 0
+        for bt in EV {
+            let (_, rd) = evaluate(bt, [])
+            ec = ec + rd.correct
+            ep = ep + rd.pt
+            en = en + rd.cnt
+        }
+        print(format("step {}: depth {} train acc {} p {} eval acc {} p {} bias {}", t + 1, depth_now(),
+                     fdiv(cor * 1000, cnt), fdiv(pts * 1000, cnt * 16777216), fdiv(ec * 1000, en),
+                     fdiv(ep * 1000, en * 16777216), fmt_list(tlist(BIAS))))
+        cor = 0
+        pts = 0
+        cnt = 0
+    }
+}
+
+# the report: expert use per depth, each op's mode path, forcing
+let DN = depth_now()
+let NPATH = 1
+for d in 0..DN { NPATH = NPATH * LIB }
+let use: list[ints] = []
+for d in 0..DN { push(use, ints_zeros(LIB)) }
+let pc: list[ints] = []
+for o in 0..NOPS { push(pc, ints_zeros(NPATH)) }
+for bt in EV {
+    let (tp, _) = evaluate(bt, [])
+    let lastw: list[list[int]] = []
+    for d in 0..DN {
+        let sl = tlist(tp.sels[d])
+        for x in sl { use[d][x] = use[d][x] + 1 }
+        let K = tp.core[d].K
+        let lw: list[int] = []
+        for b in 0..B { push(lw, sl[b * K + K - 1]) }
+        push(lastw, lw)
+    }
+    let ops = tlist(bt.op)
+    for b in 0..B {
+        let code = 0
+        for d in 0..DN { code = code * LIB + lastw[d][b] }
+        pc[ops[b]][code] = pc[ops[b]][code] + 1
+    }
+}
+for d in 0..DN { print(format("use depth {}: {}", d, fmt_list(use[d]))) }
+fn decode(code, n) -> list[int] {
+    let p = ints_zeros(n)
+    let c = code
+    let d = n - 1
+    while d >= 0 {
+        p[d] = c - fdiv(c, LIB) * LIB
+        c = fdiv(c, LIB)
+        d = d - 1
+    }
+    let out: list[int] = []
+    for x in p { push(out, x) }
+    return out
+}
+let MODES: list[list[int]] = []
+for o in 0..NOPS {
+    let tot = 0
+    let best = 0
+    for c in 0..NPATH {
+        tot = tot + pc[o][c]
+        if pc[o][c] > pc[o][best] { best = c }
+    }
+    push(MODES, decode(best, DN))
+    print(format("op {}: mode path {} share {}", OPS[o], fmt_list(MODES[o]), fdiv(pc[o][best] * 1000, max(1, tot))))
+}
+for f in 0..NOPS {
+    let own = ints_zeros(NOPS)
+    let fol = ints_zeros(NOPS)
+    let tot = ints_zeros(NOPS)
+    for bt in EV {
+        let (tp, _) = evaluate(bt, MODES[f])
+        let pred = reshape(targmax(tp.z), [B, T])
+        let a = contiguous(transpose(transpose(bt.tok)[1..NDIG + 1]))
+        let wantf = transform(a, zeros("int64", [B]) + f)
+        let ans = contiguous(transpose(transpose(pred)[NDIG + 1..2 * NDIG + 1]))
+        let tg = contiguous(transpose(transpose(bt.tgt)[NDIG + 1..2 * NDIG + 1]))
+        let okown = tlist(tsum(cast(eq(ans, tg), "int64")))
+        let okf = tlist(tsum(cast(eq(ans, wantf), "int64")))
+        let ops = tlist(bt.op)
+        for b in 0..B {
+            own[ops[b]] = own[ops[b]] + okown[b]
+            fol[ops[b]] = fol[ops[b]] + okf[b]
+            tot[ops[b]] = tot[ops[b]] + NDIG
+        }
+    }
+    let ro: list[int] = []
+    let rf: list[int] = []
+    for o in 0..NOPS {
+        push(ro, fdiv(own[o] * 1000, max(tot[o], 1)))
+        push(rf, fdiv(fol[o] * 1000, max(tot[o], 1)))
+    }
+    print(format("force {}: own {} follows {}", OPS[f], fmt_list(ro), fmt_list(rf)))
+}

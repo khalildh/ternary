@@ -1,0 +1,355 @@
+{
+  "format": "signed-call-diverse-training-v1",
+  "source": "/Volumes/PRO-G40/Code/ternary/runs/stage1-local-native-20261108-v3/step_00896",
+  "source_reason": "Carry RAW896 optimizer unchanged; separate registered run replays the original seed alongside new data, without resetting optimizer or reinterpreting seed2 resume metadata.",
+  "candidate": "/Volumes/PRO-G40/Code/ternary/runs/stage1-signed-call-diverse-training-v1/step_64",
+  "records": 512,
+  "unique_records": 176,
+  "signed_unique_records": 48,
+  "signed_presentations": 384,
+  "signed_epochs": 8,
+  "input_positions": 150071,
+  "supervised_targets": 101838,
+  "threshold": 2048,
+  "evaluate": {
+    "binary": "/Volumes/PRO-G40/Code/ternary/build/stage1/checkpoint5936_language_eval_v2/evaluate",
+    "baseline_language": "/Volumes/PRO-G40/Code/ternary/build/stage1/checkpoint5936_language_eval_v2/report.json",
+    "tool_plan": "/Volumes/PRO-G40/Code/ternary/build/stage1/checkpoint5936_tool_eval_v1/plan.json",
+    "retention_max_ce_delta": 0.03,
+    "assistant_max_ce_delta": 0.03,
+    "tool_answers_min": 58,
+    "tool_exact_calls_min": 67,
+    "tool_both_min": 49,
+    "policy": "Conservative pilot stop conditions, frozen before launch; no automatic continuation even if all pass.",
+    "scope": "Fixed language suites and native VALID100. Browser, ASK/MSG, actors and reason_more not covered by VALID100; long-context gates required before a long run."
+  },
+  "policy": "One bounded run and its final evaluation. Fixed remote/language/native gates unchanged. No automatic promotion or second run.",
+  "preregister_sha256": "7aa996f49d424a0ced6c231815b7f4105247029da98147bd40b94dbeb0a3acca",
+  "input_context_range": [
+    108,
+    898
+  ],
+  "complete_order_groups": [
+    {
+      "update": 1,
+      "cursor": 8,
+      "positions": 2375
+    },
+    {
+      "update": 2,
+      "cursor": 16,
+      "positions": 2306
+    },
+    {
+      "update": 3,
+      "cursor": 24,
+      "positions": 2493
+    },
+    {
+      "update": 4,
+      "cursor": 32,
+      "positions": 2307
+    },
+    {
+      "update": 5,
+      "cursor": 40,
+      "positions": 2355
+    },
+    {
+      "update": 6,
+      "cursor": 48,
+      "positions": 2458
+    },
+    {
+      "update": 7,
+      "cursor": 56,
+      "positions": 2410
+    },
+    {
+      "update": 8,
+      "cursor": 64,
+      "positions": 2269
+    },
+    {
+      "update": 9,
+      "cursor": 72,
+      "positions": 2400
+    },
+    {
+      "update": 10,
+      "cursor": 80,
+      "positions": 2441
+    },
+    {
+      "update": 11,
+      "cursor": 88,
+      "positions": 2237
+    },
+    {
+      "update": 12,
+      "cursor": 96,
+      "positions": 2291
+    },
+    {
+      "update": 13,
+      "cursor": 104,
+      "positions": 2280
+    },
+    {
+      "update": 14,
+      "cursor": 112,
+      "positions": 2398
+    },
+    {
+      "update": 15,
+      "cursor": 120,
+      "positions": 2334
+    },
+    {
+      "update": 16,
+      "cursor": 128,
+      "positions": 2305
+    },
+    {
+      "update": 17,
+      "cursor": 136,
+      "positions": 2417
+    },
+    {
+      "update": 18,
+      "cursor": 144,
+      "positions": 2218
+    },
+    {
+      "update": 19,
+      "cursor": 152,
+      "positions": 2454
+    },
+    {
+      "update": 20,
+      "cursor": 160,
+      "positions": 2421
+    },
+    {
+      "update": 21,
+      "cursor": 168,
+      "positions": 2388
+    },
+    {
+      "update": 22,
+      "cursor": 176,
+      "positions": 2409
+    },
+    {
+      "update": 23,
+      "cursor": 184,
+      "positions": 2391
+    },
+    {
+      "update": 24,
+      "cursor": 192,
+      "positions": 2261
+    },
+    {
+      "update": 25,
+      "cursor": 200,
+      "positions": 2279
+    },
+    {
+      "update": 26,
+      "cursor": 208,
+      "positions": 2242
+    },
+    {
+      "update": 27,
+      "cursor": 216,
+      "positions": 2341
+    },
+    {
+      "update": 28,
+      "cursor": 224,
+      "positions": 2372
+    },
+    {
+      "update": 29,
+      "cursor": 232,
+      "positions": 2150
+    },
+    {
+      "update": 30,
+      "cursor": 240,
+      "positions": 2355
+    },
+    {
+      "update": 31,
+      "cursor": 248,
+      "positions": 2325
+    },
+    {
+      "update": 32,
+      "cursor": 256,
+      "positions": 2387
+    },
+    {
+      "update": 33,
+      "cursor": 264,
+      "positions": 2240
+    },
+    {
+      "update": 34,
+      "cursor": 272,
+      "positions": 2367
+    },
+    {
+      "update": 35,
+      "cursor": 280,
+      "positions": 2433
+    },
+    {
+      "update": 36,
+      "cursor": 288,
+      "positions": 2359
+    },
+    {
+      "update": 37,
+      "cursor": 296,
+      "positions": 2250
+    },
+    {
+      "update": 38,
+      "cursor": 304,
+      "positions": 2248
+    },
+    {
+      "update": 39,
+      "cursor": 312,
+      "positions": 2358
+    },
+    {
+      "update": 40,
+      "cursor": 320,
+      "positions": 2472
+    },
+    {
+      "update": 41,
+      "cursor": 328,
+      "positions": 2458
+    },
+    {
+      "update": 42,
+      "cursor": 336,
+      "positions": 2356
+    },
+    {
+      "update": 43,
+      "cursor": 344,
+      "positions": 2300
+    },
+    {
+      "update": 44,
+      "cursor": 352,
+      "positions": 2221
+    },
+    {
+      "update": 45,
+      "cursor": 360,
+      "positions": 2465
+    },
+    {
+      "update": 46,
+      "cursor": 368,
+      "positions": 2191
+    },
+    {
+      "update": 47,
+      "cursor": 376,
+      "positions": 2399
+    },
+    {
+      "update": 48,
+      "cursor": 384,
+      "positions": 2315
+    },
+    {
+      "update": 49,
+      "cursor": 392,
+      "positions": 2332
+    },
+    {
+      "update": 50,
+      "cursor": 400,
+      "positions": 2441
+    },
+    {
+      "update": 51,
+      "cursor": 408,
+      "positions": 2440
+    },
+    {
+      "update": 52,
+      "cursor": 416,
+      "positions": 2282
+    },
+    {
+      "update": 53,
+      "cursor": 424,
+      "positions": 2297
+    },
+    {
+      "update": 54,
+      "cursor": 432,
+      "positions": 2384
+    },
+    {
+      "update": 55,
+      "cursor": 440,
+      "positions": 2308
+    },
+    {
+      "update": 56,
+      "cursor": 448,
+      "positions": 2427
+    },
+    {
+      "update": 57,
+      "cursor": 456,
+      "positions": 2321
+    },
+    {
+      "update": 58,
+      "cursor": 464,
+      "positions": 2349
+    },
+    {
+      "update": 59,
+      "cursor": 472,
+      "positions": 2336
+    },
+    {
+      "update": 60,
+      "cursor": 480,
+      "positions": 2298
+    },
+    {
+      "update": 61,
+      "cursor": 488,
+      "positions": 2300
+    },
+    {
+      "update": 62,
+      "cursor": 496,
+      "positions": 2358
+    },
+    {
+      "update": 63,
+      "cursor": 504,
+      "positions": 2381
+    },
+    {
+      "update": 64,
+      "cursor": 512,
+      "positions": 2316
+    }
+  ],
+  "training_outcome": "pending; registration is not evidence of completion or learning"
+}

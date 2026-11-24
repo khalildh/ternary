@@ -74,10 +74,44 @@ hybrid_int_train train RUN sources=data/mix:1,data/puzzles:0.02~0~0,runs/rl3:0.0
 - **Logging.** `data=` still names the val data (default: the first source). `val_sources=1` also logs each source's
   own `valid.bin` loss at every val (`valsrc STEP K LOSS`), which measures retention / forgetting per source. The log
   also counts the windows trained per source (`sources STEP n0 n1 ...`).
-- **Not combined with** `starts=`, `mixed=` (block diffusion) or image data. A `branch=` from a `step_NNNNN` state
-  replays the parent's PRNG as a single-source run, so branch a sources run from its `resume_NNNNN` state.
+- **Data constraints.** `sources=` excludes the single-corpus `starts=` file and image data. Use the explicit routing
+  options below for block diffusion and certified per-source starts. A `branch=` from a `step_NNNNN` state replays the
+  parent's PRNG as a single-source run. Legacy sources runs can branch from their `resume_NNNNN` state.
 - **Plain runs are unchanged.** Without `sources=` the trainer draws exactly as before (checkpoints compared byte for
   byte).
+
+### Explicit objectives and certified starts
+
+For a one-row continuation, `source_objectives=mixed,ar` assigns each source an
+objective in `sources=` order. `mixed=4` keeps the global fourth-step cadence.
+A step enters diffusion only when the selected source is marked `mixed` and
+its global step is divisible by four. A selected `ar` source always uses causal
+next-token loss, including on a scheduled diffusion step. Keep native skill and
+tool trajectories on `ar` so later tool results cannot enter their prediction
+context through a diffusion block. The selected source supplies the loss mask.
+AR uses next-token positions and diffusion uses unshifted token eligibility.
+`vald` reads validation from a `mixed` source, preferring `data=` when eligible.
+
+`source_starts=1` reads `train.starts.npy` from every source directory. The file
+contains a nonempty little-endian `int64[W]` pool of starts whose `T+1` tokens
+fit in that source. The data producer certifies document and trajectory
+boundaries. The trainer checks array bytes and token bounds. Each row consumes
+the usual two Park–Miller draws. The first selects a source and the second
+selects a start modulo that source's pool length. A source with exactly one
+complete `T+1` window can provide `[0]`.
+
+A routed run saves its source order and share span, objectives, input window,
+seed, diffusion settings and raw start-pool hashes in `RUN/source_routing.txt`.
+Same-run resume restores the data PRNG from `state.npy` and checks the saved
+routing profile. Repeat the same seed and diffusion options when resuming.
+`from=STEP from_opt=1` starts a new data PRNG session while carrying the model
+optimizer. The `route` lines in `log.txt` give the selected source IDs and
+starts, objective and counted targets for each completed update.
+
+For the `next6-l8` profile at `step_03973`, use `batch=1 seq=8192 mixed=4
+ dlen=4096 dblock=16 mask_id=8`. Keep the model's original optimizer settings
+when making the continuation. The focused source-routing fixtures exercise the
+actual selection and mask helpers with small arrays and no model execution.
 
 ### `tasks=`: rejection sampling
 

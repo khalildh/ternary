@@ -1,0 +1,105 @@
+{
+  "passed": true,
+  "audit": {
+    "passed": true,
+    "checks": 271,
+    "positive_model_token_captures": 46,
+    "phase_captures": 12,
+    "metal": {
+      "readiness": [
+        "tern: metal ready on Apple M4 Pro in 4.6 ms"
+      ],
+      "kernel_dispatches": 502804,
+      "fallback": false
+    },
+    "scope": "supplied-token runtime replay and captured-state fault checks; no learned routing"
+  },
+  "model_checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/stage1-local-native-20261108-v3/step_00896",
+  "descriptor_id": "fe3d995a009f7b63390c08f100735dd3fa19255c10bbc373b465a1251d789006",
+  "checkpoint_sha256": "4117719a63a6cec100e2967ec46f7aafc99f7bca5c39dfe8df6488225eb46bc0",
+  "fullmodel_native_execution": true,
+  "actor_entry": "Remote.consume + compiled CALL producer + Remote.poll_prepare",
+  "outputs": [
+    "372",
+    "10"
+  ],
+  "decoder_positions": [
+    [
+      30,
+      0
+    ],
+    [
+      35,
+      0
+    ],
+    [
+      58,
+      0
+    ],
+    [
+      62,
+      0
+    ]
+  ],
+  "authenticated_peer_process": 21738,
+  "boundary_binding": {
+    "target_descriptor": 11,
+    "peer_descriptor": 1,
+    "send_service_id": 0,
+    "recv_service_id": 1,
+    "wire_protocol_id": 1,
+    "wire_protocol_version": 1,
+    "payload_codec_id": 1,
+    "body_schema_sha256": "4a9fb635e6f1ea10f6d5fd485a09ca26864057171f18074e2bf5c488ffe4612b",
+    "local_key_sha256": "9ed324b1ba546932c2fcf218815c35857143a074efaf84c515615d3393a6e0fd",
+    "peer_key_sha256": "f770254e2712723e63b60e6ad42ebdde4fe23fd7583993e436327817891e5037",
+    "max_body_bytes": 64,
+    "tick_nanoseconds": 1000000000
+  },
+  "authenticated_frames_sha256": "aab807539a5dbc6c9dccb3e22ca097e473299ef6945082c65d2e18d98b3e1bf6",
+  "same_host": true,
+  "cross_host_tested": false,
+  "supplied_model_tokens": true,
+  "common_calls": 2,
+  "distinct_tickets": [
+    1,
+    2
+  ],
+  "local_skill_dispatch": false,
+  "logical_closes": 2,
+  "model_selected_routing": false,
+  "host_result_to_request_conversion": false,
+  "service_calls": 2,
+  "serialized": true,
+  "provider_pins_sha256": "b7eb1a0fa67ad1d71f0871996e1fa7eec7a83d535f5e85c705b7c9bf42bc328a",
+  "model_executable_sha256": "fbbb99968ccabedb84ba7eeb0411c330aa61294e4adbaa6d82f1e84600bd1d24",
+  "guard": {
+    "code": 0,
+    "stop": null,
+    "error": null,
+    "seconds": 20.40943200001493,
+    "min_free_percent": 42,
+    "peak_group_rss_kib": 2084928,
+    "leftover_owned_pids": [],
+    "leftover_group_pids": [],
+    "cleanup_errors": []
+  },
+  "artifact_directory": "/Volumes/PRO-G40/Code/ternary/build/stage1/model_call_provider_v3",
+  "training_started": false,
+  "combined_mtls_tested": false,
+  "evidence_sha256": {
+    "summary.json": "f6f1ef51ca0d023336f2980f82b6a12acfdcd3bdadf38d0df1f5377057e09b04",
+    "audit.json": "a50970a68098d2ad97e570b6db1d674a71180c83d2f51faff5625cf3ef6f8e20",
+    "guard1.json": "d7d93dd7f5b5986e7f666847196ff15f528a94f72f7ed7cece429f110c998f17",
+    "fixture_pins.json": "43ab13af5ac118aac5f023fea1743b46ae41a679cb1c13e1a5b57a2d9578cf95",
+    "authenticated_frames.json": "aab807539a5dbc6c9dccb3e22ca097e473299ef6945082c65d2e18d98b3e1bf6"
+  },
+  "focused_tests": {
+    "passed": 36,
+    "seconds": 25.71,
+    "files": [
+      "tests/test_actor_call_provider.py",
+      "tests/test_actor_common_bind.py"
+    ]
+  }
+}

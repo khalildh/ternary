@@ -1,0 +1,151 @@
+{
+  "bootstrap_seed": 20261110,
+  "bootstrap_replicates": 10000,
+  "sampling_unit": "story (20 queries each)",
+  "seeds": {
+    "20261109": {
+      "near": {
+        "correct_out_of_1600": {
+          "trigram": 667,
+          "learned_two_roles": 744,
+          "explicit_pair": 649,
+          "fixed_update_two_roles": 681,
+          "learned_four_roles": 721,
+          "learned_eight_roles": 704
+        },
+        "comparisons": {
+          "learned_two_roles_minus_trigram": {
+            "percentage_points": 4.812,
+            "ci95": [
+              2.75,
+              6.812
+            ]
+          },
+          "learned_two_roles_minus_explicit_pair": {
+            "percentage_points": 5.938,
+            "ci95": [
+              4.25,
+              7.627
+            ]
+          },
+          "learned_two_roles_minus_fixed_update_two_roles": {
+            "percentage_points": 3.938,
+            "ci95": [
+              2.188,
+              5.687
+            ]
+          },
+          "learned_four_roles_minus_learned_two_roles": {
+            "percentage_points": -1.438,
+            "ci95": [
+              -2.813,
+              -0.0
+            ]
+          },
+          "learned_eight_roles_minus_learned_two_roles": {
+            "percentage_points": -2.5,
+            "ci95": [
+              -4.062,
+              -0.875
+            ]
+          }
+        }
+      },
+      "far": {
+        "correct_out_of_1600": {
+          "trigram": 618,
+          "learned_two_roles": 656,
+          "explicit_pair": 559,
+          "fixed_update_two_roles": 608,
+          "learned_four_roles": 665,
+          "learned_eight_roles": 653
+        },
+        "comparisons": {
+          "learned_two_roles_minus_trigram": {
+            "percentage_points": 2.375,
+            "ci95": [
+              0.625,
+              4.125
+            ]
+          },
+          "learned_two_roles_minus_explicit_pair": {
+            "percentage_points": 6.063,
+            "ci95": [
+              4.312,
+              7.938
+            ]
+          },
+          "learned_two_roles_minus_fixed_update_two_roles": {
+            "percentage_points": 3.0,
+            "ci95": [
+              1.563,
+              4.375
+            ]
+          },
+          "learned_four_roles_minus_learned_two_roles": {
+            "percentage_points": 0.563,
+            "ci95": [
+              -0.5,
+              1.688
+            ]
+          },
+          "learned_eight_roles_minus_learned_two_roles": {
+            "percentage_points": -0.188,
+            "ci95": [
+              -1.75,
+              1.375
+            ]
+          }
+        }
+      }
+    },
+    "20261110": {
+      "near": {
+        "correct_out_of_1600": {
+          "trigram": 667,
+          "learned_two_roles": 731,
+          "explicit_pair": 621
+        },
+        "comparisons": {
+          "learned_two_roles_minus_trigram": {
+            "percentage_points": 4.0,
+            "ci95": [
+              2.188,
+              5.875
+            ]
+          },
+          "learned_two_roles_minus_explicit_pair": {
+            "percentage_points": 6.875,
+            "ci95": [
+              5.063,
+              8.75
+            ]
+          }
+        }
+      },
+      "far": {
+        "correct_out_of_1600": {
+          "trigram": 618,
+          "learned_two_roles": 645,
+          "explicit_pair": 560
+        },
+        "comparisons": {
+          "learned_two_roles_minus_trigram": {
+            "percentage_points": 1.688,
+            "ci95": [
+              -0.125,
+              3.438
+            ]
+          },
+          "learned_two_roles_minus_explicit_pair": {
+            "percentage_points": 5.312,
+            "ci95": [
+              3.248,
+              7.5
+            ]
+          }
+        }
+      }
+    }
+  }
+}

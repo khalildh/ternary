@@ -1,0 +1,15 @@
+# Decode outcome derived from the completed controller descriptor.
+type Outcome = Ready(int) | Pending | Stopped(int)
+
+fn read(state: tensor[int64,1],actors:int) -> Outcome {
+    let status=state[5]
+    if status != 0 { return Stopped(status) }
+    let actor=state[1]
+    if actor == -1 { return Pending }
+    assert(actor >= 0 & actor < actors,"compiled runnable descriptor outside actor bank")
+    return Ready(actor)
+}
+
+fn selected(progress: Outcome) -> Option[int] {
+    return match progress { Ready(actor) => Some(actor), Pending => None, Stopped(_) => None }
+}

@@ -1,0 +1,65 @@
+# Lightweight native guard after the host has verified the complete outer
+# archive against its independently trusted current package ID. No model loads.
+import json as J
+from json import JObj
+import sha256 as Hash
+
+fn object(v: J.Json, keys: list[str]) {
+    match v {
+        JObj(pairs) => {
+            assert(len(pairs)==len(keys),"training marker object keys")
+            let seen: list[str]=[]
+            for (key,value) in pairs {
+                assert(has(keys,key) & -has(seen,key),"training marker duplicate/unknown key")
+                push(seen,key)
+            }
+        }
+        _ => { panic("training marker requires object") }
+    }
+}
+fn field(v: J.Json, key: str) -> J.Json { return unwrap(J.get(v,key)) }
+fn text(v: J.Json, key: str) -> str { return unwrap(J.as_str(field(v,key))) }
+fn number(v: J.Json, key: str) -> int { return unwrap(J.as_int(field(v,key))) }
+fn disabled(v: J.Json, key: str) { assert(-unwrap(J.as_bool(field(v,key))),"training archive feature must stay disabled") }
+
+fn require_current(step: str, expected_manifest_sha256: str) {
+    assert(ends_with(step,"/checkpoint") & -contains(step,"/../") & -contains(step,"/./"),"training checkpoint path")
+    assert(len(expected_manifest_sha256)==64,"training manifest raw pin length")
+    for c in expected_manifest_sha256 { assert(c>=48 & c<=57 | c>=97 & c<=102,"training manifest raw pin encoding") }
+    assert(-file_exists(step+"/BOUND.sha256"),"initial BOUND cannot authenticate trained state")
+    let marker=unwrap(J.read(step+"/native_binding.json"))
+    object(marker,["version","kind","outer_format","training_state_abi"])
+    assert(number(marker,"version")==2 & text(marker,"kind")=="bound-native-training-current-state" &
+        text(marker,"outer_format")=="tern-agent-bound-native-training-package-v1" &
+        text(marker,"training_state_abi")=="integer-hybrid-ordinary-sft-continuation-v1","unsupported current training marker")
+    let root=substr(step,0,len(step)-len("/checkpoint"))
+    let path=root+"/training-package.json"
+    assert(file_size(path)>0 & file_size(path)<=1048576,"bounded training manifest required")
+    assert(Hash.hex_bytes(read_bytes(path))==expected_manifest_sha256,"training manifest raw pin differs")
+    let m=unwrap(J.read(path))
+    object(m,["version","format","package_id","checkpoint_root","training_state_abi","gradient_counter_profile", "files",
+        "qualification","initial_binding_sha256","plan_sha256","observation_sha256","observation_verifier_sha256",
+        "training_pins","session_id_sha256","session_steps_completed","modification_summary","source_parent",
+        "independent_numerical_replay_verified","quality_promotion","serving_advertised",
+        "actor_executor","latent_executor","common_adapter","live_io"])
+    assert(number(m,"version")==1 & text(m,"format")=="tern-agent-bound-native-training-package-v1" &
+        text(m,"checkpoint_root")=="checkpoint" &
+        text(m,"training_state_abi")=="integer-hybrid-ordinary-sft-continuation-v1" &
+        text(m,"gradient_counter_profile")=="ordinary_hybrid_session_v1" &
+        text(m,"qualification")=="native-local-run-observed","unsupported training evaluation profile")
+    assert(number(m,"session_steps_completed")>0,"observed training session required")
+    for key in ["independent_numerical_replay_verified","quality_promotion","serving_advertised",
+                "actor_executor","latent_executor","common_adapter","live_io"] { disabled(m,key) }
+}
+
+fn require_binding(a: list[str]) {
+    assert(len(a)==6 | len(a)==8,"STEP PREFIXES LENGTHS CASE OUT BUDGET [bound-native-training-v1 RAW_MANIFEST_SHA]")
+    if len(a)==6 {
+        # Preserve the legacy presence gate. Its complete initial inventory is
+        # authenticated by the existing host verifier before this program.
+        assert(file_exists(a[0]+"/BOUND.sha256"),"sealed native package required")
+    } else {
+        assert(a[6]=="bound-native-training-v1","explicit current training binding mode required")
+        require_current(a[0],a[7])
+    }
+}

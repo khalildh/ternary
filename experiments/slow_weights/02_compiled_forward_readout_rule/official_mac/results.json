@@ -1,0 +1,397 @@
+{
+ "note": "SYNTHETIC facts; linear-readout learner updated only by compiled ReGLU graph",
+ "config": {
+  "V": 16,
+  "H": 64,
+  "D": 32,
+  "lr": 0.5,
+  "graph_seed": 0,
+  "n_keys": 80,
+  "n_old": 40,
+  "n_new": 12,
+  "wake_steps": 1500,
+  "sleep_steps": 600,
+  "seeds": [
+   0,
+   1,
+   2
+  ]
+ },
+ "graph_file": "out/graph.npz",
+ "graph_sha256_before": "21edf91230300fea64fb283b4ddad3284e0f34250d33e99a21f9faa018528123",
+ "graph_sha256_after_in_memory": "21edf91230300fea64fb283b4ddad3284e0f34250d33e99a21f9faa018528123",
+ "graph_sha256_reloaded": "21edf91230300fea64fb283b4ddad3284e0f34250d33e99a21f9faa018528123",
+ "manifest": {
+  "D": 32,
+  "H": 64,
+  "V": 16,
+  "feat_scale": 0.17677669529663687,
+  "hidden_widths": [
+   64,
+   2048,
+   2048
+  ],
+  "layout": {
+   "W": [
+    0,
+    1024
+   ],
+   "c": [
+    1024,
+    1056
+   ],
+   "dim": 1152,
+   "p": [
+    1136,
+    1152
+   ],
+   "x": [
+    1072,
+    1136
+   ],
+   "y": [
+    1056,
+    1072
+   ]
+  },
+  "lr": 0.5,
+  "n_blocks": 3,
+  "primitive": "residual ReGLU: s <- s + U @ (relu(G s + bg) * (Vm s + bv))",
+  "seed": 0
+ },
+ "runs": [
+  {
+   "seed": 0,
+   "fast_store": {
+    "admitted": 12,
+    "rejected": 12
+   },
+   "init": {
+    "old": 0.025,
+    "new": 0.0
+   },
+   "wake_time_s": 1.3136221659951843,
+   "pre_sleep": {
+    "old": 1.0,
+    "new_no_fast": 0.0,
+    "new_with_fast": 1.0,
+    "heldout": 0.10714285714285714
+   },
+   "no_replay": {
+    "old": 0.9,
+    "new": 1.0,
+    "heldout": 0.10714285714285714,
+    "sleep_time_s": 0.5278989169746637,
+    "W_entries_changed": 960,
+    "W_max_abs_change": 1.1713078760165876,
+    "forgetting_old": 0.09999999999999998,
+    "checkpoint": {
+     "file": "learnerW_seed0_no_replay.npy",
+     "reload_identical": true,
+     "reload_acc_new": 1.0,
+     "reload_acc_old": 0.9
+    }
+   },
+   "replay": {
+    "old": 0.975,
+    "new": 1.0,
+    "heldout": 0.07142857142857142,
+    "sleep_time_s": 0.5239698750083335,
+    "W_entries_changed": 960,
+    "W_max_abs_change": 0.8415515704009053,
+    "forgetting_old": 0.025000000000000022,
+    "checkpoint": {
+     "file": "learnerW_seed0_replay.npy",
+     "reload_identical": true,
+     "reload_acc_new": 1.0,
+     "reload_acc_old": 0.975
+    }
+   },
+   "zero_lr_control_replay": {
+    "old": 1.0,
+    "new": 0.0,
+    "heldout": 0.10714285714285714,
+    "sleep_time_s": 0.5218700420227833,
+    "W_entries_changed": 0,
+    "W_max_abs_change": 0.0,
+    "forgetting_old": 0.0,
+    "checkpoint": {
+     "file": "learnerW_seed0_zero_lr_control_replay.npy",
+     "reload_identical": true,
+     "reload_acc_new": 0.0,
+     "reload_acc_old": 1.0
+    }
+   }
+  },
+  {
+   "seed": 1,
+   "fast_store": {
+    "admitted": 12,
+    "rejected": 12
+   },
+   "init": {
+    "old": 0.125,
+    "new": 0.16666666666666666
+   },
+   "wake_time_s": 1.3066378749790601,
+   "pre_sleep": {
+    "old": 1.0,
+    "new_no_fast": 0.08333333333333333,
+    "new_with_fast": 1.0,
+    "heldout": 0.14285714285714285
+   },
+   "no_replay": {
+    "old": 0.825,
+    "new": 1.0,
+    "heldout": 0.14285714285714285,
+    "sleep_time_s": 0.5245641669607721,
+    "W_entries_changed": 1024,
+    "W_max_abs_change": 0.9569887249909947,
+    "forgetting_old": 0.17500000000000004,
+    "checkpoint": {
+     "file": "learnerW_seed1_no_replay.npy",
+     "reload_identical": true,
+     "reload_acc_new": 1.0,
+     "reload_acc_old": 0.825
+    }
+   },
+   "replay": {
+    "old": 0.975,
+    "new": 1.0,
+    "heldout": 0.14285714285714285,
+    "sleep_time_s": 0.5240615419461392,
+    "W_entries_changed": 1024,
+    "W_max_abs_change": 0.9286473181673974,
+    "forgetting_old": 0.025000000000000022,
+    "checkpoint": {
+     "file": "learnerW_seed1_replay.npy",
+     "reload_identical": true,
+     "reload_acc_new": 1.0,
+     "reload_acc_old": 0.975
+    }
+   },
+   "zero_lr_control_replay": {
+    "old": 1.0,
+    "new": 0.08333333333333333,
+    "heldout": 0.14285714285714285,
+    "sleep_time_s": 0.5222981249680743,
+    "W_entries_changed": 0,
+    "W_max_abs_change": 0.0,
+    "forgetting_old": 0.0,
+    "checkpoint": {
+     "file": "learnerW_seed1_zero_lr_control_replay.npy",
+     "reload_identical": true,
+     "reload_acc_new": 0.08333333333333333,
+     "reload_acc_old": 1.0
+    }
+   }
+  },
+  {
+   "seed": 2,
+   "fast_store": {
+    "admitted": 12,
+    "rejected": 12
+   },
+   "init": {
+    "old": 0.05,
+    "new": 0.16666666666666666
+   },
+   "wake_time_s": 1.308247165987268,
+   "pre_sleep": {
+    "old": 1.0,
+    "new_no_fast": 0.16666666666666666,
+    "new_with_fast": 1.0,
+    "heldout": 0.07142857142857142
+   },
+   "no_replay": {
+    "old": 0.675,
+    "new": 1.0,
+    "heldout": 0.03571428571428571,
+    "sleep_time_s": 0.5241028749733232,
+    "W_entries_changed": 960,
+    "W_max_abs_change": 1.113336744722796,
+    "forgetting_old": 0.32499999999999996,
+    "checkpoint": {
+     "file": "learnerW_seed2_no_replay.npy",
+     "reload_identical": true,
+     "reload_acc_new": 1.0,
+     "reload_acc_old": 0.675
+    }
+   },
+   "replay": {
+    "old": 0.975,
+    "new": 1.0,
+    "heldout": 0.03571428571428571,
+    "sleep_time_s": 0.5236292080371641,
+    "W_entries_changed": 960,
+    "W_max_abs_change": 1.2317745350731286,
+    "forgetting_old": 0.025000000000000022,
+    "checkpoint": {
+     "file": "learnerW_seed2_replay.npy",
+     "reload_identical": true,
+     "reload_acc_new": 1.0,
+     "reload_acc_old": 0.975
+    }
+   },
+   "zero_lr_control_replay": {
+    "old": 1.0,
+    "new": 0.16666666666666666,
+    "heldout": 0.07142857142857142,
+    "sleep_time_s": 0.5240770420059562,
+    "W_entries_changed": 0,
+    "W_max_abs_change": 0.0,
+    "forgetting_old": 0.0,
+    "checkpoint": {
+     "file": "learnerW_seed2_zero_lr_control_replay.npy",
+     "reload_identical": true,
+     "reload_acc_new": 0.16666666666666666,
+     "reload_acc_old": 1.0
+    }
+   }
+  }
+ ],
+ "env": {
+  "python": "3.11.13",
+  "numpy": "2.4.3",
+  "node": "<mac-host-redacted>",
+  "threads": "1"
+ },
+ "total_wall_s": 10.612811875005718,
+ "summary": {
+  "init.old": {
+   "mean": 0.06666666666666667,
+   "min": 0.025,
+   "max": 0.125
+  },
+  "init.new": {
+   "mean": 0.1111111111111111,
+   "min": 0.0,
+   "max": 0.16666666666666666
+  },
+  "pre_sleep.old": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "pre_sleep.new_no_fast": {
+   "mean": 0.08333333333333333,
+   "min": 0.0,
+   "max": 0.16666666666666666
+  },
+  "pre_sleep.new_with_fast": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "pre_sleep.heldout": {
+   "mean": 0.10714285714285714,
+   "min": 0.07142857142857142,
+   "max": 0.14285714285714285
+  },
+  "no_replay.old": {
+   "mean": 0.8000000000000002,
+   "min": 0.675,
+   "max": 0.9
+  },
+  "no_replay.new": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "no_replay.heldout": {
+   "mean": 0.09523809523809523,
+   "min": 0.03571428571428571,
+   "max": 0.14285714285714285
+  },
+  "no_replay.sleep_time_s": {
+   "mean": 0.5255219863029197,
+   "min": 0.5241028749733232,
+   "max": 0.5278989169746637
+  },
+  "no_replay.W_entries_changed": {
+   "mean": 981.3333333333334,
+   "min": 960.0,
+   "max": 1024.0
+  },
+  "no_replay.W_max_abs_change": {
+   "mean": 1.0805444485767925,
+   "min": 0.9569887249909947,
+   "max": 1.1713078760165876
+  },
+  "no_replay.forgetting_old": {
+   "mean": 0.19999999999999998,
+   "min": 0.09999999999999998,
+   "max": 0.32499999999999996
+  },
+  "replay.old": {
+   "mean": 0.975,
+   "min": 0.975,
+   "max": 0.975
+  },
+  "replay.new": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "replay.heldout": {
+   "mean": 0.08333333333333333,
+   "min": 0.03571428571428571,
+   "max": 0.14285714285714285
+  },
+  "replay.sleep_time_s": {
+   "mean": 0.5238868749972122,
+   "min": 0.5236292080371641,
+   "max": 0.5240615419461392
+  },
+  "replay.W_entries_changed": {
+   "mean": 981.3333333333334,
+   "min": 960.0,
+   "max": 1024.0
+  },
+  "replay.W_max_abs_change": {
+   "mean": 1.000657807880477,
+   "min": 0.8415515704009053,
+   "max": 1.2317745350731286
+  },
+  "replay.forgetting_old": {
+   "mean": 0.025000000000000022,
+   "min": 0.025000000000000022,
+   "max": 0.025000000000000022
+  },
+  "zero_lr_control_replay.old": {
+   "mean": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "zero_lr_control_replay.new": {
+   "mean": 0.08333333333333333,
+   "min": 0.0,
+   "max": 0.16666666666666666
+  },
+  "zero_lr_control_replay.heldout": {
+   "mean": 0.10714285714285714,
+   "min": 0.07142857142857142,
+   "max": 0.14285714285714285
+  },
+  "zero_lr_control_replay.sleep_time_s": {
+   "mean": 0.5227484029989379,
+   "min": 0.5218700420227833,
+   "max": 0.5240770420059562
+  },
+  "zero_lr_control_replay.W_entries_changed": {
+   "mean": 0.0,
+   "min": 0.0,
+   "max": 0.0
+  },
+  "zero_lr_control_replay.W_max_abs_change": {
+   "mean": 0.0,
+   "min": 0.0,
+   "max": 0.0
+  },
+  "zero_lr_control_replay.forgetting_old": {
+   "mean": 0.0,
+   "min": 0.0,
+   "max": 0.0
+  }
+ }
+}

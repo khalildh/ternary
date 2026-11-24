@@ -1,0 +1,23 @@
+{
+  "kind": "exported",
+  "baseline_rss_bytes": 42893312,
+  "baseline_peak_bytes": 43073536,
+  "loaded_rss_bytes": 47300608,
+  "load_peak_rss_bytes": 47677440,
+  "after_run_rss_bytes": 256327680,
+  "peak_rss_bytes": 272007168,
+  "load_seconds": 2.6223186671268195,
+  "diagnostic_seconds": [
+    44.07167837489396,
+    46.23707487503998
+  ],
+  "program_array_bytes": 0,
+  "persistent_executor_bytes": 0,
+  "library_bytes": 173166832,
+  "microticks": 313,
+  "answer": [
+    72
+  ],
+  "final_state_sha256": "2d5c0a794d6287eca24c8bf70672eee5a47dafc2fdd57cae45bf97ec1806d98b",
+  "method": "Fresh process, same imports, load then two complete conversations. RSS via ps; high-water mark via getrusage. Loaded RSS may exclude executable pages not yet faulted in. Peak includes validation/load transients. No subtraction of baseline from reported totals."
+}

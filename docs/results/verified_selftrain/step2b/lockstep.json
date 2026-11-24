@@ -1,0 +1,75 @@
+{
+ "config": {
+  "K": 16,
+  "R": 2000,
+  "D": 4,
+  "F": 4,
+  "H": 2,
+  "steps": 40000,
+  "warmup": 2000,
+  "run_seed": 1,
+  "fuzz_version": 2,
+  "fuzz_seed": 10169055761,
+  "split_salt": "selftrain-v2-split",
+  "hybrid": {
+   "V": 33,
+   "D": 4,
+   "H": 2,
+   "F": 4,
+   "T": 3,
+   "steps": 40000,
+   "warmup": 2000,
+   "seed": 1,
+   "steps_max": 1048576
+  }
+ },
+ "build": {
+  "gates": 2022175,
+  "kinds": {
+   "affine": 574983,
+   "relu": 732915,
+   "constant_product": 587706,
+   "product": 126571,
+   "total": 2022175,
+   "edges": 6578645,
+   "wires": 2025496
+  },
+  "stages": {
+   "fuzz": 2574,
+   "tool": 13,
+   "buffer": 12,
+   "select": 1616,
+   "schedule": 975,
+   "forward": 131079,
+   "loss": 89712,
+   "backward": 794774,
+   "clip": 26300,
+   "srm_rule": 972625,
+   "state": 883,
+   "commit": 1612
+  },
+  "state_values": 1623,
+  "build_s": 28.0,
+  "program_sha256": "727876893cd46ce93871b3ee3ed7874f7cc8bafa3b0f3d97829c214040be537f",
+  "build_peak_mb": 1230,
+  "tick_ms": 20.28
+ },
+ "seeds": {
+  "0": {
+   "ticks": 30012,
+   "exact": 30012,
+   "mismatches": [],
+   "writes": 3,
+   "dom_max": 0,
+   "confirm_ticks": 6003
+  },
+  "1": {
+   "ticks": 32013,
+   "exact": 32013,
+   "mismatches": [],
+   "writes": 3,
+   "dom_max": 0,
+   "confirm_ticks": 8004
+  }
+ }
+}

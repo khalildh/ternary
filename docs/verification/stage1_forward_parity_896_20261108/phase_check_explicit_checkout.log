@@ -1,0 +1,165 @@
+{
+  "scope": "frozen same-P full12layer and complete grouped head equality; no optimizer/Q/training/quality promotion",
+  "passed": true,
+  "cases": [
+    {
+      "id": "case31_opener",
+      "N": 16,
+      "full_layers_exact": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "full_token_logits_exact": true,
+      "all_group_scores_exact": true,
+      "complete_joint_Q30_exact": true,
+      "native_greedy": 177342,
+      "target": {
+        "token": 177341,
+        "token_score": 597390,
+        "group": 243,
+        "group_score": 675227,
+        "joint_Q30": 32912348
+      },
+      "observed_wrong": {
+        "token": 177342,
+        "token_score": 728985,
+        "group": 243,
+        "group_score": 675227,
+        "joint_Q30": 245106559
+      },
+      "exact": true
+    },
+    {
+      "id": "case42_opener",
+      "N": 18,
+      "full_layers_exact": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "full_token_logits_exact": true,
+      "all_group_scores_exact": true,
+      "complete_joint_Q30_exact": true,
+      "native_greedy": 177437,
+      "target": {
+        "token": 177437,
+        "token_score": 850741,
+        "group": 243,
+        "group_score": 840983,
+        "joint_Q30": 1058074174
+      },
+      "observed_wrong": {
+        "token": 177437,
+        "token_score": 850741,
+        "group": 243,
+        "group_score": 840983,
+        "joint_Q30": 1058074174
+      },
+      "exact": true
+    },
+    {
+      "id": "case42_first_wrong_instruction",
+      "N": 23,
+      "full_layers_exact": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "full_token_logits_exact": true,
+      "all_group_scores_exact": true,
+      "complete_joint_Q30_exact": true,
+      "native_greedy": 177452,
+      "target": {
+        "token": 177460,
+        "token_score": 475796,
+        "group": 243,
+        "group_score": 927301,
+        "joint_Q30": 16150489
+      },
+      "observed_wrong": {
+        "token": 177452,
+        "token_score": 711153,
+        "group": 243,
+        "group_score": 927301,
+        "joint_Q30": 585875840
+      },
+      "exact": true
+    },
+    {
+      "id": "case55_opener",
+      "N": 121,
+      "full_layers_exact": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "full_token_logits_exact": true,
+      "all_group_scores_exact": true,
+      "complete_joint_Q30_exact": true,
+      "native_greedy": 178338,
+      "target": {
+        "token": 178302,
+        "token_score": 42550,
+        "group": 244,
+        "group_score": 473790,
+        "joint_Q30": 1837587
+      },
+      "observed_wrong": {
+        "token": 178338,
+        "token_score": 300595,
+        "group": 244,
+        "group_score": 473790,
+        "joint_Q30": 94241861
+      },
+      "exact": true,
+      "historical_wrong_comparator": {
+        "token": 178339,
+        "token_score": 267562,
+        "group": 244,
+        "group_score": 473790,
+        "joint_Q30": 56934747
+      }
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+# A recurrent six-phase token machine: begin, four shared-block applications,
+# finish. Selection and memory-address enables are exported ReGLU weights.
+import toolnet
+from toolnet import tok_feat, eqb, andb, gate_by
+from wire import w_lin
+let a=args();let N=parse_int(a[0]);let V=parse_int(a[1]);let L=parse_int(a[2])
+let g=toolnet.new_graph(1,["phase","active","address","local","token","fault"],[]);let c=g.c
+let phase=tok_feat(g,"phase");let fault=tok_feat(g,"fault")
+let ready=andb(c,[eqb(c,phase,0)],[fault])
+let begin=andb(c,[ready,tok_feat(g,"active")],[])
+let finish=andb(c,[eqb(c,phase,L+1)],[fault])
+let stepterms=[(begin,1),(finish,1)];let nextterms=[(begin,1)]
+for l in 0..L {
+    let b=andb(c,[eqb(c,phase,l+1)],[fault])
+    toolnet.name(g,format("block{}",l),b)
+    let read=b
+    if l==0 { read=w_lin(c,[(b,1),(ready,1),(finish,1)],0) }
+    toolnet.name(g,format("layer{}",l),read)
+    push(stepterms,(b,1));push(nextterms,(b,l+2))
+}
+let step=w_lin(c,stepterms,0)
+toolnet.name(g,"begin",begin);toolnet.name(g,"finish",finish)
+toolnet.name(g,"ready",ready);toolnet.name(g,"step",step)
+toolnet.name(g,"stopped",w_lin(c,[(fault,1),(andb(c,[ready],[tok_feat(g,"active")]),1)],0))
+toolnet.name(g,"next_phase",w_lin(c,[(w_lin(c,nextterms,0),1),(gate_by(c,phase,fault),1)],0))
+for i in 0..N {
+    toolnet.name(g,format("slot{}",i),eqb(c,tok_feat(g,"address"),i))
+    toolnet.name(g,format("position{}",i),eqb(c,tok_feat(g,"local"),i))
+}
+for i in 0..V { toolnet.name(g,format("embedding{}",i),eqb(c,tok_feat(g,"token"),i)) }
+let zero=w_lin(c,[],0)
+toolnet.export(toolnet.built(g,"recurrent_phase",1,0,0,[zero],zero,zero),a[3])

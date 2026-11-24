@@ -1,0 +1,124 @@
+{
+ "siblings": {
+  "own": [
+   "siblings",
+   15,
+   2,
+   1,
+   10,
+   7
+  ],
+  "donor": [
+   "siblings",
+   5,
+   3,
+   0,
+   7,
+   11
+  ],
+  "answer": [
+   "label11",
+   "label11"
+  ],
+  "donor_answer": [
+   "label28",
+   "label20"
+  ],
+  "margin": [
+   719945,
+   559130
+  ],
+  "H4": {
+   "labels": [
+    29,
+    49
+   ],
+   "rows": {
+    "result1 C[29] block1": {
+     "category": "other",
+     "answer": [
+      "label28",
+      "label11"
+     ],
+     "e": 2.3912542700266486,
+     "aligned": true,
+     "margins": [
+      -777892,
+      484337
+     ],
+     "ran": 155,
+     "exact_noop": false,
+     "converged": null,
+     "reading": [
+      "sum:donor,book:donor|sum:new,book:own",
+      "sum:new,book:donor|sum:own,book:own"
+     ]
+    },
+    "result1 C[29] block2": {
+     "category": "kept",
+     "answer": [
+      "label11",
+      "label11"
+     ],
+     "e": 0.011675281240498632,
+     "aligned": true,
+     "margins": [
+      723729,
+      552602
+     ],
+     "ran": 154,
+     "exact_noop": false,
+     "converged": null,
+     "reading": [
+      "sum:new,book:donor|sum:own,book:own",
+      "sum:new,book:donor|sum:own,book:own"
+     ]
+    },
+    "result2 C[49] block1": {
+     "category": "other",
+     "answer": [
+      "label11",
+      "label20"
+     ],
+     "e": 1.0474290415466887,
+     "aligned": true,
+     "margins": [
+      641178,
+      -26519
+     ],
+     "ran": 35,
+     "exact_noop": false,
+     "converged": null,
+     "reading": [
+      "sum:new,book:donor|sum:own,book:own",
+      "sum:donor,book:donor|sum:new,book:own"
+     ]
+    },
+    "result2 C[49] block2": {
+     "category": "kept",
+     "answer": [
+      "label11",
+      "label11"
+     ],
+     "e": 0.7429488669897877,
+     "aligned": true,
+     "margins": [
+      719922,
+      143725
+     ],
+     "ran": 34,
+     "exact_noop": false,
+     "converged": null,
+     "reading": [
+      "sum:new,book:donor|sum:own,book:own",
+      "sum:new,book:donor|sum:own,book:own"
+     ]
+    }
+   },
+   "prediction": {
+    "second_changed": false,
+    "first_kept": true
+   }
+  }
+ }
+}

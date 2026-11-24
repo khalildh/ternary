@@ -1,0 +1,28 @@
+{
+  "command": [
+    "/usr/bin/time",
+    "-l",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/build/tryte_hnet_adapt",
+    "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/graph-train-v2",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/graph-retry-proof16",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/outer-adaptation-v1/language-0512",
+    "16",
+    "2048",
+    ".03",
+    "1"
+  ],
+  "lease": "Parent exclusive2minute grant: replay graph saturation at step15, verify direct finalscale beforeouterupdate",
+  "seconds": 25,
+  "group_rss_limit_kib": 3145728,
+  "minimum_free_percent": 25,
+  "environment": {
+    "TERN_DEVICE": "gpu",
+    "TERN_NO_GPU": "0",
+    "TERN_THREADS": "4",
+    "TERN_GC_MAX_MB": "512",
+    "TERN_TRYTE_VERIFY_RETRY": "1",
+    "TERN_GPU_LOG": "1",
+    "TERN_GPU_LOG_LIMIT": "4"
+  }
+}

@@ -1,0 +1,80 @@
+# Offline import of feed-forward normalized native artifacts into wire programs.
+# This generic serializer introduces no tool/actor policy. Heads/features/
+# positions are deliberately unsupported: intended for composition/control nets.
+import wire as W
+import actor_system as A
+type Graph = { c: W.Circuit,inputs: list[int],outputs: list[int] }
+fn load(path: str) -> Graph {
+    let a = load_tensor(path,"int64",1)
+    assert(len(a) >= 32 & (a[0] == 1 | a[0] == 2),"native graph header")
+    assert(a[3] == 0 & a[5] == 0 & a[6] == 0,"native control importer excludes attention/features/positions")
+    let kind: list[int] = []
+    let row: list[int] = []
+    let value: list[int] = []
+    for w in 0..a[1] { push(kind,-1);push(row,0);push(value,0) }
+    let input_ids: list[int] = []
+    for i in 0..a[17] {
+        let w = a[a[16]+i]
+        assert(w >= 0 & w < a[1] & kind[w] == -1,"native input map")
+        kind[w] = 0
+        push(input_ids,w)
+    }
+    for i in 0..a[13] {
+        let w = a[a[12]+2*i]
+        assert(w >= 0 & w < a[1] & kind[w] == -1,"native constant map")
+        kind[w] = 1
+        value[w] = a[a[12]+2*i+1]
+    }
+    for i in 0..a[4] {
+        let at = a[10]+6*i
+        let w = a[at+1]
+        assert(w >= 0 & w < a[1] & kind[w] == -1,"native output assignment")
+        kind[w] = 2
+        row[w] = at
+    }
+    let c = W.w_new()
+    let map: list[int] = []
+    for w in 0..a[1] {
+        if kind[w] == 0 { push(map,W.w_input(c)) } else {
+            if kind[w] == 1 { push(map,W.w_const(c,value[w])) } else {
+                if kind[w] == 2 {
+                    let terms: list[list[(int,int)]] = []
+                    for side in [2,4] {
+                        let ts: list[(int,int)] = []
+                        let ptr = a[row[w]+side]
+                        let count = a[row[w]+side+1]
+                        for j in 0..count {
+                            let from = a[ptr+2*j]
+                            let coef = a[ptr+2*j+1]
+                            assert(from >= 0 & from < w & coef >= -1 & coef <= 1,"native importer requires topological trit operands")
+                            push(ts,(map[from],coef))
+                        }
+                        push(terms,ts)
+                    }
+                    push(map,W.w_reglu(c,terms[0],0,terms[1],0))
+                } else { push(map,W.w_const(c,0)) }
+            }
+        }
+    }
+    let input: list[int] = []
+    let output: list[int] = []
+    for w in input_ids { push(input,map[w]) }
+    for i in 0..a[19] {
+        let w = a[a[18]+i]
+        assert(w >= 0 & w < len(map),"native output map")
+        push(output,map[w])
+    }
+    return Graph { c: c,inputs: input,outputs: output }
+}
+fn inline(c: W.Circuit,g: Graph,input: list[int]) -> list[int] {
+    assert(len(input) == len(g.inputs),"native inline shape")
+    let slots: list[int] = []
+    for i in 0..W.w_size(g.c) { push(slots,-1) }
+    for i in 0..len(g.inputs) { slots[g.inputs[i]] = i }
+    let ordered: list[int] = []
+    for wire in g.c.inputs {
+        assert(slots[wire] >= 0,"native explicit input order")
+        push(ordered,input[slots[wire]])
+    }
+    return A.mapped(A.inline_graph(c,g.c,ordered),g.outputs)
+}

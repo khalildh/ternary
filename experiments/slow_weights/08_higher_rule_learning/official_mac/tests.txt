@@ -1,0 +1,16 @@
+test_audit (test_higher.T.test_audit) ... <mac_run_root>/higher_rule_learning/validate.py:9: ResourceWarning: unclosed file <_io.TextIOWrapper name='circuit.py' mode='r' encoding='UTF-8'>
+  rep = {}; tree = ast.parse(open("circuit.py").read())
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<mac_run_root>/higher_rule_learning/validate.py:15: ResourceWarning: unclosed file <_io.TextIOWrapper name='evaluate.py' mode='r' encoding='UTF-8'>
+  et = ast.parse(open("evaluate.py").read()); imps = {a.name for n in ast.walk(et) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names} | {n.module for n in ast.walk(et) if isinstance(n, ast.ImportFrom)}
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+ok
+test_hand_is_hypergradient (test_higher.T.test_hand_is_hypergradient) ... ok
+test_learned_matches_reference (test_higher.T.test_learned_matches_reference) ... ok
+test_phi_change_changes_rule_causally (test_higher.T.test_phi_change_changes_rule_causally) ... ok
+test_spd_protect_reject_reload_reset (test_higher.T.test_spd_protect_reject_reload_reset) ... ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 0.116s
+
+OK

@@ -1,0 +1,82 @@
+# TOKENIZER LEGACY_DATA ANNOTATIONS OUT. Roles/modes are independent of loss masks.
+import bpe
+import tryte_mixed as Mixed
+import train_files as Files
+let a = args()
+assert(len(a) == 4, "mixed data: TOKENIZER DATA ANNOTATIONS OUT")
+assert(Files.make_dir(a[3]) == 0, "mixed data requires fresh output")
+let tok = expect(bpe.load(a[0]), "mixed tokenizer")
+let ids = load_tensor(a[1] + "/legacy_ids.npy", "int64", 1)
+let masks = load_tensor(a[1] + "/legacy_mask.npy", "int8", 1)
+let docs = load_tensor(a[1] + "/documents.npy", "int64", 2)
+let roles = load_tensor(a[2] + "/role.npy", "int8", 1)
+let modes = load_tensor(a[2] + "/mode.npy", "int8", 1)
+let prompt_end = load_tensor(a[2] + "/prompt_end.npy", "int64", 1)
+let controls = load_tensor(a[1] + "/controls.npy", "int8", 1)
+assert(len(ids) == len(masks) & len(ids) == len(roles) & len(ids) == len(modes) &
+       len(docs) == len(prompt_end) & len(controls) == tok.nv, "mixed annotation shapes")
+for id in 0..tok.nv { assert((controls[id] != 0) == set_has(tok.special_ids, id), "mixed tokenizer controls differ") }
+let symbols: list[int] = []
+let labels: list[int] = []
+let flags: list[int] = []
+let offsets: list[int] = []
+let output_docs = zeros("int64", [len(docs), 6])
+for d in 0..len(docs) {
+    let first = docs[d][0]
+    let end = docs[d][1]
+    let prompt = prompt_end[d]
+    Mixed.check_prompt(ids, first, prompt)
+    assert(prompt < end, "mixed: missing assistant continuation")
+    let start = len(symbols)
+    let byte_count = 0
+    let supervised_bytes = 0
+    for i in first..end {
+        let id = ids[i]
+        let role = roles[i]
+        let mode = modes[i]
+        assert(id >= 0 & id < tok.nv & (masks[i] == 0 || masks[i] == 1), "mixed ID/loss mask")
+        if i == first {
+            assert(role == 0 & mode == 1 & masks[i] == 0, "mixed initial BOS provenance")
+        } else if i < prompt {
+            assert(role == 3 & masks[i] == 0, "mixed opaque prompt provenance")
+            let boundary = i == first + 1 || i == prompt - 2 || i == prompt - 1
+            assert((mode == 1) == boundary, "mixed payload bytes/trusted markers")
+        } else {
+            assert(role == 0 || role == 1, "mixed assistant provenance")
+            if role == 1 { assert(mode == 1 & masks[i] == 0, "mixed exact masked force") }
+            if mode == 0 { assert(role == 0 & controls[id] == 0, "mixed idle prose source") }
+        }
+        let piece: list[int] = []
+        for byte in tok.pieces[id] { push(piece, byte) }
+        let values = Mixed.encode(id, controls[id] != 0, piece, mode, tok.nv)
+        assert(len(values) > 0, "mixed empty token piece")
+        push(offsets, len(symbols))
+        if mode == 0 {
+            byte_count = byte_count + len(values)
+            supervised_bytes = supervised_bytes + len(values) * masks[i]
+        }
+        for symbol in values {
+            push(symbols, symbol)
+            let label = -1
+            if masks[i] == 1 { label = symbol }
+            push(labels, label)
+            push(flags, 1 - mode)
+        }
+    }
+    assign(output_docs[d], tensor([first,end,start,len(symbols),byte_count,supervised_bytes], "int64"))
+}
+push(offsets, len(symbols))
+save_tensor(a[3] + "/symbols.npy", cast(tensor(symbols, "int64"), "int16"))
+save_tensor(a[3] + "/labels.npy", cast(tensor(labels, "int64"), "int16"))
+save_tensor(a[3] + "/byte_flags.npy", cast(tensor(flags, "int64"), "int8"))
+save_tensor(a[3] + "/legacy_ids.npy", ids)
+save_tensor(a[3] + "/legacy_mask.npy", masks)
+save_tensor(a[3] + "/legacy_offsets.npy", tensor(offsets, "int64"))
+save_tensor(a[3] + "/documents.npy", output_docs)
+save_tensor(a[3] + "/controls.npy", controls)
+save_tensor(a[3] + "/source_roles.npy", roles)
+save_tensor(a[3] + "/native_mode.npy", modes)
+save_tensor(a[3] + "/prompt_end.npy", prompt_end)
+write_file(a[3] + "/annotation_manifest.json", read_file(a[2] + "/manifest.json"))
+write_file(a[3] + "/representation.txt", "mixed-v1: raw natural text; exact legacy controls/tool events; independent provenance\n")
+print(format("mixed data: docs={} native_ids={} model_symbols={}",len(docs),len(ids),len(symbols)))

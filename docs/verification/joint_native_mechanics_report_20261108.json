@@ -1,0 +1,247 @@
+{
+  "artifacts": {
+    "command": {
+      "path": "docs/verification/joint_native_mechanics_command_20261108.json",
+      "sha256": "8273e074a83351dc3f69123bd6e5529fb16ccec88b0eed9b0518402d89a12543",
+      "size": 1024
+    },
+    "donor_execution": {
+      "path": "docs/verification/joint_native_mechanics_donor_execution_20261108.json",
+      "sha256": "b15c15a1a866361c61846221b85ab484ac35ffc7a753b18851fd715485ca4dee",
+      "size": 63482
+    },
+    "guard_execution": {
+      "path": "docs/verification/joint_native_mechanics_guard_execution_20261108.json",
+      "sha256": "23f00b3a80b03a138f77cb17136ee2ff7715ffb98781ca252672c8f3f0f4abdb",
+      "size": 4187
+    },
+    "receipt": {
+      "path": "docs/verification/joint_native_mechanics_receipt_20261108.json",
+      "sha256": "38dee5fbe3de3552daa9b15acf136796acb99545485491c468aee95f04e1929f",
+      "size": 4909
+    },
+    "replay_execution": {
+      "path": "docs/verification/joint_native_mechanics_replay_execution_20261108.json",
+      "sha256": "01e2509dacc630c2adaa2ab083d10b8b21d6080e674b51a28750a7b52cc996fc",
+      "size": 1407
+    },
+    "selection": {
+      "path": "docs/verification/joint_native_mechanics_selection_20261108.json",
+      "sha256": "006c83220d15ac59d4ebe20c8fc8b1442dc4c2ba64c0d6d03f301602bee73318",
+      "size": 640
+    }
+  },
+  "boundaries": {
+    "browser_joint_profile_verified": false,
+    "compiled_skills_executed": false,
+    "frozen_quality_judge_executed": false,
+    "model_peer_network_executed": false,
+    "quality_promotion": false
+  },
+  "candidate_continuation": {
+    "base_rule_domains": {
+      "0.C": {
+        "bias_q32": 132653040,
+        "steps": 4
+      },
+      "0.ga": {
+        "bias_q32": 132653040,
+        "steps": 4
+      },
+      "0.gm": {
+        "bias_q32": 132653040,
+        "steps": 4
+      },
+      "0.o": {
+        "bias_q32": 132653040,
+        "steps": 4
+      },
+      "0.qkv": {
+        "bias_q32": 132653040,
+        "steps": 4
+      },
+      "0.xy": {
+        "bias_q32": 132653040,
+        "steps": 4
+      },
+      "1.C": {
+        "bias_q32": 132653040,
+        "steps": 4
+      },
+      "1.ga": {
+        "bias_q32": 132653040,
+        "steps": 4
+      },
+      "1.gm": {
+        "bias_q32": 132653040,
+        "steps": 4
+      },
+      "1.o": {
+        "bias_q32": 132653040,
+        "steps": 4
+      },
+      "1.qkv": {
+        "bias_q32": 132653040,
+        "steps": 4
+      },
+      "1.xy": {
+        "bias_q32": 132653040,
+        "steps": 4
+      },
+      "E": {
+        "bias_q32": 0,
+        "steps": 0
+      },
+      "gf": {
+        "bias_q32": 132653040,
+        "steps": 4
+      },
+      "grp": {
+        "bias_q32": 132653040,
+        "steps": 4
+      }
+    },
+    "bucket_cursors": [
+      0,
+      2
+    ],
+    "embedding_u_steps": 4,
+    "latent_effective_flips": 370,
+    "latent_offset": 0,
+    "latent_u_steps": 4,
+    "next_schedule_position": 0,
+    "phase_steps": 4,
+    "seeds_i64_decimal": [
+      "123",
+      "0"
+    ]
+  },
+  "identities": {
+    "candidate_package_id": "86f3f7a2f1d3fa03c523f97c2bc086c4d2d407af0ba72959267bf4319d70dbff",
+    "exact_state_inventory_sha256": "4e22b3e9b317acb9981ea6fc41f953db2d071cdc043922256a7a5d2e8c32d12b",
+    "input_inventory_sha256": "ad388a9eeb2a3e2a4991fda5a083e53ec96a2c6cd6f20e35fda0cb37b6e27617",
+    "job_sha256": "83b57502468961048b78f8f91cab01daa4f7fc3bc825cce12fcbe96e08c49af0",
+    "logical_schedule_sha256": "560c8adc394877f9a8ffac26e2ce13a1eb254217d68b332737760da4bad46dcf",
+    "mapping_sha256": "de832892c550f5e3eac6ae59ca8ecb61036a3b6f79132623479fd4e83c04b57b",
+    "parent_package_id": "d11014699950d7cc764899b32698df0569b3a8310ec19e25270f2f8545fca33e",
+    "trainer_sha256": "5fa290090bf31ab004feba949c39ade8e84a8a49283650e6e0a645bdbd9245d3"
+  },
+  "limits": {
+    "maximum_owned_rss_kib": 1048576,
+    "minimum_free_percent": 25,
+    "seconds": 45
+  },
+  "model": {
+    "D": 32,
+    "V": 70,
+    "full_model": false,
+    "layers": 2
+  },
+  "observed": {
+    "authorized_schedule_protected_changes": 2,
+    "changed_continuation_files": 4,
+    "changed_learned_files": 21,
+    "changed_optimizer_files": 48,
+    "cpu_replay_gpu_kernel_dispatches": 0,
+    "exact_state_files": 114,
+    "frozen_parent_files_unchanged": 13,
+    "gpu_kernel_dispatches": 732,
+    "leftover_observed_owned_pids": [],
+    "minimum_free_percent": 62,
+    "peak_owned_rss_kib": 696688,
+    "seconds": 7.289468500006478
+  },
+  "qualification": "unqualified-source-snapshot",
+  "reproduction_dependency": "Retained numeric first/step_3 and relocated bucket artifacts with explicitly expected complete source inventory; regenerate and independently repin an equivalent fixture if those local artifacts are unavailable. Runner compiles the current native program and uses no Python numerical fallback.",
+  "scope": "actual tiny native GPU donor, independent CPU replay and exact candidate selection",
+  "source_continuation": {
+    "base_rule_domains": {
+      "0.C": {
+        "bias_q32": 99878912,
+        "steps": 3
+      },
+      "0.ga": {
+        "bias_q32": 99878912,
+        "steps": 3
+      },
+      "0.gm": {
+        "bias_q32": 99878912,
+        "steps": 3
+      },
+      "0.o": {
+        "bias_q32": 99878912,
+        "steps": 3
+      },
+      "0.qkv": {
+        "bias_q32": 99878912,
+        "steps": 3
+      },
+      "0.xy": {
+        "bias_q32": 99878912,
+        "steps": 3
+      },
+      "1.C": {
+        "bias_q32": 99878912,
+        "steps": 3
+      },
+      "1.ga": {
+        "bias_q32": 99878912,
+        "steps": 3
+      },
+      "1.gm": {
+        "bias_q32": 99878912,
+        "steps": 3
+      },
+      "1.o": {
+        "bias_q32": 99878912,
+        "steps": 3
+      },
+      "1.qkv": {
+        "bias_q32": 99878912,
+        "steps": 3
+      },
+      "1.xy": {
+        "bias_q32": 99878912,
+        "steps": 3
+      },
+      "E": {
+        "bias_q32": 0,
+        "steps": 0
+      },
+      "gf": {
+        "bias_q32": 99878912,
+        "steps": 3
+      },
+      "grp": {
+        "bias_q32": 99878912,
+        "steps": 3
+      }
+    },
+    "bucket_cursors": [
+      0,
+      1
+    ],
+    "embedding_u_steps": 3,
+    "latent_effective_flips": 233,
+    "latent_offset": 0,
+    "latent_u_steps": 3,
+    "next_schedule_position": 3,
+    "phase_steps": 3,
+    "seeds_i64_decimal": [
+      "123",
+      "0"
+    ]
+  },
+  "source_files_sha256": {
+    "crowd/agent_joint_contract.py": "2bba438a2d9621c7255e1fd43595f0f31b05135f35881fb6c6c5ab05bc5806ee",
+    "crowd/agent_joint_jobs.py": "1e24076a0496604bba653c665cd0799be6271d2a701f0ecfd748c3f39154219e",
+    "crowd/agent_joint_package.py": "e690afa305edd4fe38e4a0445a6977a11e2392c36e648935add0611bfbc55777",
+    "crowd/agent_joint_replay.py": "46c1fcaef5dc1443ed9eac9cfe7f7077b583d36ddb3d9ffb248d4116067d39fc",
+    "crowd/agent_joint_schedule.py": "dc50ce12d489857c5a1144dc14d77f6be596224ffd8cf7d07a606e4e684612c9",
+    "crowd/verify_joint_native_mechanics.py": "6aac01b069620beb2e27ade5ec9d0b040f8f4a7960022589c1dc6651cb486481",
+    "docs/local_native_v3_operator_profile.json": "c215457de0a448927ba990e59c60cac107fc1c51d7fe5c77d95f45e3c9456406",
+    "tfs/local_native_profile.py": "f75b1047621e4ac320a048ab6843981aec4b4eb97fe37cdd7e1f4dba4b70a746",
+    "tfs/tools.py": "35dc3a8729180b5a91f92283c420645d690facdd907cb766f18730c3dc650492"
+  },
+  "tested_commit": "5bfc6f880e7de8e31363f78472f072de29993ecc"
+}

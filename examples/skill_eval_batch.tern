@@ -1,0 +1,65 @@
+# Evaluation only: independent full-model contexts, shared immutable skill weights.
+# STEP ARTIFACTS COMPONENTS PREFIXES.npy LENGTHS.npy OUTDIR NEW_TOKEN_BUDGET
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+import skill_session as Skills
+
+HM.forward_only()
+let a = args()
+assert(len(a) == 7, "STEP ARTIFACTS COMPONENTS PREFIXES.npy LENGTHS.npy OUTDIR NEW_TOKEN_BUDGET")
+assert(env("TERN_DEVICE") == "gpu", "native Metal evaluator requires TERN_DEVICE=gpu")
+let cfgdir = a[0]
+if -file_exists(cfgdir + "/cfg.npy") { cfgdir = cfgdir + "/.." }
+let c = Dec.load_cfg(cfgdir)
+let P = Dec.load_params_frozen(c, a[0])
+Dec.load_window(c, a[0])
+let rg = Dec.load_rope_glob(a[0])
+HM.set_rope_glob(rg[0], rg[1])
+let ri = 1
+let ql = 0
+let ry = tensor([0, 0], "int64")
+for dir in [a[0] + "/..", a[0]] {
+    if file_exists(dir + "/ropeint.npy") { ri = load_tensor(dir + "/ropeint.npy", "int64", 1)[0] }
+    if file_exists(dir + "/qlevels.npy") { ql = load_tensor(dir + "/qlevels.npy", "int64", 1)[0] }
+    if file_exists(dir + "/rope.npy") { ry = load_tensor(dir + "/rope.npy", "int64", 1) }
+}
+HM.set_rope_int(ri)
+let cy = c
+if ry[0] > 0 { cy = Dec.with_bt(c, 1, ry[0]) }
+let prefixes = load_tensor(a[3], "int64", 2)
+let lengths = load_tensor(a[4], "int64", 1)
+let budget = parse_int(a[6])
+let shared = Skills.load(a[1], a[2])
+assert(shared.vocabulary == c.V, "skill and model vocabulary mismatch")
+let enabled = tensor([1], "int64")
+for i in 0..len(lengths) {
+    let plen = lengths[i]
+    let n = plen + budget - 1
+    let d = Dec.new_opts(cy, P, 1, n, true, [ry[1], ql, 32, 0, -1, 0, ri, 15])
+    Dec.load_padding(d, a[0])
+    Dec.set_lazy(d, true)
+    let skills = Skills.new_context(shared)
+    let result = zeros("int64", [n, 3]) - 1
+    let used = 0
+    for p in 0..n {
+        let input = d.TOK
+        if p < plen { input = contiguous(prefixes[i][p..p + 1]) }
+        let discard = Dec.step(d, input)
+        let ctrl = Skills.step(skills, input, enabled)
+        let sample = Dec.skill_sample(d, ctrl)
+        launch(record_eval, 1, d.TOK, ctrl, result, p)
+        used = p + 1
+        if p >= plen - 1 {
+            let t = d.TOK[0]
+            if t == 0 | t == 1 | t == 2 | t == 3 | t == 4 { break }
+        }
+    }
+    save_tensor(a[5] + "/" + str(i) + ".npy", result)
+    print(format("case {} positions {} prefix {}", i, used, plen))
+}
+
+gpu kernel record_eval(tok: buf[int64], ctrl: buf[int64], out: buf[int64], p: uint32) group 1 {
+    out[3 * p] = tok[0]
+    out[3 * p + 1] = ctrl[0]
+    out[3 * p + 2] = ctrl[1]
+}

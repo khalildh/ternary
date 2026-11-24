@@ -1,0 +1,9 @@
+# out/results.json sha256 of every earlier experiment under <mac_run_root>, recorded after this run (368-file full list kept on the Mac).
+496d7e9f4d5246190db7dfc78f0cd7ac8cb09edf24b5175a4c8304f1efe9fed0  ./compiled_forward/out/results.json
+0ba0c5bc7041350a40fabd097c6b425414141b17b8be2e7fd129be650d183d03  ./compiled_multilayer/out/results.json
+908a9f2103de6854334b1a9b4b50a60f21e8f356c17c8617d75288b2bf911285  ./general_rule_update/out/results.json
+24bb1154dc0076944b2058109bdd008f07f3844db6c4728674f52ac9c3d45abf  ./higher_rule_learning/out/results.json
+a07ba147ab70f6ee5646ba743e73bfd6a8b9bcc437b8e560b731613163bc2a31  ./out/results.json
+f5b7444a37ef154d5ae3a317babb685ba9ebd259b35601159a22e3e5c73b4336  ./self_parameter_update/out/results.json
+f3824e55eb2e8fb1e5136b2d10121af1aac80126fe64d6cda83f7d5cc94ce1ff  ./self_rule_update/out/results.json
+d6525dde8945b73cfff4cb9753fc31a0e07a0ccdcd6165d5805097c01a89b268  ./spd_rule_update/out/results.json

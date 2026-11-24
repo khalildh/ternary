@@ -1,0 +1,81 @@
+# BASE DATA OUT OUTER DOCUMENTS MAX_SYMBOLS GPU OFFSET
+# Forward-only scoring of aligned checkpoints on unchanged legacy-token spans.
+import hybrid_int_model as HM
+import tryte_hnet as H
+import tryte_hnet_train as Train
+import tryte_hnet_m5c as Main
+import tryte_hnet_alignment as A
+import train_files as Files
+let a = args()
+assert(len(a) == 8, "aligned score: BASE DATA OUT OUTER DOCS MAX GPU OFFSET")
+let count = parse_int(a[4])
+let maximum = parse_int(a[5])
+let gpu = a[6] == "1"
+let offset = parse_int(a[7])
+assert(count > 0 & count <= 1024 & maximum >= 8 & maximum <= 2048 & offset >= 0, "aligned score bounds")
+assert(-gpu || env("TERN_DEVICE") == "gpu", "aligned score GPU environment")
+assert(Files.make_dir(a[2]) == 0, "aligned score requires fresh output")
+let symbols = load_tensor(a[1] + "/symbols.npy", "int16", 1)
+let labels = load_tensor(a[1] + "/labels.npy", "int16", 1)
+let flags = load_tensor(a[1] + "/byte_flags.npy", "int8", 1)
+let docs = load_tensor(a[1] + "/documents.npy", "int64", 2)
+let offsets = load_tensor(a[1] + "/legacy_offsets.npy", "int64", 1)
+assert(offset + count <= len(docs), "aligned score cannot repeat held-out documents")
+let meta = load_tensor(a[3] + "/architecture.npy", "int64", 1)
+assert(len(meta) == 7 & meta[0] == 2 & meta[1] == 1 & meta[6] == 1, "aligned score architecture")
+HM.forward_only()
+let trunk = Main.load(a[0])
+let p = H.load(a[3])
+let result = zeros("float64", [count, 13])
+for d in 0..count {
+    let doc = docs[offset + d]
+    let old_end = doc[1]
+    while offsets[old_end] - doc[2] > maximum + 1 { old_end = old_end - 1 }
+    let w = A.window(symbols, labels, offsets, doc[0], old_end)
+    let start = clock_ns()
+    let encoded = H.encode_mode(p, w.input, true, meta[2])
+    let hidden = zeros("float32", [len(encoded.starts), trunk.cfg.D])
+    if meta[3] == 1 {
+        let X = Main.context(trunk, len(encoded.starts), gpu)
+        hidden = Main.forward(trunk, X, encoded.chunks)
+    }
+    let logits = H.decode(p, encoded, hidden)
+    let byte_nll = 0.0
+    let control_nll = 0.0
+    let byte_count = 0
+    let supervised = 0
+    let correct = 0
+    let predictions = zeros("int64", [offsets[old_end] - doc[2]]) - 1
+    for j in 0..len(w.input) {
+        let row = logits[j]
+        let predicted = targmax(row)
+        let at = w.source_positions[j] + 1
+        predictions[at - doc[2]] = predicted
+        let y = w.targets[j]
+        if y < 0 { continue }
+        supervised = supervised + 1
+        if predicted == y { correct = correct + 1 }
+        let mx = tmax(row)
+        let loss = log(float(tsum(texp(row - mx)))) + float(mx) - float(row[y])
+        if flags[at] != 0 { byte_count = byte_count + 1; byte_nll = byte_nll + loss } else { control_nll = control_nll + loss }
+    }
+    let events = 0
+    let exact = 0
+    for i in doc[0] + 1..old_end {
+        let begin = offsets[i]
+        let end = offsets[i + 1]
+        if end - begin != 5 || flags[begin] != 0 || labels[begin] < 0 { continue }
+        events = events + 1
+        let same = true
+        for at in begin..end { if predictions[at - doc[2]] != symbols[at] { same = false } }
+        if same { exact = exact + 1 }
+    }
+    let seconds = float(clock_ns() - start) / 1000000000.0
+    assign(result[d], tensor([float(offset + d), float(doc[0]), float(old_end), float(len(w.input)),
+        float(byte_count), byte_nll, control_nll, seconds, float(len(encoded.starts)),
+        float(supervised), float(correct), float(events), float(exact)], "float64"))
+    print(format("doc={} bytes={} byte_nll={} control_nll={} chunks={} symbols={} exact_events={} seconds={}",
+        offset + d, byte_count, byte_nll, control_nll, len(encoded.starts), len(w.input), exact, seconds))
+}
+save_tensor(a[2] + "/documents.npy", result)
+write_file(a[2] + "/configuration.txt", join(a, "\n") + "\n")

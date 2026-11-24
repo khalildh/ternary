@@ -1,0 +1,165 @@
+{
+  "version": 1,
+  "capability_order": [
+    "fs",
+    "calc",
+    "json",
+    "spell",
+    "big",
+    "sort",
+    "vm.execute",
+    "web.fetch",
+    "dns.resolve",
+    "ask",
+    "msg",
+    "echo",
+    "sha",
+    "find",
+    "dictionary.lookup",
+    "text.upper",
+    "text.length",
+    "wire.execute",
+    "bind"
+  ],
+  "capability_ids": {
+    "fs": 0,
+    "calc": 1,
+    "json": 2,
+    "spell": 3,
+    "big": 4,
+    "sort": 5,
+    "vm.execute": 6,
+    "web.fetch": 7,
+    "dns.resolve": 8,
+    "ask": 9,
+    "msg": 10,
+    "echo": 11,
+    "sha": 12,
+    "find": 13,
+    "dictionary.lookup": 14,
+    "text.upper": 15,
+    "text.length": 16,
+    "wire.execute": 17,
+    "bind": 18
+  },
+  "operations": {
+    "fs": {
+      "write": 0,
+      "read": 1,
+      "list": 2,
+      "delete": 3
+    },
+    "calc": {
+      "add": 0,
+      "sub": 1,
+      "mul": 2,
+      "div": 3
+    },
+    "json": {
+      "region": 0
+    },
+    "spell": {
+      "spell": 0,
+      "rev": 1,
+      "len": 2,
+      "count": 3,
+      "at": 4
+    },
+    "big": {
+      "add": 0,
+      "sub": 1,
+      "mul": 2,
+      "cmp": 3,
+      "div": 4
+    },
+    "sort": {
+      "sort": 0,
+      "desc": 1,
+      "uniq": 2,
+      "rev": 3,
+      "min": 4,
+      "max": 5,
+      "kth": 6,
+      "count": 7
+    },
+    "vm.execute": {
+      "execute": 0
+    },
+    "web.fetch": {
+      "fetch": 0,
+      "follow": 1
+    },
+    "dns.resolve": {
+      "resolve": 0
+    },
+    "ask": {
+      "invoke": 0
+    },
+    "msg": {
+      "ask": 0,
+      "get": 1,
+      "list": 2,
+      "put": 3
+    },
+    "echo": {
+      "copy_latest": 0
+    },
+    "sha": {
+      "sha256": 0
+    },
+    "find": {
+      "search": 0
+    },
+    "dictionary.lookup": {
+      "define": 0
+    },
+    "text.upper": {
+      "upper": 0
+    },
+    "text.length": {
+      "length": 0
+    },
+    "wire.execute": {
+      "execute": 0
+    },
+    "bind": {
+      "expand": 0
+    }
+  },
+  "component_capability": {
+    "fs": 0,
+    "calc": 1,
+    "json": 2,
+    "spell": 3,
+    "big": 4,
+    "sort": 5,
+    "vm": 6,
+    "fetch": 7,
+    "fetch2": 7,
+    "fetch3": 7,
+    "fetch3_mask": 7,
+    "dns": 8,
+    "ask": 9,
+    "ask_copy": 9,
+    "ask_mask": 9,
+    "msg": 10,
+    "msg_copy": 10,
+    "msg_mask": 10,
+    "echo": 11,
+    "sha": 12,
+    "find": 13,
+    "find_mask": 13,
+    "dictionary": 14,
+    "wire_vm": 17,
+    "bind": 18
+  },
+  "advertisement": "separate proof-bound allowlist; slot presence is not enabled support",
+  "reserved_unadvertised": [
+    "wire.execute",
+    "bind"
+  ],
+  "dns_scope": "standalone MODEL DNS request uses dns.resolve; internal web DNS retains web.fetch ticket",
+  "continuation": "transport phases/copy/mask/pagination reuse their accepted logical ticket",
+  "field_codec": "owned protocol profiles; FS canonical UTF8-byte codec is distinct from legacy token identity",
+  "sha256": "72c299f405c716e8c130e8a8fc370b2bf6f93a1b3eb0c1e5205da45c93e911fb"
+}

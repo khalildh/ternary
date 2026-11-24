@@ -1,0 +1,154 @@
+# STEP LATENT ACTORS SESSION2 CALLS PROMPT.npy TAPE.npy OUT_PREFIX
+# Supplied actions are controller conformance; negative tape IDs use actual GPU
+# skill/model sampling. This experimental entry keeps common/providers unbound.
+import hybrid_int_model as H
+import hybrid_int_decode as D
+import latent_runtime as Lat
+import actor_model as A
+import actor_stage1_core as C
+import actor_stage1_native as R
+import actor_progress as Progress
+
+fn private_snapshot(rt: R.Runtime,actor: int,copy: logic) -> list[tensor[int64,1]] {
+    let st = rt.numeric[actor]
+    let d = rt.bank.decoders[actor]
+    let out: list[tensor[int64,1]] = []
+    for x in [reshape(cast(st.z,"int64"),[-1]),reshape(cast(st.h,"int64"),[-1]),reshape(cast(st.u,"int64"),[-1]),
+              st.steer,st.token,st.valid,st.committed_position,st.control,reshape(cast(st.ledger,"int64"),[-1]),
+              reshape(cast(st.qwords,"int64"),[-1]),st.unit,reshape(cast(st.zmask,"int64"),[-1]),reshape(cast(st.umask,"int64"),[-1]),
+              d.TOK,tensor([D.position(d),st.binding[0]],"int64")] { push(out,x) }
+    for layer in 0..d.c.NL {
+        let kv = D.cache_of(d,layer,d.Tmax)
+        push(out,reshape(cast(kv.0,"int64"),[-1]))
+        push(out,reshape(cast(kv.1,"int64"),[-1]))
+        push(out,reshape(cast(kv.2,"int64"),[-1]))
+        push(out,reshape(cast(kv.3,"int64"),[-1]))
+        push(out,reshape(cast(kv.4,"int64"),[-1]))
+        push(out,reshape(cast(kv.5,"int64"),[-1]))
+    }
+    let present = match rt.skills[actor] { Some(s) => 1, None => 0 }
+    if present == 1 {
+        let s = unwrap(rt.skills[actor])
+        for engine in s.engines { for x in [engine.x,engine.cache,engine.output,engine.clock,engine.pages] { push(out,x) } }
+        for front in s.fronts {
+            for x in [front.input,front.tool_input,front.enabled,front.event,front.active,front.graph.x,front.graph.cache,front.graph.output,front.graph.clock,front.graph.pages] { push(out,x) }
+        }
+        for engine in [s.router,s.commit,s.composition,s.fs.span,s.common_fs.span,s.fs.utf,s.fs.reset] {
+            for x in [engine.x,engine.cache,engine.output,engine.clock,engine.pages] { push(out,x) }
+        }
+        for x in [s.route_input,s.commit_input,s.fields,s.control,s.event,s.source_routes,s.current_owner,s.current_actor_enable,s.resolved_operation,
+                  s.fs.span_input,s.common_fs.span_input,s.fs.utf_input,s.fs.reset_input,s.fs.field_bytes,s.fs.tool_input,s.fs.enabled,s.fs.stable] { push(out,x) }
+        for xs in [s.flags,s.aborts,s.inputs,s.results] { for x in xs { push(out,x) } }
+    }
+    push(out,tensor([present],"int64"))
+    push(out,rt.constraints[actor])
+    if copy { for i in 0..len(out) { out[i] = C.snapshot(out[i]) } }
+    return out
+}
+fn same_private(before: list[tensor[int64,1]],after: list[tensor[int64,1]]) {
+    assert(len(before) == len(after),"private snapshot layout")
+    for i in 0..len(before) { assert(before[i] == after[i],"latent step wrote another actor private buffer "+str(i)) }
+}
+let a = args()
+assert(len(a) == 8 & env("TERN_DEVICE") == "gpu","native actor_stage1_run STEP LATENT ACTORS SESSION2 CALLS PROMPT TAPE OUT")
+let cfg = D.load_cfg(a[0])
+assert(cfg.D == 768 & cfg.NL == 12 & cfg.NG > 0,"actual full next6 required")
+D.load_window(cfg,a[0])
+let rg = D.load_rope_glob(a[0]);H.set_rope_glob(rg[0],rg[1])
+let ri = 1
+let ql = 0
+let ry = tensor([0,0],"int64")
+for dir in [a[0]+"/..",a[0]] {
+    if file_exists(dir+"/ropeint.npy") { ri=load_tensor(dir+"/ropeint.npy","int64",1)[0] }
+    if file_exists(dir+"/qlevels.npy") { ql=load_tensor(dir+"/qlevels.npy","int64",1)[0] }
+    if file_exists(dir+"/rope.npy") { ry=load_tensor(dir+"/rope.npy","int64",1) }
+    if file_exists(dir+"/codegate.npy") { H.set_codegate_rec(load_tensor(dir+"/codegate.npy","int64",1)) }
+}
+H.set_rope_int(ri)
+let P = D.load_params_frozen(cfg,a[0]);H.forward_only()
+let cy = cfg
+if ry[0] > 0 { cy=D.with_bt(cfg,cfg.B,ry[0]) }
+let metadata = load_tensor(a[2]+"/config.npy","int64",1)
+let d = D.new_opts(cy,P,1,metadata[3],true,[ry[1],ql,0,0,-1,0,ri,15])
+D.load_padding(d,a[0]);D.set_lazy(d,false)
+assert(d.mv & d.gpu,"Stage1 fullmodel proof requires native Metal matrix-vector decoder")
+let bank = A.bank(d,metadata[1])
+let lp = Lat.load(a[1],cfg)
+let rt = R.make(bank,a[2],a[3],a[4],lp,load_tensor(a[5],"int64",1))
+let tape = load_tensor(a[6],"int64",2)
+let trace = zeros("int64",[len(tape),16])-1
+let isolation = zeros("int64",[len(tape),4])
+let done = 0
+for tick in 0..len(tape) {
+    let selected=Progress.selected(R.prepare(rt))
+    if selected == None {
+        assert(rt.core.control.output[5] == 0,"actor stopped before supplied conformance actions completed")
+        break
+    }
+    let actor=unwrap(selected)
+    assert(actor == tape[tick][0],"supplied actor differs from compiled runnable selection")
+    let teacher = tape[tick][1]
+    let other = 1-actor
+    let check = teacher == metadata[8]+7 & rt.actors >= 2 & actor < 2
+    let before: list[tensor[int64,1]] = []
+    if check { before=private_snapshot(rt,other,true) }
+    let position = D.position(bank.decoders[actor])
+    if check {
+        let pre=a[7]+".phase"+str(tick)
+        save_tensor(pre+".tokens.npy",contiguous(rt.arena[actor*rt.context..actor*rt.context+position]))
+        save_tensor(pre+".ledger.npy",contiguous(rt.numeric[actor].ledger[0..position]))
+        save_tensor(pre+".initial_z.npy",rt.numeric[actor].z)
+        save_tensor(pre+".h0.npy",rt.numeric[actor].h)
+    }
+    let row = zeros("int64",[16])
+    if teacher >= 0 {
+        # Conformance-only: mirror the teacher proposal into the ordinary sample
+        # buffer too. Numerical re-encoding must still use dedicated committed
+        # st.token, never this proposed THINK. This is not a learned decision.
+        assign(bank.decoders[actor].TOK,contiguous(tape[tick][1..2]))
+        row=R.consume(rt,contiguous(tape[tick][1..2]))
+    } else { row=R.advance(rt) }
+    assign(trace[tick],row)
+    if check {
+        let after=private_snapshot(rt,other,false)
+        same_private(before,after)
+        let compared = len(before)
+        while len(before) > 0 { let released = pop(before) }
+        isolation[tick][0]=1
+        isolation[tick][1]=compared
+        isolation[tick][2]=position
+        isolation[tick][3]=D.position(bank.decoders[actor])
+        if row[3] == 1 {
+            assert(position == D.position(bank.decoders[actor]),"accepted THINK appended a position")
+            assert(tmax(tmax(abs(cast(rt.numeric[actor].z,"int64")))) > 0,"numeric state remained zero")
+            let pre=a[7]+".phase"+str(tick)
+            save_tensor(pre+".authority_input.npy",rt.core.auth_input)
+            save_tensor(pre+".authority_output.npy",rt.core.auth.output)
+            save_tensor(pre+".h1.npy",rt.numeric[actor].h)
+            save_tensor(pre+".z1.npy",rt.numeric[actor].z)
+        } else { assert(D.position(bank.decoders[actor]) == position+1,"refused THINK must commit exactly one position") }
+    }
+    done=done+1
+    if (tick+1) % 8 == 0 { save_tensor(a[7]+".partial.npy",trace);write_file(a[7]+".progress",str(tick+1)) }
+}
+save_tensor(a[7]+".trace.npy",trace)
+save_tensor(a[7]+".state.npy",rt.core.control.output)
+save_tensor(a[7]+".arena.npy",rt.arena)
+save_tensor(a[7]+".calls.npy",rt.calls.ledger.output)
+save_tensor(a[7]+".authority.npy",rt.core.auth.output)
+save_tensor(a[7]+".isolation.npy",isolation)
+C.save_audit(rt.core,a[7])
+let mi=zeros("int64",[len(rt.mask_inputs),len(rt.mask_input)])
+let mo=zeros("int64",[len(rt.mask_outputs),len(rt.mask.output)])
+for i in 0..len(rt.mask_inputs) { assign(mi[i],rt.mask_inputs[i]);assign(mo[i],rt.mask_outputs[i]) }
+save_tensor(a[7]+".mask_input.npy",mi)
+save_tensor(a[7]+".mask_output.npy",mo)
+for actor in 0..rt.actors {
+    let pre = a[7]+".actor"+str(actor)
+    Lat.save_state(rt.numeric[actor],pre,actor+1)
+    save_tensor(pre+".position.npy",tensor([D.position(bank.decoders[actor])],"int64"))
+}
+write_file(a[7]+".progress",str(done))
+print(format("Stage1 experimental actual next6: {} supplied actions,{} model work,{} calls; common/providers unbound",done,rt.core.control.output[2],rt.calls.ledger.output[1]))
+
+print("actor progress:", Progress.read(rt.core.control.output, rt.actors))

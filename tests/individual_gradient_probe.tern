@@ -1,0 +1,20 @@
+# Device-level checks for the independent-record accumulator and clip units.
+import latent_kernels as L
+import hybrid_int_kernels as K
+let sum=zeros("int32",[6]); let rows=zeros("int32",[2])
+let flags=tensor([1,0],"int32")
+let first=tensor([1,2,3,999,999,999],"int32")
+launch(L.accumulate_head,1,sum,first,flags,rows,3,6)
+assert(sum==tensor([1,2,3,0,0,0],"int32"),"must ignore stale untouched E gradients")
+assign(flags,tensor([0,1],"int32"))
+let second=tensor([999,999,999,4,5,6],"int32")
+launch(L.accumulate_head,1,sum,second,flags,rows,3,6)
+assert(sum==tensor([1,2,3,4,5,6],"int32") & rows==tensor([1,1],"int32"),"sum and union across independent records")
+let sq=tensor([17592186044416,0],"int64")
+let table=tensor([0,1,24,0,0,0],"int64")
+let gm=zeros("int64",[4]); let fl=zeros("int32",[2])
+launch(K.rclip,1,sq,table,gm,fl,1,256,1)
+assert(gm[0]==16384,"clip for one input position")
+launch(K.rclip,1,sq,table,gm,fl,1,1024,1)
+assert(gm[0]==65536,"clip must count all four accumulated positions")
+print("individual gradient union and clipping units verified")

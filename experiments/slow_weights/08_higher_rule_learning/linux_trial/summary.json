@@ -1,0 +1,1156 @@
+{
+ "conditions": {
+  "matched": {
+   "learned": {
+    "auc[mean,sd]": [
+     -1.044,
+     0.043
+    ],
+    "@50": [
+     -0.41,
+     0.068
+    ],
+    "@100": [
+     -0.986,
+     0.035
+    ],
+    "@200": [
+     -1.737,
+     0.04
+    ],
+    "diverged": 0
+   },
+   "learned_random_init": {
+    "auc[mean,sd]": [
+     -0.727,
+     0.084
+    ],
+    "@50": [
+     -0.295,
+     0.044
+    ],
+    "@100": [
+     -0.702,
+     0.088
+    ],
+    "@200": [
+     -1.184,
+     0.146
+    ],
+    "diverged": 0
+   },
+   "hand_outer_trained": {
+    "auc[mean,sd]": [
+     -0.885,
+     0.038
+    ],
+    "@50": [
+     -0.4,
+     0.038
+    ],
+    "@100": [
+     -0.843,
+     0.048
+    ],
+    "@200": [
+     -1.411,
+     0.039
+    ],
+    "diverged": 0
+   },
+   "hand_stage07": {
+    "auc[mean,sd]": [
+     -0.812,
+     0.044
+    ],
+    "@50": [
+     -0.346,
+     0.037
+    ],
+    "@100": [
+     -0.782,
+     0.061
+    ],
+    "@200": [
+     -1.306,
+     0.042
+    ],
+    "diverged": 0
+   },
+   "learned_no_B_write": {
+    "auc[mean,sd]": [
+     -0.729,
+     0.046
+    ],
+    "@50": [
+     -0.294,
+     0.04
+    ],
+    "@100": [
+     -0.706,
+     0.066
+    ],
+    "@200": [
+     -1.189,
+     0.044
+    ],
+    "diverged": 0
+   },
+   "B0_fixed": {
+    "auc[mean,sd]": [
+     -0.729,
+     0.046
+    ],
+    "@50": [
+     -0.294,
+     0.04
+    ],
+    "@100": [
+     -0.706,
+     0.066
+    ],
+    "@200": [
+     -1.189,
+     0.044
+    ],
+    "diverged": 0
+   },
+   "fixedP_learned_100steps": {
+    "auc[mean,sd]": [
+     -1.279,
+     0.028
+    ],
+    "@50": [
+     -0.627,
+     0.053
+    ],
+    "@100": [
+     -1.276,
+     0.032
+    ],
+    "@200": [
+     -1.936,
+     0.03
+    ],
+    "diverged": 0
+   },
+   "fixedP_learned_200train": {
+    "auc[mean,sd]": [
+     -1.864,
+     0.029
+    ],
+    "@50": [
+     -1.298,
+     0.101
+    ],
+    "@100": [
+     -1.967,
+     0.044
+    ],
+    "@200": [
+     -2.327,
+     0.011
+    ],
+    "diverged": 0
+   },
+   "SGD_tuned": {
+    "auc[mean,sd]": [
+     -1.74,
+     0.05
+    ],
+    "@50": [
+     -1.188,
+     0.12
+    ],
+    "@100": [
+     -1.859,
+     0.04
+    ],
+    "@200": [
+     -2.172,
+     0.05
+    ],
+    "diverged": 0
+   },
+   "NLMS_tuned": {
+    "auc[mean,sd]": [
+     -2.059,
+     0.031
+    ],
+    "@50": [
+     -1.813,
+     0.045
+    ],
+    "@100": [
+     -2.142,
+     0.044
+    ],
+    "@200": [
+     -2.221,
+     0.027
+    ],
+    "diverged": 0
+   },
+   "Adam_tuned": {
+    "auc[mean,sd]": [
+     -1.523,
+     0.044
+    ],
+    "@50": [
+     -0.831,
+     0.044
+    ],
+    "@100": [
+     -1.584,
+     0.07
+    ],
+    "@200": [
+     -2.154,
+     0.039
+    ],
+    "diverged": 0
+   },
+   "NLMS_tuned_58pass_compute_ref": {
+    "auc[mean,sd]": [
+     -2.213,
+     0.023
+    ],
+    "@50": [
+     -2.226,
+     0.044
+    ],
+    "@100": [
+     -2.191,
+     0.044
+    ],
+    "@200": [
+     -2.221,
+     0.027
+    ],
+    "diverged": 0
+   },
+   "OLS_200_reference": {
+    "auc[mean,sd]": [
+     -2.57,
+     0.009
+    ],
+    "@50": [
+     -2.548,
+     0.011
+    ],
+    "@100": [
+     -2.574,
+     0.009
+    ],
+    "@200": [
+     -2.588,
+     0.008
+    ],
+    "diverged": 0
+   },
+   "paired_auc_learned_beats": {
+    "learned_random_init": 0.947,
+    "hand_outer_trained": 0.82,
+    "hand_stage07": 0.873,
+    "learned_no_B_write": 0.947,
+    "B0_fixed": 0.947,
+    "fixedP_learned_100steps": 0.227,
+    "fixedP_learned_200train": 0.0,
+    "SGD_tuned": 0.047,
+    "NLMS_tuned": 0.0,
+    "Adam_tuned": 0.093,
+    "NLMS_tuned_58pass_compute_ref": 0.0,
+    "OLS_200_reference": 0.0
+   },
+   "per_seed_auc_learned_minus_hand_trained": [
+    -0.111,
+    -0.116,
+    -0.188,
+    -0.17,
+    -0.212
+   ],
+   "controls": {
+    "no_write_equals_B0_all": true,
+    "reset_all": true
+   }
+  },
+  "ood_rotation": {
+   "learned": {
+    "auc[mean,sd]": [
+     -1.069,
+     0.028
+    ],
+    "@50": [
+     -0.45,
+     0.053
+    ],
+    "@100": [
+     -0.995,
+     0.05
+    ],
+    "@200": [
+     -1.762,
+     0.018
+    ],
+    "diverged": 0
+   },
+   "learned_random_init": {
+    "auc[mean,sd]": [
+     -0.74,
+     0.077
+    ],
+    "@50": [
+     -0.328,
+     0.038
+    ],
+    "@100": [
+     -0.704,
+     0.059
+    ],
+    "@200": [
+     -1.188,
+     0.146
+    ],
+    "diverged": 0
+   },
+   "hand_outer_trained": {
+    "auc[mean,sd]": [
+     -0.893,
+     0.04
+    ],
+    "@50": [
+     -0.429,
+     0.042
+    ],
+    "@100": [
+     -0.84,
+     0.053
+    ],
+    "@200": [
+     -1.409,
+     0.047
+    ],
+    "diverged": 0
+   },
+   "hand_stage07": {
+    "auc[mean,sd]": [
+     -0.823,
+     0.034
+    ],
+    "@50": [
+     -0.382,
+     0.029
+    ],
+    "@100": [
+     -0.778,
+     0.052
+    ],
+    "@200": [
+     -1.309,
+     0.033
+    ],
+    "diverged": 0
+   },
+   "learned_no_B_write": {
+    "auc[mean,sd]": [
+     -0.741,
+     0.033
+    ],
+    "@50": [
+     -0.331,
+     0.027
+    ],
+    "@100": [
+     -0.706,
+     0.051
+    ],
+    "@200": [
+     -1.187,
+     0.031
+    ],
+    "diverged": 0
+   },
+   "B0_fixed": {
+    "auc[mean,sd]": [
+     -0.741,
+     0.033
+    ],
+    "@50": [
+     -0.331,
+     0.027
+    ],
+    "@100": [
+     -0.706,
+     0.051
+    ],
+    "@200": [
+     -1.187,
+     0.031
+    ],
+    "diverged": 0
+   },
+   "fixedP_learned_100steps": {
+    "auc[mean,sd]": [
+     -1.145,
+     0.035
+    ],
+    "@50": [
+     -0.55,
+     0.059
+    ],
+    "@100": [
+     -1.085,
+     0.081
+    ],
+    "@200": [
+     -1.799,
+     0.049
+    ],
+    "diverged": 0
+   },
+   "fixedP_learned_200train": {
+    "auc[mean,sd]": [
+     -1.749,
+     0.041
+    ],
+    "@50": [
+     -1.162,
+     0.036
+    ],
+    "@100": [
+     -1.863,
+     0.055
+    ],
+    "@200": [
+     -2.222,
+     0.065
+    ],
+    "diverged": 0
+   },
+   "SGD_tuned": {
+    "auc[mean,sd]": [
+     -1.714,
+     0.024
+    ],
+    "@50": [
+     -1.131,
+     0.035
+    ],
+    "@100": [
+     -1.886,
+     0.04
+    ],
+    "@200": [
+     -2.125,
+     0.056
+    ],
+    "diverged": 0
+   },
+   "NLMS_tuned": {
+    "auc[mean,sd]": [
+     -2.058,
+     0.009
+    ],
+    "@50": [
+     -1.779,
+     0.055
+    ],
+    "@100": [
+     -2.194,
+     0.037
+    ],
+    "@200": [
+     -2.201,
+     0.029
+    ],
+    "diverged": 0
+   },
+   "Adam_tuned": {
+    "auc[mean,sd]": [
+     -1.505,
+     0.027
+    ],
+    "@50": [
+     -0.798,
+     0.073
+    ],
+    "@100": [
+     -1.565,
+     0.055
+    ],
+    "@200": [
+     -2.152,
+     0.056
+    ],
+    "diverged": 0
+   },
+   "NLMS_tuned_58pass_compute_ref": {
+    "auc[mean,sd]": [
+     -2.211,
+     0.009
+    ],
+    "@50": [
+     -2.205,
+     0.023
+    ],
+    "@100": [
+     -2.226,
+     0.034
+    ],
+    "@200": [
+     -2.201,
+     0.029
+    ],
+    "diverged": 0
+   },
+   "OLS_200_reference": {
+    "auc[mean,sd]": [
+     -2.58,
+     0.008
+    ],
+    "@50": [
+     -2.56,
+     0.007
+    ],
+    "@100": [
+     -2.584,
+     0.007
+    ],
+    "@200": [
+     -2.597,
+     0.009
+    ],
+    "diverged": 0
+   },
+   "paired_auc_learned_beats": {
+    "learned_random_init": 0.92,
+    "hand_outer_trained": 0.847,
+    "hand_stage07": 0.94,
+    "learned_no_B_write": 0.94,
+    "B0_fixed": 0.94,
+    "fixedP_learned_100steps": 0.347,
+    "fixedP_learned_200train": 0.033,
+    "SGD_tuned": 0.06,
+    "NLMS_tuned": 0.0,
+    "Adam_tuned": 0.12,
+    "NLMS_tuned_58pass_compute_ref": 0.0,
+    "OLS_200_reference": 0.0
+   },
+   "per_seed_auc_learned_minus_hand_trained": [
+    -0.174,
+    -0.124,
+    -0.167,
+    -0.272,
+    -0.143
+   ],
+   "controls": {
+    "no_write_equals_B0_all": true,
+    "reset_all": true
+   }
+  },
+  "ood_spectrum": {
+   "learned": {
+    "auc[mean,sd]": [
+     -0.599,
+     0.113
+    ],
+    "@50": [
+     -0.34,
+     0.118
+    ],
+    "@100": [
+     -0.557,
+     0.173
+    ],
+    "@200": [
+     -0.899,
+     0.098
+    ],
+    "diverged": 0
+   },
+   "learned_random_init": {
+    "auc[mean,sd]": [
+     -0.711,
+     0.095
+    ],
+    "@50": [
+     -0.351,
+     0.097
+    ],
+    "@100": [
+     -0.69,
+     0.081
+    ],
+    "@200": [
+     -1.091,
+     0.122
+    ],
+    "diverged": 0
+   },
+   "hand_outer_trained": {
+    "auc[mean,sd]": [
+     -0.782,
+     0.073
+    ],
+    "@50": [
+     -0.388,
+     0.077
+    ],
+    "@100": [
+     -0.775,
+     0.081
+    ],
+    "@200": [
+     -1.184,
+     0.082
+    ],
+    "diverged": 0
+   },
+   "hand_stage07": {
+    "auc[mean,sd]": [
+     -0.762,
+     0.066
+    ],
+    "@50": [
+     -0.381,
+     0.076
+    ],
+    "@100": [
+     -0.748,
+     0.066
+    ],
+    "@200": [
+     -1.155,
+     0.075
+    ],
+    "diverged": 0
+   },
+   "learned_no_B_write": {
+    "auc[mean,sd]": [
+     -0.712,
+     0.068
+    ],
+    "@50": [
+     -0.353,
+     0.085
+    ],
+    "@100": [
+     -0.692,
+     0.061
+    ],
+    "@200": [
+     -1.09,
+     0.069
+    ],
+    "diverged": 0
+   },
+   "B0_fixed": {
+    "auc[mean,sd]": [
+     -0.712,
+     0.068
+    ],
+    "@50": [
+     -0.353,
+     0.085
+    ],
+    "@100": [
+     -0.692,
+     0.061
+    ],
+    "@200": [
+     -1.09,
+     0.069
+    ],
+    "diverged": 0
+   },
+   "fixedP_learned_100steps": {
+    "auc[mean,sd]": [
+     0.303,
+     0.35
+    ],
+    "@50": [
+     0.421,
+     0.241
+    ],
+    "@100": [
+     0.29,
+     0.324
+    ],
+    "@200": [
+     0.197,
+     0.501
+    ],
+    "diverged": 1
+   },
+   "fixedP_learned_200train": {
+    "auc[mean,sd]": [
+     0.271,
+     0.445
+    ],
+    "@50": [
+     0.406,
+     0.308
+    ],
+    "@100": [
+     0.227,
+     0.409
+    ],
+    "@200": [
+     0.18,
+     0.737
+    ],
+    "diverged": 7
+   },
+   "SGD_tuned": {
+    "auc[mean,sd]": [
+     2.291,
+     0.289
+    ],
+    "@50": [
+     1.351,
+     0.356
+    ],
+    "@100": [
+     2.055,
+     0.263
+    ],
+    "@200": [
+     3.468,
+     0.491
+    ],
+    "diverged": 35
+   },
+   "NLMS_tuned": {
+    "auc[mean,sd]": [
+     -1.771,
+     0.049
+    ],
+    "@50": [
+     -1.392,
+     0.093
+    ],
+    "@100": [
+     -1.78,
+     0.052
+    ],
+    "@200": [
+     -2.14,
+     0.021
+    ],
+    "diverged": 0
+   },
+   "Adam_tuned": {
+    "auc[mean,sd]": [
+     -1.099,
+     0.049
+    ],
+    "@50": [
+     -0.555,
+     0.043
+    ],
+    "@100": [
+     -1.093,
+     0.031
+    ],
+    "@200": [
+     -1.649,
+     0.108
+    ],
+    "diverged": 0
+   },
+   "NLMS_tuned_58pass_compute_ref": {
+    "auc[mean,sd]": [
+     -2.171,
+     0.02
+    ],
+    "@50": [
+     -2.19,
+     0.038
+    ],
+    "@100": [
+     -2.128,
+     0.038
+    ],
+    "@200": [
+     -2.197,
+     0.014
+    ],
+    "diverged": 0
+   },
+   "OLS_200_reference": {
+    "auc[mean,sd]": [
+     -2.566,
+     0.008
+    ],
+    "@50": [
+     -2.542,
+     0.009
+    ],
+    "@100": [
+     -2.571,
+     0.009
+    ],
+    "@200": [
+     -2.585,
+     0.008
+    ],
+    "diverged": 0
+   },
+   "paired_auc_learned_beats": {
+    "learned_random_init": 0.387,
+    "hand_outer_trained": 0.287,
+    "hand_stage07": 0.32,
+    "learned_no_B_write": 0.393,
+    "B0_fixed": 0.393,
+    "fixedP_learned_100steps": 0.813,
+    "fixedP_learned_200train": 0.687,
+    "SGD_tuned": 0.947,
+    "NLMS_tuned": 0.0,
+    "Adam_tuned": 0.12,
+    "NLMS_tuned_58pass_compute_ref": 0.0,
+    "OLS_200_reference": 0.0
+   },
+   "per_seed_auc_learned_minus_hand_trained": [
+    0.135,
+    0.269,
+    0.1,
+    0.321,
+    0.095
+   ],
+   "controls": {
+    "no_write_equals_B0_all": true,
+    "reset_all": true
+   }
+  }
+ },
+ "curves_matched_mean_over_seeds": {
+  "learned": {
+   "20": 0.04,
+   "40": -0.283,
+   "50": -0.41,
+   "60": -0.567,
+   "80": -0.758,
+   "100": -0.986,
+   "120": -1.211,
+   "140": -1.341,
+   "160": -1.487,
+   "180": -1.609,
+   "200": -1.737
+  },
+  "hand_outer_trained": {
+   "20": 0.05,
+   "40": -0.269,
+   "50": -0.4,
+   "60": -0.523,
+   "80": -0.689,
+   "100": -0.843,
+   "120": -0.977,
+   "140": -1.09,
+   "160": -1.206,
+   "180": -1.308,
+   "200": -1.411
+  },
+  "fixedP_learned_200train": {
+   "20": -0.531,
+   "40": -1.131,
+   "50": -1.298,
+   "60": -1.505,
+   "80": -1.797,
+   "100": -1.967,
+   "120": -2.105,
+   "140": -2.206,
+   "160": -2.222,
+   "180": -2.289,
+   "200": -2.327
+  },
+  "NLMS_tuned": {
+   "20": -0.886,
+   "40": -1.549,
+   "50": -1.813,
+   "60": -1.933,
+   "80": -2.106,
+   "100": -2.142,
+   "120": -2.237,
+   "140": -2.214,
+   "160": -2.201,
+   "180": -2.222,
+   "200": -2.221
+  },
+  "B0_fixed": {
+   "20": 0.098,
+   "40": -0.182,
+   "50": -0.294,
+   "60": -0.399,
+   "80": -0.561,
+   "100": -0.706,
+   "120": -0.822,
+   "140": -0.917,
+   "160": -1.019,
+   "180": -1.106,
+   "200": -1.189
+  }
+ },
+ "compute": {
+  "circuit_macs_per_call": {
+   "learned": 4400,
+   "learned_random_init": 4400,
+   "hand_outer_trained": 2024,
+   "hand_stage07": 2024,
+   "B0_fixed": 1448,
+   "fixedP_learned": 1448
+  },
+  "nlms_passes": [
+   58,
+   58,
+   58,
+   58,
+   58
+  ],
+  "wall_ms_per_task_mean": {
+   "learned": 26.74,
+   "learned_random_init": 27.27,
+   "hand_outer_trained": 24.95,
+   "hand_stage07": 24.52,
+   "learned_no_B_write": 26.33,
+   "B0_fixed": 22.36,
+   "fixedP_learned_100steps": 22.51,
+   "fixedP_learned_200train": 36.26,
+   "SGD_tuned": 0.39,
+   "NLMS_tuned": 0.57,
+   "Adam_tuned": 1.34,
+   "NLMS_tuned_58pass_compute_ref": 45.89,
+   "OLS_200_reference": 0.32
+  }
+ },
+ "exposure_seed0": {
+  "learned": {
+   "labels_seen": 960000,
+   "heldout_points_seen": 307200,
+   "learner_steps_unrolled": 480000,
+   "train_wall_s": 19.331164924000404,
+   "skipped_nonfinite": 0
+  },
+  "hand": {
+   "labels_seen": 960000,
+   "heldout_points_seen": 307200,
+   "learner_steps_unrolled": 480000,
+   "train_wall_s": 13.751456814000449,
+   "skipped_nonfinite": 0
+  },
+  "fixedP": {
+   "labels_seen": 960000,
+   "heldout_points_seen": 307200,
+   "learner_steps_unrolled": 480000,
+   "train_wall_s": 8.020047400000294,
+   "skipped_nonfinite": 0
+  },
+  "baseline_tuning_labels": {
+   "SGD": 24000,
+   "NLMS": 20000,
+   "Adam": 20000
+  }
+ },
+ "hand_beta_trained": [
+  0.64,
+  0.8112,
+  0.9362,
+  0.875,
+  0.7365
+ ],
+ "dmax": {
+  "learned": 0.005,
+  "hand": 0.005
+ },
+ "rule_probe": [
+  {
+   "max_abs_dB_trained_minus_random_init": 0.010000000000000009,
+   "median_cos_dB_trained_vs_hand": 0.21237980662234118,
+   "fixed_hash_trained_ne_random": true
+  },
+  {
+   "max_abs_dB_trained_minus_random_init": 0.007225704571522051,
+   "median_cos_dB_trained_vs_hand": 0.1297512209399121,
+   "fixed_hash_trained_ne_random": true
+  },
+  {
+   "max_abs_dB_trained_minus_random_init": 0.00851082842863038,
+   "median_cos_dB_trained_vs_hand": 0.5350501163369354,
+   "fixed_hash_trained_ne_random": true
+  },
+  {
+   "max_abs_dB_trained_minus_random_init": 0.010000000000000231,
+   "median_cos_dB_trained_vs_hand": 0.090330411532308,
+   "fixed_hash_trained_ne_random": true
+  },
+  {
+   "max_abs_dB_trained_minus_random_init": 0.010000000000000009,
+   "median_cos_dB_trained_vs_hand": 0.5866295105051754,
+   "fixed_hash_trained_ne_random": true
+  }
+ ],
+ "checkpoint": [
+  {
+   "theta_identical": true,
+   "forward_identical": true,
+   "fixed_hash_equal": true,
+   "B_differs_from_B0": true
+  },
+  {
+   "theta_identical": true,
+   "forward_identical": true,
+   "fixed_hash_equal": true,
+   "B_differs_from_B0": true
+  },
+  {
+   "theta_identical": true,
+   "forward_identical": true,
+   "fixed_hash_equal": true,
+   "B_differs_from_B0": true
+  },
+  {
+   "theta_identical": true,
+   "forward_identical": true,
+   "fixed_hash_equal": true,
+   "B_differs_from_B0": true
+  },
+  {
+   "theta_identical": true,
+   "forward_identical": true,
+   "fixed_hash_equal": true,
+   "B_differs_from_B0": true
+  }
+ ],
+ "B_diag_matched_task0": [
+  {
+   "B_learned_traj_norm_change": 0.6752503288814588,
+   "B_hand_traj_norm_change": 0.2312304252807509,
+   "P_end_min_eig_ge_eps": true
+  },
+  {
+   "B_learned_traj_norm_change": 0.6982221232401693,
+   "B_hand_traj_norm_change": 0.2740586474189,
+   "P_end_min_eig_ge_eps": true
+  },
+  {
+   "B_learned_traj_norm_change": 0.42483262194856153,
+   "B_hand_traj_norm_change": 0.2829664663378745,
+   "P_end_min_eig_ge_eps": true
+  },
+  {
+   "B_learned_traj_norm_change": 0.7181719112961983,
+   "B_hand_traj_norm_change": 0.23644059005362858,
+   "P_end_min_eig_ge_eps": true
+  },
+  {
+   "B_learned_traj_norm_change": 0.5063878978298394,
+   "B_hand_traj_norm_change": 0.267143507295091,
+   "P_end_min_eig_ge_eps": true
+  }
+ ],
+ "train_curves_first_last": [
+  {
+   "learned": [
+    -0.5505939652517816,
+    -0.7925651978060603
+   ],
+   "hand": [
+    -0.7380547499463782,
+    -0.6156502912303834
+   ],
+   "fixedP": [
+    -0.6159617637178819,
+    -1.018267514606413
+   ]
+  },
+  {
+   "learned": [
+    -0.7462940055053027,
+    -0.8408278235566741
+   ],
+   "hand": [
+    -0.8697395969379894,
+    -0.6953454787505794
+   ],
+   "fixedP": [
+    -0.7051342717138701,
+    -1.1399080208400625
+   ]
+  },
+  {
+   "learned": [
+    -0.47595155603127465,
+    -0.839934896238344
+   ],
+   "hand": [
+    -0.6270790817756113,
+    -0.6508550042434246
+   ],
+   "fixedP": [
+    -0.5119413347362345,
+    -1.0103552623873437
+   ]
+  },
+  {
+   "learned": [
+    -0.5543794976382148,
+    -0.9360923595775796
+   ],
+   "hand": [
+    -0.7149579126557513,
+    -0.7489107751150159
+   ],
+   "fixedP": [
+    -0.5760472441603223,
+    -0.9569007913867286
+   ]
+  },
+  {
+   "learned": [
+    -0.6714161505762175,
+    -0.8219013949331065
+   ],
+   "hand": [
+    -0.7397719847029172,
+    -0.6294577418196279
+   ],
+   "fixedP": [
+    -0.565572136823635,
+    -1.016156074914758
+   ]
+  }
+ ],
+ "tuning_best": [
+  {
+   "SGD": 0.2,
+   "NLMS": 1.0,
+   "Adam": 0.1
+  },
+  {
+   "SGD": 0.2,
+   "NLMS": 1.0,
+   "Adam": 0.1
+  },
+  {
+   "SGD": 0.2,
+   "NLMS": 1.0,
+   "Adam": 0.1
+  },
+  {
+   "SGD": 0.2,
+   "NLMS": 1.0,
+   "Adam": 0.1
+  },
+  {
+   "SGD": 0.2,
+   "NLMS": 1.0,
+   "Adam": 0.1
+  }
+ ],
+ "total_wall_s": 123.71198997800002,
+ "env": {
+  "python": "3.11.18",
+  "numpy": "2.4.3",
+  "machine": "x86_64",
+  "threads": "1"
+ }
+}

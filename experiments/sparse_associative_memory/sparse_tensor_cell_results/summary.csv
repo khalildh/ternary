@@ -1,0 +1,9 @@
+roles,cell_kind,erased_per_cue,queries,exact,exact_se
+5,counter,0,192,1.0,0.0
+5,counter,2,192,0.9166666666666666,0.01877891289304161
+5,clipped_trit,0,192,1.0,0.0
+5,clipped_trit,2,192,0.9270833333333334,0.027559909490256152
+8,counter,0,192,1.0,0.0
+8,counter,2,192,0.984375,0.0
+8,clipped_trit,0,192,1.0,0.0
+8,clipped_trit,2,192,0.984375,0.0

@@ -95,8 +95,10 @@ def job_args(state, data, steps, seq, seed, opts=DEFAULT_OPTS, lora_from=None, e
     return a
 
 
-def run(cmd, log=None, threads=2, timeout=None, env=None):
-    e = {**os.environ, "TERN_DEVICE": "cpu", "TERN_THREADS": str(threads), **(env or {})}
+def run(cmd, log=None, threads=2, timeout=None, env=None, device="cpu"):
+    """Run a tern program (nice). device: TERN_DEVICE, cpu or gpu (the trainer's GPU path gives the same integers:
+    docs/wasm.md "Training on WebGPU"; a native Metal job takes ~7 s and ~4.4 GB, the CPU's ~125 s and ~12 GB)."""
+    e = {**os.environ, "TERN_DEVICE": device, "TERN_THREADS": str(threads), **(env or {})}
     p = subprocess.run(["nice"] + [str(c) for c in cmd], capture_output=True, text=True, env=e, timeout=timeout,
                        cwd=ROOT)
     if log:
@@ -107,39 +109,69 @@ def run(cmd, log=None, threads=2, timeout=None, env=None):
     return p.stdout
 
 
-def run_job(trainer, run_dir, state, data, steps, seq, seed, opts=DEFAULT_OPTS, lora_from=None, threads=2):
+def run_job(trainer, run_dir, state, data, steps, seq, seed, opts=DEFAULT_OPTS, lora_from=None, threads=2, device="cpu"):
     """Run a job; returns (the result dir RUN/step_NNNNN, the trainer's output)."""
     run_dir = Path(run_dir)
     if run_dir.exists():
         shutil.rmtree(run_dir)
     run_dir.parent.mkdir(parents=True, exist_ok=True)
     out = run([trainer, "train", run_dir] + job_args(state, data, steps, seq, seed, opts, lora_from),
-              threads=threads)
+              threads=threads, device=device)
     return run_dir / f"step_{steps:05d}", out
 
 
-def evaluate(trainer, state, data, eval_tokens, seq, lora_from=None, threads=2):
+def evaluate(trainer, state, data, eval_tokens, seq, lora_from=None, threads=2, device="cpu"):
     """The trainer's eval of a state (base + adapters with lora_from) on DATA/valid.bin: nats per token."""
     cmd = [trainer, "eval", state, f"data={data}", f"eval_tokens={eval_tokens}", "batch=1", f"seq={seq}"]
     if lora_from:
         cmd.append(f"lora_from={lora_from}")
-    for ln in run(cmd, threads=threads).splitlines():
+    for ln in run(cmd, threads=threads, device=device).splitlines():
         if ln.startswith("eval "):
             return float(ln.split()[3])
     raise RuntimeError("eval: no loss line")
 
 
-def merge(tool, out, names, round_state, results, threads=2):
-    """The round's next state (crowd_llm_tool merge) over the file names `names`."""
+def frac(x):
+    """x (a number, or a string such as 0.7 or 7/10) as the merge's N/D."""
+    from fractions import Fraction
+    f = Fraction(str(x)).limit_denominator(10000)
+    return f"{f.numerator}/{f.denominator}"
+
+
+def merge(tool, out, names, round_state, results, threads=2, momentum="mean", base=None, outer=None, clip=0):
+    """The round's next state (crowd_llm_tool merge) over the file names `names`; momentum: the next state's momentum,
+    mean | zero | first (the results' mean, zero, the first result's). base: the results' base when it isn't
+    round_state (jobs handed out a round early: each result applied as its change from base onto round_state).
+    outer: dict(lr=, beta=, om_in=DIR or None, om_out=DIR): DiLoCo's outer Nesterov step on the masters' averaged
+    change (docs/crowd_training.md "The outer optimizer"). clip: each result's change of the masters scaled down to at
+    most clip x the median result's norm (0: off). Prints the results' norms either way."""
     out = Path(out)
     nf = out.with_name(out.name + ".names.txt")
     nf.write_text("".join(n + "\n" for n in names))
-    return run([tool, "merge", out, nf, round_state] + list(results), threads=threads)
+    mo = [] if momentum == "mean" else [f"momentum={momentum}"]
+    if base is not None and Path(base) != Path(round_state):
+        mo.append(f"from={base}")
+    if outer:
+        Path(outer["om_out"]).mkdir(parents=True, exist_ok=True)
+        mo +=["outer=nesterov", f"outer_lr={frac(outer['lr'])}", f"outer_beta={frac(outer['beta'])}",
+               f"om_out={outer['om_out']}"] + ([f"om_in={outer['om_in']}"] if outer.get("om_in") else [])
+    if clip:
+        mo.append(f"clip={frac(clip)}")
+    return run([tool, "merge", out, nf, round_state] + mo + list(results), threads=threads)
 
 
-def check(tool, names, round_state, result, steps, nfile):
+def merge_norms(out):
+    """The results' norms (in units of the base's row scales) from a merge's output: [int]."""
+    for ln in out.splitlines():
+        if ln.startswith("norms of the results' master changes: "):
+            return [int(x) for x in ln.split(": ", 1)[1].split(" (")[0].split()]
+    return []
+
+
+def check(tool, names, round_state, result, steps, nfile, ref=None):
+    """crowd_llm_tool check; ref: a verified result of the round (its rule step counts are every result's)."""
     Path(nfile).write_text("".join(n + "\n" for n in names))
-    return run([tool, "check", nfile, round_state, result, steps]).strip()
+    return run([tool, "check", nfile, round_state, result, steps] + ([ref] if ref else [])).strip()
 
 
 def mix(a, b, c):
@@ -179,6 +211,26 @@ def unbundle(data, d):
 
 def sha256_bytes(b):
     return hashlib.sha256(b).hexdigest()
+
+
+def file_sha(p):
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        while chunk := f.read(1 << 24):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def manifest(d, names):
+    """A state's manifest: per file `NAME SIZE SHA256\n`, in name order. A state's (a round's, a result's) identity is
+    its SHA-256 (manifest_sha), so a worker hashes file by file and may leave files out of an upload (--momentum zero)
+    while still naming the whole result."""
+    d = Path(d)
+    return "".join(f"{n} {(d / n).stat().st_size} {file_sha(d / n)}\n" for n in sorted(names))
+
+
+def manifest_sha(d, names):
+    return sha256_bytes(manifest(d, names).encode())
 
 
 def free_memory_percent():

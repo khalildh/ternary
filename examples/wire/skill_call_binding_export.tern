@@ -1,0 +1,3 @@
+import skill_call_binding as B
+let a = args()
+B.export(B.build(parse_int(a[1]), parse_int(a[2])), a[0])

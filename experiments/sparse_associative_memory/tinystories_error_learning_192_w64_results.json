@@ -1,0 +1,117 @@
+{
+  "method": "Pairwise sparse-cell perceptron correction after additive writes",
+  "dataset": "roneneldan/TinyStories",
+  "dataset_revision_requested": "f54c09fd23315a6f9c86f9dc80f725de7d8f9c64",
+  "sample_sha256": "c2450a910f9033e15259bbf595a70761695aa9eb67da7c4942a0cde4a6f0b074",
+  "tokenizer": "openai-community/gpt2",
+  "tokenizer_revision": "607a30d783dfa663caf39e06633721c8d4cfcd7e",
+  "seed": 20261109,
+  "query_seed": 20261109,
+  "train_stories": 192,
+  "validation_stories": 12,
+  "max_tokens_per_story": 64,
+  "width": 64,
+  "active_trits": 5,
+  "matchings": 8,
+  "train_queries_per_epoch": 512,
+  "epochs": 3,
+  "learning_rate": 1,
+  "occupied_cells": 404706,
+  "packed_tensor_bytes": 3237648,
+  "codebook_bytes": 94976,
+  "history": [
+    {
+      "epoch": 0,
+      "updates": 0,
+      "mean_touched_cells_per_update": 0,
+      "heldout": {
+        "queries": 120,
+        "eligible_targets": 111,
+        "top1": 28,
+        "top5": 40,
+        "zero_score_eligible_queries": 11,
+        "mrr_all_queries": 0.28399
+      },
+      "stored": {
+        "queries": 120,
+        "eligible_targets": 120,
+        "top1": 74,
+        "top5": 89,
+        "zero_score_eligible_queries": 0,
+        "mrr_all_queries": 0.6806
+      },
+      "counter_abs_sum": 456856,
+      "counter_max_abs": 18
+    },
+    {
+      "epoch": 1,
+      "updates": 183,
+      "mean_touched_cells_per_update": 237.36,
+      "heldout": {
+        "queries": 120,
+        "eligible_targets": 111,
+        "top1": 30,
+        "top5": 41,
+        "zero_score_eligible_queries": 11,
+        "mrr_all_queries": 0.28867
+      },
+      "stored": {
+        "queries": 120,
+        "eligible_targets": 120,
+        "top1": 69,
+        "top5": 87,
+        "zero_score_eligible_queries": 0,
+        "mrr_all_queries": 0.64867
+      },
+      "counter_abs_sum": 455545,
+      "counter_max_abs": 18
+    },
+    {
+      "epoch": 2,
+      "updates": 165,
+      "mean_touched_cells_per_update": 230.27,
+      "heldout": {
+        "queries": 120,
+        "eligible_targets": 111,
+        "top1": 31,
+        "top5": 38,
+        "zero_score_eligible_queries": 11,
+        "mrr_all_queries": 0.28644
+      },
+      "stored": {
+        "queries": 120,
+        "eligible_targets": 120,
+        "top1": 71,
+        "top5": 90,
+        "zero_score_eligible_queries": 0,
+        "mrr_all_queries": 0.66194
+      },
+      "counter_abs_sum": 456888,
+      "counter_max_abs": 18
+    },
+    {
+      "epoch": 3,
+      "updates": 208,
+      "mean_touched_cells_per_update": 228.56,
+      "heldout": {
+        "queries": 120,
+        "eligible_targets": 111,
+        "top1": 34,
+        "top5": 43,
+        "zero_score_eligible_queries": 11,
+        "mrr_all_queries": 0.31513
+      },
+      "stored": {
+        "queries": 120,
+        "eligible_targets": 120,
+        "top1": 73,
+        "top5": 85,
+        "zero_score_eligible_queries": 0,
+        "mrr_all_queries": 0.66245
+      },
+      "counter_abs_sum": 459374,
+      "counter_max_abs": 17
+    }
+  ],
+  "limitations": "Only existing cells are updated. Corrective queries use training prefixes, and the training subset is resampled each epoch. The held-out 120 token positions are fixed across epochs. This is an exploratory error-rule test, not a tuned language model."
+}

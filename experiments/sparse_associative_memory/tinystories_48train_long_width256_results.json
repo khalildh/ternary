@@ -1,0 +1,2861 @@
+{
+  "method": "Rolling context as role 0, one or two local token roles, next token target",
+  "dataset": "roneneldan/TinyStories",
+  "dataset_revision_requested": "f54c09fd23315a6f9c86f9dc80f725de7d8f9c64",
+  "sample_sha256": "5a0d82d698ad908b60e2368179eb7d02366a9584b57c31fcaccf2d7d2c236a4d",
+  "train_story_rows": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47
+  ],
+  "validation_story_rows": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11
+  ],
+  "tokenizer": "openai-community/gpt2",
+  "tokenizer_revision": "607a30d783dfa663caf39e06633721c8d4cfcd7e",
+  "seed": 20261109,
+  "query_seed": 20261109,
+  "width": 256,
+  "active_trits": 5,
+  "matchings": 8,
+  "max_tokens_per_story": 256,
+  "min_query_position": 128,
+  "max_query_position_exclusive": 256,
+  "train_tokens": 8280,
+  "validation_tokens": 2027,
+  "training_vocabulary": 928,
+  "evaluated_positions": 120,
+  "target_oov_positions": 17,
+  "recent_cue_with_oov_positions": 30,
+  "excluded_complete_windows": 0,
+  "tensor": {
+    "3": {
+      "associations": 8232,
+      "occupied_cells": 242527,
+      "packed_bytes": 1697689
+    },
+    "4": {
+      "associations": 8184,
+      "occupied_cells": 309075,
+      "packed_bytes": 2472600
+    }
+  },
+  "constant_context_tensor": {
+    "3": {
+      "associations": 8232,
+      "occupied_cells": 90494,
+      "packed_bytes": 633458
+    },
+    "4": {
+      "associations": 8184,
+      "occupied_cells": 271539,
+      "packed_bytes": 2172312
+    }
+  },
+  "codebook_bytes": 237568,
+  "metrics_all_queries": {
+    "tensor_3way": {
+      "top1": 6,
+      "top5": 12,
+      "mean_reciprocal_rank": 0.07986
+    },
+    "tensor_4way": {
+      "top1": 2,
+      "top5": 7,
+      "mean_reciprocal_rank": 0.05
+    },
+    "unigram": {
+      "top1": 10,
+      "top5": 30,
+      "mean_reciprocal_rank": 0.16316
+    },
+    "bigram": {
+      "top1": 22,
+      "top5": 50,
+      "mean_reciprocal_rank": 0.28105
+    },
+    "trigram": {
+      "top1": 18,
+      "top5": 46,
+      "mean_reciprocal_rank": 0.25739
+    },
+    "constant_3way": {
+      "top1": 16,
+      "top5": 31,
+      "mean_reciprocal_rank": 0.20109
+    },
+    "constant_4way": {
+      "top1": 14,
+      "top5": 28,
+      "mean_reciprocal_rank": 0.18031
+    }
+  },
+  "zero_score_queries": {
+    "tensor_3way": 17,
+    "constant_3way": 17,
+    "tensor_4way": 30,
+    "constant_4way": 30
+  },
+  "metrics_in_vocabulary": {
+    "tensor_3way": {
+      "top1": 6,
+      "top5": 12,
+      "mean_reciprocal_rank": 0.09304
+    },
+    "tensor_4way": {
+      "top1": 2,
+      "top5": 7,
+      "mean_reciprocal_rank": 0.05825
+    },
+    "unigram": {
+      "top1": 10,
+      "top5": 30,
+      "mean_reciprocal_rank": 0.19009
+    },
+    "bigram": {
+      "top1": 22,
+      "top5": 50,
+      "mean_reciprocal_rank": 0.32744
+    },
+    "trigram": {
+      "top1": 18,
+      "top5": 46,
+      "mean_reciprocal_rank": 0.29987
+    },
+    "constant_3way": {
+      "top1": 16,
+      "top5": 31,
+      "mean_reciprocal_rank": 0.23428
+    },
+    "constant_4way": {
+      "top1": 14,
+      "top5": 28,
+      "mean_reciprocal_rank": 0.21007
+    }
+  },
+  "examples": [
+    {
+      "context": " little bird named Billy. Billy saw that Roxy was sad",
+      "target": " and",
+      "top_predictions": {
+        "tensor_3way": " He",
+        "constant_3way": ".",
+        "tensor_4way": ".",
+        "constant_4way": " little",
+        "unigram": ".",
+        "bigram": ".",
+        "trigram": " because"
+      },
+      "ranks": {
+        "tensor_3way": 262,
+        "constant_3way": 44,
+        "tensor_4way": 619,
+        "constant_4way": 48,
+        "unigram": 4,
+        "bigram": 4,
+        "trigram": 4
+      }
+    },
+    {
+      "context": " bird named Billy. Billy saw that Roxy was sad and",
+      "target": " asked",
+      "top_predictions": {
+        "tensor_3way": " had",
+        "constant_3way": " said",
+        "tensor_4way": " found",
+        "constant_4way": " sick",
+        "unigram": ".",
+        "bigram": " said",
+        "trigram": " said"
+      },
+      "ranks": {
+        "tensor_3way": 193,
+        "constant_3way": 7,
+        "tensor_4way": 398,
+        "constant_4way": 6,
+        "unigram": 109,
+        "bigram": 13,
+        "trigram": 2
+      }
+    },
+    {
+      "context": " Billy. Billy saw that Roxy was sad and asked,",
+      "target": " \"",
+      "top_predictions": {
+        "tensor_3way": " the",
+        "constant_3way": " \"",
+        "tensor_4way": " the",
+        "constant_4way": " \"",
+        "unigram": ".",
+        "bigram": " \"",
+        "trigram": " \""
+      },
+      "ranks": {
+        "tensor_3way": 42,
+        "constant_3way": 1,
+        "tensor_4way": 927,
+        "constant_4way": 1,
+        "unigram": 16,
+        "bigram": 1,
+        "trigram": 1
+      }
+    },
+    {
+      "context": " and asked, \"Why are you sad, Roxy?\"",
+      "target": "\n",
+      "top_predictions": {
+        "tensor_3way": " Mom",
+        "constant_3way": " The",
+        "tensor_4way": "!",
+        "constant_4way": "!",
+        "unigram": ".",
+        "bigram": " The",
+        "trigram": "."
+      },
+      "ranks": {
+        "tensor_3way": 921,
+        "constant_3way": 10,
+        "tensor_4way": 18,
+        "constant_4way": 18,
+        "unigram": 7,
+        "bigram": 4,
+        "trigram": 7
+      }
+    },
+    {
+      "context": " sad, Roxy?\"\n\nRoxy told Billy about",
+      "target": " the",
+      "top_predictions": {
+        "tensor_3way": " lot",
+        "constant_3way": " big",
+        "tensor_4way": "!",
+        "constant_4way": "!",
+        "unigram": ".",
+        "bigram": " how",
+        "trigram": "."
+      },
+      "ranks": {
+        "tensor_3way": 87,
+        "constant_3way": 26,
+        "tensor_4way": 20,
+        "constant_4way": 20,
+        "unigram": 3,
+        "bigram": 2,
+        "trigram": 3
+      }
+    },
+    {
+      "context": "?\"\n\nRoxy told Billy about the icy hill and",
+      "target": " how",
+      "top_predictions": {
+        "tensor_3way": " safe",
+        "constant_3way": " said",
+        "tensor_4way": "!",
+        "constant_4way": "!",
+        "unigram": ".",
+        "bigram": " said",
+        "trigram": "."
+      },
+      "ranks": {
+        "tensor_3way": 625,
+        "constant_3way": 916,
+        "tensor_4way": 126,
+        "constant_4way": 126,
+        "unigram": 179,
+        "bigram": 257,
+        "trigram": 179
+      }
+    },
+    {
+      "context": "\nRoxy told Billy about the icy hill and how she",
+      "target": " couldn",
+      "top_predictions": {
+        "tensor_3way": " was",
+        "constant_3way": " was",
+        "tensor_4way": " by",
+        "constant_4way": "\n",
+        "unigram": ".",
+        "bigram": " saw",
+        "trigram": " found"
+      },
+      "ranks": {
+        "tensor_3way": 82,
+        "constant_3way": 122,
+        "tensor_4way": 874,
+        "constant_4way": 370,
+        "unigram": 519,
+        "bigram": 521,
+        "trigram": 519
+      }
+    },
+    {
+      "context": "Roxy told Billy about the icy hill and how she couldn",
+      "target": "'t",
+      "top_predictions": {
+        "tensor_3way": " wore",
+        "constant_3way": ".",
+        "tensor_4way": " idea",
+        "constant_4way": " a",
+        "unigram": ".",
+        "bigram": "'t",
+        "trigram": "."
+      },
+      "ranks": {
+        "tensor_3way": 589,
+        "constant_3way": 83,
+        "tensor_4way": 184,
+        "constant_4way": 18,
+        "unigram": 155,
+        "bigram": 1,
+        "trigram": 155
+      }
+    },
+    {
+      "context": "oxy told Billy about the icy hill and how she couldn't",
+      "target": " climb",
+      "top_predictions": {
+        "tensor_3way": " cry",
+        "constant_3way": " guys",
+        "tensor_4way": " that",
+        "constant_4way": " wait",
+        "unigram": ".",
+        "bigram": " want",
+        "trigram": " wait"
+      },
+      "ranks": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0,
+        "unigram": 0,
+        "bigram": 0,
+        "trigram": 0
+      }
+    },
+    {
+      "context": " the icy hill and how she couldn't climb it. Billy",
+      "target": " said",
+      "top_predictions": {
+        "tensor_3way": "!",
+        "constant_3way": "!",
+        "tensor_4way": "!",
+        "constant_4way": "!",
+        "unigram": ".",
+        "bigram": ".",
+        "trigram": "."
+      },
+      "ranks": {
+        "tensor_3way": 87,
+        "constant_3way": 87,
+        "tensor_4way": 87,
+        "constant_4way": 87,
+        "unigram": 22,
+        "bigram": 22,
+        "trigram": 22
+      }
+    },
+    {
+      "context": " \"I have an idea! Let's find some big leaves",
+      "target": " to",
+      "top_predictions": {
+        "tensor_3way": " was",
+        "constant_3way": ".",
+        "tensor_4way": "et",
+        "constant_4way": ".",
+        "unigram": ".",
+        "bigram": " fall",
+        "trigram": "."
+      },
+      "ranks": {
+        "tensor_3way": 222,
+        "constant_3way": 30,
+        "tensor_4way": 107,
+        "constant_4way": 28,
+        "unigram": 6,
+        "bigram": 9,
+        "trigram": 6
+      }
+    },
+    {
+      "context": "! Let's find some big leaves to put under your feet",
+      "target": ".",
+      "top_predictions": {
+        "tensor_3way": "!",
+        "constant_3way": "!",
+        "tensor_4way": "!",
+        "constant_4way": "!",
+        "unigram": ".",
+        "bigram": ".",
+        "trigram": "."
+      },
+      "ranks": {
+        "tensor_3way": 6,
+        "constant_3way": 6,
+        "tensor_4way": 6,
+        "constant_4way": 6,
+        "unigram": 1,
+        "bigram": 1,
+        "trigram": 1
+      }
+    }
+  ],
+  "query_ranks": [
+    {
+      "story_idx": 1,
+      "position": 129,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 262,
+        "constant_3way": 44,
+        "tensor_4way": 619,
+        "constant_4way": 48,
+        "unigram": 4,
+        "bigram": 4,
+        "trigram": 4
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 836,
+        "constant_3way": 925,
+        "tensor_4way": 522,
+        "constant_4way": 916
+      }
+    },
+    {
+      "story_idx": 1,
+      "position": 130,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 193,
+        "constant_3way": 7,
+        "tensor_4way": 398,
+        "constant_4way": 6,
+        "unigram": 109,
+        "bigram": 13,
+        "trigram": 2
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 866,
+        "constant_3way": 928,
+        "tensor_4way": 413,
+        "constant_4way": 904
+      }
+    },
+    {
+      "story_idx": 1,
+      "position": 132,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 42,
+        "constant_3way": 1,
+        "tensor_4way": 927,
+        "constant_4way": 1,
+        "unigram": 16,
+        "bigram": 1,
+        "trigram": 1
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 800,
+        "constant_3way": 928,
+        "tensor_4way": 259,
+        "constant_4way": 900
+      }
+    },
+    {
+      "story_idx": 1,
+      "position": 141,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 921,
+        "constant_3way": 10,
+        "tensor_4way": 18,
+        "constant_4way": 18,
+        "unigram": 7,
+        "bigram": 4,
+        "trigram": 7
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 820,
+        "constant_3way": 924,
+        "tensor_4way": 0,
+        "constant_4way": 0
+      }
+    },
+    {
+      "story_idx": 1,
+      "position": 148,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 87,
+        "constant_3way": 26,
+        "tensor_4way": 20,
+        "constant_4way": 20,
+        "unigram": 3,
+        "bigram": 2,
+        "trigram": 3
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 660,
+        "constant_3way": 922,
+        "tensor_4way": 0,
+        "constant_4way": 0
+      }
+    },
+    {
+      "story_idx": 1,
+      "position": 152,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 625,
+        "constant_3way": 916,
+        "tensor_4way": 126,
+        "constant_4way": 126,
+        "unigram": 179,
+        "bigram": 257,
+        "trigram": 179
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 747,
+        "constant_3way": 928,
+        "tensor_4way": 0,
+        "constant_4way": 0
+      }
+    },
+    {
+      "story_idx": 1,
+      "position": 154,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 82,
+        "constant_3way": 122,
+        "tensor_4way": 874,
+        "constant_4way": 370,
+        "unigram": 519,
+        "bigram": 521,
+        "trigram": 519
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 797,
+        "constant_3way": 926,
+        "tensor_4way": 174,
+        "constant_4way": 913
+      }
+    },
+    {
+      "story_idx": 1,
+      "position": 155,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 589,
+        "constant_3way": 83,
+        "tensor_4way": 184,
+        "constant_4way": 18,
+        "unigram": 155,
+        "bigram": 1,
+        "trigram": 155
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 761,
+        "constant_3way": 919,
+        "tensor_4way": 232,
+        "constant_4way": 878
+      }
+    },
+    {
+      "story_idx": 1,
+      "position": 156,
+      "target_oov": true,
+      "ranks": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0,
+        "unigram": 0,
+        "bigram": 0,
+        "trigram": 0
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 566,
+        "constant_3way": 916,
+        "tensor_4way": 30,
+        "constant_4way": 606
+      }
+    },
+    {
+      "story_idx": 1,
+      "position": 160,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 87,
+        "constant_3way": 87,
+        "tensor_4way": 87,
+        "constant_4way": 87,
+        "unigram": 22,
+        "bigram": 22,
+        "trigram": 22
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0
+      }
+    },
+    {
+      "story_idx": 1,
+      "position": 174,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 222,
+        "constant_3way": 30,
+        "tensor_4way": 107,
+        "constant_4way": 28,
+        "unigram": 6,
+        "bigram": 9,
+        "trigram": 6
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 727,
+        "constant_3way": 926,
+        "tensor_4way": 92,
+        "constant_4way": 594
+      }
+    },
+    {
+      "story_idx": 1,
+      "position": 179,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 6,
+        "constant_3way": 6,
+        "tensor_4way": 6,
+        "constant_4way": 6,
+        "unigram": 1,
+        "bigram": 1,
+        "trigram": 1
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0
+      }
+    },
+    {
+      "story_idx": 1,
+      "position": 184,
+      "target_oov": true,
+      "ranks": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0,
+        "unigram": 0,
+        "bigram": 0,
+        "trigram": 0
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 726,
+        "constant_3way": 923,
+        "tensor_4way": 122,
+        "constant_4way": 761
+      }
+    },
+    {
+      "story_idx": 1,
+      "position": 186,
+      "target_oov": true,
+      "ranks": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0,
+        "unigram": 0,
+        "bigram": 0,
+        "trigram": 0
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 818,
+        "constant_3way": 924,
+        "tensor_4way": 0,
+        "constant_4way": 0
+      }
+    },
+    {
+      "story_idx": 1,
+      "position": 187,
+      "target_oov": true,
+      "ranks": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0,
+        "unigram": 0,
+        "bigram": 0,
+        "trigram": 0
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0
+      }
+    },
+    {
+      "story_idx": 1,
+      "position": 191,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 29,
+        "constant_3way": 29,
+        "tensor_4way": 29,
+        "constant_4way": 29,
+        "unigram": 4,
+        "bigram": 4,
+        "trigram": 4
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0
+      }
+    },
+    {
+      "story_idx": 1,
+      "position": 205,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 890,
+        "constant_3way": 34,
+        "tensor_4way": 812,
+        "constant_4way": 62,
+        "unigram": 329,
+        "bigram": 57,
+        "trigram": 329
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 800,
+        "constant_3way": 924,
+        "tensor_4way": 271,
+        "constant_4way": 823
+      }
+    },
+    {
+      "story_idx": 1,
+      "position": 208,
+      "target_oov": true,
+      "ranks": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0,
+        "unigram": 0,
+        "bigram": 0,
+        "trigram": 0
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 747,
+        "constant_3way": 926,
+        "tensor_4way": 248,
+        "constant_4way": 882
+      }
+    },
+    {
+      "story_idx": 1,
+      "position": 213,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 20,
+        "constant_3way": 20,
+        "tensor_4way": 20,
+        "constant_4way": 20,
+        "unigram": 3,
+        "bigram": 3,
+        "trigram": 3
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0
+      }
+    },
+    {
+      "story_idx": 1,
+      "position": 224,
+      "target_oov": true,
+      "ranks": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0,
+        "unigram": 0,
+        "bigram": 0,
+        "trigram": 0
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0
+      }
+    },
+    {
+      "story_idx": 1,
+      "position": 225,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 254,
+        "constant_3way": 254,
+        "tensor_4way": 254,
+        "constant_4way": 254,
+        "unigram": 492,
+        "bigram": 492,
+        "trigram": 492
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0
+      }
+    },
+    {
+      "story_idx": 1,
+      "position": 229,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 3,
+        "constant_3way": 3,
+        "tensor_4way": 247,
+        "constant_4way": 247,
+        "unigram": 32,
+        "bigram": 5,
+        "trigram": 32
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 794,
+        "constant_3way": 926,
+        "tensor_4way": 0,
+        "constant_4way": 0
+      }
+    },
+    {
+      "story_idx": 1,
+      "position": 232,
+      "target_oov": true,
+      "ranks": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0,
+        "unigram": 0,
+        "bigram": 0,
+        "trigram": 0
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 840,
+        "constant_3way": 928,
+        "tensor_4way": 0,
+        "constant_4way": 0
+      }
+    },
+    {
+      "story_idx": 1,
+      "position": 245,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 53,
+        "constant_3way": 53,
+        "tensor_4way": 53,
+        "constant_4way": 53,
+        "unigram": 8,
+        "bigram": 8,
+        "trigram": 8
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0
+      }
+    },
+    {
+      "story_idx": 1,
+      "position": 249,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 206,
+        "constant_3way": 4,
+        "tensor_4way": 9,
+        "constant_4way": 3,
+        "unigram": 32,
+        "bigram": 2,
+        "trigram": 2
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 798,
+        "constant_3way": 924,
+        "tensor_4way": 20,
+        "constant_4way": 715
+      }
+    },
+    {
+      "story_idx": 1,
+      "position": 251,
+      "target_oov": true,
+      "ranks": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0,
+        "unigram": 0,
+        "bigram": 0,
+        "trigram": 0
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 820,
+        "constant_3way": 928,
+        "tensor_4way": 299,
+        "constant_4way": 824
+      }
+    },
+    {
+      "story_idx": 2,
+      "position": 130,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 910,
+        "constant_3way": 1,
+        "tensor_4way": 773,
+        "constant_4way": 2,
+        "unigram": 1,
+        "bigram": 1,
+        "trigram": 1
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 725,
+        "constant_3way": 922,
+        "tensor_4way": 227,
+        "constant_4way": 819
+      }
+    },
+    {
+      "story_idx": 3,
+      "position": 133,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 516,
+        "constant_3way": 498,
+        "tensor_4way": 501,
+        "constant_4way": 459,
+        "unigram": 203,
+        "bigram": 300,
+        "trigram": 204
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 761,
+        "constant_3way": 924,
+        "tensor_4way": 302,
+        "constant_4way": 884
+      }
+    },
+    {
+      "story_idx": 3,
+      "position": 136,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 5,
+        "constant_3way": 1,
+        "tensor_4way": 208,
+        "constant_4way": 208,
+        "unigram": 19,
+        "bigram": 4,
+        "trigram": 19
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 842,
+        "constant_3way": 926,
+        "tensor_4way": 0,
+        "constant_4way": 0
+      }
+    },
+    {
+      "story_idx": 3,
+      "position": 144,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 6,
+        "constant_3way": 6,
+        "tensor_4way": 6,
+        "constant_4way": 6,
+        "unigram": 1,
+        "bigram": 1,
+        "trigram": 1
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0
+      }
+    },
+    {
+      "story_idx": 3,
+      "position": 152,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 1,
+        "constant_3way": 2,
+        "tensor_4way": 1,
+        "constant_4way": 1,
+        "unigram": 44,
+        "bigram": 1,
+        "trigram": 1
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 629,
+        "constant_3way": 910,
+        "tensor_4way": 253,
+        "constant_4way": 849
+      }
+    },
+    {
+      "story_idx": 3,
+      "position": 155,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 697,
+        "constant_3way": 211,
+        "tensor_4way": 266,
+        "constant_4way": 132,
+        "unigram": 2,
+        "bigram": 9,
+        "trigram": 3
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 876,
+        "constant_3way": 926,
+        "tensor_4way": 510,
+        "constant_4way": 874
+      }
+    },
+    {
+      "story_idx": 3,
+      "position": 156,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 843,
+        "constant_3way": 511,
+        "tensor_4way": 871,
+        "constant_4way": 292,
+        "unigram": 39,
+        "bigram": 25,
+        "trigram": 39
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 846,
+        "constant_3way": 928,
+        "tensor_4way": 332,
+        "constant_4way": 883
+      }
+    },
+    {
+      "story_idx": 3,
+      "position": 157,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 317,
+        "constant_3way": 874,
+        "tensor_4way": 729,
+        "constant_4way": 775,
+        "unigram": 246,
+        "bigram": 252,
+        "trigram": 247
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 811,
+        "constant_3way": 925,
+        "tensor_4way": 539,
+        "constant_4way": 873
+      }
+    },
+    {
+      "story_idx": 3,
+      "position": 160,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 29,
+        "constant_3way": 29,
+        "tensor_4way": 29,
+        "constant_4way": 29,
+        "unigram": 4,
+        "bigram": 4,
+        "trigram": 4
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0
+      }
+    },
+    {
+      "story_idx": 3,
+      "position": 162,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 315,
+        "constant_3way": 862,
+        "tensor_4way": 106,
+        "constant_4way": 322,
+        "unigram": 49,
+        "bigram": 50,
+        "trigram": 49
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 512,
+        "constant_3way": 917,
+        "tensor_4way": 45,
+        "constant_4way": 784
+      }
+    },
+    {
+      "story_idx": 3,
+      "position": 163,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 747,
+        "constant_3way": 18,
+        "tensor_4way": 927,
+        "constant_4way": 923,
+        "unigram": 137,
+        "bigram": 6,
+        "trigram": 137
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 619,
+        "constant_3way": 919,
+        "tensor_4way": 36,
+        "constant_4way": 542
+      }
+    },
+    {
+      "story_idx": 3,
+      "position": 168,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 329,
+        "constant_3way": 184,
+        "tensor_4way": 58,
+        "constant_4way": 1,
+        "unigram": 54,
+        "bigram": 3,
+        "trigram": 2
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 850,
+        "constant_3way": 926,
+        "tensor_4way": 461,
+        "constant_4way": 869
+      }
+    },
+    {
+      "story_idx": 3,
+      "position": 174,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 26,
+        "constant_3way": 1,
+        "tensor_4way": 39,
+        "constant_4way": 1,
+        "unigram": 7,
+        "bigram": 1,
+        "trigram": 1
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 790,
+        "constant_3way": 923,
+        "tensor_4way": 640,
+        "constant_4way": 915
+      }
+    },
+    {
+      "story_idx": 3,
+      "position": 176,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 687,
+        "constant_3way": 409,
+        "tensor_4way": 626,
+        "constant_4way": 525,
+        "unigram": 549,
+        "bigram": 549,
+        "trigram": 549
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 785,
+        "constant_3way": 924,
+        "tensor_4way": 225,
+        "constant_4way": 915
+      }
+    },
+    {
+      "story_idx": 3,
+      "position": 181,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 84,
+        "constant_3way": 174,
+        "tensor_4way": 169,
+        "constant_4way": 2,
+        "unigram": 6,
+        "bigram": 4,
+        "trigram": 1
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 726,
+        "constant_3way": 924,
+        "tensor_4way": 277,
+        "constant_4way": 797
+      }
+    },
+    {
+      "story_idx": 3,
+      "position": 182,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 598,
+        "constant_3way": 503,
+        "tensor_4way": 290,
+        "constant_4way": 569,
+        "unigram": 182,
+        "bigram": 243,
+        "trigram": 182
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 786,
+        "constant_3way": 926,
+        "tensor_4way": 59,
+        "constant_4way": 826
+      }
+    },
+    {
+      "story_idx": 3,
+      "position": 185,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 29,
+        "constant_3way": 29,
+        "tensor_4way": 29,
+        "constant_4way": 29,
+        "unigram": 4,
+        "bigram": 4,
+        "trigram": 4
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0
+      }
+    },
+    {
+      "story_idx": 4,
+      "position": 128,
+      "target_oov": true,
+      "ranks": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0,
+        "unigram": 0,
+        "bigram": 0,
+        "trigram": 0
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 558,
+        "constant_3way": 918,
+        "tensor_4way": 181,
+        "constant_4way": 900
+      }
+    },
+    {
+      "story_idx": 4,
+      "position": 137,
+      "target_oov": true,
+      "ranks": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0,
+        "unigram": 0,
+        "bigram": 0,
+        "trigram": 0
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0
+      }
+    },
+    {
+      "story_idx": 4,
+      "position": 143,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 1,
+        "constant_3way": 1,
+        "tensor_4way": 928,
+        "constant_4way": 1,
+        "unigram": 1,
+        "bigram": 1,
+        "trigram": 1
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 766,
+        "constant_3way": 924,
+        "tensor_4way": 206,
+        "constant_4way": 790
+      }
+    },
+    {
+      "story_idx": 5,
+      "position": 130,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 63,
+        "constant_3way": 908,
+        "tensor_4way": 83,
+        "constant_4way": 887,
+        "unigram": 874,
+        "bigram": 875,
+        "trigram": 875
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 787,
+        "constant_3way": 928,
+        "tensor_4way": 604,
+        "constant_4way": 924
+      }
+    },
+    {
+      "story_idx": 5,
+      "position": 137,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 13,
+        "constant_3way": 17,
+        "tensor_4way": 11,
+        "constant_4way": 12,
+        "unigram": 665,
+        "bigram": 45,
+        "trigram": 665
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 845,
+        "constant_3way": 926,
+        "tensor_4way": 479,
+        "constant_4way": 871
+      }
+    },
+    {
+      "story_idx": 5,
+      "position": 142,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 8,
+        "constant_3way": 99,
+        "tensor_4way": 257,
+        "constant_4way": 767,
+        "unigram": 85,
+        "bigram": 88,
+        "trigram": 85
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 751,
+        "constant_3way": 926,
+        "tensor_4way": 406,
+        "constant_4way": 887
+      }
+    },
+    {
+      "story_idx": 5,
+      "position": 147,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 1,
+        "constant_3way": 1,
+        "tensor_4way": 1,
+        "constant_4way": 1,
+        "unigram": 1,
+        "bigram": 1,
+        "trigram": 1
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 775,
+        "constant_3way": 924,
+        "tensor_4way": 243,
+        "constant_4way": 774
+      }
+    },
+    {
+      "story_idx": 5,
+      "position": 149,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 1,
+        "constant_3way": 3,
+        "tensor_4way": 362,
+        "constant_4way": 1,
+        "unigram": 8,
+        "bigram": 14,
+        "trigram": 11
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 724,
+        "constant_3way": 925,
+        "tensor_4way": 486,
+        "constant_4way": 924
+      }
+    },
+    {
+      "story_idx": 5,
+      "position": 154,
+      "target_oov": true,
+      "ranks": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0,
+        "unigram": 0,
+        "bigram": 0,
+        "trigram": 0
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 808,
+        "constant_3way": 924,
+        "tensor_4way": 229,
+        "constant_4way": 848
+      }
+    },
+    {
+      "story_idx": 5,
+      "position": 161,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 331,
+        "constant_3way": 91,
+        "tensor_4way": 575,
+        "constant_4way": 71,
+        "unigram": 271,
+        "bigram": 45,
+        "trigram": 271
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 832,
+        "constant_3way": 928,
+        "tensor_4way": 337,
+        "constant_4way": 906
+      }
+    },
+    {
+      "story_idx": 5,
+      "position": 173,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 420,
+        "constant_3way": 1,
+        "tensor_4way": 6,
+        "constant_4way": 6,
+        "unigram": 1,
+        "bigram": 1,
+        "trigram": 1
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 750,
+        "constant_3way": 924,
+        "tensor_4way": 0,
+        "constant_4way": 0
+      }
+    },
+    {
+      "story_idx": 5,
+      "position": 175,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 626,
+        "constant_3way": 614,
+        "tensor_4way": 753,
+        "constant_4way": 370,
+        "unigram": 610,
+        "bigram": 613,
+        "trigram": 612
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 835,
+        "constant_3way": 928,
+        "tensor_4way": 803,
+        "constant_4way": 924
+      }
+    },
+    {
+      "story_idx": 5,
+      "position": 177,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 836,
+        "constant_3way": 9,
+        "tensor_4way": 396,
+        "constant_4way": 146,
+        "unigram": 36,
+        "bigram": 10,
+        "trigram": 36
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 811,
+        "constant_3way": 928,
+        "tensor_4way": 234,
+        "constant_4way": 846
+      }
+    },
+    {
+      "story_idx": 5,
+      "position": 181,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 1,
+        "constant_3way": 1,
+        "tensor_4way": 136,
+        "constant_4way": 1,
+        "unigram": 1,
+        "bigram": 1,
+        "trigram": 1
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 782,
+        "constant_3way": 924,
+        "tensor_4way": 272,
+        "constant_4way": 806
+      }
+    },
+    {
+      "story_idx": 5,
+      "position": 183,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 600,
+        "constant_3way": 5,
+        "tensor_4way": 281,
+        "constant_4way": 7,
+        "unigram": 18,
+        "bigram": 6,
+        "trigram": 5
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 872,
+        "constant_3way": 928,
+        "tensor_4way": 853,
+        "constant_4way": 924
+      }
+    },
+    {
+      "story_idx": 5,
+      "position": 185,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 490,
+        "constant_3way": 320,
+        "tensor_4way": 149,
+        "constant_4way": 201,
+        "unigram": 68,
+        "bigram": 30,
+        "trigram": 8
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 848,
+        "constant_3way": 928,
+        "tensor_4way": 595,
+        "constant_4way": 921
+      }
+    },
+    {
+      "story_idx": 5,
+      "position": 193,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 240,
+        "constant_3way": 85,
+        "tensor_4way": 498,
+        "constant_4way": 119,
+        "unigram": 262,
+        "bigram": 6,
+        "trigram": 262
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 798,
+        "constant_3way": 927,
+        "tensor_4way": 380,
+        "constant_4way": 842
+      }
+    },
+    {
+      "story_idx": 6,
+      "position": 132,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 4,
+        "constant_3way": 2,
+        "tensor_4way": 55,
+        "constant_4way": 55,
+        "unigram": 10,
+        "bigram": 3,
+        "trigram": 10
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 778,
+        "constant_3way": 926,
+        "tensor_4way": 0,
+        "constant_4way": 0
+      }
+    },
+    {
+      "story_idx": 6,
+      "position": 134,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 256,
+        "constant_3way": 594,
+        "tensor_4way": 741,
+        "constant_4way": 920,
+        "unigram": 343,
+        "bigram": 343,
+        "trigram": 343
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 779,
+        "constant_3way": 926,
+        "tensor_4way": 191,
+        "constant_4way": 870
+      }
+    },
+    {
+      "story_idx": 6,
+      "position": 141,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 917,
+        "constant_3way": 2,
+        "tensor_4way": 864,
+        "constant_4way": 3,
+        "unigram": 51,
+        "bigram": 4,
+        "trigram": 51
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 777,
+        "constant_3way": 927,
+        "tensor_4way": 472,
+        "constant_4way": 918
+      }
+    },
+    {
+      "story_idx": 6,
+      "position": 147,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 399,
+        "constant_3way": 399,
+        "tensor_4way": 399,
+        "constant_4way": 399,
+        "unigram": 57,
+        "bigram": 57,
+        "trigram": 57
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0
+      }
+    },
+    {
+      "story_idx": 6,
+      "position": 149,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 789,
+        "constant_3way": 251,
+        "tensor_4way": 157,
+        "constant_4way": 16,
+        "unigram": 42,
+        "bigram": 45,
+        "trigram": 43
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 774,
+        "constant_3way": 924,
+        "tensor_4way": 174,
+        "constant_4way": 865
+      }
+    },
+    {
+      "story_idx": 6,
+      "position": 151,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 11,
+        "constant_3way": 212,
+        "tensor_4way": 2,
+        "constant_4way": 76,
+        "unigram": 144,
+        "bigram": 5,
+        "trigram": 2
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 790,
+        "constant_3way": 924,
+        "tensor_4way": 233,
+        "constant_4way": 803
+      }
+    },
+    {
+      "story_idx": 7,
+      "position": 131,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 637,
+        "constant_3way": 175,
+        "tensor_4way": 452,
+        "constant_4way": 510,
+        "unigram": 162,
+        "bigram": 163,
+        "trigram": 163
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 744,
+        "constant_3way": 926,
+        "tensor_4way": 557,
+        "constant_4way": 866
+      }
+    },
+    {
+      "story_idx": 7,
+      "position": 132,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 52,
+        "constant_3way": 3,
+        "tensor_4way": 28,
+        "constant_4way": 44,
+        "unigram": 2,
+        "bigram": 1,
+        "trigram": 2
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 601,
+        "constant_3way": 919,
+        "tensor_4way": 51,
+        "constant_4way": 734
+      }
+    },
+    {
+      "story_idx": 7,
+      "position": 134,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 68,
+        "constant_3way": 68,
+        "tensor_4way": 68,
+        "constant_4way": 68,
+        "unigram": 12,
+        "bigram": 12,
+        "trigram": 12
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0
+      }
+    },
+    {
+      "story_idx": 7,
+      "position": 136,
+      "target_oov": true,
+      "ranks": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0,
+        "unigram": 0,
+        "bigram": 0,
+        "trigram": 0
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 749,
+        "constant_3way": 926,
+        "tensor_4way": 327,
+        "constant_4way": 895
+      }
+    },
+    {
+      "story_idx": 7,
+      "position": 139,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 877,
+        "constant_3way": 177,
+        "tensor_4way": 191,
+        "constant_4way": 132,
+        "unigram": 57,
+        "bigram": 6,
+        "trigram": 58
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 819,
+        "constant_3way": 925,
+        "tensor_4way": 493,
+        "constant_4way": 924
+      }
+    },
+    {
+      "story_idx": 7,
+      "position": 140,
+      "target_oov": true,
+      "ranks": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0,
+        "unigram": 0,
+        "bigram": 0,
+        "trigram": 0
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 784,
+        "constant_3way": 925,
+        "tensor_4way": 214,
+        "constant_4way": 816
+      }
+    },
+    {
+      "story_idx": 7,
+      "position": 141,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 28,
+        "constant_3way": 28,
+        "tensor_4way": 28,
+        "constant_4way": 28,
+        "unigram": 11,
+        "bigram": 11,
+        "trigram": 11
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0
+      }
+    },
+    {
+      "story_idx": 7,
+      "position": 148,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 790,
+        "constant_3way": 883,
+        "tensor_4way": 556,
+        "constant_4way": 904,
+        "unigram": 767,
+        "bigram": 774,
+        "trigram": 767
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 792,
+        "constant_3way": 924,
+        "tensor_4way": 300,
+        "constant_4way": 867
+      }
+    },
+    {
+      "story_idx": 8,
+      "position": 131,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 928,
+        "constant_3way": 1,
+        "tensor_4way": 4,
+        "constant_4way": 4,
+        "unigram": 2,
+        "bigram": 1,
+        "trigram": 2
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 672,
+        "constant_3way": 923,
+        "tensor_4way": 0,
+        "constant_4way": 0
+      }
+    },
+    {
+      "story_idx": 8,
+      "position": 136,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 354,
+        "constant_3way": 274,
+        "tensor_4way": 684,
+        "constant_4way": 24,
+        "unigram": 72,
+        "bigram": 76,
+        "trigram": 73
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 826,
+        "constant_3way": 925,
+        "tensor_4way": 467,
+        "constant_4way": 904
+      }
+    },
+    {
+      "story_idx": 8,
+      "position": 137,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 876,
+        "constant_3way": 2,
+        "tensor_4way": 4,
+        "constant_4way": 1,
+        "unigram": 10,
+        "bigram": 5,
+        "trigram": 10
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 742,
+        "constant_3way": 924,
+        "tensor_4way": 233,
+        "constant_4way": 794
+      }
+    },
+    {
+      "story_idx": 9,
+      "position": 130,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 921,
+        "constant_3way": 1,
+        "tensor_4way": 796,
+        "constant_4way": 1,
+        "unigram": 19,
+        "bigram": 4,
+        "trigram": 3
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 702,
+        "constant_3way": 926,
+        "tensor_4way": 401,
+        "constant_4way": 869
+      }
+    },
+    {
+      "story_idx": 9,
+      "position": 134,
+      "target_oov": true,
+      "ranks": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0,
+        "unigram": 0,
+        "bigram": 0,
+        "trigram": 0
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 668,
+        "constant_3way": 923,
+        "tensor_4way": 440,
+        "constant_4way": 919
+      }
+    },
+    {
+      "story_idx": 9,
+      "position": 137,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 6,
+        "constant_3way": 6,
+        "tensor_4way": 6,
+        "constant_4way": 6,
+        "unigram": 1,
+        "bigram": 1,
+        "trigram": 1
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0
+      }
+    },
+    {
+      "story_idx": 9,
+      "position": 140,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 25,
+        "constant_3way": 1,
+        "tensor_4way": 916,
+        "constant_4way": 2,
+        "unigram": 4,
+        "bigram": 1,
+        "trigram": 1
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 679,
+        "constant_3way": 923,
+        "tensor_4way": 189,
+        "constant_4way": 853
+      }
+    },
+    {
+      "story_idx": 9,
+      "position": 141,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 909,
+        "constant_3way": 13,
+        "tensor_4way": 637,
+        "constant_4way": 9,
+        "unigram": 920,
+        "bigram": 130,
+        "trigram": 920
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 837,
+        "constant_3way": 928,
+        "tensor_4way": 484,
+        "constant_4way": 907
+      }
+    },
+    {
+      "story_idx": 9,
+      "position": 143,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 47,
+        "constant_3way": 30,
+        "tensor_4way": 41,
+        "constant_4way": 29,
+        "unigram": 143,
+        "bigram": 10,
+        "trigram": 143
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 795,
+        "constant_3way": 926,
+        "tensor_4way": 324,
+        "constant_4way": 814
+      }
+    },
+    {
+      "story_idx": 9,
+      "position": 145,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 329,
+        "constant_3way": 186,
+        "tensor_4way": 213,
+        "constant_4way": 161,
+        "unigram": 2,
+        "bigram": 4,
+        "trigram": 2
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 729,
+        "constant_3way": 928,
+        "tensor_4way": 441,
+        "constant_4way": 848
+      }
+    },
+    {
+      "story_idx": 9,
+      "position": 150,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 569,
+        "constant_3way": 115,
+        "tensor_4way": 10,
+        "constant_4way": 102,
+        "unigram": 2,
+        "bigram": 6,
+        "trigram": 3
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 792,
+        "constant_3way": 921,
+        "tensor_4way": 9,
+        "constant_4way": 744
+      }
+    },
+    {
+      "story_idx": 9,
+      "position": 152,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 572,
+        "constant_3way": 26,
+        "tensor_4way": 34,
+        "constant_4way": 26,
+        "unigram": 13,
+        "bigram": 18,
+        "trigram": 25
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 793,
+        "constant_3way": 928,
+        "tensor_4way": 261,
+        "constant_4way": 903
+      }
+    },
+    {
+      "story_idx": 9,
+      "position": 153,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 13,
+        "constant_3way": 2,
+        "tensor_4way": 897,
+        "constant_4way": 2,
+        "unigram": 8,
+        "bigram": 1,
+        "trigram": 1
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 762,
+        "constant_3way": 926,
+        "tensor_4way": 117,
+        "constant_4way": 883
+      }
+    },
+    {
+      "story_idx": 9,
+      "position": 155,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 2,
+        "constant_3way": 5,
+        "tensor_4way": 2,
+        "constant_4way": 4,
+        "unigram": 39,
+        "bigram": 6,
+        "trigram": 2
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 809,
+        "constant_3way": 923,
+        "tensor_4way": 406,
+        "constant_4way": 816
+      }
+    },
+    {
+      "story_idx": 9,
+      "position": 163,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 928,
+        "constant_3way": 1,
+        "tensor_4way": 14,
+        "constant_4way": 3,
+        "unigram": 2,
+        "bigram": 1,
+        "trigram": 2
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 794,
+        "constant_3way": 926,
+        "tensor_4way": 200,
+        "constant_4way": 884
+      }
+    },
+    {
+      "story_idx": 9,
+      "position": 164,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 912,
+        "constant_3way": 1,
+        "tensor_4way": 924,
+        "constant_4way": 1,
+        "unigram": 16,
+        "bigram": 1,
+        "trigram": 1
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 805,
+        "constant_3way": 928,
+        "tensor_4way": 542,
+        "constant_4way": 915
+      }
+    },
+    {
+      "story_idx": 9,
+      "position": 172,
+      "target_oov": true,
+      "ranks": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0,
+        "unigram": 0,
+        "bigram": 0,
+        "trigram": 0
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 857,
+        "constant_3way": 924,
+        "tensor_4way": 320,
+        "constant_4way": 869
+      }
+    },
+    {
+      "story_idx": 9,
+      "position": 179,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 63,
+        "constant_3way": 534,
+        "tensor_4way": 508,
+        "constant_4way": 124,
+        "unigram": 740,
+        "bigram": 67,
+        "trigram": 740
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 807,
+        "constant_3way": 926,
+        "tensor_4way": 63,
+        "constant_4way": 794
+      }
+    },
+    {
+      "story_idx": 9,
+      "position": 186,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 29,
+        "constant_3way": 29,
+        "tensor_4way": 29,
+        "constant_4way": 29,
+        "unigram": 4,
+        "bigram": 4,
+        "trigram": 4
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0
+      }
+    },
+    {
+      "story_idx": 9,
+      "position": 190,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 10,
+        "constant_3way": 50,
+        "tensor_4way": 15,
+        "constant_4way": 13,
+        "unigram": 233,
+        "bigram": 2,
+        "trigram": 2
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 823,
+        "constant_3way": 927,
+        "tensor_4way": 582,
+        "constant_4way": 923
+      }
+    },
+    {
+      "story_idx": 9,
+      "position": 193,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 711,
+        "constant_3way": 81,
+        "tensor_4way": 868,
+        "constant_4way": 334,
+        "unigram": 282,
+        "bigram": 60,
+        "trigram": 284
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 820,
+        "constant_3way": 928,
+        "tensor_4way": 60,
+        "constant_4way": 883
+      }
+    },
+    {
+      "story_idx": 9,
+      "position": 194,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 224,
+        "constant_3way": 928,
+        "tensor_4way": 131,
+        "constant_4way": 111,
+        "unigram": 1,
+        "bigram": 6,
+        "trigram": 2
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 740,
+        "constant_3way": 926,
+        "tensor_4way": 259,
+        "constant_4way": 899
+      }
+    },
+    {
+      "story_idx": 9,
+      "position": 205,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 370,
+        "constant_3way": 20,
+        "tensor_4way": 28,
+        "constant_4way": 28,
+        "unigram": 11,
+        "bigram": 12,
+        "trigram": 11
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 798,
+        "constant_3way": 926,
+        "tensor_4way": 0,
+        "constant_4way": 0
+      }
+    },
+    {
+      "story_idx": 9,
+      "position": 208,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 1,
+        "constant_3way": 12,
+        "tensor_4way": 2,
+        "constant_4way": 3,
+        "unigram": 4,
+        "bigram": 4,
+        "trigram": 3
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 795,
+        "constant_3way": 925,
+        "tensor_4way": 538,
+        "constant_4way": 917
+      }
+    },
+    {
+      "story_idx": 9,
+      "position": 209,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 291,
+        "constant_3way": 9,
+        "tensor_4way": 356,
+        "constant_4way": 3,
+        "unigram": 36,
+        "bigram": 10,
+        "trigram": 37
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 812,
+        "constant_3way": 928,
+        "tensor_4way": 179,
+        "constant_4way": 895
+      }
+    },
+    {
+      "story_idx": 9,
+      "position": 213,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 17,
+        "constant_3way": 24,
+        "tensor_4way": 111,
+        "constant_4way": 70,
+        "unigram": 282,
+        "bigram": 26,
+        "trigram": 282
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 725,
+        "constant_3way": 926,
+        "tensor_4way": 171,
+        "constant_4way": 805
+      }
+    },
+    {
+      "story_idx": 9,
+      "position": 214,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 111,
+        "constant_3way": 240,
+        "tensor_4way": 268,
+        "constant_4way": 295,
+        "unigram": 4,
+        "bigram": 1,
+        "trigram": 1
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 703,
+        "constant_3way": 926,
+        "tensor_4way": 541,
+        "constant_4way": 920
+      }
+    },
+    {
+      "story_idx": 9,
+      "position": 216,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 568,
+        "constant_3way": 244,
+        "tensor_4way": 202,
+        "constant_4way": 3,
+        "unigram": 66,
+        "bigram": 8,
+        "trigram": 2
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 809,
+        "constant_3way": 925,
+        "tensor_4way": 322,
+        "constant_4way": 872
+      }
+    },
+    {
+      "story_idx": 9,
+      "position": 217,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 74,
+        "constant_3way": 1,
+        "tensor_4way": 470,
+        "constant_4way": 1,
+        "unigram": 24,
+        "bigram": 1,
+        "trigram": 1
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 595,
+        "constant_3way": 919,
+        "tensor_4way": 21,
+        "constant_4way": 716
+      }
+    },
+    {
+      "story_idx": 9,
+      "position": 221,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 891,
+        "constant_3way": 2,
+        "tensor_4way": 191,
+        "constant_4way": 79,
+        "unigram": 18,
+        "bigram": 2,
+        "trigram": 25
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 826,
+        "constant_3way": 927,
+        "tensor_4way": 213,
+        "constant_4way": 877
+      }
+    },
+    {
+      "story_idx": 10,
+      "position": 133,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 559,
+        "constant_3way": 72,
+        "tensor_4way": 165,
+        "constant_4way": 10,
+        "unigram": 17,
+        "bigram": 2,
+        "trigram": 17
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 748,
+        "constant_3way": 925,
+        "tensor_4way": 243,
+        "constant_4way": 856
+      }
+    },
+    {
+      "story_idx": 10,
+      "position": 137,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 320,
+        "constant_3way": 83,
+        "tensor_4way": 29,
+        "constant_4way": 29,
+        "unigram": 4,
+        "bigram": 3,
+        "trigram": 4
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 791,
+        "constant_3way": 928,
+        "tensor_4way": 0,
+        "constant_4way": 0
+      }
+    },
+    {
+      "story_idx": 10,
+      "position": 146,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 27,
+        "constant_3way": 9,
+        "tensor_4way": 37,
+        "constant_4way": 25,
+        "unigram": 473,
+        "bigram": 475,
+        "trigram": 475
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 821,
+        "constant_3way": 926,
+        "tensor_4way": 677,
+        "constant_4way": 923
+      }
+    },
+    {
+      "story_idx": 10,
+      "position": 147,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 4,
+        "constant_3way": 82,
+        "tensor_4way": 241,
+        "constant_4way": 159,
+        "unigram": 2,
+        "bigram": 4,
+        "trigram": 2
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 788,
+        "constant_3way": 925,
+        "tensor_4way": 312,
+        "constant_4way": 890
+      }
+    },
+    {
+      "story_idx": 10,
+      "position": 150,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 403,
+        "constant_3way": 356,
+        "tensor_4way": 264,
+        "constant_4way": 125,
+        "unigram": 21,
+        "bigram": 40,
+        "trigram": 21
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 699,
+        "constant_3way": 921,
+        "tensor_4way": 244,
+        "constant_4way": 830
+      }
+    },
+    {
+      "story_idx": 10,
+      "position": 152,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 67,
+        "constant_3way": 222,
+        "tensor_4way": 270,
+        "constant_4way": 759,
+        "unigram": 148,
+        "bigram": 148,
+        "trigram": 148
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 705,
+        "constant_3way": 923,
+        "tensor_4way": 245,
+        "constant_4way": 779
+      }
+    },
+    {
+      "story_idx": 10,
+      "position": 154,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 927,
+        "constant_3way": 2,
+        "tensor_4way": 884,
+        "constant_4way": 3,
+        "unigram": 10,
+        "bigram": 3,
+        "trigram": 10
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 809,
+        "constant_3way": 926,
+        "tensor_4way": 107,
+        "constant_4way": 764
+      }
+    },
+    {
+      "story_idx": 10,
+      "position": 155,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 841,
+        "constant_3way": 91,
+        "tensor_4way": 442,
+        "constant_4way": 61,
+        "unigram": 122,
+        "bigram": 17,
+        "trigram": 11
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 861,
+        "constant_3way": 928,
+        "tensor_4way": 829,
+        "constant_4way": 925
+      }
+    },
+    {
+      "story_idx": 10,
+      "position": 158,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 452,
+        "constant_3way": 693,
+        "tensor_4way": 714,
+        "constant_4way": 611,
+        "unigram": 848,
+        "bigram": 850,
+        "trigram": 848
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 816,
+        "constant_3way": 924,
+        "tensor_4way": 118,
+        "constant_4way": 860
+      }
+    },
+    {
+      "story_idx": 10,
+      "position": 164,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 3,
+        "constant_3way": 1,
+        "tensor_4way": 668,
+        "constant_4way": 1,
+        "unigram": 5,
+        "bigram": 1,
+        "trigram": 16
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 772,
+        "constant_3way": 927,
+        "tensor_4way": 470,
+        "constant_4way": 917
+      }
+    },
+    {
+      "story_idx": 10,
+      "position": 166,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 917,
+        "constant_3way": 1,
+        "tensor_4way": 928,
+        "constant_4way": 1,
+        "unigram": 1,
+        "bigram": 1,
+        "trigram": 1
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 712,
+        "constant_3way": 924,
+        "tensor_4way": 255,
+        "constant_4way": 783
+      }
+    },
+    {
+      "story_idx": 10,
+      "position": 167,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 927,
+        "constant_3way": 2,
+        "tensor_4way": 917,
+        "constant_4way": 3,
+        "unigram": 10,
+        "bigram": 3,
+        "trigram": 2
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 751,
+        "constant_3way": 926,
+        "tensor_4way": 385,
+        "constant_4way": 854
+      }
+    },
+    {
+      "story_idx": 10,
+      "position": 174,
+      "target_oov": true,
+      "ranks": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0,
+        "unigram": 0,
+        "bigram": 0,
+        "trigram": 0
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 790,
+        "constant_3way": 926,
+        "tensor_4way": 169,
+        "constant_4way": 883
+      }
+    },
+    {
+      "story_idx": 10,
+      "position": 187,
+      "target_oov": true,
+      "ranks": {
+        "tensor_3way": 0,
+        "constant_3way": 0,
+        "tensor_4way": 0,
+        "constant_4way": 0,
+        "unigram": 0,
+        "bigram": 0,
+        "trigram": 0
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 833,
+        "constant_3way": 928,
+        "tensor_4way": 735,
+        "constant_4way": 925
+      }
+    },
+    {
+      "story_idx": 11,
+      "position": 129,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 84,
+        "constant_3way": 196,
+        "tensor_4way": 520,
+        "constant_4way": 37,
+        "unigram": 152,
+        "bigram": 201,
+        "trigram": 153
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 821,
+        "constant_3way": 928,
+        "tensor_4way": 121,
+        "constant_4way": 803
+      }
+    },
+    {
+      "story_idx": 11,
+      "position": 137,
+      "target_oov": false,
+      "ranks": {
+        "tensor_3way": 555,
+        "constant_3way": 3,
+        "tensor_4way": 19,
+        "constant_4way": 19,
+        "unigram": 5,
+        "bigram": 2,
+        "trigram": 5
+      },
+      "nonzero_candidate_scores": {
+        "tensor_3way": 755,
+        "constant_3way": 927,
+        "tensor_4way": 0,
+        "constant_4way": 0
+      }
+    }
+  ],
+  "limitations": "A small fixed sample and selected token positions, not the full TinyStories benchmark. Unseen target tokens are counted as misses. Unseen cue tokens have zero codes. Only first max_tokens of each story are used. The tensor scans occupied cells, so work is not independent of training-corpus size. Packed byte counts exclude Python and tokenizer overhead. No model weights were trained."
+}

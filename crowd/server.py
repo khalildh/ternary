@@ -31,7 +31,7 @@ import hashlib
 import html
 import json
 import os
-import random
+import secrets
 import subprocess
 import sys
 import threading
@@ -102,7 +102,9 @@ class Coordinator:
                 except (subprocess.CalledProcessError, OSError) as e:  # (the 64-bit browsers still work)
                     print(f"no 32-bit build for Safari / iPhones: {e}", flush=True)
         self.lock = threading.Lock()
-        self.rng = random.Random(a.seed)
+        # the replay draw from the OS's generator: not reproducible from the code and --seed, which stays for the
+        # jobs' data and update seeds (mix) and the init
+        self.verify_rng = secrets.SystemRandom()
         self.workers = {}          # name -> {jobs, verified, rejected, strikes, banned, seconds, last}
         self.history = []          # {round, test, total, time, contributors}
         self.events = []
@@ -210,7 +212,7 @@ class Coordinator:
             j["results"][name] = (h, path)
             others = [(n, hh) for n, (hh, _) in j["results"].items() if n != name]
             probation = w["jobs"] < self.a.probation
-            replay = probation or self.rng.random() < self.a.verify or any(hh != h for _, hh in others)
+            replay = probation or self.verify_rng.random() < self.a.verify or any(hh != h for _, hh in others)
         # checks outside the lock (they run tern)
         reason = None
         try:
@@ -482,7 +484,8 @@ def parse_args(argv=None):
     ap.add_argument("--merge", default="lam", choices=["lam", "trit"])
     ap.add_argument("--outer", type=int, default=100)
     ap.add_argument("--seed", type=int, default=1)
-    ap.add_argument("--verify", type=float, default=0.25, help="probability of replaying an accepted result")
+    ap.add_argument("--verify", type=float, default=0.25, help="probability of replaying an accepted result (drawn by "
+                    "secrets.SystemRandom: not reproducible from --seed)")
     ap.add_argument("--probation", type=int, default=2, help="a new worker's first results are always replayed")
     ap.add_argument("--strikes", type=int, default=1)
     ap.add_argument("--trust-agreement", action="store_true",

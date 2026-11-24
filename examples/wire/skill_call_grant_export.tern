@@ -1,0 +1,3 @@
+import skill_call_grant as G
+let a = args()
+G.export(G.build(parse_int(a[1])), a[0])

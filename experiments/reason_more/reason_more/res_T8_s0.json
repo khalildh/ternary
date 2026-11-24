@@ -1,0 +1,37 @@
+{
+ "arm": "T8",
+ "seed": 0,
+ "selected_step": 2500,
+ "val": 0.3815000057220459,
+ "train_s": 52,
+ "L3": {
+  "acc": 0.406,
+  "mean_steps": 8.0,
+  "cap_hit": 0.0
+ },
+ "L4": {
+  "acc": 0.368,
+  "mean_steps": 8.0,
+  "cap_hit": 0.0
+ },
+ "L5": {
+  "acc": 0.37,
+  "mean_steps": 8.0,
+  "cap_hit": 0.0
+ },
+ "L6": {
+  "acc": 0.382,
+  "mean_steps": 8.0,
+  "cap_hit": 0.0
+ },
+ "L7": {
+  "acc": 0.201,
+  "mean_steps": 8.0,
+  "cap_hit": 0.0
+ },
+ "L8": {
+  "acc": 0.14,
+  "mean_steps": 8.0,
+  "cap_hit": 0.0
+ }
+}

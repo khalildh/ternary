@@ -740,6 +740,9 @@ quality with less total compute than training the large model from scratch (Net2
   tokens and compute; measure loss on A and on B, total compute, modelbench. The compute half of this is now
   answered (below); the curriculum-and-replay half is not.
 
+The schedule for the real run (a d192 L4 -> d384 L8 -> d768 L12 ladder, its cost model, and the gate experiment
+that decides it): [growth_schedule.md](growth_schedule.md).
+
 ### Measured (2026-10-27): growth buys ~2x compute and no quality
 
 A scaled-down version of the test above, on fineweb-edu V=19683 (2M-token validation), d32-d128, 18-70M tokens per
@@ -895,6 +898,34 @@ linear probe can realise any rotation), but **top-k identity is basis-dependent*
 particular coordinate pattern, not of "which features fired". For a report vocabulary use the units that same audit
 found clean -- TopK SAE features on the codes (87 % one job) or attention heads (40 % one job, 20 % related) -- not
 raw coordinates.
+
+**Which units, measured three ways (2026-10-27).** `selfknow.py` probes three targets from the same stream and they
+disagree in a way that decides the vocabulary. Read off the *final* stream of `base-v3` (gap 12), against a "name the
+same units every token" baseline:
+
+| target | R^2 gap 1 | R^2 gap 12 | margin gap 1 | margin gap 12 |
+|---|---|---|---|---|
+| FFN codes (top-8 of 160) | 0.931 | 0.720 | +62.4 pp | **+42.2 pp** |
+| raw attention output (top-8 of 768) | 0.533 | 0.377 | +32.1 pp | +11.1 pp |
+| head activity (top-2 of 8) | 0.544 | 0.351 | +23.5 pp | **+5.0 pp** |
+
+The codes are well retained but are not a privileged basis (PR #162). The heads *are* privileged and are the cleanest
+native units that audit found, but they are not retained: at the top of the model, naming the two most active heads of
+eight beats naming the same two every token by **5 points**; at gap 1 it is 23.5. A report generated at the output can
+describe recent layers' heads, not early ones.
+
+So sparse-dictionary features on the codes are the only candidate with both properties -- 87 % one job in PR #162, and
+they inherit the codes' retention, being a function of the codes which are a function of the stream. Heads looked like
+the cheaper option, needing no dictionary; this says they are the wrong one.
+
+The asymmetry is structural: `c8[L]` is computed *from* `x[L]` and the residual connection keeps `x` alive, so
+recovering the codes is close to recovering the stream and recomputing them, while the attention output is an
+*injection* that must be un-mixed and survive later layers. The codes' retention is therefore structural rather than
+impressive.
+
+A small-model warning, the third this session: at d128 (H=4) the head target looked unrecoverable at R^2 0.02-0.16.
+That was degeneracy, not a result -- one head dominated 94 % of tokens so the activity barely varied. H, like F, has
+to be realistic before a proportion measured on a toy means anything.
 
 What this does and does not establish: the information a self-report would need is present where the report would
 be generated, and a linear read suffices, which is a lower bound on what the model itself could do. It is not the

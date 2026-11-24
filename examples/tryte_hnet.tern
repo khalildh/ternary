@@ -1,0 +1,139 @@
+# Isolated causal H-Net outer network, public 2025 routing/smoothing semantics.
+# Float32 outer parameters, integer M5c trunk available in tryte_hnet_m5c.tern.
+# This is a trainable parameterization, NOT an adapted checkpoint or a claim
+# to reproduce Cartesia's improved, unreleased October 2026 architecture.
+# The recurrent outer blocks are deliberately small. All work at symbol t
+# reads only <=t; output t predicts symbol t+1. No future boundary lookahead.
+import tryte_codec as Codec
+
+type Params = {
+    embedding: tensor[float32, 2], enc: tensor[float32, 2],
+    wq: tensor[float32, 2], wk: tensor[float32, 2],
+    down: tensor[float32, 2], up: tensor[float32, 2],
+    residual: tensor[float32, 2], dec: tensor[float32, 2], head: tensor[float32, 2]
+}
+type Encoded = {
+    hidden: tensor[float32, 2], probability: tensor[float32, 1],
+    starts: list[int], owners: list[int], chunks: tensor[float32, 2],
+    raw_hidden: tensor[float32, 2], normalized: logic, fixed_period: int
+}
+type Output = { logits: tensor[float32, 2], encoded: Encoded }
+
+fn params(w: list[tensor[float32, 2]]) -> Params {
+    assert(len(w) == 9, "hnet: nine outer parameter matrices required")
+    return Params { embedding: w[0], enc: w[1], wq: w[2], wk: w[3], down: w[4], up: w[5],
+        residual: w[6], dec: w[7], head: w[8] }
+}
+
+fn linear(x: tensor[float32, 2], w: tensor[float32, 2]) -> tensor[float32, 2] {
+    return x @ transpose(w)
+}
+
+fn validate(p: Params) {
+    let d = shape(p.embedding)[1]
+    let D = shape(p.down)[0]
+    assert(shape(p.embedding)[0] == Codec.VOCAB & d > 0 & D > 0, "hnet: embedding shape")
+    for w in [p.enc, p.wq, p.wk, p.residual, p.dec] {
+        assert(shape(w)[0] == d & shape(w)[1] == d, "hnet: outer shape")
+    }
+    assert(shape(p.down)[1] == d & shape(p.up)[0] == d & shape(p.up)[1] == D, "hnet: adapter shape")
+    assert(shape(p.head)[0] == Codec.VOCAB & shape(p.head)[1] == d, "hnet: head shape")
+}
+
+fn rms(x: tensor[float32, 2]) -> tensor[float32, 2] {
+    let inverse = 1.0 / tsqrt(tsum(x * x) / float(shape(x)[1]) + 0.000001)
+    return x * reshape(inverse, [-1, 1])
+}
+
+fn rms_backward(x: tensor[float32, 2], dy: tensor[float32, 2]) -> tensor[float32, 2] {
+    let d = float(shape(x)[1])
+    let inverse = 1.0 / tsqrt(tsum(x * x) / d + 0.000001)
+    let inner = tsum(dy * x) / d
+    return dy * reshape(inverse, [-1, 1]) - x * reshape(inner * inverse * inverse * inverse, [-1, 1])
+}
+
+fn encode_mode(p: Params, symbols: list[int], normalized: logic, fixed_period: int) -> Encoded {
+    validate(p)
+    let T = len(symbols)
+    assert(T > 0, "hnet: empty sequence")
+    let d = shape(p.embedding)[1]
+    let h = zeros("float32", [T, d])
+    let raw_hidden = zeros("float32", [T, d])
+    let probability = zeros("float32", [T])
+    let state = zeros("float32", [1, d])
+    let previous_key = zeros("float32", [1, d])
+    let starts: list[int] = []
+    let owners: list[int] = []
+    for t in 0..T {
+        let symbol = symbols[t]
+        assert(symbol >= 0 & symbol < Codec.VOCAB, "hnet: invalid tryte")
+        assign(state, ttanh(p.embedding[symbol..symbol + 1] + linear(state, p.enc)))
+        assign(raw_hidden[t], state[0])
+        let encoded = state
+        if normalized { encoded = rms(state) }
+        assign(h[t], encoded[0])
+        let query = linear(encoded, p.wq)
+        let key = linear(encoded, p.wk)
+        let qnorm = sqrt(float(tsum(tsum(query * query)))) + 0.000001
+        let knorm = sqrt(float(tsum(tsum(previous_key * previous_key)))) + 0.000001
+        let cosine = float(tsum(tsum(query * previous_key))) / (qnorm * knorm)
+        let prob = max(0.0, min(1.0, 0.5 * (1.0 - cosine)))
+        if t == 0 { prob = 1.0 }
+        if fixed_period > 0 {
+            prob = 0.0
+            if t % fixed_period == 0 { prob = 1.0 }
+        }
+        probability[t] = prob
+        if prob >= 0.5 { push(starts, t) }
+        push(owners, len(starts) - 1)
+        assign(previous_key, key)
+    }
+    # Allocate exactly the observed chunks. NEVER silently merge an overflow
+    # into the final slot: doing so hides compression and changes the model.
+    let selected = zeros("float32", [len(starts), d])
+    for j in 0..len(starts) { assign(selected[j], h[starts[j]]) }
+    return Encoded { hidden: h, probability: probability, starts: starts, owners: owners,
+                     chunks: linear(selected, p.down), raw_hidden: raw_hidden,
+                     normalized: normalized, fixed_period: fixed_period }
+}
+
+fn encode(p: Params, symbols: list[int]) -> Encoded { return encode_mode(p, symbols, false, 0) }
+
+fn decode(p: Params, e: Encoded, main: tensor[float32, 2]) -> tensor[float32, 2] {
+    assert(shape(main)[0] == len(e.starts) & shape(main)[1] == shape(p.down)[0], "hnet: trunk shape")
+    let T = len(e.owners)
+    let d = shape(p.embedding)[1]
+    let main_input = main
+    if e.normalized { main_input = rms(main) }
+    let z = linear(main_input, p.up)
+    let smooth = zeros("float32", [len(e.starts), d])
+    let previous = zeros("float32", [1, d])
+    for j in 0..len(e.starts) {
+        let rate = e.probability[e.starts[j]]
+        assign(previous, z[j..j + 1] * rate + previous * (1.0 - rate))
+        assign(smooth[j], previous[0])
+    }
+    let residual = linear(e.hidden, p.residual)
+    let state = zeros("float32", [1, d])
+    let decoded = zeros("float32", [T, d])
+    for t in 0..T {
+        let j = e.owners[t]
+        assign(state, ttanh(smooth[j..j + 1] + residual[t..t + 1] + linear(state, p.dec)))
+        assign(decoded[t], state[0])
+    }
+    if e.normalized { return linear(rms(decoded), p.head) }
+    return linear(decoded, p.head)
+}
+
+fn forward(p: Params, symbols: list[int], main: fn(tensor[float32, 2]) -> tensor[float32, 2]) -> Output {
+    let e = encode(p, symbols)
+    return Output { logits: decode(p, e, main(e.chunks)), encoded: e }
+}
+
+fn load(dir: str) -> Params {
+    return Params { embedding: load_tensor(dir + "/embedding.npy", "float32", 2),
+        enc: load_tensor(dir + "/enc.npy", "float32", 2), wq: load_tensor(dir + "/wq.npy", "float32", 2),
+        wk: load_tensor(dir + "/wk.npy", "float32", 2), down: load_tensor(dir + "/down.npy", "float32", 2),
+        up: load_tensor(dir + "/up.npy", "float32", 2), residual: load_tensor(dir + "/residual.npy", "float32", 2),
+        dec: load_tensor(dir + "/dec.npy", "float32", 2), head: load_tensor(dir + "/head.npy", "float32", 2) }
+}

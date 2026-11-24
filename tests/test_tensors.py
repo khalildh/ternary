@@ -340,6 +340,33 @@ save_tensor("{tmp_path}/outq.npy", cast(f, "q4"))
 
 
 @native
+def test_same_integer_dtype_load_preserves_storage_limits(tmp_path):
+    source = []
+    expected = {}
+    for dtype in ("int8", "int16", "int32", "int64"):
+        limits = np.iinfo(dtype)
+        values = np.array([limits.min, -1, 0, 1, limits.max], dtype=dtype)
+        np.save(tmp_path / f"{dtype}.npy", values)
+        expected[dtype] = values
+        source.append(f'save_tensor("{tmp_path}/out_{dtype}.npy", load_tensor("{tmp_path}/{dtype}.npy", "{dtype}", 1))')
+    assert compiled("\n".join(source), tmp_path) == ("", 0)
+    for dtype, values in expected.items():
+        assert np.array_equal(np.load(tmp_path / f"out_{dtype}.npy"), values)
+
+
+@native
+@pytest.mark.parametrize("source_dtype,value,target_dtype", [
+    ("int16", 128, "int8"), ("int64", -(2**31)-1, "int32"),
+    ("uint8", 255, "int8"), ("int8", 2, "trit"), ("int64", 2**31, "q16"),
+])
+def test_converting_integer_load_still_checks_range(tmp_path, source_dtype, value, target_dtype):
+    np.save(tmp_path / "input.npy", np.array([value], dtype=source_dtype))
+    out, status = compiled(f'print(load_tensor("{tmp_path}/input.npy", "{target_dtype}", 1))', tmp_path)
+    assert status != 0
+    assert "outside" in out and "range" in out
+
+
+@native
 def test_saved_files_are_np_saves(tmp_path):
     """Compiled save_tensor writes np.save's bytes: the header's shape is Python's tuple repr ((7,), (3, 5))."""
     shapes = [[7], [3, 5], [2, 3, 4]]

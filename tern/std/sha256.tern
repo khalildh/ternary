@@ -32,6 +32,64 @@ fn _hex8(x) {
     return out
 }
 
+fn _state() -> ints {
+    let h = ints_zeros(8)
+    for i in 0..8 { h[i] = H0[i] }
+    return h
+}
+
+fn _compress(h: ints, w: ints, m: ints, off) {
+    for t in 0..16 {
+        let j = off + 4 * t
+        w[t] = bit_or(bit_or(bit_shl(m[j], 24), bit_shl(m[j + 1], 16)), bit_or(bit_shl(m[j + 2], 8), m[j + 3]))
+    }
+    for t in 16..64 {
+        let x = w[t - 15]
+        let y = w[t - 2]
+        let s0 = bit_xor(bit_xor(_rotr(x, 7), _rotr(x, 18)), bit_shr(x, 3))
+        let s1 = bit_xor(bit_xor(_rotr(y, 17), _rotr(y, 19)), bit_shr(y, 10))
+        w[t] = bit_and(w[t - 16] + s0 + w[t - 7] + s1, M32)
+    }
+    let a = h[0]
+    let bb = h[1]
+    let c = h[2]
+    let d = h[3]
+    let e = h[4]
+    let f = h[5]
+    let g = h[6]
+    let hh = h[7]
+    for t in 0..64 {
+        let S1 = bit_xor(bit_xor(_rotr(e, 6), _rotr(e, 11)), _rotr(e, 25))
+        let ch = bit_xor(bit_and(e, f), bit_and(bit_xor(e, M32), g))
+        let t1 = bit_and(hh + S1 + ch + K[t] + w[t], M32)
+        let S0 = bit_xor(bit_xor(_rotr(a, 2), _rotr(a, 13)), _rotr(a, 22))
+        let mj = bit_xor(bit_xor(bit_and(a, bb), bit_and(a, c)), bit_and(bb, c))
+        let t2 = bit_and(S0 + mj, M32)
+        hh = g
+        g = f
+        f = e
+        e = bit_and(d + t1, M32)
+        d = c
+        c = bb
+        bb = a
+        a = bit_and(t1 + t2, M32)
+    }
+    h[0] = bit_and(h[0] + a, M32)
+    h[1] = bit_and(h[1] + bb, M32)
+    h[2] = bit_and(h[2] + c, M32)
+    h[3] = bit_and(h[3] + d, M32)
+    h[4] = bit_and(h[4] + e, M32)
+    h[5] = bit_and(h[5] + f, M32)
+    h[6] = bit_and(h[6] + g, M32)
+    h[7] = bit_and(h[7] + hh, M32)
+}
+
+fn _format(h: ints) -> str {
+    let out = ""
+    for i in 0..8 { out = out + _hex8(h[i]) }
+    return out
+}
+
 # the digest of the bytes b (ints, each 0..255) in hex
 fn hex_bytes(b: ints) -> str {
     let n = len(b)
@@ -45,59 +103,49 @@ fn hex_bytes(b: ints) -> str {
     m[n] = 128
     let bits = n * 8
     for i in 0..8 { m[total - 1 - i] = bit_and(bit_shr(bits, 8 * i), 255) }
-    let h = ints_zeros(8)
-    for i in 0..8 { h[i] = H0[i] }
+    let h = _state()
     let w = ints_zeros(64)
     let off = 0
     while off < total {
-        for t in 0..16 {
-            let j = off + 4 * t
-            w[t] = bit_or(bit_or(bit_shl(m[j], 24), bit_shl(m[j + 1], 16)), bit_or(bit_shl(m[j + 2], 8), m[j + 3]))
-        }
-        for t in 16..64 {
-            let x = w[t - 15]
-            let y = w[t - 2]
-            let s0 = bit_xor(bit_xor(_rotr(x, 7), _rotr(x, 18)), bit_shr(x, 3))
-            let s1 = bit_xor(bit_xor(_rotr(y, 17), _rotr(y, 19)), bit_shr(y, 10))
-            w[t] = bit_and(w[t - 16] + s0 + w[t - 7] + s1, M32)
-        }
-        let a = h[0]
-        let bb = h[1]
-        let c = h[2]
-        let d = h[3]
-        let e = h[4]
-        let f = h[5]
-        let g = h[6]
-        let hh = h[7]
-        for t in 0..64 {
-            let S1 = bit_xor(bit_xor(_rotr(e, 6), _rotr(e, 11)), _rotr(e, 25))
-            let ch = bit_xor(bit_and(e, f), bit_and(bit_xor(e, M32), g))
-            let t1 = bit_and(hh + S1 + ch + K[t] + w[t], M32)
-            let S0 = bit_xor(bit_xor(_rotr(a, 2), _rotr(a, 13)), _rotr(a, 22))
-            let mj = bit_xor(bit_xor(bit_and(a, bb), bit_and(a, c)), bit_and(bb, c))
-            let t2 = bit_and(S0 + mj, M32)
-            hh = g
-            g = f
-            f = e
-            e = bit_and(d + t1, M32)
-            d = c
-            c = bb
-            bb = a
-            a = bit_and(t1 + t2, M32)
-        }
-        h[0] = bit_and(h[0] + a, M32)
-        h[1] = bit_and(h[1] + bb, M32)
-        h[2] = bit_and(h[2] + c, M32)
-        h[3] = bit_and(h[3] + d, M32)
-        h[4] = bit_and(h[4] + e, M32)
-        h[5] = bit_and(h[5] + f, M32)
-        h[6] = bit_and(h[6] + g, M32)
-        h[7] = bit_and(h[7] + hh, M32)
+        _compress(h,w,m,off)
         off = off + 64
     }
-    let out = ""
-    for i in 0..8 { out = out + _hex8(h[i]) }
-    return out
+    return _format(h)
+
+}
+
+# Hash a file in aligned 128KiB reads. Keep one chunk and one SHA block live.
+fn hex_file(path: str) -> str {
+    let n = file_size(path)
+    assert(n>=0 & n<=1152921504606846975,"sha256: file length")
+    let h = _state()
+    let w = ints_zeros(64)
+    let aligned = bit_shl(bit_shr(n,6),6)
+    let offset = 0
+    while offset < aligned {
+        let count = min(131072,aligned-offset)
+        let data = read_bytes_at(path,offset,count)
+        assert(len(data)==count,"sha256: short file read")
+        let i = 0
+        while i < count { _compress(h,w,data,i); i = i + 64 }
+        offset = offset + count
+    }
+    let remain = n - aligned
+    let total = 64
+    if remain > 55 { total = 128 }
+    let tail = ints_zeros(total)
+    if remain > 0 {
+        let end = read_bytes_at(path,aligned,remain)
+        assert(len(end)==remain,"sha256: short final file read")
+        for i in 0..remain { tail[i] = end[i] }
+    }
+    tail[remain] = 128
+    let bits = n * 8
+    for i in 0..8 { tail[total-1-i] = bit_and(bit_shr(bits,8*i),255) }
+    _compress(h,w,tail,0)
+    if total == 128 { _compress(h,w,tail,64) }
+    assert(file_size(path)==n,"sha256: file size changed")
+    return _format(h)
 }
 
 # the digest of the string's UTF-8 bytes

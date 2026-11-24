@@ -256,11 +256,15 @@ class RangeAnalysis:
             self.loops.pop()
             back = join_states([entry, end, *ctx.continues])
             new = {k: v for k, v in back.items() if k in keys}
+            if round_ >= 2:
+                # Widen: from here a bound only grows. One still moving outwards goes to the end of the range;
+                # one moving inwards keeps the head's value (sound: the head is the wider range). The fixpoint
+                # test is on the widened state: the raw state of x = (x + c) / 2 keeps halving its distance to
+                # the head and never equals it, so testing it first ran every such loop into the round cap.
+                new = {k: (head[k][0] if v[0] >= head[k][0] else -INT_MAX, head[k][1] if v[1] <= head[k][1] else INT_MAX)
+                       if k in head else v for k, v in new.items()}
             if new == head:
                 return join_states([out, *ctx.breaks])
-            if round_ >= 2:  # widen: a bound still moving goes to the end of the range
-                new = {k: (v[0] if v[0] >= head[k][0] else -INT_MAX, v[1] if v[1] <= head[k][1] else INT_MAX)
-                       for k, v in new.items()}
             head = new
         raise AssertionError("range analysis did not converge")
 
@@ -481,20 +485,20 @@ class RangeAnalysis:
         return (results or TOP), join_states(states)
 
 
-def P_walk(node):
+def P_walk(node, into_funcs=True):
     if not isinstance(node, P.Node):  # e.g. a unit / literal pattern given as a tuple
         return
     yield node
-    if isinstance(node, P.GpuFunc):  # typed GPU code (tern/gpuk.py)
+    if isinstance(node, P.GpuFunc) or (isinstance(node, P.Func) and not into_funcs):  # typed GPU code (tern/gpuk.py)
         return
     for v in vars(node).values():
         for c in v if isinstance(v, list) else [v]:
             if isinstance(c, P.Arm):
                 if c.guard is not None:
-                    yield from P_walk(c.guard)
-                yield from P_walk(c.body)
+                    yield from P_walk(c.guard, into_funcs)
+                yield from P_walk(c.body, into_funcs)
             elif isinstance(c, P.Node):
-                yield from P_walk(c)
+                yield from P_walk(c, into_funcs)
 
 
 def P_vars(pat):
@@ -516,4 +520,86 @@ def untracked_names(stmts, top_level_globals=()):
                     elif isinstance(m, P.Func):
                         out.add(m.name)
                 out.update(n.params)
+    return out
+
+
+# -- list indexes proven in range (no bounds check)
+
+# builtins a loop body may call: they never change a list's length and never run program code
+INBOUNDS_CALLS = ("len", "print", "str", "float", "int", "abs", "min", "max", "sqrt")
+# the node classes a loop body may contain (anything else, e.g. a closure, a task spawn or a parallel loop,
+# keeps every check)
+INBOUNDS_NODES = (P.Literal, P.TritLit, P.LogicLit, P.Name, P.Unary, P.Binary, P.Call, P.ListLit, P.Index,
+                  P.Slice, P.Field, P.Match, P.Block, P.Let, P.Assign, P.Return, P.If, P.While, P.RecordLit,
+                  P.TupleLit, P.TupleIndex, P.Try, P.LetPat, P.For, P.Break, P.Continue, P.SetIndex, P.PVar,
+                  P.PCtor, P.PTuple, P.PRecord, P.TyName, P.TyTuple, P.TyFn)
+
+
+def bound_names(node):
+    """Every name a subtree binds or assigns (let, assignment, pattern, loop variable, function)."""
+    out = set()
+    for n in P_walk(node):
+        if isinstance(n, (P.Let, P.Assign, P.Func)):
+            out.add(n.name)
+        elif isinstance(n, (P.For, P.ParFor, P.ParReduce)):
+            out.add(n.var)
+        elif isinstance(n, P.PVar):
+            out.add(n.name)
+        if isinstance(n, P.Func):
+            out.update(n.params)
+        if isinstance(n, P.Match):
+            for arm in n.arms:
+                if isinstance(arm.pattern, P.Node):
+                    out.update(P_vars(arm.pattern))
+    return out
+
+
+def inbounds_indexes(stmts, builtin):
+    """The ids of the `xs[i]` reads and `xs[i] = v` writes of a function body that are in range on
+    every execution, so need no bounds check (the code generator still checks that xs is a list or
+    ints). A syntactic proof for the common loop `for i in lo..len(xs) { ... xs[i] ... }`:
+
+    - lo is an int literal >= 0 and the bound is a call of the builtin `len` on a name xs: lo <= i <
+      len(xs) at loop start (the bound is evaluated once, before the first iteration);
+    - the body never binds or assigns xs or i (so both names keep meaning the loop's list and index),
+      and contains only plain statements and expressions, calling only builtins that cannot change a
+      list's length or run program code (INBOUNDS_CALLS): no push / pop / insert / remove / clear, no
+      call of a function or closure, no task, so nothing can shrink the list, through xs or any alias;
+    - builtin(name): a call of name reaches the builtin; the name must also not be bound anywhere in
+      the function.
+
+    The caller skips this in programs that use tasks (another task could shrink a shared list)."""
+    nodes = [n for s in stmts for n in P_walk(s, into_funcs=False)]
+    bound = set()
+    for s in stmts:
+        bound |= bound_names(s)
+
+    def is_builtin(name):
+        return name not in bound and builtin(name)
+
+    out = set()
+    for loop in nodes:
+        if not isinstance(loop, P.For) or loop.hi is None:
+            continue
+        lo, hi, i = loop.lo, loop.hi, loop.var
+        if not (isinstance(lo, P.Literal) and type(lo.value) is int and lo.value >= 0):
+            continue
+        if not (isinstance(hi, P.Call) and isinstance(hi.func, P.Name) and hi.func.name == "len"
+                and len(hi.args) == 1 and isinstance(hi.args[0], P.Name) and is_builtin("len")):
+            continue
+        xs = hi.args[0].name
+        if xs == i or i == "_":
+            continue
+        body = list(P_walk(loop.body))
+        if not all(isinstance(n, INBOUNDS_NODES) for n in body):
+            continue
+        if any(isinstance(n, P.Call) and not (isinstance(n.func, P.Name) and n.func.name in INBOUNDS_CALLS
+                                              and is_builtin(n.func.name)) for n in body):
+            continue
+        if {xs, i} & bound_names(loop.body):
+            continue
+        for n in body:
+            if (isinstance(n, (P.Index, P.SetIndex)) and isinstance(n.obj, P.Name) and n.obj.name == xs
+                    and isinstance(n.index, P.Name) and n.index.name == i):
+                out.add(id(n))
     return out

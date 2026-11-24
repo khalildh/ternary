@@ -1,0 +1,251 @@
+# Composition of token framing and actor transitions into ONE recurrent graph.
+# Event16 is a raw model token in arg. Other events are actor_control ABI1.
+# V1 supports spawn/recv/wait/answer. Explicit native v2 adds handle cancellation
+# and compiled paged discovery; existing compiled TFS protocols are used directly.
+# JSON registry calls and latent think never fall back to a Python implementation.
+import wire as W
+import actor_control as C
+import actor_parser as P
+from actor_control import Config
+
+type System = { c: W.Circuit, cfg: Config, v0: int, inputs: list[int], outputs: list[int], size: int, parser_cells: int }
+
+fn inline_graph(dst: W.Circuit, src: W.Circuit, inputs: list[int]) -> list[int] {
+    assert(len(inputs) == len(src.inputs), "inlined circuit input count")
+    let map: list[int] = []
+    let next = 0
+    for w in 0..W.w_size(src) {
+        if src.kind[w] == 0 {
+            push(map, inputs[next])
+            next = next + 1
+        } else {
+            if src.kind[w] == 1 {
+                push(map, W.w_const(dst, src.cval[w]))
+            } else {
+                let left: list[(int, int)] = []
+                let gate: list[(int, int)] = []
+                for t in src.left[w] { push(left, (map[t.0], t.1)) }
+                for t in src.gate[w] { push(gate, (map[t.0], t.1)) }
+                push(map, W.w_reglu(dst, left, 0, gate, 0))
+            }
+        }
+    }
+    return map
+}
+
+fn mapped(map: list[int], outputs: list[int]) -> list[int] {
+    let result: list[int] = []
+    for w in outputs { push(result, map[w]) }
+    return result
+}
+
+fn build_profile_ext(cfg: Config, v0: int, maxfield: int, v2: logic, discovery_pages: int, literal_fields: logic, stage1: logic, namespace: (int,int)) -> System {
+    assert(namespace.0 >= cfg.actors & namespace.1 > max(cfg.actors,cfg.inbox),"actor token namespace cannot shrink runtime capacity")
+    let control = C.build(cfg)
+    let parser = P.build(v0, maxfield)
+    if literal_fields { parser = P.build_literal(v0, maxfield) }
+    let c = W.w_new()
+    let ps = 6
+    if v2 { ps = 7 }
+    let n = control.size + ps * cfg.actors
+    let ins: list[int] = []
+    let tail = 5
+    if stage1 { assert(v2 & literal_fields,"Stage1 requires literal native framing"); tail = 9 }
+    for i in 0..n + tail { push(ins, W.w_input(c)) }
+    let model = C.eqk(c, ins[n], 16)
+    let selected = ins[1]
+    let input_ok = C.kon(c,1)
+    if stage1 {
+        input_ok = C.band(c,W.w_ge(c,ins[n+6],C.kon(c,0)),W.w_le(c,ins[n+6],C.kon(c,cfg.calls)))
+        for field in [n+5,n+7] { input_ok = C.band(c,input_ok,C.bor(c,C.eqk(c,ins[field],0),C.eqk(c,ins[field],1))) }
+        input_ok = C.band(c,input_ok,C.bor(c,C.eqk(c,ins[n+8],0),C.band(c,
+            W.w_ge(c,ins[n+8],C.kon(c,110)),W.w_le(c,ins[n+8],C.kon(c,114)))))
+        let source_ok = C.bor(c,C.eqk(c,ins[n+4],0),C.eqk(c,ins[n+4],1))
+        let result_code_ok = C.band(c,W.w_ge(c,ins[n+4],C.kon(c,0)),W.w_le(c,ins[n+4],C.kon(c,255)))
+        input_ok = C.band(c,input_ok,C.choose(c,C.eqk(c,ins[n],8),result_code_ok,
+            C.choose(c,model,source_ok,C.kon(c,1))))
+    }
+    let first: list[int] = []
+    for i in 0..control.size { push(first, ins[i]) }
+    let terminal_feed = C.kon(c,0)
+    if stage1 {
+        # The final committed ANSWER token is physically fed after its action
+        # terminates the run. Permit only cache acknowledgement, preserving the
+        # terminal run state; no further token/action/work is enabled.
+        terminal_feed = C.band(c,C.eqk(c,ins[n],12),W.w_gt(c,ins[5],C.kon(c,0)))
+        first[5] = C.choose(c,terminal_feed,C.kon(c,0),first[5])
+    }
+    # Stage1's independent exact logical ledger owns the call count. The old
+    # control cell is its bounded mirror, never a force-episode counter. A
+    # completed common action below mirrors its ONE newly accepted attempt.
+    if stage1 { first[3] = C.choose(c,input_ok,ins[n+6],first[3]) }
+    # Delay rotation until the completed action is applied, including when END
+    # lands exactly on a quantum boundary. Work/context still count every token.
+    first[6] = C.choose(c, model, C.kon(c, -1), first[6])
+    push(first, C.choose(c, model, C.kon(c, 1), ins[n]))
+    push(first, C.choose(c, model, selected, ins[n + 1]))
+    for i in 2..5 { push(first, ins[n + i]) }
+    if stage1 { first[control.size] = C.choose(c,input_ok,first[control.size],C.kon(c,-1)) }
+    let a = mapped(inline_graph(c, control.c, first), control.outputs)
+    if stage1 { a[5] = C.choose(c,terminal_feed,ins[5],a[5]) }
+    if stage1 {
+        # Event8's fifth cell is an application error code in ABI3 (0=success).
+        # The compiled backend projector supplies it; transport status is never
+        # passed here as an implicit semantic result. Canceled/stale subjects
+        # fail the underlying TOOLWAIT transition before this branch can apply.
+        let failed_result = C.band(c,C.eqk(c,ins[n],8),C.band(c,input_ok,C.band(c,
+            C.eqk(c,a[control.size],0),W.w_gt(c,ins[n+4],C.kon(c,0)))))
+        for actor in 0..cfg.actors {
+            let mine = C.band(c,failed_result,C.eqk(c,ins[n+1],actor))
+            C.set_if(c,a,C.at(cfg,actor,10),mine,C.kon(c,5))
+            C.set_if(c,a,C.at(cfg,actor,11),mine,ins[n+4])
+            C.set_if(c,a,C.at(cfg,actor,12),mine,C.kon(c,0))
+        }
+    }
+    let good = C.band(c, model, C.band(c, C.eqk(c, a[control.size], 0), C.eqk(c, a[5], 0)))
+    let skill_forced = C.kon(c, 0)
+    if v2 { skill_forced = C.band(c, model, W.w_gt(c, ins[n + 4], C.kon(c, 0))) }
+    let parse_good = C.band(c, good, C.inv(c, skill_forced))
+    if stage1 { parse_good = C.band(c, parse_good, C.eqk(c, ins[n+5], 1)) }
+    let pp: list[int] = []
+    for field in 0..6 {
+        let parts: list[int] = []
+        for j in 0..cfg.actors { push(parts, C.band(c, C.eqk(c, selected, j), ins[control.size + ps * j + field])) }
+        push(pp, W.w_sum(c, parts))
+    }
+    push(pp, C.pick(c, cfg, ins, selected, 3))
+    push(pp, ins[n + 2])
+    let p = mapped(inline_graph(c, parser.c, pp), parser.outputs)
+    let extra_reserved = C.kon(c, 0)
+    let target = C.kon(c, -1)
+    let target_next = C.kon(c, 0)
+    if v2 {
+        let target_parts: list[int] = []
+        for j in 0..cfg.actors { push(target_parts, C.band(c, C.eqk(c, selected, j), ins[control.size + ps * j + 6])) }
+        target = W.w_sum(c, target_parts)
+        let handle = W.w_addk(c, ins[n + 2], -v0 - 16)
+        let is_handle = C.band(c, W.w_ge(c, handle, C.kon(c, 0)), W.w_lt(c, handle, C.kon(c, cfg.actors)))
+        let reserved_handle = C.band(c,W.w_ge(c,handle,C.kon(c,0)),W.w_lt(c,handle,C.kon(c,namespace.0)))
+        let count_token = C.band(c, W.w_ge(c, handle, C.kon(c, namespace.0)),
+            W.w_lt(c, handle, C.kon(c, namespace.0 + namespace.1)))
+        let body = C.band(c, C.eqk(c, pp[0], 9), C.eqk(c, pp[3], 0))
+        target_next = C.choose(c, body, C.choose(c, is_handle, handle, C.kon(c, -1)), target)
+        target_next = C.choose(c, C.eqk(c, p[0], 0), C.kon(c, 0), target_next)
+        target_next = C.choose(c, C.band(c, C.eqk(c, pp[0], 0), C.eqk(c, p[0], 9)), C.kon(c, -1), target_next)
+        extra_reserved = C.bor(c, count_token, C.band(c, reserved_handle, C.inv(c, C.eqk(c, pp[0], 9))))
+    }
+    if literal_fields { extra_reserved = C.band(c, extra_reserved, C.eqk(c, pp[0], 0)) }
+    let valid = C.band(c, parse_good, C.bor(c, p[6], extra_reserved))
+    let action = C.kon(c, 14)
+    for pair in [(3, 2), (4, 3), (5, 4), (6, 5)] {
+        action = C.choose(c, C.band(c, valid, C.eqk(c, p[7], pair.0)), C.kon(c, pair.1), action)
+    }
+    let unsupported_call = C.eqk(c, p[7], 1)
+    if stage1 { unsupported_call = C.band(c, unsupported_call, C.inv(c, C.eqk(c, ins[n+7], 1))) }
+    let unsupported_actions = [unsupported_call, C.eqk(c, p[7], 7)]
+    if -v2 { push(unsupported_actions, C.eqk(c, p[7], 0)); push(unsupported_actions, C.eqk(c, p[7], 8)) }
+    let unsupported = C.band(c, valid, W.w_sum(c, unsupported_actions))
+    let malformed = C.band(c, valid, C.bor(c, C.eqk(c, p[7], 16), extra_reserved))
+    action = C.choose(c, C.bor(c, unsupported, malformed), C.kon(c, 15), action)
+    let span = W.w_add(c, W.w_scale(c, selected, cfg.context), p[9])
+    span = C.choose(c, unsupported, C.kon(c, 8), span)
+    span = C.choose(c, malformed, W.w_addk(c, p[8], 100), span)
+    span = C.choose(c, C.band(c, parse_good, extra_reserved), C.kon(c, 101), span)
+    if stage1 {
+        # Successful THINK never reaches this committed-token graph. Refused
+        # idle proposals retain PR285 token/work accounting and named error.
+        let refused_think = C.band(c, valid, C.eqk(c,p[7],7))
+        let reason_code = C.choose(c,C.band(c,W.w_ge(c,ins[n+8],C.kon(c,110)),
+            W.w_le(c,ins[n+8],C.kon(c,114))),ins[n+8],C.kon(c,110))
+        span = C.choose(c,refused_think,reason_code,span)
+    }
+    if v2 {
+        let discovering = C.band(c, valid, C.eqk(c, p[7], 0))
+        action = C.choose(c, discovering, C.kon(c, 17), action)
+        span = C.choose(c, discovering, C.kon(c, max(discovery_pages, 1)), span)
+        let cancelling = C.band(c, valid, C.eqk(c, p[7], 8))
+        let target_ok = C.band(c, C.eqk(c, p[10], 1), C.band(c, W.w_ge(c, target, C.kon(c, 0)), W.w_lt(c, target, C.kon(c, cfg.actors))))
+        action = C.choose(c, cancelling, C.choose(c, target_ok, C.kon(c, 6), C.kon(c, 15)), action)
+        span = C.choose(c, cancelling, C.choose(c, target_ok, target, C.kon(c, 4)), span)
+    }
+    let common = C.kon(c, 0)
+    if stage1 {
+        common = C.band(c, valid, C.band(c, C.eqk(c, p[7], 1), C.eqk(c, ins[n+7], 1)))
+        action = C.choose(c, common, C.kon(c, 7), action)
+    }
+    let second: list[int] = []
+    for i in 0..control.size { push(second, a[i]) }
+    second[6] = W.w_addk(c, ins[6], 1)
+    push(second, action)
+    push(second, selected)
+    push(second, span)
+    push(second, p[10])
+    push(second, C.kon(c, 0))
+    let b = mapped(inline_graph(c, control.c, second), control.outputs)
+    let out: list[int] = []
+    for i in 0..control.size { push(out, C.choose(c, good, b[i], a[i])) }
+    for j in 0..cfg.actors {
+        let update = C.band(c, parse_good, C.eqk(c, selected, j))
+        for f in 0..6 {
+            let value = C.choose(c, extra_reserved, C.kon(c, 0), p[f])
+            push(out, C.choose(c, update, value, ins[control.size + ps * j + f]))
+        }
+        if v2 { push(out, C.choose(c, update, target_next, ins[control.size + ps * j + 6])) }
+    }
+    for i in control.size..control.size + 6 { push(out, C.choose(c, good, b[i], a[i])) }
+    if v2 {
+        # A tool's token-feature path receives this bit; the model still sees
+        # the original token. Task/mail/runtime replay has a separate opaque tag.
+        let base_token = C.band(c, W.w_ge(c, ins[n + 2], C.kon(c, 0)), W.w_lt(c, ins[n + 2], C.kon(c, v0)))
+        push(out, C.band(c, good, C.bor(c, skill_forced, C.band(c, C.eqk(c, pp[0], 0), base_token))))
+        # Generic arena write descriptor for the raw model token. The committed
+        # bit comes from the controller's token-accounting pass, including the
+        # final ANSWER token but excluding budget/context failures.
+        push(out, C.kon(c, 0))
+        push(out, ins[n + 2])
+        push(out, W.w_add(c, W.w_scale(c, selected, cfg.context), pp[6]))
+        push(out, good)
+    }
+    if stage1 {
+        # ABI3 suffix preserves the sampled SUBJECT even when action completion
+        # selects another runnable actor. All span addresses are GPU arena cells.
+        let common_bound = C.band(c, parse_good, C.eqk(c, ins[n+7], 1))
+        let call_start = C.band(c, common_bound, C.band(c, C.eqk(c, pp[0], 0), C.eqk(c, ins[n+2], v0+1)))
+        let call_body = C.band(c, common_bound, C.band(c, C.eqk(c, pp[0], 2), C.inv(c,
+            C.bor(c, C.eqk(c, ins[n+2], v0+9), C.band(c, C.eqk(c, pp[1], 0), C.eqk(c, ins[n+2], v0+2))))))
+        let call_accepted = C.band(c, common, C.eqk(c, b[control.size], 0))
+        for value in [selected,pp[0],call_start,call_body,call_accepted,span,p[10],
+                      W.w_add(c,W.w_scale(c,selected,cfg.context),p[11]),p[12],p[13]] { push(out,value) }
+    }
+    return System { c: c, cfg: cfg, v0: v0, inputs: ins, outputs: out, size: n, parser_cells: ps }
+}
+
+fn build_profile(cfg: Config, v0: int, maxfield: int, v2: logic, discovery_pages: int, literal_fields: logic) -> System {
+    return build_profile_ext(cfg,v0,maxfield,v2,discovery_pages,literal_fields,false,(cfg.actors,max(cfg.actors,cfg.inbox)+1))
+}
+
+# Explicit new artifact ABI: old v1/v2 constructors and outputs remain unchanged.
+# Inputs state+event5+[current_actor_enable,exact_calls_before,common_bound,
+#                     latent_refusal_code(0 when absent)].
+# Suffix after old state+11 outputs: SUBJECT,prekind,common_start,common_body,
+# common_complete,field0_span,len,field1_span,len,nfields. THINK stays precommit.
+fn build_stage1(cfg: Config,v0: int,maxfield: int,pages: int) -> System {
+    return build_profile_ext(cfg,v0,maxfield,true,pages,true,true,(cfg.actors,max(cfg.actors,cfg.inbox)+1))
+}
+fn build_stage1_namespace(cfg: Config,v0: int,maxfield: int,pages: int,namespace: (int,int)) -> System {
+    return build_profile_ext(cfg,v0,maxfield,true,pages,true,true,namespace)
+}
+
+fn build_opts(cfg: Config, v0: int, maxfield: int, v2: logic, discovery_pages: int) -> System {
+    return build_profile(cfg, v0, maxfield, v2, discovery_pages, false)
+}
+fn build_literal_v2(cfg: Config, v0: int, maxfield: int, discovery_pages: int) -> System {
+    return build_profile(cfg, v0, maxfield, true, discovery_pages, true)
+}
+
+fn build(cfg: Config, v0: int, maxfield: int) -> System { return build_opts(cfg, v0, maxfield, false, 1) }
+fn build_v2(cfg: Config, v0: int, maxfield: int) -> System { return build_opts(cfg, v0, maxfield, true, 1) }
+
+fn export(net: System, dir: str) {
+    C.export_graph(net.c, net.inputs, net.outputs, [net.cfg.actors, net.cfg.inbox, net.v0, net.parser_cells], dir)
+}

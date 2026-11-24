@@ -1,0 +1,18 @@
+{
+  "scope": "One oldv2step32 archived-current native8arg vs trustedraw research numeric comparison, not newv3quality.",
+  "positions": 43,
+  "columns": 32,
+  "all_cells_exact": true,
+  "current_binary_sha256": "8ca768358926935ea85d2bd019c0e8b90e0c8da7e0be50fb6fb160fc52d70163",
+  "reference_output_sha256": "ff8a711932fb68b3ede7623c59c354644bb959c632003c7351ac4a639e93cfcd",
+  "current_output_sha256": "fbbe13a92f4edd2381bff97e5c6d20060d93f7121b677760d9298f5d2e58f189",
+  "original_output_shape": [
+    212,
+    32
+  ],
+  "current_output_shape": [
+    84,
+    32
+  ],
+  "trailing_allocation_zero_rows_not_compared": true
+}

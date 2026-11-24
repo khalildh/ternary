@@ -1,0 +1,78 @@
+# A tryte is ONE model symbol, 0..728 (six trits), never six time steps.
+# Raw bytes are 0..255. Typed legacy events keep every existing circuit ID.
+# Frames: DATA/CONTROL, three little-endian base-256 ID digits, END.
+# Digits are reserved symbols, not raw text bytes. No byte-block base729 codec.
+let VOCAB = 729
+let DATA = 256
+let CONTROL = 257
+let END = 258
+let DIGIT = 259
+let LIMIT = 16777216
+
+# Origin is supplied by the owning actor, NEVER inferred from generated text.
+# 0=user/quoted data, 1=model, 2=runtime. Kind: 0=byte, 1=data ID, 2=control ID.
+type Event = { kind: int, value: int, origin: int }
+type Parser = { vocabulary: int, state: list[int] }
+
+fn new_parser(vocabulary: int) -> Parser {
+    assert(vocabulary > 0 & vocabulary <= LIMIT, "tryte: legacy vocabulary out of range")
+    return Parser { vocabulary: vocabulary, state: [0, 0, 0, 0, 0] }
+}
+
+fn frame(value: int, control: logic, vocabulary: int) -> list[int] {
+    assert(value >= 0 & value < vocabulary & vocabulary <= LIMIT, "tryte: legacy ID out of range")
+    let tag = DATA
+    if control { tag = CONTROL }
+    let n = value
+    let out = [tag]
+    for _ in 0..3 {
+        let q = n / 256
+        if q * 256 > n { q = q - 1 }
+        push(out, DIGIT + n - q * 256)
+        n = q
+    }
+    push(out, END)
+    return out
+}
+
+fn bytes(raw: str) -> list[int] {
+    let out: list[int] = []
+    for b in raw { push(out, b) }
+    return out
+}
+
+fn feed(p: Parser, symbol: int, origin: int) -> Option[Event] {
+    assert(symbol >= 0 & symbol < VOCAB, "tryte: symbol out of range")
+    assert(origin >= 0 & origin <= 2, "tryte: invalid actor provenance")
+    let s = p.state
+    if s[0] == 0 {
+        if symbol < 256 { return Some(Event { kind: 0, value: symbol, origin: origin }) }
+        assert(symbol == DATA || symbol == CONTROL, "tryte: unexpected reserved symbol")
+        assert(symbol != CONTROL || origin != 0, "tryte: data cannot create control event")
+        s[0] = 1
+        s[1] = symbol - DATA + 1
+        s[2] = 0
+        s[3] = 1
+        s[4] = origin
+        return None
+    }
+    assert(origin == s[4], "tryte: provenance changed inside frame")
+    if s[0] <= 3 {
+        assert(symbol >= DIGIT & symbol < DIGIT + 256, "tryte: invalid frame digit")
+        s[2] = s[2] + (symbol - DIGIT) * s[3]
+        s[3] = s[3] * 256
+        s[0] = s[0] + 1
+        return None
+    }
+    assert(symbol == END, "tryte: missing frame terminator")
+    assert(s[2] < p.vocabulary, "tryte: decoded legacy ID out of range")
+    let event = Event { kind: s[1], value: s[2], origin: s[4] }
+    s[0] = 0
+    return Some(event)
+}
+
+fn finish(p: Parser) { assert(p.state[0] == 0, "tryte: truncated legacy event") }
+
+# Always allocate another parser for another actor; resetting a child must not
+# mutate a parent's partially received frame.
+fn reset(p: Parser) { for i in 0..5 { p.state[i] = 0 } }

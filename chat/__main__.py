@@ -33,6 +33,38 @@ def main(argv=None):
     p.add_argument("--backend", default="auto", choices=["auto", "compiled", "interp", "ref", "mlx"],
                    help="auto: compiled tern on ARM64 macOS, else the numpy reference (mlx for a run directory); "
                         "compiled / interp take a run directory too (examples/chat_attn.tern); mlx: a run in MLX")
+    p.add_argument("--fs-image", default=None, help="a merged checkpoint's filesystem image (tfs/disk.py), mounted at "
+                   "the start of every conversation; the panel's Save writes the files back to it (docs/tfs.md)")
+    p.add_argument("--fs-dir", default=None, help="one filesystem image per user, DIR/USER.tfs (the client's fs_user; "
+                   "instead of --fs-image)")
+    p.add_argument("--fs-persist", action="store_true", help="write the files back to the image after every reply, so "
+                   "the next conversation mounts what the last one wrote (needs --fs-image or --fs-dir)")
+    p.add_argument("--fetch-allow", default=None, help="turn the fetch tool on (a model merged with it, docs/tfs_fetch.md) "
+                   "for these origins, comma-separated (https://en.wikipedia.org,...); off by default: every call denied")
+    p.add_argument("--fetch-cache", default=None, help="the fetch tool's page cache, a TFS1 image (default: none)")
+    p.add_argument("--fetch-log", default=None, help="a JSONL log of every fetch with its page's SHA-256")
+    p.add_argument("--fetch-agent", default=None, help="fetch v2 / v3: the User-Agent the request sends (baked into "
+                   "the nets; default tfs/fetch2.py AGENT, a placeholder: docs/tfs_fetch2.md \"User-Agent\")")
+    p.add_argument("--ask", action="store_true", help="turn the self-call tool on (a model merged with it, "
+                   "docs/tfs_ask.md): the model's calls run it on their prompt; off by default: every call is "
+                   "answered <|ask_fail|>")
+    p.add_argument("--ask-calls", type=int, default=8, help="with --ask: calls per conversation at most (all depths)")
+    p.add_argument("--ask-tokens", type=int, default=512, help="with --ask: tokens generated for calls per conversation")
+    p.add_argument("--ask-max-answer", type=int, default=128, help="with --ask: one answer's tokens at most")
+    p.add_argument("--ask-log", default=None, help="a JSONL log of every self-call with its answer's SHA-256")
+    p.add_argument("--msg-spool", default=None, help="turn agent messaging on (a model merged with --tools msg, "
+                   "docs/tfs_msg.md): the spool directory shared with the other agents; off by default: the msg net is "
+                   "built with an empty allowlist, every message denied, nothing sent")
+    p.add_argument("--msg-agent", type=int, default=None, help="with --msg-spool: this agent's index")
+    p.add_argument("--msg-allow", default="", help="with --msg-spool: the agent indices it may message (compiled into "
+                   "its net), comma-separated")
+    p.add_argument("--msg-keys", default=None, help="with --msg-spool: the keyring (python -m tfs.msg_rt keys)")
+    p.add_argument("--msg-image", default=None, help="with --msg-spool: the image peers' get / list / put reach")
+    p.add_argument("--msg-names", default="mom,dad,sam,alex,kim", help="the agents' names (puts' paths)")
+    p.add_argument("--msg-log", default=None, help="a JSONL log of every message with its SHA-256")
+    p.add_argument("--msg-calls", type=int, default=8, help="with --msg-spool: messages per conversation (the tree)")
+    p.add_argument("--msg-tokens", type=int, default=512, help="with --msg-spool: tokens peers may generate per turn")
+    p.add_argument("--msg-serve", action="store_true", help="with --msg-spool: also answer peers' messages (a thread)")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8000)
     p.add_argument("--bench", default=str(RUNS / "bench.jsonl"),
@@ -59,8 +91,26 @@ def main(argv=None):
         n = model_name(m)
         names[n if n not in names else f"{n} ({len(names)})"] = m
     (first, path0), *rest = names.items()
-    chat = Chat(open_backend(a.backend, path0), Tokenizer(a.tokenizer), name=first,
-                models={n: (lambda m=m: open_backend(a.backend, m)) for n, m in rest}, bench_files=[a.bench])
+    if a.fs_image and a.fs_dir:
+        sys.exit("--fs-image or --fs-dir, not both")
+    if a.fs_persist and not (a.fs_image or a.fs_dir):
+        sys.exit("--fs-persist needs --fs-image or --fs-dir")
+    fs = dict(fs_image=a.fs_image, fs_persist=a.fs_persist, fs_dir=a.fs_dir)
+    if a.fetch_allow:
+        fs["fetch"] = dict(allow=a.fetch_allow, cache=a.fetch_cache, log=a.fetch_log)
+        if a.fetch_agent:                    # fetch v2 / v3: the User-Agent their nets send
+            fs["fetch"]["agent"] = a.fetch_agent
+    if a.ask:
+        fs["ask"] = dict(calls=a.ask_calls, tokens=a.ask_tokens, max_answer=a.ask_max_answer, log=a.ask_log)
+    if a.msg_spool:
+        if a.msg_agent is None or not a.msg_keys:
+            sys.exit("--msg-spool needs --msg-agent and --msg-keys")
+        fs["msg"] = dict(me=a.msg_agent, allow=[int(x) for x in a.msg_allow.split(",") if x], spool=a.msg_spool,
+                         keys=a.msg_keys, image=a.msg_image, names=a.msg_names.split(","), log=a.msg_log,
+                         calls=a.msg_calls, tokens=a.msg_tokens, serve=a.msg_serve)
+    chat = Chat(open_backend(a.backend, path0, **fs), Tokenizer(a.tokenizer), name=first,
+                models={n: (lambda m=m: open_backend(a.backend, m, **fs)) for n, m in rest},
+                bench_files=[a.bench])
     info = chat.info()
     if info["vocab"] != chat.tok.vocab:
         print(f"warning: {a.tokenizer} has {chat.tok.vocab} tokens, the model {info['vocab']} (--tokenizer?)")

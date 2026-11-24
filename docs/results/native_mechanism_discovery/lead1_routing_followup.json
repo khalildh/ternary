@@ -1,0 +1,62 @@
+{
+  "status": "Discovery follow-up, before outcome inspection; confirmation untouched.",
+  "observation": "Head 0 removal barely changes book margin; head 3 removal reduces B-A margin by 92% but keeps B correct. Necessity of highest-attention head is unsupported.",
+  "plan": "Compare matched book-A and book-B requests. Delete BOOK unnormalized attention mass, BOOK value contribution, or self-BOS value contribution separately at the question-header query. Compare head 0 and head 3. Replay book-only and operand-only donor predicates in attn.quant at that query. Inspect copied book, operands, skill outputs, and B-A logit differences; a constant bias change is not book information.",
+  "caveat": "Removing unnormalized BOOK mass keeps the original max score; this is not exact full masking with recomputed max and integer rounding.",
+  "windows": [
+    {
+      "head": 0,
+      "kind": "book_mass",
+      "component": "attn.softmax",
+      "window": [
+        5126396,
+        5126397
+      ]
+    },
+    {
+      "head": 0,
+      "kind": "book_value",
+      "component": "attn.mix",
+      "window": [
+        5257638,
+        5257639
+      ]
+    },
+    {
+      "head": 0,
+      "kind": "bos_value",
+      "component": "attn.mix",
+      "window": [
+        5257644,
+        5257645
+      ]
+    },
+    {
+      "head": 3,
+      "kind": "book_mass",
+      "component": "attn.softmax",
+      "window": [
+        5126399,
+        5126400
+      ]
+    },
+    {
+      "head": 3,
+      "kind": "book_value",
+      "component": "attn.mix",
+      "window": [
+        5258118,
+        5258119
+      ]
+    },
+    {
+      "head": 3,
+      "kind": "bos_value",
+      "component": "attn.mix",
+      "window": [
+        5258124,
+        5258125
+      ]
+    }
+  ]
+}

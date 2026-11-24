@@ -1,0 +1,26 @@
+# Exact address selection in reserved integer channels, independent of RMSNorm.
+import wire as W
+import actor_control as C
+let a = args()
+assert(len(a) == 2, "attention_route_export OUT ROWS")
+let rows = parse_int(a[1])
+assert(rows >= 2 & rows <= 64, "dedicated attention memory bound")
+let c = W.w_new()
+# registers: phase,start,previous_read_next,previous_read_value,enabled
+let input: list[int] = []
+for i in 0..5 { push(input, W.w_input(c)) }
+let address = C.choose(c, C.eqk(c, input[0], 0), input[1], input[2])
+let valid = C.band(c, C.eqk(c, input[4], 1), C.band(c, W.w_ge(c, address, C.kon(c, 0)), W.w_lt(c, address, C.kon(c, rows))))
+let output = [W.w_addk(c, input[0], 1), input[1], input[2], input[3], valid, address, valid]
+# One-hot address -> exact signed binary query through trit linear weights.
+for bit in 0..6 {
+    let terms: list[(int, int)] = []
+    let scale = [1, 2, 4, 8, 16, 32][bit]
+    for row in 0..rows {
+        let coefficient = -1
+        if bit_and(row, scale) != 0 { coefficient = 1 }
+        push(terms, (C.eqk(c, address, row), coefficient))
+    }
+    push(output, C.band(c, valid, W.w_lin(c, terms, 0)))
+}
+C.export_graph(c, input, output, [rows], a[0])

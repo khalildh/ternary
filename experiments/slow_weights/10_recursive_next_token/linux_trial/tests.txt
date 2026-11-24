@@ -1,0 +1,29 @@
+test_audit (test_rnt.T.test_audit) ... <box_trial_root>/validate.py:13: ResourceWarning: unclosed file <_io.TextIOWrapper name='circuit_lm.py' mode='r' encoding='UTF-8'>
+  rep = {}; tree = ast.parse(open("circuit_lm.py").read())
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<box_trial_root>/validate.py:19: ResourceWarning: unclosed file <_io.TextIOWrapper name='deploy.py' mode='r' encoding='UTF-8'>
+  dep = ast.parse(open("deploy.py").read()); rep["deploy_binops"] = sorted({type(n.op).__name__ for n in ast.walk(dep) if isinstance(n, ast.BinOp)})
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<box_trial_root>/validate.py:9: ResourceWarning: unclosed file <_io.TextIOWrapper name='evaluate.py' mode='r' encoding='UTF-8'>
+  t = ast.parse(open(f).read()); return {a.name for n in ast.walk(t) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names} | {n.module for n in ast.walk(t) if isinstance(n, ast.ImportFrom) and n.module}
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<box_trial_root>/validate.py:9: ResourceWarning: unclosed file <_io.TextIOWrapper name='deploy.py' mode='r' encoding='UTF-8'>
+  t = ast.parse(open(f).read()); return {a.name for n in ast.walk(t) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names} | {n.module for n in ast.walk(t) if isinstance(n, ast.ImportFrom) and n.module}
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<box_trial_root>/validate.py:11: ResourceWarning: unclosed file <_io.TextIOWrapper name='evaluate.py' mode='r' encoding='UTF-8'>
+  t = ast.parse(open(f).read()); return [ast.unparse(n) for n in ast.walk(t) if isinstance(n, (ast.Assign, ast.AugAssign)) and "theta" in ast.unparse(n.targets[0] if isinstance(n, ast.Assign) else n.target)]
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<box_trial_root>/validate.py:11: ResourceWarning: unclosed file <_io.TextIOWrapper name='deploy.py' mode='r' encoding='UTF-8'>
+  t = ast.parse(open(f).read()); return [ast.unparse(n) for n in ast.walk(t) if isinstance(n, (ast.Assign, ast.AugAssign)) and "theta" in ast.unparse(n.targets[0] if isinstance(n, ast.Assign) else n.target)]
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+ok
+test_circuit_matches_reference (test_rnt.T.test_circuit_matches_reference) ... ok
+test_discard_equals_frozen (test_rnt.T.test_discard_equals_frozen) ... ok
+test_hypergradient_fd_real_ce (test_rnt.T.test_hypergradient_fd_real_ce) ... ok
+test_protect_checkpoint_reset (test_rnt.T.test_protect_checkpoint_reset) ... ok
+test_recursive_generations_causal (test_rnt.T.test_recursive_generations_causal) ... ok
+
+----------------------------------------------------------------------
+Ran 6 tests in 0.304s
+
+OK

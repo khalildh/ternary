@@ -1,0 +1,285 @@
+# The fetch tool's HTTP side (docs/tfs_fetch.md): one GET, with a byte cap, and the page's text. tfs/fetch_rt.py runs
+# it after the compiled net (examples/wire/fetch_net.tern) has allowed the call and the runtime has checked the
+# address (allowlist again, no private / loopback addresses outside tests, at most N redirects, each on the allowlist).
+#
+#   fetch_page ADDR PORT HOST PATH MAX_BYTES TIMEOUT_MS     # connect to ADDR:PORT (the address the runtime checked),
+#                                                          # ask for PATH with "Host: HOST"
+#   fetch_page --text FILE [html]                          # only the text extraction, of a local file
+#
+# Prints a head, an empty line, then the text:
+#
+#   status 200
+#   type text/html; charset=utf-8
+#   location /elsewhere            (when the response has one: a redirect is reported, never followed here)
+#   bytes 1234                     (body bytes read)
+#   cut 0                          (1: the body passed MAX_BYTES and was cut there)
+#
+#   the page's text ...
+#
+# or "error MESSAGE" (exit 1). The text: for HTML, without tags, comments, <script> / <style> / <head> contents, with
+# the common entities decoded; for text/plain, the body; whitespace collapsed to single spaces either way. Plain HTTP only
+# (tern's http module has no TLS: https goes through tfs/fetch_rt.py's Python client). The bytes are untrusted: nothing
+# here interprets them beyond the text extraction.
+import http
+
+fn lower_byte(b: int) -> int {
+    if b >= 65 & b <= 90 { return b + 32 }
+    return b
+}
+
+# s[i ..] starts with the lower-case ASCII word w, case-insensitively
+fn at_word(b: ints, i: int, w: str) -> logic {
+    if i + len(w) > len(b) { return false }
+    for k in 0..len(w) {
+        if lower_byte(b[i + k]) != w[k] { return false }
+    }
+    return true
+}
+
+# the first j >= i with b[j ..] starting with w (case-insensitively), or len(b)
+fn find_from(b: ints, i: int, w: str) -> int {
+    let j = i
+    while j < len(b) {
+        if at_word(b, j, w) { return j }
+        j = j + 1
+    }
+    return len(b)
+}
+
+fn is_space(c: int) -> logic { return c == 32 | c == 9 | c == 10 | c == 13 | c == 12 }
+
+fn put_str(out: list[int], s: str) {
+    for c in s { push(out, c) }
+}
+
+# an entity at b[i] ("&...;"): (its text, bytes consumed), or ("&", 1)
+fn entity(b: ints, i: int) -> (str, int) {
+    let e = i + 1
+    while e < len(b) && e < i + 12 && b[e] != 59 { e = e + 1 }
+    if e >= len(b) || b[e] != 59 { return ("&", 1) }
+    let name = bytes_str(b[i + 1..e])
+    let n = e - i + 1
+    if name == "amp" { return ("&", n) }
+    if name == "lt" { return ("<", n) }
+    if name == "gt" { return (">", n) }
+    if name == "quot" { return ("\"", n) }
+    if name == "apos" | name == "#39" { return ("'", n) }
+    if name == "nbsp" { return (" ", n) }
+    if starts_with(name, "#") {
+        let digits = substr(name, 1, len(name))
+        let v = -1
+        if starts_with(digits, "x") | starts_with(digits, "X") {
+            let h = 0
+            let ok = len(digits) > 1
+            for c in substr(digits, 1, len(digits)) {
+                let d = -1
+                if c >= 48 & c <= 57 { d = c - 48 }
+                if lower_byte(c) >= 97 & lower_byte(c) <= 102 { d = lower_byte(c) - 87 }
+                if d < 0 { ok = false }
+                h = h * 16 + max(d, 0)
+                if h > 1114111 { ok = false }
+            }
+            if ok { v = h }
+        } else {
+            match try_parse_int(digits) {
+                Ok(x) => { v = x }
+                Err(_) => {}
+            }
+        }
+        if v >= 32 & v <= 1114111 & (v < 55296 | v > 57343) { return (chr(v), n) }
+        return (" ", n)
+    }
+    return ("&", 1)
+}
+
+# the text of an HTML (html = true) or plain body, whitespace collapsed
+fn text_of(body: str, html: logic) -> str {
+    let b = str_bytes(body)
+    let out: list[int] = []
+    let i = 0
+    while i < len(b) {
+        let c = b[i]
+        if html & c == 60 {                                          # "<"
+            if at_word(b, i, "<!--") {
+                i = find_from(b, i + 4, "-->") + 3
+                push(out, 32)
+                continue
+            }
+            let skip = ""
+            for w in ["script", "style", "head", "noscript", "template"] {
+                if at_word(b, i + 1, w) {
+                    let k = i + 1 + len(w)
+                    if k >= len(b) || b[k] == 62 || is_space(b[k]) || b[k] == 47 { skip = w }
+                }
+            }
+            if skip != "" {
+                i = find_from(b, i + 1, "</" + skip)
+                i = find_from(b, i, ">") + 1
+            } else {
+                i = find_from(b, i, ">") + 1
+            }
+            push(out, 32)
+            continue
+        }
+        if html & c == 38 {                                          # "&"
+            let (t, n) = entity(b, i)
+            put_str(out, t)
+            i = i + n
+            continue
+        }
+        if is_space(c) | c == 0 {
+            push(out, 32)
+        } else {
+            push(out, c)
+        }
+        i = i + 1
+    }
+    # collapse whitespace
+    let res: list[int] = []
+    let sp = true
+    for c in out {
+        if c == 32 {
+            if sp == false { push(res, 32) }
+            sp = true
+        } else {
+            push(res, c)
+            sp = false
+        }
+    }
+    while len(res) > 0 && res[len(res) - 1] == 32 { pop(res) }
+    let r = ints_zeros(len(res))
+    for k in 0..len(res) { r[k] = res[k] }
+    return bytes_str(r)
+}
+
+fn is_html(ctype: str) -> logic {
+    let t = ctype
+    let b = str_bytes(t)
+    for k in 0..len(b) { b[k] = lower_byte(b[k]) }
+    t = bytes_str(b)
+    return contains(t, "html") | contains(t, "xml")
+}
+
+# the status line and headers: (status, reason, headers, body bytes that came with them)
+fn read_head(conn: int) -> Result[(int, str, list[(str, str)], ints), str] {
+    let head: list[int] = []
+    let rest = ints_zeros(0)
+    let found = false
+    while found == false {
+        let b = tcp_recv(conn, 65536)?
+        if len(b) == 0 { return Err("the connection closed before the response's headers") }
+        let i = 0
+        while i < len(b) & found == false {
+            push(head, b[i])
+            i = i + 1
+            let n = len(head)
+            if n >= 4 {
+                if head[n - 1] == 10 & head[n - 2] == 13 & head[n - 3] == 10 & head[n - 4] == 13 { found = true }
+            }
+        }
+        if found { rest = b[i..len(b)] }
+        if len(head) > 65536 { return Err("response headers too long") }
+    }
+    let hb = ints_zeros(len(head) - 4)
+    for i in 0..len(hb) { hb[i] = head[i] }
+    let lines = split(bytes_str(hb), "\r\n")
+    let first = split(lines[0], " ")
+    if len(first) < 2 | starts_with(lines[0], "HTTP/") == false { return Err("bad status line") }
+    let status = match try_parse_int(first[1]) {
+        Ok(n) => n
+        Err(_) => -1
+    }
+    if status < 100 | status > 999 { return Err("bad status line") }
+    let headers: list[(str, str)] = []
+    for line in lines[1..len(lines)] {
+        let c = find(line, ":")
+        if c > 0 { push(headers, (substr(line, 0, c), trim(substr(line, c + 1, len(line))))) }
+    }
+    return Ok((status, join(first[2..len(first)], " "), headers, rest))
+}
+
+fn clean(s: str) -> str { return replace(replace(s, "\r", " "), "\n", " ") }
+
+fn get(addr: str, port: int, host: str, path: str, max_bytes: int, timeout_ms: int) -> Result[str, str] {
+    let hostport = host
+    if port != 80 { hostport = format("{}:{}", host, port) }
+    let req = join([format("GET {} HTTP/1.1", path), "Host: " + hostport, "User-Agent: tern-fetch",
+        "Accept: text/html, text/plain", "Accept-Encoding: identity", "Connection: close"], "\r\n") + "\r\n\r\n"
+    let conn = tcp_connect(addr, port, timeout_ms)?
+    let sent = tcp_send(conn, str_bytes(req))
+    if is_err(sent) {
+        tcp_close(conn)
+        sent?
+    }
+    let hr = read_head(conn)
+    if is_err(hr) { tcp_close(conn) }
+    let (status, reason, headers, rest) = hr?
+    let s = http.reader(status, reason, headers, conn)
+    let total = len(rest)
+    let cut = 0
+    let r = http.feed(s, rest)
+    if is_err(r) { tcp_close(conn) }
+    r?
+    while s.st[2] != 1 & cut == 0 {
+        if total > max_bytes {
+            cut = 1
+            break
+        }
+        let b = tcp_recv(conn, 65536)
+        if is_err(b) { tcp_close(conn) }
+        let bb = b?
+        if len(bb) == 0 {
+            if s.st[0] != 1 {
+                tcp_close(conn)
+                return Err("the connection closed before the end of the response")
+            }
+            break
+        }
+        total = total + len(bb)
+        let fr = http.feed(s, bb)
+        if is_err(fr) { tcp_close(conn) }
+        fr?
+    }
+    tcp_close(conn)
+    let ctype = match http.header(headers, "Content-Type") {
+        Some(t) => t
+        None => ""
+    }
+    let out = [format("status {}", status), "type " + clean(ctype)]
+    match http.header(headers, "Location") {
+        Some(l) => { push(out, "location " + clean(l)) }
+        None => {}
+    }
+    let body = s.text[0]
+    if len(body) > max_bytes {
+        body = substr(body, 0, utf8_floor(body, max_bytes))
+        cut = 1
+    }
+    push(out, format("bytes {}", min(total, max_bytes)))
+    push(out, format("cut {}", cut))
+    return Ok(join(out, "\n") + "\n\n" + text_of(body, is_html(ctype)) + "\n")
+}
+
+# the largest k <= n on a character boundary of s
+fn utf8_floor(s: str, n: int) -> int {
+    let k = n
+    while k > 0 && k < len(s) && s[k] >= 128 && s[k] < 192 { k = k - 1 }
+    return k
+}
+
+let argv = args()
+if len(argv) >= 2 & argv[0] == "--text" {
+    print(text_of(read_file(argv[1]), len(argv) > 2))
+} else {
+    if len(argv) != 6 {
+        print("usage: fetch_page ADDR PORT HOST PATH MAX_BYTES TIMEOUT_MS | --text FILE [html]")
+        exit(2)
+    }
+    match get(argv[0], parse_int(argv[1]), argv[2], argv[3], parse_int(argv[4]), parse_int(argv[5])) {
+        Ok(t) => { print(t) }
+        Err(e) => {
+            print("error " + clean(e))
+            exit(1)
+        }
+    }
+}

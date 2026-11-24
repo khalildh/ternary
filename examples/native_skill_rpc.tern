@@ -1,0 +1,52 @@
+# ARTIFACT.npy INPUT.npy OUTPUT.npy MAX_OUTPUT
+# Explicit single-circuit service; graph fire bit chooses response/stop.
+import skill_runtime as S
+let a = args()
+assert(len(a) == 4 | len(a) == 5 | len(a) == 7, "ARTIFACT INPUT OUTPUT MAX_OUTPUT [RESULT_PROJECTION [abi2-permission-v1 PERMISSION]]")
+let engine = S.load(a[0])
+let tokens = load_tensor(a[1], "int64", 1)
+let limit = parse_int(a[3])
+assert(len(tokens) > 0 & limit > 0, "nonempty request and positive limit required")
+assert(len(tokens) + limit + 1 <= engine.capacity, "private circuit context exceeded")
+let input = zeros("int64", [engine.a[17]])
+if len(a) == 7 {
+    assert(a[5] == "abi2-permission-v1" & len(input) == 2 & len(engine.output) == 20,"guarded ABI2 input/output contract")
+    let permission = parse_int(a[6])
+    assert(permission == 0 | permission == 1,"exact permission bit required")
+    input[1] = permission
+} else { assert(len(input) == 1,"guarded graph requires explicit ABI2 admission") }
+let control = S.step(engine, 0, 0, input)
+let position = 1
+for p in 0..len(tokens) {
+    let token = tokens[p]
+    input[0] = token
+    control = S.step(engine, token, position, input)
+    position = position + 1
+}
+let result: list[int] = []
+let data: list[int] = []
+let projectors: list[S.Engine] = []
+if len(a) >= 5 { push(projectors, S.load(a[4])) }
+let nb = len(engine.output) - 2
+while control[nb] > 0 & len(result) < limit {
+    let value = 0
+    let power = 1
+    for bit in 0..nb {
+        if control[bit] > 0 { value = value + power }
+        power = power * 2
+    }
+    push(result, value)
+    if len(projectors) == 1 {
+        let projected = S.step(projectors[0], value, 0, tensor([value], "int64"))
+        assert(projected[0] == 1, "result token outside protected lexical projection")
+        assert(projected[1] >= 0 & projected[1] <= len(projected) - 2, "invalid lexical projection width")
+        for i in 0..projected[1] { push(data, projected[2 + i]) }
+    }
+    input[0] = value
+    control = S.step(engine, value, position, input)
+    position = position + 1
+}
+save_ints(a[2], result)
+if len(projectors) == 1 { save_ints(a[2] + ".data.npy", data) }
+save_ints(a[2] + ".status.npy", [control[nb], len(result)])
+print(format("compiled skill RPC: {} forced response tokens", len(result)))

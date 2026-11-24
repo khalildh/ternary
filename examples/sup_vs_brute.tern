@@ -1,0 +1,166 @@
+# Superposed search against brute force (docs/ic.md "Where superposition wins"), compiled:
+#
+#   uv run python -m tern.compiler examples/sup_vs_brute.tern --run            (~30 s: the naive brute force at N = 24)
+#   uv run python -m tern.compiler examples/sup_vs_brute.tern --run -- quick   (N <= 16; tests/test_sup.py)
+#
+# The search: which compositions f = p1 ∘ ... ∘ pk of permutations of {0, 1, 2} (6^k candidates) send 0 to 2 after
+# f is applied 2^N times? Written naively (apply f, 2^N times), brute force costs 6^k · 2^N · k steps: exponential
+# in N. As an Interaction Calculus net, every candidate is one superposed term, f is iterated by a Church numeral, and
+# duplicating f shares f ∘ f symbolically (the permutations are Church-encoded trits, so a composition reduces to
+# one permutation): the interactions grow linearly in N. The net finds the repeated squaring by itself; a programmer
+# who writes the squaring by hand (the third column) gets it too, and faster: the comparison that matters is the
+# naive program against the naive program.
+import ic
+
+# ---------------------------------------------------------------- the superposed net
+
+fn church(n: int) -> str {
+    let s = "λf "
+    let cur = "f"
+    let names: list[str] = []
+    for i in 0..n - 1 {
+        s = s + format("!{{f{} r{}}} = {}; ", i, i, cur)
+        push(names, format("f{}", i))
+        cur = format("r{}", i)
+    }
+    push(names, cur)
+    let body = "x"
+    let i = len(names) - 1
+    while i >= 0 {
+        body = format("({} {})", names[i], body)
+        i = i - 1
+    }
+    return s + "λx " + body
+}
+
+# the 6 permutations of {0, 1, 2}: PERMS[i][v] is the image of v
+let PERMS = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]
+let VARS = ["a", "b", "c"]
+
+# a permutation as a function on Church trits (t = λa λb λc of one of them): T0 -> X, T1 -> Y, T2 -> Z
+fn perm_term(p: list[int]) -> str {
+    return format("λt λa λb λc (t {} {} {})", VARS[p[0]], VARS[p[1]], VARS[p[2]])
+}
+
+# the 6 permutations superposed: &L{&M{p0 p1 p2} &M{p3 p4 p5}} (left to right: PERMS' order)
+fn six(l: int) -> str {
+    return format("&{}{{&{}{{{} {} {}}} &{}{{{} {} {}}}}}", l, l + 1, perm_term(PERMS[0]), perm_term(PERMS[1]),
+        perm_term(PERMS[2]), l + 1, perm_term(PERMS[3]), perm_term(PERMS[4]), perm_term(PERMS[5]))
+}
+
+# ((2^N f) T0) read as a number, f = p1 ∘ ... ∘ pk with every pi superposed
+fn program(n: int, k: int) -> str {
+    let body = "t"
+    for i in 0..k { body = format("({} {})", six(10 * i + 10), body) }
+    return "@c2 = λf !{a b} = f; λx (a (b x))\n" + format("@main = (({} @c2 λt {} λa λb λc a) 0 1 2)\n", church(n), body)
+}
+
+# every candidate's image of 0, in candidate order (p1 slowest), and the interactions
+fn superposed(n: int, k: int) -> (list[int], int) {
+    let net = unwrap(ic.compile(unwrap(ic.parse(program(n, k)))))
+    let r = unwrap(ic.reduce_leaves(net, 1000000000, false))
+    let out: list[int] = []
+    let w = r.1
+    let i = 0
+    while i < r.2 {
+        push(out, w[i])
+        i = i + 2 + 2 * w[i + 1]
+    }
+    return (out, net.st[0])
+}
+
+# ---------------------------------------------------------------- brute force, in plain tern
+
+# candidate c (base 6, p1 the most significant digit) as one permutation table: f(v) = p1(p2(...pk(v)))
+fn composed(c: int, k: int) -> list[int] {
+    let digits: list[int] = []
+    let x = c
+    for i in 0..k {
+        let q = x / 6
+        if q * 6 > x { q = q - 1 }
+        push(digits, x - 6 * q)
+        x = q
+    }
+    # digits[0] is pk (the least significant), applied first
+    let f = [0, 1, 2]
+    for v in 0..3 {
+        let y = v
+        for i in 0..k { y = PERMS[digits[i]][y] }
+        f[v] = y
+    }
+    return f
+}
+
+fn pow6(k: int) -> int {
+    let n = 1
+    for i in 0..k { n = n * 6 }
+    return n
+}
+
+# naive: apply every candidate's k permutations, 2^N times
+fn brute_naive(n: int, k: int) -> list[int] {
+    let out: list[int] = []
+    let steps = bit_shl(1, n)
+    for c in 0..pow6(k) {
+        let digits: list[int] = []
+        let x = c
+        for i in 0..k {
+            let q = x / 6
+            if q * 6 > x { q = q - 1 }
+            push(digits, x - 6 * q)
+            x = q
+        }
+        let v = 0
+        let s = 0
+        while s < steps {
+            for i in 0..k { v = PERMS[digits[i]][v] }
+            s = s + 1
+        }
+        push(out, v)
+    }
+    return out
+}
+
+# by hand: square the composed table N times
+fn brute_squaring(n: int, k: int) -> list[int] {
+    let out: list[int] = []
+    for c in 0..pow6(k) {
+        let f = composed(c, k)
+        for i in 0..n { f = [f[f[0]], f[f[1]], f[f[2]]] }
+        push(out, f[0])
+    }
+    return out
+}
+
+fn same(a: list[int], b: list[int]) -> logic { return list_eq(a, b) }
+
+fn count2(xs: list[int]) -> int {
+    let h = 0
+    for x in xs { if x == 2 { h = h + 1 } }
+    return h
+}
+
+print("k = 3: 216 candidates. us = microseconds; brute force naive only while it takes < ~10 s")
+print("   N  hits  superposed: interactions        us   | naive brute force: steps        us  | squaring us")
+let quick = has(args(), "quick")
+let ns = [8, 16, 20, 24, 32, 64, 128]
+if quick { ns = [4, 8, 16] }
+for n in ns {
+    let t0 = clock_ns()
+    let s = superposed(n, 3)
+    let t1 = clock_ns()
+    let sq = brute_squaring(n, 3)
+    let t2 = clock_ns()
+    let line = format("{}  {}  {} {} | ", n, count2(s.0), s.1, (t1 - t0) / 1000)
+    if same(s.0, sq) == false { line = line + "MISMATCH (squaring) " }
+    if n <= 24 {
+        let t3 = clock_ns()
+        let bn = brute_naive(n, 3)
+        let t4 = clock_ns()
+        if same(s.0, bn) == false { line = line + "MISMATCH (naive) " }
+        line = line + format("{} {} | ", 216 * 3 * bit_shl(1, n), (t4 - t3) / 1000)
+    } else {
+        line = line + format("2^{} (not run) | ", n + 9)
+    }
+    print(line + format("{}", (t2 - t1) / 1000))
+}

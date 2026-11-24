@@ -1,0 +1,109 @@
+{
+ "seeds": {
+  "0": {
+   "rec": {
+    "one_step_30_max_err": {
+     "w": 4.440892098500626e-16,
+     "phi": 8.604228440844963e-16,
+     "H": 7.105427357601002e-15,
+     "dphi": 3.1086244689504383e-15
+    },
+    "tied_ok": true,
+    "n_tied_blocks": 2,
+    "n_blocks": 20,
+    "stream_dim": 522,
+    "fixed_sha256": "757d585ff6f44200493ba4c698507a0f6309767bc2db4118326f05327fcc6fb1",
+    "protected_writable": false,
+    "nan_commit_rejected": true,
+    "theta_size": 20
+   },
+   "fixed_self": {
+    "one_step_30_max_err": {
+     "w": 4.440892098500626e-16,
+     "phi": 1.304512053934559e-15,
+     "H": 2.842170943040401e-14,
+     "dphi": 5.329070518200751e-15
+    },
+    "tied_ok": true,
+    "n_tied_blocks": 1,
+    "n_blocks": 19,
+    "stream_dim": 522,
+    "fixed_sha256": "7b729c4662b5172ff81de5b62f99b0c081f34e8170c6c09dc151575c1f32eaef",
+    "protected_writable": false,
+    "nan_commit_rejected": true,
+    "theta_size": 40
+   },
+   "none": {
+    "one_step_30_max_err": {
+     "w": 8.881784197001252e-16,
+     "phi": 2.220446049250313e-16,
+     "H": 4.263256414560601e-14,
+     "dphi": 0.0
+    },
+    "tied_ok": true,
+    "n_tied_blocks": 1,
+    "n_blocks": 16,
+    "stream_dim": 522,
+    "fixed_sha256": "8c5053db5cdeb2361d8d3184576f742c416778dc1726e5d7f0abf6e821f0b2e6",
+    "protected_writable": false,
+    "nan_commit_rejected": true,
+    "theta_size": 20
+   },
+   "torch_fixture_traj_max_err": 2.970956813896919e-13,
+   "numpy_ref_traj100_max_err": {
+    "rec": 2.2690183065776637e-14,
+    "fixed_self": 1.5501488981328748e-14
+   }
+  },
+  "1": {
+   "rec": {
+    "one_step_30_max_err": {
+     "w": 3.3306690738754696e-16,
+     "phi": 1.5459855617905305e-14,
+     "H": 8.526512829121202e-14,
+     "dphi": 9.947598300641403e-14
+    },
+    "tied_ok": true,
+    "n_tied_blocks": 2,
+    "n_blocks": 20,
+    "stream_dim": 522,
+    "fixed_sha256": "757d585ff6f44200493ba4c698507a0f6309767bc2db4118326f05327fcc6fb1",
+    "protected_writable": false,
+    "nan_commit_rejected": true,
+    "theta_size": 20
+   },
+   "fixed_self": {
+    "one_step_30_max_err": {
+     "w": 4.440892098500626e-16,
+     "phi": 6.106226635438361e-16,
+     "H": 2.842170943040401e-14,
+     "dphi": 1.0658141036401503e-14
+    },
+    "tied_ok": true,
+    "n_tied_blocks": 1,
+    "n_blocks": 19,
+    "stream_dim": 522,
+    "fixed_sha256": "7b729c4662b5172ff81de5b62f99b0c081f34e8170c6c09dc151575c1f32eaef",
+    "protected_writable": false,
+    "nan_commit_rejected": true,
+    "theta_size": 40
+   },
+   "none": {
+    "one_step_30_max_err": {
+     "w": 2.220446049250313e-16,
+     "phi": 2.220446049250313e-16,
+     "H": 7.105427357601002e-15,
+     "dphi": 0.0
+    },
+    "tied_ok": true,
+    "n_tied_blocks": 1,
+    "n_blocks": 16,
+    "stream_dim": 522,
+    "fixed_sha256": "8c5053db5cdeb2361d8d3184576f742c416778dc1726e5d7f0abf6e821f0b2e6",
+    "protected_writable": false,
+    "nan_commit_rejected": true,
+    "theta_size": 20
+   },
+   "torch_fixture_traj_max_err": 6.764033777528766e-14,
+   "numpy_ref_traj100_max_err": {
+

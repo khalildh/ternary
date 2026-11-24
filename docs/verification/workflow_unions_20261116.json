@@ -1,0 +1,256 @@
+{
+  "version": 1,
+  "unions": [
+    {
+      "directory": "/Volumes/PRO-G40/Code/ternary/build/m5c_native_train_union_20261116",
+      "files_sha256": {
+        "cases.json": "61fdf5a540fb023e395f4aed8bab26ea5da55092b89bd5607e39960702759620",
+        "manifest.json": "ba9372348aaffa422dfb19a4133c82a6bbc716667b6b1d952a4ba6a15ff40619",
+        "proof.json": "59f0a702058ed919210469941a10cbf31f42fd05d3452338907a84338c130e06",
+        "origins.json": "1a1b54b213b34362771550d32c93b9bc2146f1291b0e74046a2434c389599bd1"
+      },
+      "cases": 3328,
+      "calls": 13952,
+      "call_counts": {
+        "2": 448,
+        "3": 448,
+        "4": 448,
+        "5": 1984
+      },
+      "max_teacher": 983,
+      "max_actual_positions": 1059,
+      "max_prompt_plus_budget": 1131,
+      "sources": [
+        {
+          "directory": "/Volumes/PRO-G40/Code/ternary/build/m5c_native_five_train_20261116",
+          "cases_sha256": "c00192e82e2f2615817242627c95399b41eae209e926033ee53e2273c023ceda",
+          "manifest_sha256": "027fea9cce883cef7ce7490d601e8d81c5126d610deb599af020c0f70db15733",
+          "cases": 1536,
+          "proofs": [
+            {
+              "path": "/Volumes/PRO-G40/Code/ternary/build/m5c_native_five_train_proof_combined_20261116.json",
+              "sha256": "65ce6c8f6f3a3895847cb2c7777d57a1f01d0803d5c985ba699d749fb1b20022"
+            }
+          ],
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family128-20261116/step_0128",
+          "vocabulary_sha256": {
+            "tools.json": "56ceec1c758e2f92367999fe521fbf9f1aa6e86a3ffbe3ef6e5a664b8899eb28",
+            "tokenizer.json": "0166d81792777697d0e1301d4b985e6300ac1c88936c751bdc11a7c26cfe4303"
+          }
+        },
+        {
+          "directory": "/Volumes/PRO-G40/Code/ternary/build/m5c_native_varied_train_20261116",
+          "cases_sha256": "3226d644d3a604abf72b57a3b1c5438a5a48e1c35c66c55e62e06bacbe736b77",
+          "manifest_sha256": "1fdeeaea95c9ddfa6ef5f9b80b939db9dae57950653b6fa2a29096a1ce5dc53d",
+          "cases": 1792,
+          "proofs": [
+            {
+              "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/native_varied_train_proof_20261116/combined.json",
+              "sha256": "847ac0273dc53b5a799966d6822c0b184ba39f6825b4e4087c20b37b995292ef"
+            }
+          ],
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+          "vocabulary_sha256": {
+            "tools.json": "56ceec1c758e2f92367999fe521fbf9f1aa6e86a3ffbe3ef6e5a664b8899eb28",
+            "tokenizer.json": "0166d81792777697d0e1301d4b985e6300ac1c88936c751bdc11a7c26cfe4303"
+          }
+        }
+      ],
+      "selection": "teacher <= event budget and prompt + event budget < runtime position limit",
+      "compiled_verified": true,
+      "loader_verified": true,
+      "split": "train"
+    },
+    {
+      "directory": "/Volumes/PRO-G40/Code/ternary/build/m5c_native_dev_union_20261116",
+      "files_sha256": {
+        "cases.json": "8ce91f1841375d98d65ab17ad297f2586094e7187e371892f9ee5530026b8a0f",
+        "manifest.json": "d562b1911b2cf39eba5552803d737c746e64df8b0ee21ce9b366b76715bdc3f0",
+        "proof.json": "542d65c32b6eb252e934b7b758ed188ce9e0c5ad7e5ceb12752ea9e302f36870",
+        "origins.json": "d7a1a154e8f5cb09a0477dde331286ad1667f07f2c2a5a3c34dff6e76b380509"
+      },
+      "cases": 76,
+      "calls": 338,
+      "call_counts": {
+        "2": 7,
+        "3": 7,
+        "4": 7,
+        "5": 55
+      },
+      "max_teacher": 973,
+      "max_actual_positions": 1047,
+      "max_prompt_plus_budget": 1118,
+      "sources": [
+        {
+          "directory": "/Volumes/PRO-G40/Code/ternary/build/m5c_native_five_dev_20261116",
+          "cases_sha256": "2b9c08a5fcd3f21ca7109cf15aa7b8d940792f0818c5f66477d381887ec27bd1",
+          "manifest_sha256": "aaefbed5941b5864bee5feb7943a5a59b63b9aeaef3defdd708eff3cc2335442",
+          "cases": 48,
+          "proofs": [
+            {
+              "path": "/Volumes/PRO-G40/Code/ternary/build/m5c_native_five_dev_proof_combined_20261116.json",
+              "sha256": "d987256a30ab525dfe880a2dd1b6bb0717cef8e6d2067dd797580f498123b147"
+            }
+          ],
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family128-20261116/step_0128",
+          "vocabulary_sha256": {
+            "tools.json": "56ceec1c758e2f92367999fe521fbf9f1aa6e86a3ffbe3ef6e5a664b8899eb28",
+            "tokenizer.json": "0166d81792777697d0e1301d4b985e6300ac1c88936c751bdc11a7c26cfe4303"
+          }
+        },
+        {
+          "directory": "/Volumes/PRO-G40/Code/ternary/build/stage1/workflow_variety_development_v2_20261116",
+          "cases_sha256": "57e56c5cebb0fe333190ca0b4e1541982b802864f37eafa61b4862afaa46c8e2",
+          "manifest_sha256": "fbd28c7a59942eea203f1f2e9f6afcd30777eaa0f20787fd0809f72923c0f7af",
+          "cases": 32,
+          "proofs": [
+            {
+              "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/workflow_variety_development_v2_proof_20261116/report.json",
+              "sha256": "59d0cc2a631a98b67a4a09a6dc57f41607d8713ee5706e10056b62ff8d329077"
+            }
+          ],
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+          "vocabulary_sha256": {
+            "tools.json": "56ceec1c758e2f92367999fe521fbf9f1aa6e86a3ffbe3ef6e5a664b8899eb28",
+            "tokenizer.json": "0166d81792777697d0e1301d4b985e6300ac1c88936c751bdc11a7c26cfe4303"
+          }
+        }
+      ],
+      "selection": "teacher <= event budget and prompt + event budget < runtime position limit",
+      "compiled_verified": true,
+      "loader_verified": true,
+      "split": "development"
+    },
+    {
+      "directory": "/Volumes/PRO-G40/Code/ternary/build/m5c_native_dev_union_stress_20261116",
+      "files_sha256": {
+        "cases.json": "fc2bc4bb83bb52478cdfe55a30bcf9199bbb77e0fe28b9a0515295dcbc3b24ba",
+        "manifest.json": "3d48d959e437af4c4a9eb10f95ac4ed7b18ab1b5c7e8d4bfccba2e31458ddf08",
+        "proof.json": "0d1c0b5c362c15e92bc33b120b5763316b49bcab1bbadf45c2f36f7795b5aee5",
+        "origins.json": "3e133d7a675b916af5962499a83e39005b537004dcc7b55b1e8beff0e8b1c975"
+      },
+      "cases": 4,
+      "calls": 14,
+      "call_counts": {
+        "2": 1,
+        "3": 1,
+        "4": 1,
+        "5": 1
+      },
+      "max_teacher": 4478,
+      "max_actual_positions": 4636,
+      "max_prompt_plus_budget": 1182,
+      "sources": [
+        {
+          "directory": "/Volumes/PRO-G40/Code/ternary/build/m5c_native_five_dev_20261116",
+          "cases_sha256": "2b9c08a5fcd3f21ca7109cf15aa7b8d940792f0818c5f66477d381887ec27bd1",
+          "manifest_sha256": "aaefbed5941b5864bee5feb7943a5a59b63b9aeaef3defdd708eff3cc2335442",
+          "cases": 48,
+          "proofs": [
+            {
+              "path": "/Volumes/PRO-G40/Code/ternary/build/m5c_native_five_dev_proof_combined_20261116.json",
+              "sha256": "d987256a30ab525dfe880a2dd1b6bb0717cef8e6d2067dd797580f498123b147"
+            }
+          ],
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family128-20261116/step_0128",
+          "vocabulary_sha256": {
+            "tools.json": "56ceec1c758e2f92367999fe521fbf9f1aa6e86a3ffbe3ef6e5a664b8899eb28",
+            "tokenizer.json": "0166d81792777697d0e1301d4b985e6300ac1c88936c751bdc11a7c26cfe4303"
+          }
+        },
+        {
+          "directory": "/Volumes/PRO-G40/Code/ternary/build/stage1/workflow_variety_development_v2_20261116",
+          "cases_sha256": "57e56c5cebb0fe333190ca0b4e1541982b802864f37eafa61b4862afaa46c8e2",
+          "manifest_sha256": "fbd28c7a59942eea203f1f2e9f6afcd30777eaa0f20787fd0809f72923c0f7af",
+          "cases": 32,
+          "proofs": [
+            {
+              "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/workflow_variety_development_v2_proof_20261116/report.json",
+              "sha256": "59d0cc2a631a98b67a4a09a6dc57f41607d8713ee5706e10056b62ff8d329077"
+            }
+          ],
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+          "vocabulary_sha256": {
+            "tools.json": "56ceec1c758e2f92367999fe521fbf9f1aa6e86a3ffbe3ef6e5a664b8899eb28",
+            "tokenizer.json": "0166d81792777697d0e1301d4b985e6300ac1c88936c751bdc11a7c26cfe4303"
+          }
+        }
+      ],
+      "selection": "teacher <= event budget and prompt + event budget < runtime position limit",
+      "compiled_verified": true,
+      "loader_verified": false,
+      "split": "stress"
+    }
+  ],
+  "new_varied_training": {
+    "cases": 1792,
+    "calls": 6272,
+    "passed": 1792,
+    "failed": 0,
+    "combined_proof": "/Volumes/PRO-G40/Code/ternary/build/stage1/native_varied_train_proof_20261116/combined.json",
+    "combined_proof_sha256": "847ac0273dc53b5a799966d6822c0b184ba39f6825b4e4087c20b37b995292ef",
+    "worker_evidence": [
+      {
+        "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/native_varied_train_proof_20261116/worker0/report.json",
+        "sha256": "1dd782ca2ffab473937541b8738611afd605a4d4ecb3f0cd18af830d8042aa6a",
+        "implementation_sha256": "ef7166b89d23124c66c4efa5d37e0f8f4fda7ce4323f7ede933c339937da7545",
+        "source_sha256": {
+          "tfs/native_trace.py": "9e26d6839b867acfab1d9ec2994a678e5a2b83ad8b58cca683990b002de6f469",
+          "tfs/native_trace_verify.py": "0709d57e83ff0484a4074220c64f5ed70614e9c1effd3e4c69e523222aae35d7",
+          "tfs/native_history.py": "e07f30fa4ae1e97d7335ea0a746bf12d8865ffbe162f15516ec087392e82005a",
+          "tfs/native_cpu_stream.py": "ce06f9c34703a544138fd75fbdfb5ac0f1a1a1368d3db7605df092ea36d77c01",
+          "tfs/native_verify.py": "169e259ebd87fd262fd5433acd0ae3a84a90f3e9b38b550745294624d3462582",
+          "space/web/tool_nets.c": "e724cd7670b56e401d62ca619ce0be733dd08b33a3fb601dba50d8cc633104d7",
+          "space/web/toolnets.py": "0954c5dc374ad4d673a7b7152f8cdb498461dcc3ff802902e21a824bc24399af"
+        }
+      },
+      {
+        "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/native_varied_train_proof_20261116/worker1/report.json",
+        "sha256": "214ac27b89d2ee5b6adeefcb29e8c43fc05048226026f8fc3620d8fe502c335c",
+        "implementation_sha256": "ef7166b89d23124c66c4efa5d37e0f8f4fda7ce4323f7ede933c339937da7545",
+        "source_sha256": {
+          "tfs/native_trace.py": "9e26d6839b867acfab1d9ec2994a678e5a2b83ad8b58cca683990b002de6f469",
+          "tfs/native_trace_verify.py": "0709d57e83ff0484a4074220c64f5ed70614e9c1effd3e4c69e523222aae35d7",
+          "tfs/native_history.py": "e07f30fa4ae1e97d7335ea0a746bf12d8865ffbe162f15516ec087392e82005a",
+          "tfs/native_cpu_stream.py": "ce06f9c34703a544138fd75fbdfb5ac0f1a1a1368d3db7605df092ea36d77c01",
+          "tfs/native_verify.py": "169e259ebd87fd262fd5433acd0ae3a84a90f3e9b38b550745294624d3462582",
+          "space/web/tool_nets.c": "e724cd7670b56e401d62ca619ce0be733dd08b33a3fb601dba50d8cc633104d7",
+          "space/web/toolnets.py": "0954c5dc374ad4d673a7b7152f8cdb498461dcc3ff802902e21a824bc24399af"
+        }
+      }
+    ],
+    "minimum_observed_free_memory_percent": 48,
+    "memory_guard_stopped_workers": false
+  },
+  "train_development_complete_program_overlap": 0,
+  "internal_duplicates": 0,
+  "scope": "Exact ordered capability/operation/expanded request-token signatures; no individual-argument or arbitrary-subchain disjointness claim",
+  "final32_model_evaluated": false,
+  "model_success_measured": false,
+  "gpu_executed": false,
+  "validation": [
+    {
+      "tests": "native_prepared_stream/native_pages/native_wide_features/native_history",
+      "passed": 12
+    },
+    {
+      "tests": "workflow_split_audit/workflow_variants",
+      "passed": 46
+    },
+    {
+      "tests": "workflow_union/workflow_split_audit",
+      "passed": 6
+    }
+  ],
+  "source_sha256": {
+    "tfs/workflow_union.py": "3c2761c6fb22252682437e7b77d1edd986b8a76b670fe1257d15a6315ab31af8",
+    "tfs/workflow_curriculum.py": "186d0833cd1022917eac75a9ab681e72ac573f624603ea1f91560a9031a5dc81",
+    "root/tfs/workflow_rl.py": "d4621e4caa0bdedf5667770e36199d2e1c96c0a664fbe05a08c10f23c5bf6671"
+  },
+  "limitations": [
+    "No model-selected success measured here.",
+    "Provider/FIND page/actor/ask/msg/latent coverage remains outside these teachers.",
+    "Four repeated-SHA development chains are preserved as stress, not admitted to1024-event ordinary development.",
+    "The reserved32-case final panel remains model-unevaluated."
+  ]
+}

@@ -1,0 +1,395 @@
+{
+ "task": "nested:0,16,0@13",
+ "unit": "cache:2.5.V",
+ "mode": "resample",
+ "donor": "nested:0,12,0@13",
+ "tick": 73,
+ "phase": "12:begin",
+ "from_state": 72,
+ "to_state": 74,
+ "ticks": 2,
+ "statement": "the program with hash H and widths H_w, started from the state committed by r(S'_72), runs 2 ticks to the state committed by r(S'_74)",
+ "start_states_differ": {
+  "differ": 108,
+  "ports": {
+   "VT": {
+    "count": 104,
+    "entries": [
+     "2.5"
+    ]
+   },
+   "VS": {
+    "count": 4,
+    "entries": [
+     "2.5"
+    ]
+   }
+  }
+ },
+ "end_states_differ": {
+  "differ": 108,
+  "ports": {
+   "VT": {
+    "count": 104,
+    "entries": [
+     "2.5"
+    ]
+   },
+   "VS": {
+    "count": 4,
+    "entries": [
+     "2.5"
+    ]
+   }
+  }
+ },
+ "edits": 132,
+ "readout": {
+  "control": null,
+  "patched": null
+ },
+ "readout_position": 13,
+ "program_sha256": "b020ab375b0c631b97fc0eea16829c12bee9c07eb2f4c6d90d1f93b93e7f7f32",
+ "widths_sha256": "252198af90805748e4836274114ad1bc875bef94ce0cac75511ed3b23dcc368e",
+ "commitments": {
+  "patched": {
+   "start": "cdbe259312abfc7f855e1c1e2f89a2b7535dabe7dc3a51a8afb5d2bb05f6fc27",
+   "end": "060f991e06cd2af4176c7cae15cc2650321e7d54bb856f63eb06ec43beba6f4c",
+   "roots": [
+    "cdbe259312abfc7f855e1c1e2f89a2b7535dabe7dc3a51a8afb5d2bb05f6fc27",
+    "095d9aa8ba043567c1ce7076b23723987602b630ef9cf30625d5b8aec8ac6285",
+    "060f991e06cd2af4176c7cae15cc2650321e7d54bb856f63eb06ec43beba6f4c"
+   ],
+   "misfits": 0,
+   "next_states_equal": true
+  },
+  "control": {
+   "start": "6a407fef260b32fa3696fdc0fa3ddb4d9de8f0074d41b20817be97d814cbc457",
+   "end": "7ce3f9381f9e368727e1cfd908722c95c998f541c12c17f9c6f92a1974bfa03d",
+   "roots": [
+    "6a407fef260b32fa3696fdc0fa3ddb4d9de8f0074d41b20817be97d814cbc457",
+    "47ac6e330a04b01ce6708cb6136430856a1bf82ebe32a539ce760e06b5b2b22f",
+    "7ce3f9381f9e368727e1cfd908722c95c998f541c12c17f9c6f92a1974bfa03d"
+   ],
+   "misfits": 0,
+   "next_states_equal": true
+  }
+ },
+ "covered": true,
+ "proofs": {
+  "patched": {
+   "seconds": 671.1,
+   "ticks": [
+    {
+     "tick": 0,
+     "proof": "build/reglu_kit/prove2/patchedp/tick_0000.proof",
+     "bytes": 5017068,
+     "eval_s": 0.04,
+     "prove_s": 339.3,
+     "satisfied": true,
+     "state_in": "cdbe259312abfc7f",
+     "state_out": "095d9aa8ba043567",
+     "segments_ms": [
+      [
+       "gate",
+       20,
+       33169
+      ],
+      [
+       "gate",
+       20,
+       33188
+      ],
+      [
+       "gate",
+       20,
+       31126
+      ],
+      [
+       "gate",
+       20,
+       31007
+      ],
+      [
+       "gate",
+       20,
+       30545
+      ],
+      [
+       "gate",
+       20,
+       31039
+      ],
+      [
+       "range",
+       20,
+       27313
+      ],
+      [
+       "range",
+       20,
+       27990
+      ],
+      [
+       "range",
+       20,
+       26970
+      ],
+      [
+       "table",
+       18,
+       5648
+      ],
+      [
+       "state-in",
+       18,
+       5606
+      ],
+      [
+       "state-out",
+       18,
+       5867
+      ]
+     ]
+    },
+    {
+     "tick": 1,
+     "proof": "build/reglu_kit/prove2/patchedp/tick_0001.proof",
+     "bytes": 5017068,
+     "eval_s": 0.05,
+     "prove_s": 330.5,
+     "satisfied": true,
+     "state_in": "095d9aa8ba043567",
+     "state_out": "060f991e06cd2af4",
+     "segments_ms": [
+      [
+       "gate",
+       20,
+       31073
+      ],
+      [
+       "gate",
+       20,
+       31307
+      ],
+      [
+       "gate",
+       20,
+       31347
+      ],
+      [
+       "gate",
+       20,
+       30652
+      ],
+      [
+       "gate",
+       20,
+       32037
+      ],
+      [
+       "gate",
+       20,
+       30675
+      ],
+      [
+       "range",
+       20,
+       27760
+      ],
+      [
+       "range",
+       20,
+       26985
+      ],
+      [
+       "range",
+       20,
+       27686
+      ],
+      [
+       "table",
+       18,
+       5702
+      ],
+      [
+       "state-in",
+       18,
+       5592
+      ],
+      [
+       "state-out",
+       18,
+       5576
+      ]
+     ]
+    }
+   ],
+   "files": [
+    "build/reglu_kit/prove2/patchedp/tick_0000.proof",
+    "build/reglu_kit/prove2/patchedp/tick_0001.proof"
+   ]
+  },
+  "control": {
+   "seconds": 689.2,
+   "ticks": [
+    {
+     "tick": 0,
+     "proof": "build/reglu_kit/prove2/controlp/tick_0000.proof",
+     "bytes": 5017068,
+     "eval_s": 0.03,
+     "prove_s": 363.5,
+     "satisfied": true,
+     "state_in": "6a407fef260b32fa",
+     "state_out": "47ac6e330a04b01c",
+     "segments_ms": [
+      [
+       "gate",
+       20,
+       30924
+      ],
+      [
+       "gate",
+       20,
+       36405
+      ],
+      [
+       "gate",
+       20,
+       39188
+      ],
+      [
+       "gate",
+       20,
+       34591
+      ],
+      [
+       "gate",
+       20,
+       33797
+      ],
+      [
+       "gate",
+       20,
+       32968
+      ],
+      [
+       "range",
+       20,
+       32585
+      ],
+      [
+       "range",
+       20,
+       31044
+      ],
+      [
+       "range",
+       20,
+       29694
+      ],
+      [
+       "table",
+       18,
+       6110
+      ],
+      [
+       "state-in",
+       18,
+       5681
+      ],
+      [
+       "state-out",
+       18,
+       5652
+      ]
+     ]
+    },
+    {
+     "tick": 1,
+     "proof": "build/reglu_kit/prove2/controlp/tick_0001.proof",
+     "bytes": 5017068,
+     "eval_s": 0.04,
+     "prove_s": 324.3,
+     "satisfied": true,
+     "state_in": "47ac6e330a04b01c",
+     "state_out": "7ce3f9381f9e3687",
+     "segments_ms": [
+      [
+       "gate",
+       20,
+       30272
+      ],
+      [
+       "gate",
+       20,
+       30785
+      ],
+      [
+       "gate",
+       20,
+       29789
+      ],
+      [
+       "gate",
+       20,
+       30633
+      ],
+      [
+       "gate",
+       20,
+       29765
+      ],
+      [
+       "gate",
+       20,
+       30652
+      ],
+      [
+       "range",
+       20,
+       26739
+      ],
+      [
+       "range",
+       20,
+       27256
+      ],
+      [
+       "range",
+       20,
+       26672
+      ],
+      [
+       "table",
+       18,
+       5600
+      ],
+      [
+       "state-in",
+       18,
+       5591
+      ],
+      [
+       "state-out",
+       18,
+       5827
+      ]
+     ]
+    }
+   ],
+   "files": [
+    "build/reglu_kit/prove2/controlp/tick_0000.proof",
+    "build/reglu_kit/prove2/controlp/tick_0001.proof"
+   ]
+  }
+ },
+ "verify": {
+  "patched": "ACCEPT: program b020ab375b0c631b (2 ticks, 10034136 proof bytes) maps S_0 cdbe259312abfc7f to S_T 060f991e06cd2af4; answer Some([]) (2.2 s)",
+  "control": "ACCEPT: program b020ab375b0c631b (2 ticks, 10034136 proof bytes) maps S_0 6a407fef260b32fa to S_T 7ce3f9381f9e3687; answer Some([]) (2.2 s)",
+  "patched_proofs_from_control_start": "REJECT: tick 0: its input state is not the previous state (commitment cdbe259312abfc7f != 6a407fef260b32fa)"
+ },
+ "accepted": true,
+ "negative_rejected": true,
+ "seconds": 1379.8
+}

@@ -3,6 +3,20 @@
 A ternary-native programming language (`tern`) and a latent-free ternary training method for
 ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_brief.md`.
 
+## Goals (2026-11)
+
+Two main goals; prefer work that moves them, and connect side experiments to them where you can.
+
+1. **A recursive self-improvement loop** ([docs/rsi.md](docs/rsi.md)): agents, and later the model, propose changes
+   to the model and its trainer; a frozen judge the loop can't write keeps only wins beyond seed noise. Its
+   boundaries are part of the goal, not obstacles to it: the judge outside the loop, fixed budgets, a person approves
+   changes to the loop itself and any new circuit compiled into the model, full provenance, sandboxed proposals.
+2. **Training over the web with groups of people on WebGPU** ([docs/crowd_training.md](docs/crowd_training.md),
+   [docs/wasm.md](docs/wasm.md), [docs/prior_art_crowd.md](docs/prior_art_crowd.md)): volunteers open a link and
+   train the integer hybrid in the browser; the coordinator merges rounds and verifies results by exact replay.
+   Hosting, domains, tunnels and anything publicly reachable are the user's decision: coordinators bind to
+   127.0.0.1 until the user says otherwise.
+
 ## Layout
 
 - `tern/` — the language. `lexer.py` → `parser.py` (AST) → `interp.py` (tree-walking
@@ -100,11 +114,26 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   Energy-based models: `tern/std/energy.tern` (`import energy`: spin-1 units, exact integer energies; Hopfield
   memories, layered chains trained by equilibrium propagation / CHL / CD with the trit update), `ebm/` (numpy
   reference `ebm/ref.py`, RBM anomaly driver), `examples/energy_{hopfield,ep,rbm,digits}.tern`; `docs/energy.md`.
+  The Interaction Calculus (superposition by optimal sharing: `&L{a b}`, dups, round-by-round net reduction with exact
+  interaction counts): `tern/std/ic.tern` (`import ic`), spec `tern/ic_ref.py`, CLI `examples/ic_run.tern`, programs
+  `examples/ic/`, benchmarks `examples/ic_bench.tern`; the deterministic GPU reducer (gpu kernels, race-free rounds,
+  the same heap on every device) `tern/std/ic_gpu.tern` + `ic_kernels.tern` (`docs/ic.md`); in the language: `sup fn` and
+  `sup [gpu] f(&{1, 2}, &{0..9})` (LANGUAGE.md §35; lowered at parse time by `tern/sup.py`, runtime `tern/std/sup.tern`; `sup find` for search); the CPU
+  reducer in C `tern/rt_ic.c` (builtins `ic_reduce_native` / `ic_collapse_native`, interpreter twin `tern/ic_native.py`);
+  first-order sup fns run as lanes (generated compiled tern over lane values, evaluated fused by `ic_lane_run`, or on
+  decision diagrams that share equal values, `ic_mdd_run`: deep searches with bounded states), the rest as nets (`sup net` forces it).
   `sam/` — the Self-Assembling Motif (Liao et al. 2026: learning with no weight transport, four plastic pathways
   under one local rule) in tern, `examples/sam.tern`, numpy reference `sam/ref.py`; integer-only `examples/sam_int.tern` (spec `sam/intref.py`);
   HTM detectors `htm/sam_ae.py`; triadic memory `triadic/sam_mqar.py` (`docs/sam.md`, `docs/htm.md`).
+  `lol/` — Library of Layers (Rahmani, McLeish et al. 2026: a router picks each window's next block from a shared library;
+  strided windows, top-1 routing scaled by its probability, loss-free balancing, FiLM per depth, growing, path forcing)
+  integer-only in tern `examples/lol_int.tern`, numpy spec `lol/intref.py`, backward vs JAX autodiff `lol/gradcheck.py`
+  (`docs/lol.md`).
+  The always-on loop (awake / reflect / sleep on a merged toy, gates on a pinned judge, a hash-chained ledger): `tfs/loop.py`,
+  `tfs/loop_judge.py`, `examples/tfs_loop_gate.tern`, `examples/tfs_loop_day.tern` (`docs/tfs_loop.md`).
   `edit/` — fact editing: writing facts into the triadic FFN cubes of the integer hybrid (`python -m edit`;
-  `docs/fact_editing.md`, `docs/research_q4_fact_editing_v3.md`).
+  `docs/fact_editing.md`, `docs/research_q4_fact_editing_v3.md`); sleep: edits consolidated into slots of a grown
+  layer by distillation (`python -m edit.run_sleep`, `edit/sleep.py`; `docs/sleep.md`).
   `bench/` — one-command benchmark of integer hybrid checkpoints: modelbench + chat checks (`python -m bench.run`;
   `docs/modelbench.md`). `nla/` — the MLX side of the trained natural language autoencoder `lens/nla_train.py`
   (`docs/nla_train.md`; `uv sync --extra nla`).
@@ -116,7 +145,55 @@ ternary-weight LLMs, on Apple Silicon. Background and goals: `ternary_project_br
   `crowd/static/train.html`, the tool compiled to WebAssembly) (`docs/crowd_training.md`).
   `ecoc/` — ternary Golay codewords as error-correcting output codes on MNIST (`docs/golay_ecoc.md`).
   `wire_patch/` — a compiled, checked patch (an adder) inside the integer model (`docs/wire_patch.md`).
+  `tfs/` — a filesystem compiled into exact ternary-weight layers beside the integer hybrid (qwenFS's idea, tables in
+  attention): the net `examples/wire/fs_net.tern`, spec `tfs/ref.py`, runner `tfs/net.py`, merge (vocab growth)
+  `tfs/merge.py`, tool-use SFT `tfs/sft.py`, eval `tfs/evaluate.py`, toy pipeline `tfs/toy.py`, disk images
+  `tfs/disk.py`, chat backend + panel `tfs/chat.py` (`--fs-image`; per-user persistent memory `--fs-dir --fs-persist`; `docs/tfs.md`); exact delete (`<|fs_delete|>`, live
+  heads); shared images (image tools and
+  three-way merge in tern `examples/tfsimg.tern` + `tfs_image.tern`, merge on save `tfs/shared.py`, agents `tfs/agents.py`);
+  the lens tools benchmarked on it `tfs/lensbench.py` (`docs/tfs_lens.md`); retrieval proofs (a committed image,
+  certificates that the forced reads are its files' text) `examples/tfs_proof.tern` (`docs/tfs_proofs.md`). Compiled tools in general, several in one model
+  (`tfs/tools.py`: blocks, arbiter, readout; `merge --tools calc,fs`), the in-weights calculator
+  `examples/wire/calc_net.tern` on `examples/wire/toolnet.tern` (spec `tfs/calc.py`, runner `tfs/circuit.py`, SFT / eval
+  `tfs/calc_sft.py`; `docs/tfs_tools.md`); the speller (letter count / spell / index, table from the tokenizer:
+  `examples/wire/spell_net.tern`, `tfs/spell.py`, `tfs/spell_sft.py`; `docs/tfs_spell.md`); arithmetic on numbers of any length, digit-serial
+  (`examples/wire/bignum_net.tern`, `tfs/bignum.py`, `tfs/bignum_sft.py`; `docs/tfs_bignum.md`); exact list operations
+  (`examples/wire/sort_net.tern`, `tfs/sort.py`, `tfs/sort_sft.py`; `docs/tfs_sort.md`); an interpreter run
+  step by step from the context (`examples/wire/vm_net.tern`, `tfs/vm.py`, `tfs/vm_sft.py`; `docs/tfs_vm.md`); sleep (hot files consolidated into the weights, `tfs/sleep.py`).
+  Fetch (internet access): the net checks the URL against an allowlist compiled into it and copies the page the runtime
+  pages in, `examples/wire/fetch_net.tern` (spec `tfs/fetch.py`, runtime `tfs/fetch_rt.py`, fetcher
+  `examples/fetch_page.tern`, SFT `tfs/fetch_sft.py`; chat `--fetch-allow`, off by default; `docs/tfs_fetch.md`).
+  Fetch v2 (the HTTP protocol in the net, the runtime a pipe): `examples/wire/fetch2_net.tern` (spec `tfs/fetch2.py`,
+  runtime `tfs/fetch2_rt.py`, fuzz `tfs/fetch2_fuzz.py`, SFT `tfs/fetch2_sft.py`; `--tools fetch,fetch2`; `docs/tfs_fetch2.md`).
+  Fetch v3 (a text-mode browser: HTML parsed by a state machine in token identity, numbered links, `<|follow|>`,
+  paging, a navigation mask): `examples/wire/fetch3_net.tern` (spec `tfs/fetch3.py`, runtime `tfs/fetch3_rt.py`, fuzz
+  `tfs/fetch3_fuzz.py`, toy site + SFT `tfs/fetch3_sft.py`; `--tools fetch3 --fetch-starts URL`; `docs/tfs_fetch3.md`).
+  DNS in the net (the query, the answer's parse with compression pointers and CNAMEs, the address choice and the
+  public-address check in the weights; UDP outside, a logged capability): `examples/wire/dns_net.tern` (spec + reference
+  resolver `tfs/dns.py`, runtime `tfs/dns_rt.py` `DnsUdp` / `DnsPipe`, fuzz + stub server `tfs/dns_fuzz.py`, toy eval
+  `tfs/dns_eval.py`; `--tools dns`, on only with a resolver; `docs/tfs_dns.md`).
+  Self-calls (the model asks itself in a fresh conversation, the answer copied back; depth limit in the weights,
+  budget in the runtime): `examples/wire/ask_net.tern` (spec `tfs/ask.py`, runtime `tfs/ask_rt.py`, SFT
+  `tfs/ask_sft.py`; chat `--ask`, off by default; `docs/tfs_ask.md`).
+  Agent messaging (a token-native wire format between merged models: `<|msg|> TO KIND BODY <|msg_end|>`, the
+  allowlist and depth limit in the weights, replies copied fully quoted; signed spool transport, budgets, SHA-256 log):
+  `examples/wire/msg_net.tern` (spec `tfs/msg.py`, runtime + transport `tfs/msg_rt.py`, SFT `tfs/msg_sft.py`, agents
+  scored / demo `tfs/msg_eval.py`; chat `--msg-spool`, off by default; `docs/tfs_msg.md`).
+  The echo (the model writes `<|result|>`, a net forces an exact copy of the latest tool result's answer span, declared
+  per tool in `tfs/tools.py` `Span` / `SPANS`; first in priority): `examples/wire/echo_net.tern` (spec `tfs/echo.py`,
+  `--tools echo`; the SFT drivers restate through it; `docs/tfs_echo.md`).
+  In-forward I/O ops (a second I/O option: an abs head as a memory-mapped port served by a capability, `DiskRead` /
+  `NetPipe`, in the same forward pass; hash-chained I/O log + replay, training guard; `decoder(io=)`, off by default):
+  `tfs/io_ops.py`, `scripts/research_tfs_io/measure.py`; `docs/tfs_io_ops.md`.
+  The protocol written as a standard: `docs/ttl_spec.md` (TTL, Token Transport Layer 0.1, draft; bridges to A2A / MCP).
+  Masking tools (a grammar the model can't break: denied tokens B nb lower, allowed ones untouched): the JSON mask
+  `examples/wire/json_net.tern` (spec + reference grammar `tfs/jsonmask.py`, SFT / eval `tfs/json_sft.py`; `docs/tfs_json.md`).
   `wire_stark/` — Rust STARK prover / verifier for wire-net evaluations (`docs/wire_stark.md`; `./bench.sh`).
+  `tfs/reglu_kit/` — one interface for the recurrent ReGLU toy circuit: units (gates, ops, heads, FFN codes, cache, memory, registers), exact effects / attribution, screen + joint search (decisions in `kit.tern`), patch → per-tick proof, viewer on 127.0.0.1 (`python -m tfs.reglu_kit`; `docs/reglu_kit.md`).
+  Learning in the ReGLU gates: one integer training step of a BitLinear layer (forward, CE gradient, backward, trit update + PRNG) as one recurrent ReGLU program, weights and update state as circuit state, bit-exact vs the spec and the tern trainer (`tfs/reglu_learn.py`, `examples/reglu_learn_ref.tern`, eval / proof export `tfs/reglu_learn_eval.py`, trace `tfs/reglu_learn_trace.py`; `docs/reglu_learn.md`).
+  SHA-256 as wire circuits: one block per forward pass (`examples/wire/sha256_wire.tern`, CLI `sha256_net.tern`) and
+  round-serial as a compiled tool (`examples/wire/sha_tool_net.tern`, spec `tfs/sha_tool.py`); STARK segments, the
+  I/O log chain, TLS costs (`docs/wire_sha256.md`, `scripts/research_sha256/`).
   `tts/` + `examples/tts_*.tern` — a ternary voice: text-to-speech distilled from PiVo-1.4M (its ONNX graphs as the
   teacher and vocoder, `tts/teacher.py`; front end, ternary acoustic student and synthesis in tern; Whisper WER
   `tts/wer.py`; `docs/tts.md`).
@@ -197,3 +274,29 @@ in `docs/LANGUAGE.md` first; the syntax is not Python's.
   tests, compiled with ternc by default; `compiler.compile_source` stays compiler.py's: ternc is checked against it). Language changes update `docs/LANGUAGE.md` (its examples are tests) and, for new
   error messages, the hint table in `tern/diagnostics.py`.
 - The machine is shared (MLX training, other agents): cap long runs, expect noisy timings.
+
+## What the experiments have shown (2026-11)
+
+Lessons that should steer new work. Numbers and details live in the linked docs; before quoting any result, check
+`docs/research_status.md`: many headlines are one seed or toy scale, and several small-scale wins reversed.
+
+- **Don't overclaim the architecture.** The integer hybrid trains as well as its float twin but trails a matched
+  transformer on TinyStories (`docs/modelbench.md`).
+- **Exactness is the project's lever.** Training is bit-identical across Metal, CPU, wasm and WebGPU (NVIDIA, Apple),
+  so run-to-run noise is zero, but seed noise isn't: judge changes over several seeds, on tokens and bits, not
+  seconds. The integer softmax gives attention weights of exactly 0 and 1 once a score gap is large enough, so
+  circuits compiled by `wire` (`docs/wire.md`) run exactly inside a model: the filesystem (`tfs/`) and the tools of
+  `docs/tfs_tools.md`, proved silent outside their calls (so far only in the reference decoder on the toy model).
+- **Converting open-weight models works by healing, not by conversion alone** (`docs/smollm_conversion.md`): distil
+  from the float teacher (KL), with random Hadamard rotations before the quantizers. Measured in a float simulation
+  only; watch contamination of the held-out text.
+- **Crowd training** (`docs/crowd_training.md`): merge in λ space; reset momentum per job (`--momentum zero`); outer
+  Nesterov didn't beat seed noise, so don't re-add it without a longer test; replay draws must be unpredictable
+  (`secrets.SystemRandom`). WebGPU needs 32-lane subgroups; `--wasm32` has no GPU path (`docs/wasm.md`).
+- **When training knowledge into the weights (sleep), keep the filesystem as the source of truth** (`docs/tfs.md`,
+  "Sleep").
+- **This Mac (M4 Pro, 24 GB): one heavy process at a time.** An MLX job beside a modelbench eval kernel-panicked it on
+  2026-11-03. Cap MLX (`mx.set_memory_limit`, `set_cache_limit`) and stop jobs below 25% free memory. Under load
+  check.py can hit its time caps: run the selected test files directly and say so. Known to flake under load (pass
+  on rerun, on `main` too): `test_data_parallel::test_compiled_matches_interpreter_and_errors`,
+  `test_crowd_llm::test_end_to_end_full`, `test_chat::test_compiled_equals_interpreter`, `test_mcp_tern::test_tern_compiled`.

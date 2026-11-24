@@ -1,0 +1,1009 @@
+{
+  "scope": "128 scheduled language windows,127 applied updates per control; no skill adaptation yet",
+  "hardware": "Apple M4 Pro,24GiB unified memory",
+  "data_source": "pinned language-train-v3/language-valid-v2; graph-valid-v2",
+  "original_language": {
+    "documents": 32,
+    "supervised_bytes": 34735,
+    "byte_nll": 23471.691009521484,
+    "bits_per_byte": 0.974881019741319,
+    "control_nll": 8.91900634765625,
+    "seconds": 4.042138,
+    "input_symbols": 9402,
+    "selected_chunks": 9402,
+    "symbols_per_chunk": 1.0,
+    "supervised_symbols": null
+  },
+  "original_trunk_positions": 9402,
+  "parameter_count": {
+    "frozen_trunk": 88787712,
+    "width128_outer": 465152,
+    "total": 89252864
+  },
+  "controls": {
+    "learned": {
+      "training": {
+        "documents": 128,
+        "supervised_bytes": 146507,
+        "byte_nll": 682179.391966352,
+        "bits_per_byte": 6.717609573511877,
+        "control_nll": 2659.0056677874163,
+        "seconds": 84.81084200000001,
+        "input_symbols": 156416,
+        "selected_chunks": 18292,
+        "symbols_per_chunk": 8.551060572928057,
+        "supervised_symbols": 146892,
+        "scheduled_windows": 128,
+        "applied_updates": 127,
+        "skipped_global_iterations": [
+          75
+        ]
+      },
+      "evaluations": {
+        "dev": {
+          "documents": 8,
+          "supervised_bytes": 9062,
+          "byte_nll": 34654.66781822438,
+          "bits_per_byte": 5.517117347716471,
+          "control_nll": 108.37787890928628,
+          "seconds": 1.709664,
+          "input_symbols": 9334,
+          "selected_chunks": 1334,
+          "symbols_per_chunk": 6.997001499250374,
+          "supervised_symbols": 9077,
+          "correct_teacher_forced_symbols": 1491,
+          "supervised_framed_events": 3,
+          "exact_teacher_forced_events": 0,
+          "guard": {
+            "returncode": 0,
+            "seconds": 2.762619375018403,
+            "min_free_percent": 49,
+            "peak_group_rss_kib": 361456,
+            "stop_reason": null,
+            "leftover_owned_pids": [],
+            "observed_processes": {
+              "2426": {
+                "rss_kib": 1184,
+                "identity": "Mon Nov 16 07:11:22 2026"
+              },
+              "2428": {
+                "rss_kib": 360272,
+                "identity": "Mon Nov 16 07:11:22 2026"
+              }
+            },
+            "maximum_resident_set_size_bytes": 369000448,
+            "peak_memory_footprint_bytes": 508658744
+          }
+        },
+        "historical-test": {
+          "documents": 32,
+          "supervised_bytes": 34735,
+          "byte_nll": 134635.4506580152,
+          "bits_per_byte": 5.591993579737132,
+          "control_nll": 613.9478267625166,
+          "seconds": 6.94984,
+          "input_symbols": 38080,
+          "selected_chunks": 5748,
+          "symbols_per_chunk": 6.62491301322199,
+          "supervised_symbols": 34820,
+          "correct_teacher_forced_symbols": 6281,
+          "supervised_framed_events": 17,
+          "exact_teacher_forced_events": 0,
+          "trunk_positions_relative_original": 0.6113592852584556,
+          "guard": {
+            "returncode": 0,
+            "seconds": 7.623232082929462,
+            "min_free_percent": 49,
+            "peak_group_rss_kib": 524608,
+            "stop_reason": null,
+            "leftover_owned_pids": [],
+            "observed_processes": {
+              "2516": {
+                "rss_kib": 1184,
+                "identity": "Mon Nov 16 07:11:25 2026"
+              },
+              "2518": {
+                "rss_kib": 523424,
+                "identity": "Mon Nov 16 07:11:25 2026"
+              }
+            },
+            "maximum_resident_set_size_bytes": 536018944,
+            "peak_memory_footprint_bytes": 675333272
+          }
+        },
+        "graph-teacher-forced": {
+          "documents": 31,
+          "supervised_bytes": 0,
+          "byte_nll": 0.0,
+          "bits_per_byte": 0.0,
+          "control_nll": 44428.94377692856,
+          "seconds": 8.338279,
+          "input_symbols": 32345,
+          "selected_chunks": 10653,
+          "symbols_per_chunk": 3.0362339247160426,
+          "supervised_symbols": 5920,
+          "correct_teacher_forced_symbols": 0,
+          "supervised_framed_events": 1184,
+          "exact_teacher_forced_events": 0,
+          "guard": {
+            "returncode": 0,
+            "seconds": 9.089008874958381,
+            "min_free_percent": 37,
+            "peak_group_rss_kib": 866608,
+            "stop_reason": null,
+            "leftover_owned_pids": [],
+            "observed_processes": {
+              "2703": {
+                "rss_kib": 480,
+                "identity": "Mon Nov 16 07:11:33 2026"
+              },
+              "2705": {
+                "rss_kib": 833360,
+                "identity": "Mon Nov 16 07:11:33 2026"
+              }
+            },
+            "maximum_resident_set_size_bytes": 886947840,
+            "peak_memory_footprint_bytes": 1039238584
+          }
+        }
+      },
+      "training_blocks": [
+        {
+          "output": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/aligned128-learned-language-v3/learned-0032",
+          "guard": {
+            "returncode": 0,
+            "seconds": 28.12723308301065,
+            "min_free_percent": 48,
+            "peak_group_rss_kib": 1435872,
+            "stop_reason": null,
+            "leftover_owned_pids": [],
+            "observed_processes": {
+              "98688": {
+                "rss_kib": 480,
+                "identity": "Mon Nov 16 07:07:28 2026"
+              },
+              "98690": {
+                "rss_kib": 819440,
+                "identity": "Mon Nov 16 07:07:28 2026"
+              }
+            },
+            "maximum_resident_set_size_bytes": 1469857792,
+            "peak_memory_footprint_bytes": 1726236544
+          }
+        },
+        {
+          "output": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/aligned128-learned-language-v3/learned-0064",
+          "guard": {
+            "returncode": 0,
+            "seconds": 21.142517125001177,
+            "min_free_percent": 52,
+            "peak_group_rss_kib": 694896,
+            "stop_reason": null,
+            "leftover_owned_pids": [],
+            "observed_processes": {
+              "99377": {
+                "rss_kib": 480,
+                "identity": "Mon Nov 16 07:07:56 2026"
+              },
+              "99379": {
+                "rss_kib": 0,
+                "identity": "Mon Nov 16 07:07:56 2026"
+              }
+            },
+            "maximum_resident_set_size_bytes": 712818688,
+            "peak_memory_footprint_bytes": 891831616
+          }
+        },
+        {
+          "output": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/aligned128-learned-language-v4/learned-0096",
+          "guard": {
+            "returncode": 0,
+            "seconds": 17.916882916004397,
+            "min_free_percent": 51,
+            "peak_group_rss_kib": 843216,
+            "stop_reason": null,
+            "leftover_owned_pids": [],
+            "observed_processes": {
+              "1686": {
+                "rss_kib": 480,
+                "identity": "Mon Nov 16 07:10:41 2026"
+              },
+              "1688": {
+                "rss_kib": 741712,
+                "identity": "Mon Nov 16 07:10:41 2026"
+              }
+            },
+            "maximum_resident_set_size_bytes": 862978048,
+            "peak_memory_footprint_bytes": 1023706504
+          }
+        },
+        {
+          "output": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/aligned128-learned-language-v4/learned-0128",
+          "guard": {
+            "returncode": 0,
+            "seconds": 23.33182749990374,
+            "min_free_percent": 46,
+            "peak_group_rss_kib": 736832,
+            "stop_reason": null,
+            "leftover_owned_pids": [],
+            "observed_processes": {
+              "2021": {
+                "rss_kib": 0,
+                "identity": "Mon Nov 16 07:10:59 2026"
+              },
+              "2023": {
+                "rss_kib": 699040,
+                "identity": "Mon Nov 16 07:10:59 2026"
+              }
+            },
+            "maximum_resident_set_size_bytes": 753303552,
+            "peak_memory_footprint_bytes": 974128496
+          }
+        }
+      ],
+      "checkpoint": {
+        "path": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/aligned128-learned-language-v4/learned-0128",
+        "arrays": {
+          "embedding": {
+            "sha256": "f8a2700bd9636d86ea61b7932c0d4f57329039af77c27425e83eb3d5889a2645",
+            "file_bytes": 373376
+          },
+          "enc": {
+            "sha256": "91d94d42ea523d62afd74e9ffd273f66e6041491f8cefb6da1f1fff76fa1be77",
+            "file_bytes": 65664
+          },
+          "wq": {
+            "sha256": "b92adc7e6e372e5625549d91df3a8b9d486f3d33b30ffc847d856132d7bafb6b",
+            "file_bytes": 65664
+          },
+          "wk": {
+            "sha256": "48817606feb6cc9d8dbe57238f1226d9d25ac1955fda856fe9f6e79a99e76c32",
+            "file_bytes": 65664
+          },
+          "down": {
+            "sha256": "1e883be75fe62a05007dbe8e6202e570091948b5997be71794bbb26cde644cf0",
+            "file_bytes": 393344
+          },
+          "up": {
+            "sha256": "b9be8d75db96cb41054b88eac7ca386cca5dfbd3f96d2758d447729ac175f4bd",
+            "file_bytes": 393344
+          },
+          "residual": {
+            "sha256": "f4afcbe1fcf970490d28605abee9ca8e7bb946c3c436ce1640df51d849457b8c",
+            "file_bytes": 65664
+          },
+          "dec": {
+            "sha256": "4571efe1d876cbd5286e4783f8325f7435c929ec6183df673433be1979fc0d24",
+            "file_bytes": 65664
+          },
+          "head": {
+            "sha256": "b7ea80e91c3359f109916a3d0646cbf7cefd2a8534e86f693ecf450aa8531527",
+            "file_bytes": 373376
+          },
+          "architecture": {
+            "sha256": "ed02ff86a6cef6642ae7cad5dae3670a472cc13a25857fb8430f1b220c43d9af",
+            "file_bytes": 184
+          }
+        }
+      }
+    },
+    "fixed": {
+      "training": {
+        "documents": 128,
+        "supervised_bytes": 146507,
+        "byte_nll": 677576.6779795876,
+        "bits_per_byte": 6.672285373007223,
+        "control_nll": 2664.8732120415557,
+        "seconds": 112.069953,
+        "input_symbols": 156416,
+        "selected_chunks": 38640,
+        "symbols_per_chunk": 4.048033126293996,
+        "supervised_symbols": 146892,
+        "scheduled_windows": 128,
+        "applied_updates": 127,
+        "skipped_global_iterations": [
+          75
+        ]
+      },
+      "evaluations": {
+        "dev": {
+          "documents": 8,
+          "supervised_bytes": 9062,
+          "byte_nll": 34276.73830201282,
+          "bits_per_byte": 5.4569499410905635,
+          "control_nll": 103.99789009554047,
+          "seconds": 2.013291,
+          "input_symbols": 9334,
+          "selected_chunks": 2335,
+          "symbols_per_chunk": 3.9974304068522484,
+          "supervised_symbols": 9077,
+          "correct_teacher_forced_symbols": 1491,
+          "supervised_framed_events": 3,
+          "exact_teacher_forced_events": 0,
+          "guard": {
+            "returncode": 0,
+            "seconds": 2.80563754204195,
+            "min_free_percent": 41,
+            "peak_group_rss_kib": 515248,
+            "stop_reason": null,
+            "leftover_owned_pids": [],
+            "observed_processes": {
+              "5435": {
+                "rss_kib": 1184,
+                "identity": "Mon Nov 16 07:13:42 2026"
+              },
+              "5437": {
+                "rss_kib": 514064,
+                "identity": "Mon Nov 16 07:13:42 2026"
+              }
+            },
+            "maximum_resident_set_size_bytes": 526450688,
+            "peak_memory_footprint_bytes": 666092672
+          }
+        },
+        "historical-test": {
+          "documents": 32,
+          "supervised_bytes": 34735,
+          "byte_nll": 133293.21080074913,
+          "bits_per_byte": 5.53624454315267,
+          "control_nll": 592.7247416053794,
+          "seconds": 7.768713,
+          "input_symbols": 38080,
+          "selected_chunks": 9530,
+          "symbols_per_chunk": 3.9958027282266526,
+          "supervised_symbols": 34820,
+          "correct_teacher_forced_symbols": 6281,
+          "supervised_framed_events": 17,
+          "exact_teacher_forced_events": 0,
+          "trunk_positions_relative_original": 1.0136141246543289,
+          "guard": {
+            "returncode": 0,
+            "seconds": 8.520243999897502,
+            "min_free_percent": 41,
+            "peak_group_rss_kib": 671136,
+            "stop_reason": null,
+            "leftover_owned_pids": [],
+            "observed_processes": {
+              "5485": {
+                "rss_kib": 1184,
+                "identity": "Mon Nov 16 07:13:45 2026"
+              },
+              "5487": {
+                "rss_kib": 0,
+                "identity": "Mon Nov 16 07:13:45 2026"
+              }
+            },
+            "maximum_resident_set_size_bytes": 686112768,
+            "peak_memory_footprint_bytes": 825607416
+          }
+        },
+        "graph-teacher-forced": {
+          "documents": 31,
+          "supervised_bytes": 0,
+          "byte_nll": 0.0,
+          "bits_per_byte": 0.0,
+          "control_nll": 42606.54748187525,
+          "seconds": 6.436934,
+          "input_symbols": 32345,
+          "selected_chunks": 8095,
+          "symbols_per_chunk": 3.995676343421865,
+          "supervised_symbols": 5920,
+          "correct_teacher_forced_symbols": 2,
+          "supervised_framed_events": 1184,
+          "exact_teacher_forced_events": 0,
+          "guard": {
+            "returncode": 0,
+            "seconds": 7.15186075004749,
+            "min_free_percent": 42,
+            "peak_group_rss_kib": 655856,
+            "stop_reason": null,
+            "leftover_owned_pids": [],
+            "observed_processes": {
+              "5665": {
+                "rss_kib": 496,
+                "identity": "Mon Nov 16 07:13:53 2026"
+              },
+              "5667": {
+                "rss_kib": 645760,
+                "identity": "Mon Nov 16 07:13:53 2026"
+              }
+            },
+            "maximum_resident_set_size_bytes": 670384128,
+            "peak_memory_footprint_bytes": 810861840
+          }
+        }
+      },
+      "training_blocks": [
+        {
+          "output": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/aligned128-fixed-language-v4/fixed-0032",
+          "guard": {
+            "returncode": 0,
+            "seconds": 29.15640412492212,
+            "min_free_percent": 35,
+            "peak_group_rss_kib": 1065984,
+            "stop_reason": null,
+            "leftover_owned_pids": [],
+            "observed_processes": {
+              "2861": {
+                "rss_kib": 480,
+                "identity": "Mon Nov 16 07:11:42 2026"
+              },
+              "2863": {
+                "rss_kib": 945168,
+                "identity": "Mon Nov 16 07:11:42 2026"
+              }
+            },
+            "maximum_resident_set_size_bytes": 1108754432,
+            "peak_memory_footprint_bytes": 1262503520
+          }
+        },
+        {
+          "output": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/aligned128-fixed-language-v4/fixed-0064",
+          "guard": {
+            "returncode": 0,
+            "seconds": 25.79944145900663,
+            "min_free_percent": 38,
+            "peak_group_rss_kib": 901120,
+            "stop_reason": null,
+            "leftover_owned_pids": [],
+            "observed_processes": {
+              "3579": {
+                "rss_kib": 480,
+                "identity": "Mon Nov 16 07:12:11 2026"
+              },
+              "3581": {
+                "rss_kib": 900640,
+                "identity": "Mon Nov 16 07:12:11 2026"
+              }
+            },
+            "maximum_resident_set_size_bytes": 922337280,
+            "peak_memory_footprint_bytes": 1164543536
+          }
+        },
+        {
+          "output": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/aligned128-fixed-language-v4/fixed-0096",
+          "guard": {
+            "returncode": 0,
+            "seconds": 34.59980204096064,
+            "min_free_percent": 29,
+            "peak_group_rss_kib": 998640,
+            "stop_reason": null,
+            "leftover_owned_pids": [],
+            "observed_processes": {
+              "4191": {
+                "rss_kib": 464,
+                "identity": "Mon Nov 16 07:12:37 2026"
+              },
+              "4193": {
+                "rss_kib": 880528,
+                "identity": "Mon Nov 16 07:12:37 2026"
+              }
+            },
+            "maximum_resident_set_size_bytes": 1021411328,
+            "peak_memory_footprint_bytes": 1189185048
+          }
+        },
+        {
+          "output": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/aligned128-fixed-language-v4/fixed-0128",
+          "guard": {
+            "returncode": 0,
+            "seconds": 29.982703333022073,
+            "min_free_percent": 35,
+            "peak_group_rss_kib": 1022704,
+            "stop_reason": null,
+            "leftover_owned_pids": [],
+            "observed_processes": {
+              "4865": {
+                "rss_kib": 480,
+                "identity": "Mon Nov 16 07:13:12 2026"
+              },
+              "4867": {
+                "rss_kib": 1022224,
+                "identity": "Mon Nov 16 07:13:12 2026"
+              }
+            },
+            "maximum_resident_set_size_bytes": 1046822912,
+            "peak_memory_footprint_bytes": 1304381048
+          }
+        }
+      ],
+      "checkpoint": {
+        "path": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/aligned128-fixed-language-v4/fixed-0128",
+        "arrays": {
+          "embedding": {
+            "sha256": "a8fe4a8a91b49f6fb8781ddf57b8893803b968e68acdfb7a811cb959dcbe98fa",
+            "file_bytes": 373376
+          },
+          "enc": {
+            "sha256": "9bd457e5813ff662cb711d3533e23e0a1f5425b5664db0c5e43748e5292e53a3",
+            "file_bytes": 65664
+          },
+          "wq": {
+            "sha256": "95b2d70a4b055e1ac5b177c7851ba7ea3a4a14f0944035ec515424f0f11b6971",
+            "file_bytes": 65664
+          },
+          "wk": {
+            "sha256": "e41ab47a6232a15d63d591aff4ad778da0322c27b2b7380b80f2fb2575d9ed3e",
+            "file_bytes": 65664
+          },
+          "down": {
+            "sha256": "45662dfde75348b17f2ed18aa1a75c1753c4f37f6e329e8cd995c6a12bd1f436",
+            "file_bytes": 393344
+          },
+          "up": {
+            "sha256": "0d94fe1edfa04d2c146ab7bf4f6d0d558777c04f435d1d1fe8a273186e46b074",
+            "file_bytes": 393344
+          },
+          "residual": {
+            "sha256": "13bf248f547d3f8e5cbc42f73e700ec289571fe395238d7b3fd28b664d884998",
+            "file_bytes": 65664
+          },
+          "dec": {
+            "sha256": "4f33c3e7ebab21e8e769714a15febbd89666ce8fd9024278b82c429047a855df",
+            "file_bytes": 65664
+          },
+          "head": {
+            "sha256": "913ae3b45a0039ffacda443aa5aa15e236edfc3f78436573cd120255da79c3e9",
+            "file_bytes": 373376
+          },
+          "architecture": {
+            "sha256": "0e9103f683f2ff97a2c3c04a63d34ec0383739e75fa5f0332b92ac9c751004ad",
+            "file_bytes": 184
+          }
+        }
+      }
+    },
+    "no-trunk": {
+      "training": {
+        "documents": 128,
+        "supervised_bytes": 146507,
+        "byte_nll": 664716.4370191724,
+        "bits_per_byte": 6.5456470153981785,
+        "control_nll": 2528.930025766884,
+        "seconds": 62.489762999999996,
+        "input_symbols": 156416,
+        "selected_chunks": 19083,
+        "symbols_per_chunk": 8.196614788031232,
+        "supervised_symbols": 146892,
+        "scheduled_windows": 128,
+        "applied_updates": 127,
+        "skipped_global_iterations": [
+          75
+        ]
+      },
+      "evaluations": {
+        "dev": {
+          "documents": 8,
+          "supervised_bytes": 9062,
+          "byte_nll": 33730.26267119202,
+          "bits_per_byte": 5.369949534717595,
+          "control_nll": 94.42762339121657,
+          "seconds": 1.186718,
+          "input_symbols": 9334,
+          "selected_chunks": 1461,
+          "symbols_per_chunk": 6.388774811772758,
+          "supervised_symbols": 9077,
+          "correct_teacher_forced_symbols": 1493,
+          "supervised_framed_events": 3,
+          "exact_teacher_forced_events": 0,
+          "guard": {
+            "returncode": 0,
+            "seconds": 1.8325809589587152,
+            "min_free_percent": 48,
+            "peak_group_rss_kib": 226208,
+            "stop_reason": null,
+            "leftover_owned_pids": [],
+            "observed_processes": {
+              "7156": {
+                "rss_kib": 1184,
+                "identity": "Mon Nov 16 07:15:09 2026"
+              },
+              "7158": {
+                "rss_kib": 225024,
+                "identity": "Mon Nov 16 07:15:09 2026"
+              }
+            },
+            "maximum_resident_set_size_bytes": 230555648,
+            "peak_memory_footprint_bytes": 314082168
+          }
+        },
+        "historical-test": {
+          "documents": 32,
+          "supervised_bytes": 34735,
+          "byte_nll": 131023.10765049257,
+          "bits_per_byte": 5.441957324002489,
+          "control_nll": 542.1508509627829,
+          "seconds": 4.7808790000000005,
+          "input_symbols": 38080,
+          "selected_chunks": 6271,
+          "symbols_per_chunk": 6.072396746930314,
+          "supervised_symbols": 34820,
+          "correct_teacher_forced_symbols": 6291,
+          "supervised_framed_events": 17,
+          "exact_teacher_forced_events": 0,
+          "trunk_positions_relative_original": 0.6669857477132525,
+          "guard": {
+            "returncode": 0,
+            "seconds": 5.4275066669797525,
+            "min_free_percent": 49,
+            "peak_group_rss_kib": 235872,
+            "stop_reason": null,
+            "leftover_owned_pids": [],
+            "observed_processes": {
+              "7189": {
+                "rss_kib": 1184,
+                "identity": "Mon Nov 16 07:15:11 2026"
+              },
+              "7191": {
+                "rss_kib": 234688,
+                "identity": "Mon Nov 16 07:15:11 2026"
+              }
+            },
+            "maximum_resident_set_size_bytes": 240353280,
+            "peak_memory_footprint_bytes": 313705288
+          }
+        },
+        "graph-teacher-forced": {
+          "documents": 31,
+          "supervised_bytes": 0,
+          "byte_nll": 0.0,
+          "bits_per_byte": 0.0,
+          "control_nll": 39698.40575875645,
+          "seconds": 4.329982000000001,
+          "input_symbols": 32345,
+          "selected_chunks": 9715,
+          "symbols_per_chunk": 3.3293875450334536,
+          "supervised_symbols": 5920,
+          "correct_teacher_forced_symbols": 44,
+          "supervised_framed_events": 1184,
+          "exact_teacher_forced_events": 0,
+          "guard": {
+            "returncode": 0,
+            "seconds": 5.010923333931714,
+            "min_free_percent": 48,
+            "peak_group_rss_kib": 248368,
+            "stop_reason": null,
+            "leftover_owned_pids": [],
+            "observed_processes": {
+              "7276": {
+                "rss_kib": 1184,
+                "identity": "Mon Nov 16 07:15:16 2026"
+              },
+              "7278": {
+                "rss_kib": 247184,
+                "identity": "Mon Nov 16 07:15:16 2026"
+              }
+            },
+            "maximum_resident_set_size_bytes": 253181952,
+            "peak_memory_footprint_bytes": 313394040
+          }
+        }
+      },
+      "training_blocks": [
+        {
+          "output": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/aligned128-no-trunk-language-v4/no-trunk-0032",
+          "guard": {
+            "returncode": 0,
+            "seconds": 19.31276862497907,
+            "min_free_percent": 44,
+            "peak_group_rss_kib": 1211184,
+            "stop_reason": null,
+            "leftover_owned_pids": [],
+            "observed_processes": {
+              "5787": {
+                "rss_kib": 0,
+                "identity": "Mon Nov 16 07:14:00 2026"
+              },
+              "5789": {
+                "rss_kib": 1058368,
+                "identity": "Mon Nov 16 07:14:00 2026"
+              }
+            },
+            "maximum_resident_set_size_bytes": 1239040000,
+            "peak_memory_footprint_bytes": 1370588888
+          }
+        },
+        {
+          "output": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/aligned128-no-trunk-language-v4/no-trunk-0064",
+          "guard": {
+            "returncode": 0,
+            "seconds": 16.157250292017125,
+            "min_free_percent": 46,
+            "peak_group_rss_kib": 695216,
+            "stop_reason": null,
+            "leftover_owned_pids": [],
+            "observed_processes": {
+              "6313": {
+                "rss_kib": 1184,
+                "identity": "Mon Nov 16 07:14:20 2026"
+              },
+              "6315": {
+                "rss_kib": 694032,
+                "identity": "Mon Nov 16 07:14:20 2026"
+              }
+            },
+            "maximum_resident_set_size_bytes": 710721536,
+            "peak_memory_footprint_bytes": 791282960
+          }
+        },
+        {
+          "output": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/aligned128-no-trunk-language-v4/no-trunk-0096",
+          "guard": {
+            "returncode": 0,
+            "seconds": 15.077628583065234,
+            "min_free_percent": 46,
+            "peak_group_rss_kib": 652640,
+            "stop_reason": null,
+            "leftover_owned_pids": [],
+            "observed_processes": {
+              "6623": {
+                "rss_kib": 1184,
+                "identity": "Mon Nov 16 07:14:36 2026"
+              },
+              "6625": {
+                "rss_kib": 0,
+                "identity": "Mon Nov 16 07:14:36 2026"
+              }
+            },
+            "maximum_resident_set_size_bytes": 667140096,
+            "peak_memory_footprint_bytes": 747652368
+          }
+        },
+        {
+          "output": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/aligned128-no-trunk-language-v4/no-trunk-0128",
+          "guard": {
+            "returncode": 0,
+            "seconds": 17.54470924998168,
+            "min_free_percent": 47,
+            "peak_group_rss_kib": 836992,
+            "stop_reason": null,
+            "leftover_owned_pids": [],
+            "observed_processes": {
+              "6871": {
+                "rss_kib": 1184,
+                "identity": "Mon Nov 16 07:14:51 2026"
+              },
+              "6873": {
+                "rss_kib": 835808,
+                "identity": "Mon Nov 16 07:14:51 2026"
+              }
+            },
+            "maximum_resident_set_size_bytes": 855900160,
+            "peak_memory_footprint_bytes": 936609184
+          }
+        }
+      ],
+      "checkpoint": {
+        "path": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/aligned128-no-trunk-language-v4/no-trunk-0128",
+        "arrays": {
+          "embedding": {
+            "sha256": "2c3361174f4e77187383d0b6d229a0664b32da1e98d0645c2b3bb2156fd3e282",
+            "file_bytes": 373376
+          },
+          "enc": {
+            "sha256": "4a9162106bf72373a69600ad105e6c2c150540b880a12448b13f7d9821fd0f3a",
+            "file_bytes": 65664
+          },
+          "wq": {
+            "sha256": "063dde616a053e2f5c3dcba8ce6f29ed7d679acb7e1b2dc246fd346f45fcefdb",
+            "file_bytes": 65664
+          },
+          "wk": {
+            "sha256": "9dfa0325d886db17af3515cdbebea065733bae3b1aaebcafbc462eef91cc0261",
+            "file_bytes": 65664
+          },
+          "down": {
+            "sha256": "3fc80eb99c77a5fb9c0850c13fc2ce1a538c4fe77f9a8bcc7d25e860bf2e83c1",
+            "file_bytes": 393344
+          },
+          "up": {
+            "sha256": "8304be84bd68e84fdb1e0444d1385a1091a29d19c173f98c87c9df4e5dac3581",
+            "file_bytes": 393344
+          },
+          "residual": {
+            "sha256": "d0b2e6b1dfc023a4e7e6afeb2e58bb15c56125ed94bbb2d043834e163908aae3",
+            "file_bytes": 65664
+          },
+          "dec": {
+            "sha256": "b91f6ba9820f06205c5170c06c84b5ffacb1b5f719d70aab4d233d23c4aece90",
+            "file_bytes": 65664
+          },
+          "head": {
+            "sha256": "c3e66299d15a0a1719b436987ba31189e7c8ff108832ae41133e6ef504c502e7",
+            "file_bytes": 373376
+          },
+          "architecture": {
+            "sha256": "02a9ee105f850c88b796108b6084f9e4d56272dd165ded77775b9c8c5810a7bf",
+            "file_bytes": 184
+          }
+        }
+      }
+    }
+  },
+  "unigram128": {
+    "supervised_bytes": 34735,
+    "bits_per_byte": 4.9712008691533285,
+    "supervised_training_symbols": 146892
+  },
+  "workflow_smoke": {
+    "baseline": {
+      "case_rows": [
+        [
+          0.0,
+          13.0,
+          96.0,
+          32.0,
+          64.0,
+          1.0,
+          1.0,
+          2.277147,
+          21.597348,
+          109.0,
+          109.0,
+          13.0
+        ]
+      ],
+      "guard": {
+        "returncode": 0,
+        "seconds": 27.781543790944852,
+        "min_free_percent": 28,
+        "peak_group_rss_kib": 2204128,
+        "stop_reason": null,
+        "leftover_owned_pids": [],
+        "observed_processes": {
+          "7455": {
+            "rss_kib": 480,
+            "identity": "Mon Nov 16 07:16:09 2026"
+          },
+          "7457": {
+            "rss_kib": 0,
+            "identity": "Mon Nov 16 07:16:09 2026"
+          }
+        },
+        "maximum_resident_set_size_bytes": 2408710144,
+        "peak_memory_footprint_bytes": 3086126296
+      },
+      "scope": "One arithmetic/VM held-out case; integration evidence, not general task accuracy"
+    },
+    "hnet": {
+      "case_rows": [
+        [
+          0.0,
+          13.0,
+          0.0,
+          1.0,
+          0.0,
+          2.0,
+          0.0,
+          1.958445,
+          0.003151,
+          66.0,
+          31.0,
+          13.0
+        ]
+      ],
+      "guard": {
+        "returncode": 0,
+        "seconds": 5.1557765420293435,
+        "min_free_percent": 34,
+        "peak_group_rss_kib": 2398928,
+        "stop_reason": null,
+        "leftover_owned_pids": [],
+        "observed_processes": {
+          "8030": {
+            "rss_kib": 464,
+            "identity": "Mon Nov 16 07:16:37 2026"
+          },
+          "8032": {
+            "rss_kib": 0,
+            "identity": "Mon Nov 16 07:16:37 2026"
+          }
+        },
+        "maximum_resident_set_size_bytes": 2552741888,
+        "peak_memory_footprint_bytes": 2692565920
+      },
+      "scope": "One arithmetic/VM held-out case; integration evidence, not general task accuracy"
+    }
+  },
+  "mapping": {
+    "mapping": {
+      "256": {
+        "guard": {
+          "returncode": 0,
+          "seconds": 9.25023250002414,
+          "min_free_percent": 66,
+          "peak_group_rss_kib": 560032,
+          "stop_reason": null,
+          "leftover_owned_pids": [],
+          "observed_processes": {
+            "97427": {
+              "rss_kib": 1184,
+              "identity": "Mon Nov 16 07:05:30 2026"
+            },
+            "97429": {
+              "rss_kib": 558848,
+              "identity": "Mon Nov 16 07:05:30 2026"
+            }
+          }
+        },
+        "trace_records": 4,
+        "heap_window_resource_bytes": 2147483648,
+        "heap_window_unique_address_bytes": 1342177280,
+        "maximum_observed_device_allocated_bytes": 2147958784,
+        "scope": "Device allocation sampled when a persistent window is created; address/resource bytes are not physical RSS or an exact peak Metal allocation."
+      },
+      "16": {
+        "guard": {
+          "returncode": 0,
+          "seconds": 3.7921355420257896,
+          "min_free_percent": 67,
+          "peak_group_rss_kib": 557712,
+          "stop_reason": null,
+          "leftover_owned_pids": [],
+          "observed_processes": {
+            "97624": {
+              "rss_kib": 1184,
+              "identity": "Mon Nov 16 07:05:39 2026"
+            },
+            "97626": {
+              "rss_kib": 556528,
+              "identity": "Mon Nov 16 07:05:39 2026"
+            }
+          }
+        },
+        "trace_records": 48,
+        "heap_window_resource_bytes": 1610612736,
+        "heap_window_unique_address_bytes": 872415232,
+        "maximum_observed_device_allocated_bytes": 1612529664,
+        "scope": "Device allocation sampled when a persistent window is created; address/resource bytes are not physical RSS or an exact peak Metal allocation."
+      }
+    },
+    "mapping_exact_arrays": [
+      "embedding",
+      "enc",
+      "wq",
+      "wk",
+      "down",
+      "up",
+      "residual",
+      "dec",
+      "head",
+      "architecture",
+      "documents_except_timing"
+    ],
+    "mapping_growth": {
+      "guard": {
+        "returncode": 0,
+        "seconds": 16.775152625050396,
+        "min_free_percent": 57,
+        "peak_group_rss_kib": 1204176,
+        "stop_reason": null,
+        "leftover_owned_pids": [],
+        "observed_processes": {
+          "97683": {
+            "rss_kib": 0,
+            "identity": "Mon Nov 16 07:05:43 2026"
+          },
+          "97685": {
+            "rss_kib": 1057312,
+            "identity": "Mon Nov 16 07:05:43 2026"
+          }
+        }
+      },
+      "trace_records": 100,
+      "heap_window_resource_bytes": 3355443200,
+      "heap_window_unique_address_bytes": 1778384896,
+      "maximum_observed_device_allocated_bytes": 3413704704,
+      "scope": "Device allocation sampled when a persistent window is created; address/resource bytes are not physical RSS or an exact peak Metal allocation."
+    }
+  },
+  "limits": [
+    "Historical32-document test already inspected; dev8 separate.",
+    "All three controls underperform the same128-window unigram and original M5c.",
+    "No skill-adapted aligned model yet; graph teacher-forced scores are not task accuracy.",
+    "Dense scoring RSS is not optimized serving RSS; workflow smoke includes current circuits/private contexts.",
+    "Device allocation sampled on persistent-window creation is not an exact physical GPU peak.",
+    "No-trunk driver still loads unused trunk arrays/context metadata; its memory is not a minimal deployment.",
+    "Supplied-action native skill conformance uses Metal despite TERN_DEVICE=cpu; corrected separately."
+  ]
+}

@@ -1,0 +1,835 @@
+{
+  "scope": "One full trained d128/L4 recurrent toy, exported native C, CPU; not production M5c.",
+  "screen": {
+    "total_units": 924,
+    "components": 77,
+    "phases": 6,
+    "families": 2,
+    "exact_boolean_noops": 526,
+    "executed": 398,
+    "outcomes": {
+      "completed_same_answer": 312,
+      "completed_answer_change": 47,
+      "error": 39
+    },
+    "errors": {
+      "Exported ReGLU overflow/allocation error 3": 37,
+      "donor execution context does not align": 2
+    },
+    "same_answer_same_behavior": 312
+  },
+  "baseline": {
+    "cases": 18,
+    "ticks": 4506,
+    "raw_scalars_checked": 773914512,
+    "all_correct": true
+  },
+  "self_replay": [
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "valid": true,
+      "state_identical": true,
+      "behavior_unchanged": true,
+      "changed_branch_decisions": 0
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        3,
+        1,
+        1
+      ],
+      "valid": true,
+      "state_identical": true,
+      "behavior_unchanged": true,
+      "changed_branch_decisions": 0
+    }
+  ],
+  "experiment_counts": {
+    "primary": 398,
+    "self_replay": 2,
+    "localization": 31,
+    "confirmation": 40,
+    "total": 471
+  },
+  "H1": {
+    "passed": 9,
+    "total": 10,
+    "cases": [
+      {
+        "case": [
+          "delegate",
+          7,
+          12,
+          0
+        ],
+        "query": {
+          "at": 9,
+          "tick": 50,
+          "book": 12,
+          "book_slot": 2,
+          "query_slot": 8,
+          "query_token": 0
+        },
+        "valid": true,
+        "target_token": 12,
+        "donor_book_selected": false,
+        "question_numbers_preserved": true,
+        "skill_events_preserved": true,
+        "skill_event_count": 1,
+        "has_numeric_skill_evidence": true,
+        "answer": [
+          "label14"
+        ],
+        "error": null,
+        "pass": false
+      },
+      {
+        "case": [
+          "delegate",
+          11,
+          6,
+          1
+        ],
+        "query": {
+          "at": 9,
+          "tick": 50,
+          "book": 13,
+          "book_slot": 2,
+          "query_slot": 8,
+          "query_token": 0
+        },
+        "valid": true,
+        "target_token": 12,
+        "donor_book_selected": true,
+        "question_numbers_preserved": true,
+        "skill_events_preserved": true,
+        "skill_event_count": 1,
+        "has_numeric_skill_evidence": true,
+        "answer": [
+          "label13"
+        ],
+        "error": null,
+        "pass": true
+      },
+      {
+        "case": [
+          "nested",
+          9,
+          15,
+          0
+        ],
+        "query": {
+          "at": 10,
+          "tick": 56,
+          "book": 12,
+          "book_slot": 2,
+          "query_slot": 9,
+          "query_token": 17
+        },
+        "valid": true,
+        "target_token": 13,
+        "donor_book_selected": true,
+        "question_numbers_preserved": true,
+        "skill_events_preserved": true,
+        "skill_event_count": 1,
+        "has_numeric_skill_evidence": true,
+        "answer": [
+          "label21"
+        ],
+        "error": null,
+        "pass": true
+      },
+      {
+        "case": [
+          "nested",
+          0,
+          12,
+          1
+        ],
+        "query": {
+          "at": 10,
+          "tick": 56,
+          "book": 13,
+          "book_slot": 2,
+          "query_slot": 9,
+          "query_token": 17
+        },
+        "valid": true,
+        "target_token": 12,
+        "donor_book_selected": true,
+        "question_numbers_preserved": true,
+        "skill_events_preserved": true,
+        "skill_event_count": 1,
+        "has_numeric_skill_evidence": true,
+        "answer": [
+          "label26"
+        ],
+        "error": null,
+        "pass": true
+      },
+      {
+        "case": [
+          "deep",
+          7,
+          11,
+          0
+        ],
+        "query": {
+          "at": 10,
+          "tick": 56,
+          "book": 12,
+          "book_slot": 2,
+          "query_slot": 9,
+          "query_token": 18
+        },
+        "valid": true,
+        "target_token": 13,
+        "donor_book_selected": true,
+        "question_numbers_preserved": true,
+        "skill_events_preserved": true,
+        "skill_event_count": 0,
+        "has_numeric_skill_evidence": false,
+        "answer": [
+          "UNKNOWN"
+        ],
+        "error": null,
+        "pass": true
+      },
+      {
+        "case": [
+          "deep",
+          12,
+          7,
+          1
+        ],
+        "query": {
+          "at": 10,
+          "tick": 56,
+          "book": 13,
+          "book_slot": 2,
+          "query_slot": 9,
+          "query_token": 18
+        },
+        "valid": true,
+        "target_token": 12,
+        "donor_book_selected": true,
+        "question_numbers_preserved": true,
+        "skill_events_preserved": true,
+        "skill_event_count": 0,
+        "has_numeric_skill_evidence": false,
+        "answer": [
+          "UNKNOWN"
+        ],
+        "error": null,
+        "pass": true
+      },
+      {
+        "case": [
+          "chain",
+          2,
+          4,
+          0,
+          7
+        ],
+        "query": {
+          "at": 31,
+          "tick": 182,
+          "book": 12,
+          "book_slot": 2,
+          "query_slot": 30,
+          "query_token": 0
+        },
+        "valid": true,
+        "target_token": 13,
+        "donor_book_selected": true,
+        "question_numbers_preserved": true,
+        "skill_events_preserved": true,
+        "skill_event_count": 2,
+        "has_numeric_skill_evidence": true,
+        "answer": [
+          "label6"
+        ],
+        "error": null,
+        "pass": true
+      },
+      {
+        "case": [
+          "chain",
+          1,
+          1,
+          1,
+          1
+        ],
+        "query": {
+          "at": 31,
+          "tick": 182,
+          "book": 13,
+          "book_slot": 2,
+          "query_slot": 30,
+          "query_token": 0
+        },
+        "valid": true,
+        "target_token": 12,
+        "donor_book_selected": true,
+        "question_numbers_preserved": true,
+        "skill_events_preserved": true,
+        "skill_event_count": 2,
+        "has_numeric_skill_evidence": true,
+        "answer": [
+          "label6"
+        ],
+        "error": null,
+        "pass": true
+      },
+      {
+        "case": [
+          "siblings",
+          6,
+          11,
+          1,
+          9,
+          15
+        ],
+        "query": {
+          "at": 13,
+          "tick": 74,
+          "book": 13,
+          "book_slot": 2,
+          "query_slot": 12,
+          "query_token": 0
+        },
+        "valid": true,
+        "target_token": 12,
+        "donor_book_selected": true,
+        "question_numbers_preserved": true,
+        "skill_events_preserved": true,
+        "skill_event_count": 2,
+        "has_numeric_skill_evidence": true,
+        "answer": [
+          "label13",
+          "label27"
+        ],
+        "error": null,
+        "pass": true
+      },
+      {
+        "case": [
+          "siblings",
+          4,
+          10,
+          0,
+          12,
+          7
+        ],
+        "query": {
+          "at": 13,
+          "tick": 74,
+          "book": 12,
+          "book_slot": 2,
+          "query_slot": 12,
+          "query_token": 0
+        },
+        "valid": true,
+        "target_token": 13,
+        "donor_book_selected": true,
+        "question_numbers_preserved": true,
+        "skill_events_preserved": true,
+        "skill_event_count": 2,
+        "has_numeric_skill_evidence": true,
+        "answer": [
+          "label2",
+          "label14"
+        ],
+        "error": null,
+        "pass": true
+      }
+    ]
+  },
+  "H2": {
+    "passed": 5,
+    "total": 6,
+    "cases": [
+      {
+        "case": [
+          "delegate",
+          7,
+          12,
+          0
+        ],
+        "query": {
+          "at": 9,
+          "tick": 50,
+          "book": 12,
+          "book_slot": 2,
+          "query_slot": 8,
+          "query_token": 0
+        },
+        "clean_margin": -817316,
+        "effects": {
+          "book0": {
+            "valid": true,
+            "prefix_aligned": true,
+            "margin": -192532,
+            "delta": 624784,
+            "answer": [
+              "label14"
+            ],
+            "error": null
+          },
+          "book3": {
+            "valid": true,
+            "prefix_aligned": true,
+            "margin": -816174,
+            "delta": 1142,
+            "answer": [
+              "label14"
+            ],
+            "error": null
+          },
+          "self3": {
+            "valid": true,
+            "prefix_aligned": true,
+            "margin": -758474,
+            "delta": 58842,
+            "answer": [
+              "label14"
+            ],
+            "error": null
+          }
+        },
+        "valid": true,
+        "passed": true
+      },
+      {
+        "case": [
+          "delegate",
+          11,
+          6,
+          1
+        ],
+        "query": {
+          "at": 9,
+          "tick": 50,
+          "book": 13,
+          "book_slot": 2,
+          "query_slot": 8,
+          "query_token": 0
+        },
+        "clean_margin": 763971,
+        "effects": {
+          "book0": {
+            "valid": true,
+            "prefix_aligned": true,
+            "margin": 696382,
+            "delta": -67589,
+            "answer": [
+              "label11"
+            ],
+            "error": null
+          },
+          "book3": {
+            "valid": true,
+            "prefix_aligned": true,
+            "margin": 764866,
+            "delta": 895,
+            "answer": [
+              "label11"
+            ],
+            "error": null
+          },
+          "self3": {
+            "valid": true,
+            "prefix_aligned": true,
+            "margin": 53783,
+            "delta": -710188,
+            "answer": [
+              "label11"
+            ],
+            "error": null
+          }
+        },
+        "valid": true,
+        "passed": true
+      },
+      {
+        "case": [
+          "chain",
+          2,
+          4,
+          0,
+          7
+        ],
+        "query": {
+          "at": 31,
+          "tick": 182,
+          "book": 12,
+          "book_slot": 2,
+          "query_slot": 30,
+          "query_token": 0
+        },
+        "clean_margin": -749590,
+        "effects": {
+          "book0": {
+            "valid": true,
+            "prefix_aligned": true,
+            "margin": 169447,
+            "delta": 919037,
+            "answer": [
+              "label6"
+            ],
+            "error": null
+          },
+          "book3": {
+            "valid": true,
+            "prefix_aligned": true,
+            "margin": -746300,
+            "delta": 3290,
+            "answer": [
+              "label11"
+            ],
+            "error": null
+          },
+          "self3": {
+            "valid": true,
+            "prefix_aligned": true,
+            "margin": -778598,
+            "delta": -29008,
+            "answer": [
+              "label11"
+            ],
+            "error": null
+          }
+        },
+        "valid": true,
+        "passed": false
+      },
+      {
+        "case": [
+          "chain",
+          1,
+          1,
+          1,
+          1
+        ],
+        "query": {
+          "at": 31,
+          "tick": 182,
+          "book": 13,
+          "book_slot": 2,
+          "query_slot": 30,
+          "query_token": 0
+        },
+        "clean_margin": 765013,
+        "effects": {
+          "book0": {
+            "valid": true,
+            "prefix_aligned": true,
+            "margin": 619142,
+            "delta": -145871,
+            "answer": [
+              "label28"
+            ],
+            "error": null
+          },
+          "book3": {
+            "valid": true,
+            "prefix_aligned": true,
+            "margin": 762115,
+            "delta": -2898,
+            "answer": [
+              "label28"
+            ],
+            "error": null
+          },
+          "self3": {
+            "valid": true,
+            "prefix_aligned": true,
+            "margin": 496948,
+            "delta": -268065,
+            "answer": [
+              "label28"
+            ],
+            "error": null
+          }
+        },
+        "valid": true,
+        "passed": true
+      },
+      {
+        "case": [
+          "siblings",
+          6,
+          11,
+          1,
+          9,
+          15
+        ],
+        "query": {
+          "at": 13,
+          "tick": 74,
+          "book": 13,
+          "book_slot": 2,
+          "query_slot": 12,
+          "query_token": 0
+        },
+        "clean_margin": 840915,
+        "effects": {
+          "book0": {
+            "valid": true,
+            "prefix_aligned": true,
+            "margin": 693528,
+            "delta": -147387,
+            "answer": [
+              "label11",
+              "label21"
+            ],
+            "error": null
+          },
+          "book3": {
+            "valid": true,
+            "prefix_aligned": true,
+            "margin": 840145,
+            "delta": -770,
+            "answer": [
+              "label11",
+              "label21"
+            ],
+            "error": null
+          },
+          "self3": {
+            "valid": true,
+            "prefix_aligned": true,
+            "margin": 527343,
+            "delta": -313572,
+            "answer": [
+              "label11",
+              "label21"
+            ],
+            "error": null
+          }
+        },
+        "valid": true,
+        "passed": true
+      },
+      {
+        "case": [
+          "siblings",
+          4,
+          10,
+          0,
+          12,
+          7
+        ],
+        "query": {
+          "at": 13,
+          "tick": 74,
+          "book": 12,
+          "book_slot": 2,
+          "query_slot": 12,
+          "query_token": 0
+        },
+        "clean_margin": -938966,
+        "effects": {
+          "book0": {
+            "valid": true,
+            "prefix_aligned": true,
+            "margin": -338463,
+            "delta": 600503,
+            "answer": [
+              "label24",
+              "label14"
+            ],
+            "error": null
+          },
+          "book3": {
+            "valid": true,
+            "prefix_aligned": true,
+            "margin": -938966,
+            "delta": 0,
+            "answer": [
+              "label24",
+              "label14"
+            ],
+            "error": null
+          },
+          "self3": {
+            "valid": true,
+            "prefix_aligned": true,
+            "margin": -570532,
+            "delta": 368434,
+            "answer": [
+              "label26",
+              "label14"
+            ],
+            "error": null
+          }
+        },
+        "valid": true,
+        "passed": true
+      }
+    ]
+  },
+  "early_controls": [
+    {
+      "case": [
+        "leaf",
+        2,
+        7,
+        0
+      ],
+      "valid": true,
+      "state_identical": true,
+      "behavior_unchanged": true
+    },
+    {
+      "case": [
+        "leaf",
+        4,
+        7,
+        1
+      ],
+      "valid": true,
+      "state_identical": true,
+      "behavior_unchanged": true
+    },
+    {
+      "case": [
+        "delegate",
+        7,
+        12,
+        0
+      ],
+      "valid": true,
+      "state_identical": true,
+      "behavior_unchanged": true
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        6,
+        1
+      ],
+      "valid": true,
+      "state_identical": true,
+      "behavior_unchanged": true
+    },
+    {
+      "case": [
+        "nested",
+        9,
+        15,
+        0
+      ],
+      "valid": true,
+      "state_identical": true,
+      "behavior_unchanged": true
+    },
+    {
+      "case": [
+        "nested",
+        0,
+        12,
+        1
+      ],
+      "valid": true,
+      "state_identical": true,
+      "behavior_unchanged": true
+    },
+    {
+      "case": [
+        "deep",
+        7,
+        11,
+        0
+      ],
+      "valid": true,
+      "state_identical": true,
+      "behavior_unchanged": true
+    },
+    {
+      "case": [
+        "deep",
+        12,
+        7,
+        1
+      ],
+      "valid": true,
+      "state_identical": true,
+      "behavior_unchanged": true
+    },
+    {
+      "case": [
+        "chain",
+        2,
+        4,
+        0,
+        7
+      ],
+      "valid": true,
+      "state_identical": true,
+      "behavior_unchanged": true
+    },
+    {
+      "case": [
+        "chain",
+        1,
+        1,
+        1,
+        1
+      ],
+      "valid": true,
+      "state_identical": true,
+      "behavior_unchanged": true
+    },
+    {
+      "case": [
+        "siblings",
+        6,
+        11,
+        1,
+        9,
+        15
+      ],
+      "valid": true,
+      "state_identical": true,
+      "behavior_unchanged": true
+    },
+    {
+      "case": [
+        "siblings",
+        4,
+        10,
+        0,
+        12,
+        7
+      ],
+      "valid": true,
+      "state_identical": true,
+      "behavior_unchanged": true
+    }
+  ],
+  "artifact": {
+    "manifest_sha256": "c6029719a4eb4cc27ddd10a9f1a254d6b0bc71514a1d43b09fb1b787b2820d52",
+    "library_sha256": "a9ab1a0d3187f3d96d3ba682c1ff8e2dfe899b22b8adc7a8069cd54d951b209d",
+    "source_sha256": "f01d9db286da21189c7cdbbd790a2d74487f5c4e8266f5c7e47f844b68815a37",
+    "branches": 5908241,
+    "provenance": {
+      "program_sha256": "403804a7199b7c64393e65c37386f5ff651159d254b3ddf3c0207d0e39335aa1",
+      "labels_sha256": "98a94f59e962cbd83d58a318b7c4bc57cee07820153b5059b5d28d196cca8371",
+      "mapping_sha256": "9c5a5c1af6a95178369fbff5b7802c4a60d795a1697fd98ff8e3af971d266f42"
+    }
+  },
+  "archive": {
+    "file": "runs.jsonl.gz",
+    "sha256": "89800b581ad96701a74d3f1ab3e10139f31e23a0a77da54db2e535644678f2a7",
+    "uncompressed_sha256": "e5594fd18893e1d8ebe80938c305b766cd35b63dad993567419cea5456b02b3e"
+  }
+}

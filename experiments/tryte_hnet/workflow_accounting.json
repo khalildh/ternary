@@ -1,0 +1,1270 @@
+{
+  "format": "tryte-workflow-accounting-v1",
+  "base": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+  "package": "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116",
+  "outer": "runs/aligned128-learned-language-v4/learned-0128",
+  "source_pins": {
+    "skill_runtime.tern": "70bf92245f7bd6216963f8a2cb74ac0ff7f32e128df8388ff81b282fd3ee9a03",
+    "skill_session_v2.tern": "f4d33a44d0eb34f77648ad5dfac33adb9d2799c763efe85b1eb6d9aefb63c5d2",
+    "skill_fs_bytes.tern": "16b91958b1c77af9fbd86c04bdc52531e921bd32312ca13641bab87ca27be5a3",
+    "skill_fs_frontend.tern": "628c225d15292d763d5bf4e7454debfafe566cf801fdb83cd1d659fd51cc4b31",
+    "skill_bind_session.tern": "ef6a18d1732cf020411e2717c392d7a21763240b35de06bda7de5211f98bda58",
+    "skill_calls.tern": "3cb0ba1bd2e94c0d4804bcc8a9a1c66bbc7aa9058909da798e8f6888befbe3aa",
+    "hybrid_int_decode.tern": "90c5a6563a990060ae2c9e954867efefa3f7cc4e33d7e63c915d2dd2cc6b1597",
+    "tryte_hnet_cached.tern": "8f7714a837b34d478e5175b64b40d576f2112905169451e14134e4e395f2c793"
+  },
+  "circuit_engine_loads": [
+    {
+      "path": "session/canonical_fs/fs.npy",
+      "scope": "session",
+      "sha256": "3422a0b08e745b92d055a3df2d7520b7903d3df454a08c115d5ca2b1b87cac68",
+      "file_bytes": 192291776,
+      "immutable_tensor_bytes": 192291648,
+      "private_tensor_bytes": 110165720,
+      "inputs": 2,
+      "outputs": 21,
+      "history_capacity": 1024
+    },
+    {
+      "path": "session/canonical_fs/frontend.npy",
+      "scope": "session",
+      "sha256": "7366f30323406d3031f8dc13cf7bd8cb4deb1ee4925c0d64ad30cc5b4c1c1733",
+      "file_bytes": 31152,
+      "immutable_tensor_bytes": 31024,
+      "private_tensor_bytes": 2872,
+      "inputs": 11,
+      "outputs": 21,
+      "history_capacity": 1
+    },
+    {
+      "path": "session/canonical_fs/span.npy",
+      "scope": "session",
+      "sha256": "bf4a9b173d3b865dc3cfe821524c161be58505809c6b5329b167924ae24d95ee",
+      "file_bytes": 20512,
+      "immutable_tensor_bytes": 20384,
+      "private_tensor_bytes": 1896,
+      "inputs": 15,
+      "outputs": 7,
+      "history_capacity": 1
+    },
+    {
+      "path": "session/canonical_fs/utf8.npy",
+      "scope": "session",
+      "sha256": "35907c68904e414305c37d810b844eca715c31ec4622b931345318f608884683",
+      "file_bytes": 16256,
+      "immutable_tensor_bytes": 16128,
+      "private_tensor_bytes": 1520,
+      "inputs": 7,
+      "outputs": 5,
+      "history_capacity": 1
+    },
+    {
+      "path": "session/canonical_fs/reset.npy",
+      "scope": "session",
+      "sha256": "ad4643e8f6e213ca3991804d59c583013ffe0ef96d19410fef84d4e4cee3e4d9",
+      "file_bytes": 4672,
+      "immutable_tensor_bytes": 4544,
+      "private_tensor_bytes": 456,
+      "inputs": 2,
+      "outputs": 4,
+      "history_capacity": 1
+    },
+    {
+      "path": "session/components/echo.npy",
+      "scope": "session",
+      "sha256": "45ad855c6963a26ffc14a5045b0e14abbce55cc91e845ed124b58ac388e94618",
+      "file_bytes": 123530560,
+      "immutable_tensor_bytes": 123530432,
+      "private_tensor_bytes": 2641128,
+      "inputs": 2,
+      "outputs": 21,
+      "history_capacity": 1024
+    },
+    {
+      "path": "session/components/msg_copy.npy",
+      "scope": "session",
+      "sha256": "59a7d4129e4cfe487448061c71d8f21000c3ded0c5c8a5064bd8168fa0f61dd0",
+      "file_bytes": 45969552,
+      "immutable_tensor_bytes": 45969424,
+      "private_tensor_bytes": 414656,
+      "inputs": 2,
+      "outputs": 20,
+      "history_capacity": 1024
+    },
+    {
+      "path": "session/components/ask_copy.npy",
+      "scope": "session",
+      "sha256": "1dccc5bd374a9009ef3e76203fc05f4d383f146a7357ec85c22f04b8acecdb73",
+      "file_bytes": 44538984,
+      "immutable_tensor_bytes": 44538856,
+      "private_tensor_bytes": 578752,
+      "inputs": 2,
+      "outputs": 20,
+      "history_capacity": 1024
+    },
+    {
+      "path": "session/components/sha.npy",
+      "scope": "session",
+      "sha256": "ae344906b7ac5a6dc62abedd928f175cfe2a28fb5c84deafed25b676ba8ebc41",
+      "file_bytes": 47702992,
+      "immutable_tensor_bytes": 47702864,
+      "private_tensor_bytes": 7972016,
+      "inputs": 2,
+      "outputs": 20,
+      "history_capacity": 1024
+    },
+    {
+      "path": "session/components/calc.npy",
+      "scope": "session",
+      "sha256": "37822a13036162cea75117a6fac84209b277233f11df8c544b256590422bf82b",
+      "file_bytes": 41884944,
+      "immutable_tensor_bytes": 41884816,
+      "private_tensor_bytes": 3371584,
+      "inputs": 2,
+      "outputs": 20,
+      "history_capacity": 1024
+    },
+    {
+      "path": "session/components/json.npy",
+      "scope": "session",
+      "sha256": "01a300946b0d5ed207774916a8c60602cacaf675c97b70e1953af19261cb220c",
+      "file_bytes": 60282392,
+      "immutable_tensor_bytes": 60282264,
+      "private_tensor_bytes": 428576,
+      "inputs": 2,
+      "outputs": 49,
+      "history_capacity": 1024
+    },
+    {
+      "path": "session/components/big.npy",
+      "scope": "session",
+      "sha256": "6cca4bc14ff7e44a42ffa2009d3cca51534cb15bc28b6cf04024f0561fcb61df",
+      "file_bytes": 50501152,
+      "immutable_tensor_bytes": 50501024,
+      "private_tensor_bytes": 7227128,
+      "inputs": 2,
+      "outputs": 20,
+      "history_capacity": 1024
+    },
+    {
+      "path": "session/components/spell.npy",
+      "scope": "session",
+      "sha256": "4a2bb433a23003dedd80ce789507ad7482288e1a4601f72b2e5b2600301b8647",
+      "file_bytes": 70663808,
+      "immutable_tensor_bytes": 70663680,
+      "private_tensor_bytes": 5849592,
+      "inputs": 2,
+      "outputs": 20,
+      "history_capacity": 1024
+    },
+    {
+      "path": "session/components/sort.npy",
+      "scope": "session",
+      "sha256": "3caf9e895ac00b73ebeee8a543050487a86a4078273052aeabc1913d49327338",
+      "file_bytes": 53281696,
+      "immutable_tensor_bytes": 53281568,
+      "private_tensor_bytes": 50356544,
+      "inputs": 2,
+      "outputs": 20,
+      "history_capacity": 1024
+    },
+    {
+      "path": "session/components/dns.npy",
+      "scope": "session",
+      "sha256": "37d3bc2c012506e4ab5564128b2a48474c4e893bacdb04a27873d048a200e40a",
+      "file_bytes": 108186472,
+      "immutable_tensor_bytes": 108186344,
+      "private_tensor_bytes": 28095904,
+      "inputs": 2,
+      "outputs": 20,
+      "history_capacity": 1024
+    },
+    {
+      "path": "session/components/find.npy",
+      "scope": "session",
+      "sha256": "0eeb77d17a359756122ccec930d405e912a97fe5ff55577d69e42844e82e8240",
+      "file_bytes": 115167984,
+      "immutable_tensor_bytes": 115167856,
+      "private_tensor_bytes": 21316616,
+      "inputs": 2,
+      "outputs": 20,
+      "history_capacity": 1024
+    },
+    {
+      "path": "session/components/fetch3.npy",
+      "scope": "session",
+      "sha256": "61fca1693bcf8665cc14e45c8b1fdf5ce42ccb78bc02943875f17bff4382aa51",
+      "file_bytes": 203915672,
+      "immutable_tensor_bytes": 203915544,
+      "private_tensor_bytes": 24155976,
+      "inputs": 2,
+      "outputs": 20,
+      "history_capacity": 1024
+    },
+    {
+      "path": "session/components/vm.npy",
+      "scope": "session",
+      "sha256": "449ccd3662e7cbf7a798079ff9102d528cd521efab07c3cd21c46561d37b45a8",
+      "file_bytes": 70571424,
+      "immutable_tensor_bytes": 70571296,
+      "private_tensor_bytes": 3624248,
+      "inputs": 2,
+      "outputs": 20,
+      "history_capacity": 1024
+    },
+    {
+      "path": "session/components/fetch2.npy",
+      "scope": "session",
+      "sha256": "d9ca191d08adad2c874a629242a0b46a0485012111863a982f4a7fecda6d9cd6",
+      "file_bytes": 124666880,
+      "immutable_tensor_bytes": 124666752,
+      "private_tensor_bytes": 15774568,
+      "inputs": 2,
+      "outputs": 20,
+      "history_capacity": 1024
+    },
+    {
+      "path": "session/components/dictionary.npy",
+      "scope": "session",
+      "sha256": "e2028b772d005050e40227b7cc2e60fdae9dd291e7f7c22c39c254e324818376",
+      "file_bytes": 32437672,
+      "immutable_tensor_bytes": 32437544,
+      "private_tensor_bytes": 2465376,
+      "inputs": 2,
+      "outputs": 20,
+      "history_capacity": 1024
+    },
+    {
+      "path": "session/components/fetch.npy",
+      "scope": "session",
+      "sha256": "792c95ee9ab5eeb89fab627443899687e423b2e65bed47932c28da93ccd58e1f",
+      "file_bytes": 34696248,
+      "immutable_tensor_bytes": 34696120,
+      "private_tensor_bytes": 12645336,
+      "inputs": 2,
+      "outputs": 20,
+      "history_capacity": 1024
+    },
+    {
+      "path": "session/components/ask.npy",
+      "scope": "session",
+      "sha256": "051ab62f779210bffd0f2b604c556990c86ccb71e009040239f1e452b400fd8f",
+      "file_bytes": 44494920,
+      "immutable_tensor_bytes": 44494792,
+      "private_tensor_bytes": 436224,
+      "inputs": 2,
+      "outputs": 20,
+      "history_capacity": 1024
+    },
+    {
+      "path": "session/components/ask_mask.npy",
+      "scope": "session",
+      "sha256": "56e9a53214f30f688dc7f68041c94533dcb4c58ad04b8c2de5389d6e4d6f51c1",
+      "file_bytes": 44488896,
+      "immutable_tensor_bytes": 44488768,
+      "private_tensor_bytes": 272000,
+      "inputs": 2,
+      "outputs": 25,
+      "history_capacity": 1024
+    },
+    {
+      "path": "session/components/find_mask.npy",
+      "scope": "session",
+      "sha256": "89d396e65b66275e2da871fbbf075af1ecede6810801e5f10fa2af3b497579e1",
+      "file_bytes": 114944504,
+      "immutable_tensor_bytes": 114944376,
+      "private_tensor_bytes": 1060200,
+      "inputs": 2,
+      "outputs": 54,
+      "history_capacity": 1024
+    },
+    {
+      "path": "session/components/fetch3_mask.npy",
+      "scope": "session",
+      "sha256": "b971323618acaaf250672ef3f363889a6137543f39fa3fc65a572c5a4131cab5",
+      "file_bytes": 180798312,
+      "immutable_tensor_bytes": 180798184,
+      "private_tensor_bytes": 61576,
+      "inputs": 2,
+      "outputs": 130,
+      "history_capacity": 1024
+    },
+    {
+      "path": "session/components/msg.npy",
+      "scope": "session",
+      "sha256": "e5c3b6819da803e913b621751886d26d8b85cb9e114784bb821aff7891741fc5",
+      "file_bytes": 45939992,
+      "immutable_tensor_bytes": 45939864,
+      "private_tensor_bytes": 789432,
+      "inputs": 2,
+      "outputs": 20,
+      "history_capacity": 1024
+    },
+    {
+      "path": "session/components/msg_mask.npy",
+      "scope": "session",
+      "sha256": "9cfa70c85fafc51d144894ca2bbfc4a57be1d49527f06171a17eb2c948cad7aa",
+      "file_bytes": 45919928,
+      "immutable_tensor_bytes": 45919800,
+      "private_tensor_bytes": 107904,
+      "inputs": 2,
+      "outputs": 24,
+      "history_capacity": 1024
+    },
+    {
+      "path": "session/components/bind.npy",
+      "scope": "session",
+      "sha256": "f5af83f1c108cce90f65cb7c40d5795947c34cb3f31b197e2f3476c8360d8a1b",
+      "file_bytes": 169464744,
+      "immutable_tensor_bytes": 169464616,
+      "private_tensor_bytes": 20033960,
+      "inputs": 2,
+      "outputs": 20,
+      "history_capacity": 1024
+    },
+    {
+      "path": "session/controllers/1/control.npy",
+      "scope": "session",
+      "sha256": "88fdb506ee65f0408188dfd3124ed0497ae340b080bd36d99d23dec06fcb3ac3",
+      "file_bytes": 32720,
+      "immutable_tensor_bytes": 32592,
+      "private_tensor_bytes": 3048,
+      "inputs": 11,
+      "outputs": 21,
+      "history_capacity": 1
+    },
+    {
+      "path": "session/controllers/2/control.npy",
+      "scope": "session",
+      "sha256": "aeb37889518d45bafd65dc9a1925ad11492690d98b1bb21bfb1613e80336366d",
+      "file_bytes": 27040,
+      "immutable_tensor_bytes": 26912,
+      "private_tensor_bytes": 2552,
+      "inputs": 11,
+      "outputs": 21,
+      "history_capacity": 1
+    },
+    {
+      "path": "session/controllers/3/control.npy",
+      "scope": "session",
+      "sha256": "2eaef0847dd34bc583839a94722e8b9905fbc07fa835b85905ab5177de3cdd64",
+      "file_bytes": 30768,
+      "immutable_tensor_bytes": 30640,
+      "private_tensor_bytes": 2856,
+      "inputs": 11,
+      "outputs": 21,
+      "history_capacity": 1
+    },
+    {
+      "path": "session/controllers/4/control.npy",
+      "scope": "session",
+      "sha256": "df87aac3b589c204a1dad271b6ddd88e1c353d8de139851df282808a1a57132e",
+      "file_bytes": 34000,
+      "immutable_tensor_bytes": 33872,
+      "private_tensor_bytes": 3160,
+      "inputs": 11,
+      "outputs": 21,
+      "history_capacity": 1
+    },
+    {
+      "path": "session/controllers/5/control.npy",
+      "scope": "session",
+      "sha256": "a94058e01ef38a6984c1125256b2bfc67526e704f70e0dc962fc0b60b7ccc7a6",
+      "file_bytes": 33152,
+      "immutable_tensor_bytes": 33024,
+      "private_tensor_bytes": 3064,
+      "inputs": 11,
+      "outputs": 21,
+      "history_capacity": 1
+    },
+    {
+      "path": "session/controllers/6/control.npy",
+      "scope": "session",
+      "sha256": "3516ecdcbbfb016f36381c1c97ce06364dadc51fe6585efc3e238d5f8286618b",
+      "file_bytes": 27648,
+      "immutable_tensor_bytes": 27520,
+      "private_tensor_bytes": 2608,
+      "inputs": 11,
+      "outputs": 21,
+      "history_capacity": 1
+    },
+    {
+      "path": "session/null.npy",
+      "scope": "session",
+      "sha256": "3747f0fbb86694d49307016e912c647576ca2fd77512f0be4a4136de86f5b810",
+      "file_bytes": 688,
+      "immutable_tensor_bytes": 560,
+      "private_tensor_bytes": 304,
+      "inputs": 11,
+      "outputs": 21,
+      "history_capacity": 1
+    },
+    {
+      "path": "session/null.npy",
+      "scope": "session",
+      "sha256": "3747f0fbb86694d49307016e912c647576ca2fd77512f0be4a4136de86f5b810",
+      "file_bytes": 688,
+      "immutable_tensor_bytes": 560,
+      "private_tensor_bytes": 304,
+      "inputs": 11,
+      "outputs": 21,
+      "history_capacity": 1
+    },
+    {
+      "path": "session/null.npy",
+      "scope": "session",
+      "sha256": "3747f0fbb86694d49307016e912c647576ca2fd77512f0be4a4136de86f5b810",
+      "file_bytes": 688,
+      "immutable_tensor_bytes": 560,
+      "private_tensor_bytes": 304,
+      "inputs": 11,
+      "outputs": 21,
+      "history_capacity": 1
+    },
+    {
+      "path": "session/null.npy",
+      "scope": "session",
+      "sha256": "3747f0fbb86694d49307016e912c647576ca2fd77512f0be4a4136de86f5b810",
+      "file_bytes": 688,
+      "immutable_tensor_bytes": 560,
+      "private_tensor_bytes": 304,
+      "inputs": 11,
+      "outputs": 21,
+      "history_capacity": 1
+    },
+    {
+      "path": "session/controllers/11/control.npy",
+      "scope": "session",
+      "sha256": "7fd8b232c14a805907d4ef37c910df3834a8c94bad01167c1190fb1741ec60ca",
+      "file_bytes": 27056,
+      "immutable_tensor_bytes": 26928,
+      "private_tensor_bytes": 2560,
+      "inputs": 11,
+      "outputs": 21,
+      "history_capacity": 1
+    },
+    {
+      "path": "session/controllers/12/control.npy",
+      "scope": "session",
+      "sha256": "bb0530678529eed698507d8169e65f6467fc3901f882b1afead53357c6102032",
+      "file_bytes": 27664,
+      "immutable_tensor_bytes": 27536,
+      "private_tensor_bytes": 2616,
+      "inputs": 11,
+      "outputs": 21,
+      "history_capacity": 1
+    },
+    {
+      "path": "session/controllers/13/control.npy",
+      "scope": "session",
+      "sha256": "bfd8449d60985e502aba661df33e1021713c50701cfda97f131107c2b55b00d6",
+      "file_bytes": 27648,
+      "immutable_tensor_bytes": 27520,
+      "private_tensor_bytes": 2608,
+      "inputs": 11,
+      "outputs": 21,
+      "history_capacity": 1
+    },
+    {
+      "path": "session/controllers/14/control.npy",
+      "scope": "session",
+      "sha256": "287c613d8d420e141bf1952f4ef21bb3c41c99151c2d2bf3622cc6153a877923",
+      "file_bytes": 27056,
+      "immutable_tensor_bytes": 26928,
+      "private_tensor_bytes": 2560,
+      "inputs": 11,
+      "outputs": 21,
+      "history_capacity": 1
+    },
+    {
+      "path": "session/null.npy",
+      "scope": "session",
+      "sha256": "3747f0fbb86694d49307016e912c647576ca2fd77512f0be4a4136de86f5b810",
+      "file_bytes": 688,
+      "immutable_tensor_bytes": 560,
+      "private_tensor_bytes": 304,
+      "inputs": 11,
+      "outputs": 21,
+      "history_capacity": 1
+    },
+    {
+      "path": "session/null.npy",
+      "scope": "session",
+      "sha256": "3747f0fbb86694d49307016e912c647576ca2fd77512f0be4a4136de86f5b810",
+      "file_bytes": 688,
+      "immutable_tensor_bytes": 560,
+      "private_tensor_bytes": 304,
+      "inputs": 11,
+      "outputs": 21,
+      "history_capacity": 1
+    },
+    {
+      "path": "session/null.npy",
+      "scope": "session",
+      "sha256": "3747f0fbb86694d49307016e912c647576ca2fd77512f0be4a4136de86f5b810",
+      "file_bytes": 688,
+      "immutable_tensor_bytes": 560,
+      "private_tensor_bytes": 304,
+      "inputs": 11,
+      "outputs": 21,
+      "history_capacity": 1
+    },
+    {
+      "path": "session/null.npy",
+      "scope": "session",
+      "sha256": "3747f0fbb86694d49307016e912c647576ca2fd77512f0be4a4136de86f5b810",
+      "file_bytes": 688,
+      "immutable_tensor_bytes": 560,
+      "private_tensor_bytes": 304,
+      "inputs": 11,
+      "outputs": 21,
+      "history_capacity": 1
+    },
+    {
+      "path": "session/composition.npy",
+      "scope": "session",
+      "sha256": "25b74b6d452bfca5caadb6984fc32f78e4db788eeecc92a1d2e569e24c7db9a5",
+      "file_bytes": 4536368,
+      "immutable_tensor_bytes": 4536240,
+      "private_tensor_bytes": 1447648,
+      "inputs": 662,
+      "outputs": 179361,
+      "history_capacity": 1024
+    },
+    {
+      "path": "session/router/route.npy",
+      "scope": "session",
+      "sha256": "658e4c380adb9d5197eb7f115a495880feede9cddab749fa2d3a41f13ec951ea",
+      "file_bytes": 5987960,
+      "immutable_tensor_bytes": 5987832,
+      "private_tensor_bytes": 22008,
+      "inputs": 89,
+      "outputs": 128,
+      "history_capacity": 1
+    },
+    {
+      "path": "session/commit.npy",
+      "scope": "session",
+      "sha256": "2e5258739329c0e11b3b274cf41a66a0bd30cb4a295a9fc79636846925e487c9",
+      "file_bytes": 5016,
+      "immutable_tensor_bytes": 4888,
+      "private_tensor_bytes": 720,
+      "inputs": 21,
+      "outputs": 18,
+      "history_capacity": 1
+    },
+    {
+      "path": "session/common_span.npy",
+      "scope": "session",
+      "sha256": "579775b2ca575c9fe48974f29635b8d673e151413759bfda0a7f7e912adbbd5e",
+      "file_bytes": 20512,
+      "immutable_tensor_bytes": 20384,
+      "private_tensor_bytes": 1896,
+      "inputs": 15,
+      "outputs": 7,
+      "history_capacity": 1
+    },
+    {
+      "path": "binding_v2/bind.npy",
+      "scope": "binding",
+      "sha256": "2aa1693a31585509002fd39c5ef91f01294fb2c17029b3c541b290f88cf4d9c6",
+      "file_bytes": 169464600,
+      "immutable_tensor_bytes": 169464472,
+      "private_tensor_bytes": 20033960,
+      "inputs": 4,
+      "outputs": 20,
+      "history_capacity": 1024
+    },
+    {
+      "path": "binding_v2/adapter.npy",
+      "scope": "binding",
+      "sha256": "e6b97b23a2ab500ded272e3ca2064b1f9ce727fc05944a2eed857902ef7cda55",
+      "file_bytes": 11509872,
+      "immutable_tensor_bytes": 11509744,
+      "private_tensor_bytes": 3112,
+      "inputs": 19,
+      "outputs": 21,
+      "history_capacity": 1
+    },
+    {
+      "path": "calls/ledger.npy",
+      "scope": "calls",
+      "sha256": "b173e8c2f0c55f847cf1d4940b6076e2c04e493a6377265d88557f30cc64b9d1",
+      "file_bytes": 695056,
+      "immutable_tensor_bytes": 694928,
+      "private_tensor_bytes": 60168,
+      "inputs": 205,
+      "outputs": 231,
+      "history_capacity": 1
+    },
+    {
+      "path": "calls/binding.npy",
+      "scope": "calls",
+      "sha256": "d710086f999c519132fd066ac90cfc70f7bc0a176e75e87f1c7c2e335c0e1bec",
+      "file_bytes": 250640,
+      "immutable_tensor_bytes": 250512,
+      "private_tensor_bytes": 23808,
+      "inputs": 252,
+      "outputs": 206,
+      "history_capacity": 1
+    },
+    {
+      "path": "calls/grant.npy",
+      "scope": "calls",
+      "sha256": "0a906f2ce7226cd750eda3f2e116ca7044082d1c45f990549c0950c092dcb68c",
+      "file_bytes": 35896,
+      "immutable_tensor_bytes": 35768,
+      "private_tensor_bytes": 3272,
+      "inputs": 3,
+      "outputs": 38,
+      "history_capacity": 1
+    }
+  ],
+  "codec_tables": [
+    {
+      "path": "session/canonical_fs/codec/token_piece_offsets.npy",
+      "file_bytes": 2869472,
+      "loaded_int64_bytes": 2869344,
+      "sha256": "c950bd4751257b3afd5f33d7199f3ee52238a0b59d38b0733af217cd28cbd3fa"
+    },
+    {
+      "path": "session/canonical_fs/codec/token_piece_bytes.npy",
+      "file_bytes": 1272968,
+      "loaded_int64_bytes": 10182720,
+      "sha256": "3609e41c385a81225a8b8d2c2ccf55bd54aba788966c9a6aa70708038f3ad9cd"
+    },
+    {
+      "path": "session/canonical_fs/codec/byte_token_ids.npy",
+      "file_bytes": 2176,
+      "loaded_int64_bytes": 2048,
+      "sha256": "80b0121db18277de4d9d91627779303d768288b3f244b280c56134210ad5cdf3"
+    }
+  ],
+  "circuit_loaded_immutable_tensor_bytes": 2272269392,
+  "circuit_serialized_int64_cells_including_indices_and_constants": 282401654,
+  "circuit_engine_file_bytes_with_repeated_loads": 2259220272,
+  "circuit_unique_engine_file_bytes": 2259215456,
+  "pinned_package_files": {
+    "session/manifest.json": {
+      "bytes": 48993,
+      "sha256": "0025d7ebe55ba4bf0c6fe25d3571120ca81ab07024ec5e68411fa24e48055bea"
+    },
+    "session/canonical_fs/frontend.npy": {
+      "bytes": 31152,
+      "sha256": "7366f30323406d3031f8dc13cf7bd8cb4deb1ee4925c0d64ad30cc5b4c1c1733"
+    },
+    "session/canonical_fs/span.npy": {
+      "bytes": 20512,
+      "sha256": "bf4a9b173d3b865dc3cfe821524c161be58505809c6b5329b167924ae24d95ee"
+    },
+    "session/canonical_fs/utf8.npy": {
+      "bytes": 16256,
+      "sha256": "35907c68904e414305c37d810b844eca715c31ec4622b931345318f608884683"
+    },
+    "session/canonical_fs/reset.npy": {
+      "bytes": 4672,
+      "sha256": "ad4643e8f6e213ca3991804d59c583013ffe0ef96d19410fef84d4e4cee3e4d9"
+    },
+    "session/canonical_fs/fs.npy": {
+      "bytes": 192291776,
+      "sha256": "3422a0b08e745b92d055a3df2d7520b7903d3df454a08c115d5ca2b1b87cac68"
+    },
+    "session/canonical_fs/config.npy": {
+      "bytes": 192,
+      "sha256": "ecbf63d4128df01233fed1b14d69716c091c402747b55ad555876bf7f6611810"
+    },
+    "session/canonical_fs/codec/manifest.json": {
+      "bytes": 692,
+      "sha256": "f03e0cb69928741d2c2020f2fffae30af26cdd79382746fd8e671df366280591"
+    },
+    "session/canonical_fs/codec/token_piece_offsets.npy": {
+      "bytes": 2869472,
+      "sha256": "c950bd4751257b3afd5f33d7199f3ee52238a0b59d38b0733af217cd28cbd3fa"
+    },
+    "session/canonical_fs/codec/token_piece_bytes.npy": {
+      "bytes": 1272968,
+      "sha256": "3609e41c385a81225a8b8d2c2ccf55bd54aba788966c9a6aa70708038f3ad9cd"
+    },
+    "session/canonical_fs/codec/byte_token_ids.npy": {
+      "bytes": 2176,
+      "sha256": "80b0121db18277de4d9d91627779303d768288b3f244b280c56134210ad5cdf3"
+    },
+    "session/components/echo.npy": {
+      "bytes": 123530560,
+      "sha256": "45ad855c6963a26ffc14a5045b0e14abbce55cc91e845ed124b58ac388e94618"
+    },
+    "session/components/msg_copy.npy": {
+      "bytes": 45969552,
+      "sha256": "59a7d4129e4cfe487448061c71d8f21000c3ded0c5c8a5064bd8168fa0f61dd0"
+    },
+    "session/components/ask_copy.npy": {
+      "bytes": 44538984,
+      "sha256": "1dccc5bd374a9009ef3e76203fc05f4d383f146a7357ec85c22f04b8acecdb73"
+    },
+    "session/components/sha.npy": {
+      "bytes": 47702992,
+      "sha256": "ae344906b7ac5a6dc62abedd928f175cfe2a28fb5c84deafed25b676ba8ebc41"
+    },
+    "session/components/calc.npy": {
+      "bytes": 41884944,
+      "sha256": "37822a13036162cea75117a6fac84209b277233f11df8c544b256590422bf82b"
+    },
+    "session/components/json.npy": {
+      "bytes": 60282392,
+      "sha256": "01a300946b0d5ed207774916a8c60602cacaf675c97b70e1953af19261cb220c"
+    },
+    "session/components/big.npy": {
+      "bytes": 50501152,
+      "sha256": "6cca4bc14ff7e44a42ffa2009d3cca51534cb15bc28b6cf04024f0561fcb61df"
+    },
+    "session/components/spell.npy": {
+      "bytes": 70663808,
+      "sha256": "4a2bb433a23003dedd80ce789507ad7482288e1a4601f72b2e5b2600301b8647"
+    },
+    "session/components/sort.npy": {
+      "bytes": 53281696,
+      "sha256": "3caf9e895ac00b73ebeee8a543050487a86a4078273052aeabc1913d49327338"
+    },
+    "session/components/dns.npy": {
+      "bytes": 108186472,
+      "sha256": "37d3bc2c012506e4ab5564128b2a48474c4e893bacdb04a27873d048a200e40a"
+    },
+    "session/components/find.npy": {
+      "bytes": 115167984,
+      "sha256": "0eeb77d17a359756122ccec930d405e912a97fe5ff55577d69e42844e82e8240"
+    },
+    "session/components/fetch3.npy": {
+      "bytes": 203915672,
+      "sha256": "61fca1693bcf8665cc14e45c8b1fdf5ce42ccb78bc02943875f17bff4382aa51"
+    },
+    "session/components/vm.npy": {
+      "bytes": 70571424,
+      "sha256": "449ccd3662e7cbf7a798079ff9102d528cd521efab07c3cd21c46561d37b45a8"
+    },
+    "session/components/fetch2.npy": {
+      "bytes": 124666880,
+      "sha256": "d9ca191d08adad2c874a629242a0b46a0485012111863a982f4a7fecda6d9cd6"
+    },
+    "session/components/dictionary.npy": {
+      "bytes": 32437672,
+      "sha256": "e2028b772d005050e40227b7cc2e60fdae9dd291e7f7c22c39c254e324818376"
+    },
+    "session/components/fetch.npy": {
+      "bytes": 34696248,
+      "sha256": "792c95ee9ab5eeb89fab627443899687e423b2e65bed47932c28da93ccd58e1f"
+    },
+    "session/components/ask.npy": {
+      "bytes": 44494920,
+      "sha256": "051ab62f779210bffd0f2b604c556990c86ccb71e009040239f1e452b400fd8f"
+    },
+    "session/components/ask_mask.npy": {
+      "bytes": 44488896,
+      "sha256": "56e9a53214f30f688dc7f68041c94533dcb4c58ad04b8c2de5389d6e4d6f51c1"
+    },
+    "session/components/find_mask.npy": {
+      "bytes": 114944504,
+      "sha256": "89d396e65b66275e2da871fbbf075af1ecede6810801e5f10fa2af3b497579e1"
+    },
+    "session/components/fetch3_mask.npy": {
+      "bytes": 180798312,
+      "sha256": "b971323618acaaf250672ef3f363889a6137543f39fa3fc65a572c5a4131cab5"
+    },
+    "session/components/msg.npy": {
+      "bytes": 45939992,
+      "sha256": "e5c3b6819da803e913b621751886d26d8b85cb9e114784bb821aff7891741fc5"
+    },
+    "session/components/msg_mask.npy": {
+      "bytes": 45919928,
+      "sha256": "9cfa70c85fafc51d144894ca2bbfc4a57be1d49527f06171a17eb2c948cad7aa"
+    },
+    "session/components/bind.npy": {
+      "bytes": 169464744,
+      "sha256": "f5af83f1c108cce90f65cb7c40d5795947c34cb3f31b197e2f3476c8360d8a1b"
+    },
+    "session/composition.npy": {
+      "bytes": 4536368,
+      "sha256": "25b74b6d452bfca5caadb6984fc32f78e4db788eeecc92a1d2e569e24c7db9a5"
+    },
+    "session/router/route.npy": {
+      "bytes": 5987960,
+      "sha256": "658e4c380adb9d5197eb7f115a495880feede9cddab749fa2d3a41f13ec951ea"
+    },
+    "session/commit.npy": {
+      "bytes": 5016,
+      "sha256": "2e5258739329c0e11b3b274cf41a66a0bd30cb4a295a9fc79636846925e487c9"
+    },
+    "session/common_span.npy": {
+      "bytes": 20512,
+      "sha256": "579775b2ca575c9fe48974f29635b8d673e151413759bfda0a7f7e912adbbd5e"
+    },
+    "session/null.npy": {
+      "bytes": 688,
+      "sha256": "3747f0fbb86694d49307016e912c647576ca2fd77512f0be4a4136de86f5b810"
+    },
+    "session/controllers/11/control.npy": {
+      "bytes": 27056,
+      "sha256": "7fd8b232c14a805907d4ef37c910df3834a8c94bad01167c1190fb1741ec60ca"
+    },
+    "session/controllers/12/control.npy": {
+      "bytes": 27664,
+      "sha256": "bb0530678529eed698507d8169e65f6467fc3901f882b1afead53357c6102032"
+    },
+    "session/controllers/1/control.npy": {
+      "bytes": 32720,
+      "sha256": "88fdb506ee65f0408188dfd3124ed0497ae340b080bd36d99d23dec06fcb3ac3"
+    },
+    "session/controllers/2/control.npy": {
+      "bytes": 27040,
+      "sha256": "aeb37889518d45bafd65dc9a1925ad11492690d98b1bb21bfb1613e80336366d"
+    },
+    "session/controllers/4/control.npy": {
+      "bytes": 34000,
+      "sha256": "df87aac3b589c204a1dad271b6ddd88e1c353d8de139851df282808a1a57132e"
+    },
+    "session/controllers/3/control.npy": {
+      "bytes": 30768,
+      "sha256": "2eaef0847dd34bc583839a94722e8b9905fbc07fa835b85905ab5177de3cdd64"
+    },
+    "session/controllers/5/control.npy": {
+      "bytes": 33152,
+      "sha256": "a94058e01ef38a6984c1125256b2bfc67526e704f70e0dc962fc0b60b7ccc7a6"
+    },
+    "session/controllers/13/control.npy": {
+      "bytes": 27648,
+      "sha256": "bfd8449d60985e502aba661df33e1021713c50701cfda97f131107c2b55b00d6"
+    },
+    "session/controllers/6/control.npy": {
+      "bytes": 27648,
+      "sha256": "3516ecdcbbfb016f36381c1c97ce06364dadc51fe6585efc3e238d5f8286618b"
+    },
+    "session/controllers/14/control.npy": {
+      "bytes": 27056,
+      "sha256": "287c613d8d420e141bf1952f4ef21bb3c41c99151c2d2bf3622cc6153a877923"
+    },
+    "session/config.npy": {
+      "bytes": 176,
+      "sha256": "3e6d0eee67c05550f92afddbc491bd9763c60f092aeec07526b17a71be85e64d"
+    },
+    "session/component_files.txt": {
+      "bytes": 513,
+      "sha256": "5ec8fe73f3221f88e0153a3e9a511dc1985ef09c244ea4791d6c357bba1343d8"
+    },
+    "session/controller_files.txt": {
+      "bytes": 362,
+      "sha256": "f6cae166fee4ff0d335e49f7bfa459f85d84c4ed04892fd22cb1ba89a92ea5be"
+    },
+    "session/components.txt": {
+      "bytes": 151,
+      "sha256": "25e752b859ed6bb2bb1c497e49931a1cfeeb3deb657d65d12f392a55fa5f8c02"
+    },
+    "session/component_caps.npy": {
+      "bytes": 320,
+      "sha256": "78e3e9646de1b14c058bd882a4035f66a3e81f595963fcfcb69412bf22823417"
+    },
+    "session/core_widths.npy": {
+      "bytes": 320,
+      "sha256": "bf9aba73932fea9ce666981c6fd8129ff326ee707bdc0455817e989c0345db76"
+    },
+    "session/copy_outputs.npy": {
+      "bytes": 320,
+      "sha256": "77efa1d16844d88588856e6aa15c3e2ed80ebb51e198bb6494f52f9c2f1396f8"
+    },
+    "session/controller_components.npy": {
+      "bytes": 280,
+      "sha256": "ff9c10351962e0483804f0a920e586291b28f89550eefa0f01590321aa72050e"
+    },
+    "session/available.npy": {
+      "bytes": 280,
+      "sha256": "46825366444b484ef925435f3e8f52041c599b2a85db68154a09808e9685a405"
+    },
+    "session/blocked_ranges.npy": {
+      "bytes": 176,
+      "sha256": "b6df977960eecafb5e87027052b44c83ad93e0dfd316d1bdd51198a62559096c"
+    },
+    "binding_v2/manifest.json": {
+      "bytes": 1326,
+      "sha256": "7617e40abc1c2b65523c2f7454cc9c77f1d7e3e876e876c70df3f6100b1de4a6"
+    },
+    "binding_v2/bind.npy": {
+      "bytes": 169464600,
+      "sha256": "2aa1693a31585509002fd39c5ef91f01294fb2c17029b3c541b290f88cf4d9c6"
+    },
+    "binding_v2/adapter.npy": {
+      "bytes": 11509872,
+      "sha256": "e6b97b23a2ab500ded272e3ca2064b1f9ce727fc05944a2eed857902ef7cda55"
+    },
+    "binding_v2/config.npy": {
+      "bytes": 184,
+      "sha256": "9a3475338197c5adfc2ac1a7adb9eb86c6fc17c5ac7c7a6400c53c97c9d1c739"
+    },
+    "binding_v2/destination_caps.npy": {
+      "bytes": 168,
+      "sha256": "772ff500f0887bf9b744781a6fd3cecf9d79cf03d90b19bd1254b961072af067"
+    },
+    "calls/manifest.json": {
+      "bytes": 1107,
+      "sha256": "54381e3460d783b4f6ae63d2d199b0abd1e9926d2af9b9ff7c0ee09303a62917"
+    },
+    "calls/ledger.npy": {
+      "bytes": 695056,
+      "sha256": "b173e8c2f0c55f847cf1d4940b6076e2c04e493a6377265d88557f30cc64b9d1"
+    },
+    "calls/binding.npy": {
+      "bytes": 250640,
+      "sha256": "d710086f999c519132fd066ac90cfc70f7bc0a176e75e87f1c7c2e335c0e1bec"
+    },
+    "calls/grant.npy": {
+      "bytes": 35896,
+      "sha256": "0a906f2ce7226cd750eda3f2e116ca7044082d1c45f990549c0950c092dcb68c"
+    },
+    "calls/config.npy": {
+      "bytes": 168,
+      "sha256": "71f8db3384f402e8688035fe56a7835fa9a20d716a8683f38282cce121e64921"
+    },
+    "calls/enabled.npy": {
+      "bytes": 280,
+      "sha256": "46825366444b484ef925435f3e8f52041c599b2a85db68154a09808e9685a405"
+    }
+  },
+  "pinned_package_file_bytes": 2263416080,
+  "pinned_package_content_deduplicated_bytes": 2263415800,
+  "circuit_private_payload_per_context": {
+    "session": 322801264,
+    "binding": 21472800,
+    "calls": 91264
+  },
+  "circuit_private_payload_per_additional_actor": 344274064,
+  "circuit_private_payload_per_independent_case": 344365328,
+  "model": {
+    "matrices": [
+      {
+        "name": "E",
+        "parameters": 137728512,
+        "checkpoint_payload": 276891696,
+        "loaded_w8_and_scale_bytes": 139163184
+      },
+      {
+        "name": "0.qkv",
+        "parameters": 1769472,
+        "checkpoint_payload": 3557376,
+        "loaded_w8_and_scale_bytes": 1787904
+      },
+      {
+        "name": "0.o",
+        "parameters": 589824,
+        "checkpoint_payload": 1185792,
+        "loaded_w8_and_scale_bytes": 595968
+      },
+      {
+        "name": "0.xy",
+        "parameters": 122880,
+        "checkpoint_payload": 247040,
+        "loaded_w8_and_scale_bytes": 124160
+      },
+      {
+        "name": "0.C",
+        "parameters": 4915200,
+        "checkpoint_payload": 9836544,
+        "loaded_w8_and_scale_bytes": 4921344
+      },
+      {
+        "name": "1.qkv",
+        "parameters": 1769472,
+        "checkpoint_payload": 3557376,
+        "loaded_w8_and_scale_bytes": 1787904
+      },
+      {
+        "name": "1.o",
+        "parameters": 589824,
+        "checkpoint_payload": 1185792,
+        "loaded_w8_and_scale_bytes": 595968
+      },
+      {
+        "name": "1.xy",
+        "parameters": 122880,
+        "checkpoint_payload": 247040,
+        "loaded_w8_and_scale_bytes": 124160
+      },
+      {
+        "name": "1.C",
+        "parameters": 4915200,
+        "checkpoint_payload": 9836544,
+        "loaded_w8_and_scale_bytes": 4921344
+      },
+      {
+        "name": "2.qkv",
+        "parameters": 1769472,
+        "checkpoint_payload": 3557376,
+        "loaded_w8_and_scale_bytes": 1787904
+      },
+      {
+        "name": "2.o",
+        "parameters": 589824,
+        "checkpoint_payload": 1185792,
+        "loaded_w8_and_scale_bytes": 595968
+      },
+      {
+        "name": "2.xy",
+        "parameters": 122880,
+        "checkpoint_payload": 247040,
+        "loaded_w8_and_scale_bytes": 124160
+      },
+      {
+        "name": "2.C",
+        "parameters": 4915200,
+        "checkpoint_payload": 9836544,
+        "loaded_w8_and_scale_bytes": 4921344
+      },
+      {
+        "name": "3.qkv",
+        "parameters": 1769472,
+        "checkpoint_payload": 3557376,
+        "loaded_w8_and_scale_bytes": 1787904
+      },
+      {
+        "name": "3.o",
+        "parameters": 589824,
+        "checkpoint_payload": 1185792,
+        "loaded_w8_and_scale_bytes": 595968
+      },
+      {
+        "name": "3.xy",
+        "parameters": 122880,
+        "checkpoint_payload": 247040,
+        "loaded_w8_and_scale_bytes": 124160
+      },
+      {
+        "name": "3.C",
+        "parameters": 4915200,
+        "checkpoint_payload": 9836544,
+        "loaded_w8_and_scale_bytes": 4921344
+      },
+      {
+        "name": "4.qkv",
+        "parameters": 1769472,
+        "checkpoint_payload": 3557376,
+        "loaded_w8_and_scale_bytes": 1787904
+      },
+      {
+        "name": "4.o",
+        "parameters": 589824,
+        "checkpoint_payload": 1185792,
+        "loaded_w8_and_scale_bytes": 595968
+      },
+      {
+        "name": "4.xy",
+        "parameters": 122880,
+        "checkpoint_payload": 247040,
+        "loaded_w8_and_scale_bytes": 124160
+      },
+      {
+        "name": "4.C",
+        "parameters": 4915200,
+        "checkpoint_payload": 9836544,
+        "loaded_w8_and_scale_bytes": 4921344
+      },
+      {
+        "name": "5.qkv",
+        "parameters": 1769472,
+        "checkpoint_payload": 3557376,
+        "loaded_w8_and_scale_bytes": 1787904
+      },
+      {
+        "name": "5.o",
+        "parameters": 589824,
+        "checkpoint_payload": 1185792,
+        "loaded_w8_and_scale_bytes": 595968
+      },
+      {
+        "name": "5.xy",
+        "parameters": 122880,
+        "checkpoint_payload": 247040,
+        "loaded_w8_and_scale_bytes": 124160
+      },
+      {
+        "name": "5.C",
+        "parameters": 4915200,
+        "checkpoint_payload": 9836544,
+        "loaded_w8_and_scale_bytes": 4921344
+      },
+      {
+        "name": "6.qkv",
+        "parameters": 1769472,
+        "checkpoint_payload": 3557376,
+        "loaded_w8_and_scale_bytes": 1787904
+      },
+      {
+        "name": "6.o",
+        "parameters": 589824,
+        "checkpoint_payload": 1185792,
+        "loaded_w8_and_scale_bytes": 595968
+      },
+      {
+        "name": "6.xy",
+        "parameters": 122880,
+        "checkpoint_payload": 247040,
+        "loaded_w8_and_scale_bytes": 124160
+      },
+      {
+        "name": "6.C",
+        "parameters": 4915200,
+        "checkpoint_payload": 9836544,
+        "loaded_w8_and_scale_bytes": 4921344
+      },
+      {
+        "name": "7.qkv",
+        "parameters": 1769472,
+        "checkpoint_payload": 3557376,
+        "loaded_w8_and_scale_bytes": 1787904
+      },
+      {
+        "name": "7.o",
+        "parameters": 589824,
+        "checkpoint_payload": 1185792,
+        "loaded_w8_and_scale_bytes": 595968
+      },
+      {
+        "name": "7.xy",
+        "parameters": 122880,
+        "checkpoint_payload": 247040,
+        "loaded_w8_and_scale_bytes": 124160
+      },
+      {
+        "name": "7.C",
+        "parameters": 4915200,
+        "checkpoint_payload": 9836544,
+        "loaded_w8_and_scale_bytes": 4921344
+      },
+      {
+        "name": "8.qkv",
+        "parameters": 1769472,
+        "checkpoint_payload": 3557376,
+        "loaded_w8_and_scale_bytes": 1787904
+      },
+      {
+        "name": "8.o",
+        "parameters": 589824,
+        "checkpoint_payload": 1185792,
+        "loaded_w8_and_scale_bytes": 595968
+      },
+      {
+        "name": "8.xy",
+        "parameters": 122880,
+        "checkpoint_payload": 247040,
+        "loaded_w8_and_scale_bytes": 124160
+      },
+      {
+        "name": "8.C",
+        "parameters": 4915200,
+        "checkpoint_payload": 9836544,
+        "loaded_w8_and_scale_bytes": 4921344
+      },
+      {
+        "name": "9.qkv",
+        "parameters": 1769472,
+        "checkpoint_payload": 3557376,
+        "loaded_w8_and_scale_bytes": 1787904
+      },
+      {
+        "name": "9.o",
+        "parameters": 589824,
+        "checkpoint_payload": 1185792,
+        "loaded_w8_and_scale_bytes": 595968
+      },
+      {
+        "name": "9.xy",
+        "parameters": 122880,
+        "checkpoint_payload": 247040,
+        "loaded_w8_and_scale_bytes": 124160
+      },
+      {
+        "name": "9.C",
+        "parameters": 4915200,
+        "checkpoint_payload": 9836544,
+        "loaded_w8_and_scale_bytes": 4921344
+      },
+      {
+        "name": "10.qkv",
+        "parameters": 1769472,
+        "checkpoint_payload": 3557376,
+        "loaded_w8_and_scale_bytes": 1787904
+      },
+      {
+        "name": "10.o",
+        "parameters": 589824,
+        "checkpoint_payload": 1185792,
+        "loaded_w8_and_scale_bytes": 595968
+      },
+      {
+        "name": "10.xy",
+        "parameters": 122880,
+        "checkpoint_payload": 247040,
+        "loaded_w8_and_scale_bytes": 124160
+      },
+      {
+        "name": "10.C",
+        "parameters": 4915200,
+        "checkpoint_payload": 9836544,
+        "loaded_w8_and_scale_bytes": 4921344
+      },
+      {
+        "name": "11.qkv",
+        "parameters": 1769472,
+        "checkpoint_payload": 3557376,
+        "loaded_w8_and_scale_bytes": 1787904
+      },
+      {
+        "name": "11.o",
+        "parameters": 589824,
+        "checkpoint_payload": 1185792,
+        "loaded_w8_and_scale_bytes": 595968
+      },
+      {
+        "name": "11.xy",
+        "parameters": 122880,
+        "checkpoint_payload": 247040,
+        "loaded_w8_and_scale_bytes": 124160
+      },
+      {
+        "name": "11.C",
+        "parameters": 4915200,
+        "checkpoint_payload": 9836544,
+        "loaded_w8_and_scale_bytes": 4921344
+      },
+      {
+        "name": "proj",
+        "parameters": 589824,
+        "checkpoint_payload": 1185792,
+        "loaded_w8_and_scale_bytes": 595968
+      },
+      {
+        "name": "grp",
+        "parameters": 188928,
+        "checkpoint_payload": 379824,
+        "loaded_w8_and_scale_bytes": 190896
+      }
+    ],
+    "gain_payload_bytes": 153600,
+    "outer_float32_bytes": 1860608,
+    "base_parameters": 227294976,
+    "hnet_parameters": 89252864,
+    "base_checkpoint_parameter_payload": 456531936,
+    "hnet_checkpoint_parameter_payload": 179935232,
+    "base_loaded_w8_scales_gains": 229256160,
+    "hnet_loaded_w8_scales_gains_outer": 91166720,
+    "hnet_unused_dummy_embedding_and_scale_bytes": 565704,
+    "kv_four_bit_entries": true,
+    "kv_payload_bytes_per_reserved_position_per_actor": 9984,
+    "hnet_outer_recurrent_state_bytes_per_actor": 4964
+  },
+  "scope_notes": [
+    "Tensor payload subtotals are not process RSS, Metal allocation, or physical memory peaks.",
+    "KV includes K,V and their int32 per-head scales; decoder/prefill scratch and rope tables are excluded from this subtotal.",
+    "GPU matrix-vector execution retains additional word-packed copies; packing four int8 entries per word does not compress weights. Auto-packed ternary E is separate.",
+    "The base template and active case both reserve private contexts/caches. Collectable old contexts and allocator heap windows can persist beyond a case.",
+    "Calls is shared by actors in one conversation, but separate for independent heldout cases.",
+    "All components and repeated null/frontend/binder loads are included even when disabled; explicit constructor aliases are counted only once.",
+    "Original model/trunk storage excludes optimizer, dataset, executable, and historical checkpoints; source compiled graph scalars include indices/constants and are not learned parameters.",
+    "Measured serving RSS/OS footprint and mapped-resource evidence must accompany these structural subtotals."
+  ]
+}

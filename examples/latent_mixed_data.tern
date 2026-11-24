@@ -1,0 +1,211 @@
+# Experimental logical-v3 data validation. No old scheduler imports this.
+# Schema/byte checks do not substitute for the external trusted producer receipt.
+import json as J
+import sha256 as Hash
+import hybrid_int_model as HM
+import hybrid_int_train as HT
+import latent_bucket_schedule as B
+import latent_schedule_portable as P
+import latent_phase_io as IO
+import latent_fresh_support as Fresh
+
+type Data = { tokens: tensor[int64,2], targets: tensor[int64,3], ledger: tensor[int32,3], initial_z: tensor[int32,2] }
+type Schedule = { paths: list[str], ids: list[str], profiles: tensor[int64,2], classes: tensor[int64,1],
+    order: tensor[int64,1], version:int, pin: str, mapping: str, mapping_pin: str, profile_path: str, profile_pin: str }
+fn class_id(name: str) -> int {
+    if name=="language_sft" { return 0 }
+    if name=="skill_sft" { return 1 }
+    if name=="actor_phase" { return 2 }
+    assert(name=="teacher_phase","mixed unknown class")
+    return 3
+}
+fn class_name(id) -> str { if id==0 { return "language_sft" }; if id==1 { return "skill_sft" }; if id==2 { return "actor_phase" }; assert(id==3,"mixed class ID"); return "teacher_phase" }
+fn encoding(id) -> str { if id==2 { return "dense_committed" }; return "implicit_zero" }
+fn read_data(path: str, id) -> Data {
+    let ledger=zeros("int32",[0,0,0]); let z=zeros("int32",[0,0])
+    if id==2 { ledger=load_tensor(path+"/ledger.npy","int32",3); z=load_tensor(path+"/initial_z.npy","int32",2) }
+    return Data { tokens: load_tensor(path+"/tokens.npy","int64",2), targets: load_tensor(path+"/targets.npy","int64",3),ledger:ledger,initial_z:z }
+}
+fn pin_with_shapes(path: str, name: str, state: str, dimensions: list[str]) -> str {
+    let inventory="phase-mixed-bucket-v1\nclass:"+name+"\nstate_encoding:"+state+"\n"
+    let names=["tokens.npy","targets.npy","ledger.npy","initial_z.npy","sft_metadata.jsonl","sft_manifest.json","phase_metadata.jsonl","phase_manifest.json"]
+    if name=="teacher_phase" { push(names,"teacher_metadata.jsonl"); push(names,"teacher_manifest.json") }
+    let dtypes=["<i8","<i8","<i4","<i4"]
+    for i in 0..len(names) {
+        let p=path+"/"+names[i]
+        if -file_exists(p) { inventory=inventory+names[i]+":absent\n"; continue }
+        assert(file_size(p)<=8388608,"mixed bucket file exceeds bounded pin limit")
+        let dtype="utf8"; let dims="-"
+        if i<4 {
+            dtype=dtypes[i]; IO.check_dtype(p,dtype)
+            if len(dimensions)==4 { dims=dimensions[i] } else {
+                if i==0 { dims=HT.json_ints(shape(load_tensor(p,"int64",2))) }
+                if i==1 { dims=HT.json_ints(shape(load_tensor(p,"int64",3))) }
+                if i==2 { dims=HT.json_ints(shape(load_tensor(p,"int32",3))) }
+                if i==3 { dims=HT.json_ints(shape(load_tensor(p,"int32",2))) }
+            }
+        }
+        inventory=inventory+names[i]+":"+dtype+":"+dims+":"+str(file_size(p))+":"+Hash.hex_file(p)+"\n"
+    }
+    return Hash.hex(inventory)+"\n"
+}
+fn content_pin(path: str, name: str, state: str) -> str {
+    return pin_with_shapes(path,name,state,[])
+}
+fn decoder_profile(m: J.Json, cfg: HM.Cfg) {
+    P.object(m,["query_levels","rope_int","trained_T0","yarn_length","probability_bits","KVQ"])
+    let yarn=HM.yarn_len()
+    assert(B.number(m,"query_levels")==HM.qlevels() & B.number(m,"rope_int")==HM.rope_int() & B.number(m,"trained_T0")==yarn[1] & B.number(m,"yarn_length")==yarn[0] & B.number(m,"probability_bits")==15 & B.number(m,"KVQ")==cfg.KVQ,"mixed ordinary decoder profile mismatch")
+}
+fn ordinary(path: str, d: Data, e: J.Json, cfg: HM.Cfg, profile: J.Json) {
+    assert(-file_exists(path+"/ledger.npy") & -file_exists(path+"/initial_z.npy") & -file_exists(path+"/phase_metadata.jsonl") & -file_exists(path+"/phase_manifest.json"),"mixed ordinary requires absent dense/actor state")
+    let n=B.number(e,"N"); let s=B.number(e,"S")
+    let m=unwrap(J.read(path+"/sft_manifest.json"))
+    P.object(m,["version","kind","split","class","N","K","S","D","V","state_encoding","renderer_sha256","tokenizer_sha256","package_sha256","runtime_sha256","operator_sha256","source_sha256","certified_zero_history","successful_latent_steps","latent_think_id","decoder_profile"])
+    assert(B.number(m,"version")==1 & B.string(m,"kind")=="ordinary-zero-state-sft-bucket" & B.string(m,"split")=="train" & B.string(m,"class")==B.string(e,"class") & B.string(m,"state_encoding")=="implicit_zero","mixed ordinary manifest class/split/schema")
+    assert(B.number(m,"N")==n & B.number(m,"K")==0 & B.number(m,"S")==s & B.number(m,"D")==cfg.D & B.number(m,"V")==cfg.V,"mixed ordinary manifest dimensions")
+    for name in ["renderer_sha256","tokenizer_sha256","package_sha256","runtime_sha256","operator_sha256"] {
+        P.digest(B.string(m,name))
+        assert(B.string(m,name)==B.string(profile,name),"mixed ordinary producer/profile binding")
+    }
+    P.digest(B.string(m,"source_sha256"))
+    assert(B.boolean(m,"certified_zero_history") & B.number(m,"successful_latent_steps")==0,"mixed ordinary missing zero-history declaration")
+    let think=B.number(profile,"latent_think_id")
+    assert(B.number(m,"latent_think_id")==think & think>=0 & think<cfg.V,"mixed ordinary THINK binding")
+    assert(tsum(tsum(cast(eq(d.tokens,think),"int64")))==0 & tsum(tsum(tsum(cast(eq(d.targets,think),"int64"))))==0,"mixed ordinary forbids latent THINK tokens")
+    decoder_profile(B.field(m,"decoder_profile"),cfg)
+    let row=0
+    for line in read_lines(path+"/sft_metadata.jsonl") {
+        if trim(line)=="" { continue }
+        assert(row<s,"mixed ordinary metadata record count")
+        let r=unwrap(J.parse(line))
+        P.object(r,["index","document_id","document_sha256","span","origin","mask","successful_latent_steps","initial_state"])
+        assert(B.number(r,"index")==row & B.string(r,"document_id")!="" & B.number(r,"successful_latent_steps")==0 & B.string(r,"initial_state")=="zero","mixed ordinary record state/origin")
+        P.digest(B.string(r,"document_sha256"))
+        let span=unwrap(J.as_list(B.field(r,"span")))
+        assert(len(span)==2 && unwrap(J.as_int(span[0]))>=0 & unwrap(J.as_int(span[1]))-unwrap(J.as_int(span[0]))==n+1,"mixed ordinary document span")
+        let origins=unwrap(J.as_list(B.field(r,"origin"))); let masks=unwrap(J.as_list(B.field(r,"mask")))
+        assert(len(origins)==n & len(masks)==n,"mixed ordinary origin/mask dimensions")
+        let kept=0
+        for i in 0..n {
+            let origin=unwrap(J.as_str(origins[i])); let mask=unwrap(J.as_int(masks[i]))
+            assert(has(["policy","prompt","runtime","tool"],origin) & (mask==0 | mask==1),"mixed ordinary origin/mask values")
+            assert(((origin=="policy")== (mask==1)) & ((d.targets[row][0][i]>=0)==(mask==1)),"mixed ordinary policy/forced loss mask")
+            if mask==1 {
+                kept=kept+1
+                if i<n-1 { assert(d.targets[row][0][i]==d.tokens[row][i+1],"mixed ordinary next-token alignment") }
+            }
+        }
+        assert(kept>0,"mixed ordinary all-masked example")
+        row=row+1
+    }
+    assert(row==s,"mixed ordinary metadata record count")
+}
+fn teacher(path:str, d:Data, e:J.Json, cfg:HM.Cfg, profile:J.Json) {
+    for name in ["ledger.npy","initial_z.npy","sft_metadata.jsonl","sft_manifest.json","phase_metadata.jsonl","phase_manifest.json"] {
+        assert(-file_exists(path+"/"+name),"mixed offline teacher forbids captured state or other sidecars")
+    }
+    let n=B.number(e,"N"); let k=B.number(e,"K"); let s=B.number(e,"S")
+    let m=unwrap(J.read(path+"/teacher_manifest.json"))
+    P.object(m,["version","kind","split","N","K","S","D","V","source_sha256","renderer_sha256","tokenizer_sha256","latent_think_id","user_token_id","end_token_id","assistant_token_id","initial_state"])
+    assert(B.number(m,"version")==1 & B.string(m,"kind")=="offline-first-decision-teacher-phase" & B.string(m,"split")=="train" & B.string(m,"initial_state")=="implicit_zero","mixed offline teacher provenance")
+    assert(B.number(m,"N")==n & B.number(m,"K")==k & B.number(m,"S")==s & B.number(m,"D")==cfg.D & B.number(m,"V")==cfg.V,"mixed offline teacher dimensions")
+    P.digest(B.string(m,"source_sha256"))
+    for name in ["renderer_sha256","tokenizer_sha256"] { assert(B.string(m,name)==B.string(profile,name),"mixed offline teacher renderer/tokenizer differs") }
+    let think=B.number(profile,"latent_think_id")
+    assert(B.number(m,"latent_think_id")==think & think>0 & think<cfg.V,"mixed offline teacher THINK binding")
+    let user=B.number(m,"user_token_id"); let end=B.number(m,"end_token_id"); let assistant=B.number(m,"assistant_token_id")
+    for token in [user,end,assistant] { assert(token>0 & token<cfg.V & token!=think,"mixed offline teacher role ID") }
+    assert(user!=end & user!=assistant & end!=assistant,"mixed offline teacher role IDs must differ")
+    let row=0
+    for line in split(read_file(path+"/teacher_metadata.jsonl"),"
+") {
+        if trim(line)=="" { continue }
+        assert(row<s,"mixed offline teacher record count")
+        let record=unwrap(J.parse(line))
+        P.object(record,["index","id","document_id","final_token_id"])
+        P.digest(B.string(record,"id")); P.digest(B.string(record,"document_id"))
+        let target=B.number(record,"final_token_id")
+        assert(B.number(record,"index")==row & target>0 & target<cfg.V & target!=think & target!=user & target!=end & target!=assistant,"mixed offline teacher final action")
+        assert(d.tokens[row][0]==0 & d.tokens[row][1]==user & d.tokens[row][n-2]==end & d.tokens[row][n-1]==assistant,"mixed offline teacher single prompt framing")
+        for i in 2..n-2 {
+            let token=d.tokens[row][i]
+            assert(token>0 & token!=think & token!=user & token!=end & token!=assistant,"mixed offline teacher prompt contains a role or THINK")
+        }
+        for phase in 0..k+1 {
+            for i in 0..n-1 { assert(d.targets[row][phase][i]==-1,"mixed offline teacher supervises committed history") }
+            let want=think; if phase==k { want=target }
+            assert(d.targets[row][phase][n-1]==want,"mixed offline teacher target sequence")
+        }
+        row=row+1
+    }
+    assert(row==s,"mixed offline teacher record count")
+}
+fn verify(path: str, e: J.Json, cfg: HM.Cfg, profile: J.Json, version) -> str {
+    let id=class_id(B.string(e,"class")); let n=B.number(e,"N"); let k=B.number(e,"K"); let s=B.number(e,"S")
+    assert(B.string(e,"state_encoding")==encoding(id) & n>0 & s>0,"mixed bucket encoding/profile")
+    if id==2 { assert(n<=64 & k>=1 & k<=2,"mixed actor N/K bound") } else if id==3 { assert(version==4 & n>=5 & n<=64 & k>=1 & k<=2,"mixed offline teacher N/K/profile bound") } else { assert(n<=512 & k==0,"mixed ordinary N/K bound") }
+    for name in ["tokens.npy","targets.npy","ledger.npy","initial_z.npy","sft_metadata.jsonl","sft_manifest.json","phase_metadata.jsonl","phase_manifest.json","teacher_metadata.jsonl","teacher_manifest.json"] {
+        if file_exists(path+"/"+name) { assert(file_size(path+"/"+name)<=8388608,"mixed bucket file exceeds bounded pin limit") }
+    }
+    if id!=3 { assert(-file_exists(path+"/teacher_manifest.json") & -file_exists(path+"/teacher_metadata.jsonl"),"mixed nonteacher has teacher sidecars") }
+    let d=read_data(path,id)
+    assert(shape(d.tokens)[0]==s & shape(d.tokens)[1]==n & shape(d.targets)[0]==s & shape(d.targets)[1]==k+1 & shape(d.targets)[2]==n,"mixed bucket array dimensions")
+    assert(tmin(tmin(d.tokens))>=0 & tmax(tmax(d.tokens))<cfg.V & tmin(tmin(tmin(d.targets)))>=-1 & tmax(tmax(tmax(d.targets)))<cfg.V,"mixed bucket vocabulary bounds")
+    if id==2 {
+        assert(-file_exists(path+"/sft_metadata.jsonl") & -file_exists(path+"/sft_manifest.json"),"mixed actor has ordinary sidecars")
+        let certificate=B.verify_bucket(path,n,k,s,cfg,true)
+        assert(tsum(tsum(tsum(cast(ge(d.targets,0),"int64"))))>0,"mixed actor all-masked bucket")
+    } else if id==3 { teacher(path,d,e,cfg,profile) } else { ordinary(path,d,e,cfg,profile) }
+    let dimensions=[HT.json_ints(shape(d.tokens)),HT.json_ints(shape(d.targets)),
+                    HT.json_ints(shape(d.ledger)),HT.json_ints(shape(d.initial_z))]
+    return pin_with_shapes(path,class_name(id),encoding(id),dimensions)
+}
+fn load(path: str, mapping: str, profile_path: str, cfg: HM.Cfg, canonical, no_symlink) -> Schedule {
+    P.regular(path,canonical,no_symlink); P.regular(mapping,canonical,no_symlink); P.regular(profile_path,canonical,no_symlink)
+    for p in [path,mapping,profile_path] { assert(file_size(p)<=1048576,"mixed schedule/profile metadata budget") }
+    let spec=unwrap(J.read(path))
+    P.object(spec,["version","kind","training_profile","gradient_counter_profile","dataset_canonical_sha256","buckets","order"])
+    let version=B.number(spec,"version")
+    assert(B.string(spec,"kind")=="exact-phase-mixed-schedule" & B.string(spec,"training_profile")==Fresh.training_profile(version) & B.string(spec,"gradient_counter_profile")=="phase_stride65_global_v1","mixed logical profile not supported")
+    P.digest(B.string(spec,"dataset_canonical_sha256"))
+    let profile=unwrap(J.read(profile_path))
+    P.object(profile,["version","kind","renderer_sha256","tokenizer_sha256","package_sha256","runtime_sha256","operator_sha256","latent_think_id"])
+    assert(B.number(profile,"version")==1 & B.string(profile,"kind")=="exact-phase-mixed-data-profile","mixed data profile schema")
+    for name in ["renderer_sha256","tokenizer_sha256","package_sha256","runtime_sha256","operator_sha256"] { P.digest(B.string(profile,name)) }
+    let pin=IO.data_hash(path)+"\n"
+    let map=unwrap(J.read(mapping))
+    P.object(map,["version","kind","logical_schedule_sha256","buckets"])
+    assert(B.number(map,"version")==1 & B.string(map,"kind")=="exact-phase-physical-mapping" & B.string(map,"logical_schedule_sha256")==trim(pin),"mixed mapping logical profile/pin binding")
+    let entries=unwrap(J.as_list(B.field(spec,"buckets"))); let locations=unwrap(J.as_list(B.field(map,"buckets"))); let order_ids=unwrap(J.as_list(B.field(spec,"order")))
+    let order_bound=4096; if version==4 { order_bound=262144 }
+    assert(len(entries)>0 & len(entries)<=256 & len(locations)==len(entries) & len(order_ids)>0 & len(order_ids)<=order_bound,"mixed schedule bounds")
+    let location_ids: list[str]=[]; let location_paths: list[str]=[]
+    let root=canonical(IO.parent(mapping))
+    for item in locations {
+        P.object(item,["id","path"])
+        let id=B.string(item,"id")
+        assert(id!="" & -has(location_ids,id),"mixed mapping duplicate/invalid ID")
+        let dir=P.mapped(root,B.string(item,"path"),canonical,no_symlink)
+        for name in ["sft_metadata.jsonl","sft_manifest.json"] { no_symlink(dir+"/"+name) }
+        push(location_ids,id); push(location_paths,dir)
+    }
+    let paths: list[str]=[]; let ids: list[str]=[]
+    let profiles=zeros("int64",[len(entries),3]); let classes=zeros("int64",[len(entries)])
+    for i in 0..len(entries) {
+        let e=entries[i]
+        P.object(e,["id","class","state_encoding","N","K","S","pin"])
+        let id=B.string(e,"id")
+        assert(id!="" & len(id)<=256 & -has(ids,id) & has(location_ids,id),"mixed logical duplicate/missing ID")
+        let index=0
+        for j in 0..len(location_ids) { if location_ids[j]==id { index=j } }
+        let dir=location_paths[index]
+        let expected=B.string(e,"pin"); P.digest(expected)
+        assert(trim(verify(dir,e,cfg,profile,version))==expected,"mixed bucket content pin mismatch")
+        profiles[i][0]=B.number(e,"N"); profiles[i][1]=B.number(e,"K"); profiles[i][2]=B.number(e,"S")
+        classes[i]=class_id(B.string(e,"class")); push(ids,id); push(paths,dir)
+    }
+    let order=zeros("int64",[len(order_ids)])
+    for i in 0..len(order_ids) { let id=unwrap(J.as_int(order_ids[i])); assert(id>=0 & id<len(entries),"mixed order ID"); order[i]=id }
+    return Schedule { paths:paths,ids:ids,profiles:profiles,classes:classes,order:order,version:version,pin:pin,mapping:mapping,mapping_pin:IO.data_hash(mapping)+"\n",profile_path:profile_path,profile_pin:IO.data_hash(profile_path)+"\n" }
+}

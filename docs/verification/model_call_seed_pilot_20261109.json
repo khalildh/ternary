@@ -1,0 +1,101 @@
+{
+  "scope": "One preregistered two-update full-model learning pilot; no promotion",
+  "preregister_sha256": "ec9a8ab966e591009649e0f611b0cb42b0a8a1c1fb937549d844f6f8ca269e73",
+  "candidate": "/Volumes/PRO-G40/Code/ternary/runs/stage1-signed-call-seed-pilot-v1/step_2",
+  "candidate_descriptor_id": "245ae000107300d40e03feef98b5526196e96416c79cfbf1c13bbbe1ef16937f",
+  "checkpoint_sha256": "a7ca63643a38432a47a5aa09a0aeb41b6c96fa682ed5f2104002170c66f2997f",
+  "training": {
+    "records": 32,
+    "positions": 4140,
+    "targets": 822,
+    "updates": 2,
+    "groups": [
+      {
+        "update": 1,
+        "cursor": 16,
+        "positions": 2068
+      },
+      {
+        "update": 2,
+        "cursor": 32,
+        "positions": 2072
+      }
+    ],
+    "mean_batch_losses": [
+      4.514848178770484,
+      3.9182983694724665
+    ],
+    "batch_loss_note": "Different examples; not a before/after improvement estimate",
+    "seconds": 15.836520207987633,
+    "peak_group_rss_kib": 5124208,
+    "min_free_percent": 46,
+    "metal": {
+      "readiness": [
+        "tern: metal ready on Apple M4 Pro in 10.3 ms"
+      ],
+      "kernel_dispatch_lines": 52906,
+      "cpu_fallback_seen": false,
+      "confirmed": true
+    },
+    "packing": false,
+    "padding": false,
+    "optimizer_carried": true
+  },
+  "remote_gate": {
+    "raw_success": 0,
+    "candidate_success": 0,
+    "cases": 4,
+    "raw_calls": 0,
+    "candidate_calls": 0,
+    "first_turn_rescore_unchanged": true,
+    "scope_correction_sha256": "8631e23115ca5b706166d976a994f4f259f26b1469ab046cd334a1eec575e5cd"
+  },
+  "frozen_gates": {
+    "gates": {
+      "retention": true,
+      "assistant": true,
+      "answers": true,
+      "calls": true,
+      "both": true
+    },
+    "language_deltas": {
+      "retention": -0.0020113599970925655,
+      "assistant": 0.0007970977288374037
+    },
+    "tools": {
+      "cases": 100,
+      "answers": 62,
+      "exact_call_sequences": 67,
+      "both": 52,
+      "stopped": 89,
+      "seconds": 682.5657165008597,
+      "min_free_percent": 44,
+      "peak_group_rss_bytes": 2342879232
+    },
+    "all_pass": true,
+    "promoted": false
+  },
+  "native_raw": {
+    "answers": 58,
+    "calls": 67,
+    "both": 49
+  },
+  "promoted": false,
+  "second_training_started": false,
+  "source_and_protected_assets_unchanged": true,
+  "pin_groups_changed": [
+    "checkpoint_sha256"
+  ],
+  "followup": "Separate disjoint TRAIN/development traces; version 2 changes termination and teacher end targets only, preserving version 1 pairs/prompts.",
+  "receipts": {
+    "preregister.json": "ec9a8ab966e591009649e0f611b0cb42b0a8a1c1fb937549d844f6f8ca269e73",
+    "training_guard.json": "bed6eca278e4d5ce3c91075b7a79fa8767e2717abe4d50c9209d61bdec410c7f",
+    "training.json": "e169f7eaa93a16f57470c72f7beb5ff975ee1d84552d230230078c707ab50e72",
+    "optimizer_check.json": "bcbbcece9d4b66d8a7c7323785f891ea184f37861496bfc9085426f1691c651f",
+    "checkpoint.json": "e2264b5e24663c2b61495a3842841971395383bcf3f70be82d5b11588b3e5cba",
+    "candidate_descriptor.json": "ff6c906af765273a62a12f4878d0a5b8079469014f023b204c45a8b7e19350a3",
+    "candidate_open_loop.json": "7c8384f670013b83711f91dd7dbcf2217309cde67c16697d355efbed475f0b5d",
+    "gates/gate.json": "cd5fb9be2e978f4fd0f3488caf24d4ab1189de2ec66cf7012c814b40b47344fc",
+    "archived_turn_scope_correction.json": "8631e23115ca5b706166d976a994f4f259f26b1469ab046cd334a1eec575e5cd"
+  }
+}

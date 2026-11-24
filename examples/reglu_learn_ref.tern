@@ -1,0 +1,66 @@
+# The tern trainer's step for ONE BitLinear layer: the reference the ReGLU training circuit (tfs/reglu_learn.py,
+# docs/reglu_learn.md) is checked against, bit for bit. Every op is the trainer's own: the BitLinear forward as
+# int_tensor.tern's `residual` computes it (o / down: shift 32, 32 bits), the integer cross-entropy gradient
+# `I.loss`, the BitLinear backward of `I.lin_bwd` (qerr8 -> @ W -> err_rescale for dx with the weights before the
+# update; qerr8w -> outer product for the int8 x int8 weight gradient G) and trit_update.tern's `U.update`. (lin_bwd
+# and residual take the builtin model's records, which only int_tensor can build, so their few lines are written out
+# here on the same functions.) PRNG streams as the trainer's layer 0, site 0: seed_err = seed + 2^32, ctr = 256 t;
+# the update's seed is seed + 2^33.
+#
+#   uv run python -m tern examples/reglu_learn_ref.tern DIR
+#
+# DIR: cfg.npy [m, n, T, k, scale, seed, eta, gamma], W0.npy (m, n) int8 trits, q.npy (k, T, n) int8, a.npy (k, T),
+# tgt.npy (k, T) (the batches: the BitLinear inputs as inorm gives them, and the classes). Writes, for each step s:
+# DIR/out/s.W.npy (int8), s.acc.npy, s.stats.npy [t, flips, rms, K, S, r2, c], s.dx.npy, s.dl.npy, s.G.npy.
+import int_tensor as I
+import trit_update as U
+
+let P32 = 4294967296
+let dir = args()[0]
+let cfg = load_tensor(dir + "/cfg.npy", "int64", 1)
+let m = cfg[0]
+let n = cfg[1]
+let T = cfg[2]
+let k = cfg[3]
+let scale = cfg[4]
+let seed = cfg[5]
+let eta = cfg[6]
+let gamma = cfg[7]
+let Q = load_tensor(dir + "/q.npy", "int8", 3)
+let A = load_tensor(dir + "/a.npy", "int64", 2)
+let TG = load_tensor(dir + "/tgt.npy", "int64", 2)
+let W = cast(load_tensor(dir + "/W0.npy", "int8", 2), "ptrit")
+let st = U.state(W, seed + 2 * P32)
+let C = I.ctx_of(1, T, 1, 2, zeros("int64", [T, 1, 2]), m)
+
+for s in 0..k {
+    let t = s + 1
+    let q = contiguous(Q[s])
+    let a = contiguous(A[s])
+    let tgt = contiguous(TG[s])
+    # forward (int_tensor.residual's BitLinear, x = 0): sat32(rshr((q @ W^T) a scale, 32)), Q16 logits
+    let lg = cast(clamp(rshr(cast(cast(q @ transpose(W), "int32"), "int64") * I.col(a * scale), 32), I.LO32, I.HI32),
+                  "int32")
+    let Lo = I.loss(lg, tgt, C)
+    let dy = Lo.dlogits
+    # backward (int_tensor.lin_bwd): dx with the weights before the update, then G
+    let ctr = 256 * t
+    let (qe, mr) = I.qerr8(dy, seed + P32, ctr + 1)
+    let dx = I.err_rescale(cast(qe @ W, "int32"), mr, scale)
+    let qw = I.qerr8w(dy, a, seed + P32, ctr)
+    let G = contiguous(transpose(qw)) @ transpose(contiguous(transpose(q)))
+    let flips = U.update(W, st, G, eta, gamma)
+    let o = dir + "/out/" + str(s)
+    save_tensor(o + ".W.npy", cast(W, "int8"))
+    save_tensor(o + ".acc.npy", tensor_of(U.acc_ints(st)))
+    let st5 = U.stats(st)
+    let stats = ints_zeros(7)
+    for i in 0..5 { stats[i] = st5[i] }
+    stats[5] = cast(st.r2[0], "int64")[0]
+    stats[6] = st.s[6]
+    save_tensor(o + ".stats.npy", tensor_of(stats))
+    save_tensor(o + ".dx.npy", dx)
+    save_tensor(o + ".dl.npy", dy)
+    save_tensor(o + ".G.npy", G)
+    print(format("step {}: flips {}", t, flips))
+}

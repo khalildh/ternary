@@ -1,0 +1,15 @@
+# Copy the ABI3 action descriptor before cache acknowledgements overwrite the
+# controller suffix. This is a mechanical copy, not a common-call interpreter.
+# data: SUBJECT9 + [subject,prekind,start,body,complete,span0,len0,span1,len1,nfields].
+gpu kernel clear(data: buf[int64]) group 32 {
+    let i=global_id()
+    if i < 19 {
+        data[i]=0
+        if i == 0 | i == 9 { data[i]=-1 }
+    }
+}
+gpu kernel capture(subject: buf[int64],control: buf[int64],data: buf[int64],ns: uint32) group 32 {
+    let i=global_id()
+    if i < 9 { data[i]=subject[i] }
+    if i < 10 { data[9+i]=control[ns+11+i] }
+}

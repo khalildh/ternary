@@ -1,0 +1,496 @@
+{
+ "train_sample": [
+  {
+   "a": "https://ozxtbee.dev/dr/ri/uf65l",
+   "b": "https://kbpxpg.net/x97z9kr/sg85",
+   "which": "a",
+   "tgt": "https://ozxtbee.dev/dr/ri/uf65l"
+  },
+  {
+   "a": "https://aqtvjfhd.org/pdt2ij?uuoz=02j",
+   "b": "https://wxyhvkt.net",
+   "which": "b",
+   "tgt": "https://wxyhvkt.net"
+  },
+  {
+   "a": "https://faoqfzi.in/q509bdn?yl=g4&tl=h1g2",
+   "b": "https://svkmm.dev/0ml2rjs/obur?jl=t",
+   "which": "a",
+   "tgt": "https://faoqfzi.in/q509bdn?yl=g4&tl=h1g2"
+  },
+  {
+   "a": "https://cdo.dev/q4?tu=y",
+   "b": "https://apvqqesx.org?ld=7m&z=vcj",
+   "which": "b",
+   "tgt": "https://apvqqesx.org?ld=7m&z=vcj"
+  },
+  {
+   "a": "https://yfwxuf.in/cgjinil/fc4n/j0e",
+   "b": "https://laappr.com/4yh1/0g2/790e?r=l&tl=slz",
+   "which": "b",
+   "tgt": "https://laappr.com/4yh1/0g2/790e?r=l&tl=slz"
+  },
+  {
+   "a": "https://wxbey.in",
+   "b": "https://duxdvor.in/9x0",
+   "which": "b",
+   "tgt": "https://duxdvor.in/9x0"
+  },
+  {
+   "a": "https://fcvzzc.net?ci=i",
+   "b": "https://wxmatkso.org/ev8d5vj?olmq=o5h",
+   "which": "a",
+   "tgt": "https://fcvzzc.net?ci=i"
+  },
+  {
+   "a": "https://qwxliapgz.net/iztp/sbbnmz/v1r95c",
+   "b": "https://dnxn.org/vr4rlm?cucg=fzf",
+   "which": "a",
+   "tgt": "https://qwxliapgz.net/iztp/sbbnmz/v1r95c"
+  },
+  {
+   "a": "https://wxjp.in?jml=d6nr&ykyl=bcy",
+   "b": "https://fptalyk.co/3dv/2ib4ad",
+   "which": "b",
+   "tgt": "https://fptalyk.co/3dv/2ib4ad"
+  },
+  {
+   "a": "https://udeyh.org/fcsckl",
+   "b": "https://rkficj.net/q19",
+   "which": "b",
+   "tgt": "https://rkficj.net/q19"
+  },
+  {
+   "a": "https://wxiav.org/dfu7/73elxsg/ptmjz",
+   "b": "https://eypb.co/d8/3nm5myh/zjdr5j9",
+   "which": "b",
+   "tgt": "https://eypb.co/d8/3nm5myh/zjdr5j9"
+  },
+  {
+   "a": "https://qos.in/n26/yp/ac56k?zvh=o8j3&gb=k",
+   "b": "https://ioemxyg.in/2u04p6f",
+   "which": "b",
+   "tgt": "https://ioemxyg.in/2u04p6f"
+  },
+  {
+   "a": "https://ndb.io/hri1y/6u9pe9/6j08k3e?ntyi=m&szff=0l",
+   "b": "https://vuvic.io",
+   "which": "b",
+   "tgt": "https://vuvic.io"
+  },
+  {
+   "a": "https://qgcxhl.com/l1cx2/lzzif/db42epb?ag=3u&yvsv=44u",
+   "b": "https://ixjxastn.co/7pm/btic71",
+   "which": "a",
+   "tgt": "https://qgcxhl.com/l1cx2/lzzif/db42epb?ag=3u&yvsv=44u"
+  },
+  {
+   "a": "https://frydx.org/do/b9f6/yn",
+   "b": "https://wxbn.io/djs/epydj",
+   "which": "a",
+   "tgt": "https://frydx.org/do/b9f6/yn"
+  },
+  {
+   "a": "https://wxnyf.co/guvpcv?jpl=b&fq=b8",
+   "b": "https://evknakwxi.com/fsgoc65",
+   "which": "b",
+   "tgt": "https://evknakwxi.com/fsgoc65"
+  },
+  {
+   "a": "https://omak.net",
+   "b": "https://dajhcluo.io",
+   "which": "b",
+   "tgt": "https://dajhcluo.io"
+  },
+  {
+   "a": "https://wxoeug.com/x6/o8eemav?p=r",
+   "b": "https://wxenh.in/td8/et/ypm",
+   "which": "a",
+   "tgt": "https://wxoeug.com/x6/o8eemav?p=r"
+  },
+  {
+   "a": "https://wxtlxr.in",
+   "b": "https://kljdxv.in/dbb?b=0ijc",
+   "which": "a",
+   "tgt": "https://wxtlxr.in"
+  },
+  {
+   "a": "https://wxm.org/hv3pqrs/542u4gy/qx",
+   "b": "https://mbcexit.org",
+   "which": "b",
+   "tgt": "https://mbcexit.org"
+  }
+ ],
+ "val_ord": [
+  {
+   "a": "https://qvsmku.dev/pk6qae?dfa=c0",
+   "b": "https://eisrkxxh.io",
+   "which": "b",
+   "tgt": "https://eisrkxxh.io"
+  },
+  {
+   "a": "https://lskxc.com",
+   "b": "https://oehq.io/fby2gz/te",
+   "which": "b",
+   "tgt": "https://oehq.io/fby2gz/te"
+  },
+  {
+   "a": "https://janyl.org/qv/02bg38n/89c",
+   "b": "https://ujaysu.net",
+   "which": "a",
+   "tgt": "https://janyl.org/qv/02bg38n/89c"
+  },
+  {
+   "a": "https://ohzebi.co/g4fckf1/bxk/5ekygj?cppy=5",
+   "b": "https://srnvj.io",
+   "which": "a",
+   "tgt": "https://ohzebi.co/g4fckf1/bxk/5ekygj?cppy=5"
+  },
+  {
+   "a": "https://ulkyrk.co/letkrl/ge2z/pfgte3h",
+   "b": "https://gjjuqmq.co/2pa0/2mmi",
+   "which": "a",
+   "tgt": "https://ulkyrk.co/letkrl/ge2z/pfgte3h"
+  },
+  {
+   "a": "https://vuczglv.com?vjv=vsu",
+   "b": "https://jghx.in/fv0ag?afxt=7&i=e61",
+   "which": "a",
+   "tgt": "https://vuczglv.com?vjv=vsu"
+  },
+  {
+   "a": "https://loxphcda.net",
+   "b": "https://idkh.org/e5rvjuk/57/b3",
+   "which": "a",
+   "tgt": "https://loxphcda.net"
+  },
+  {
+   "a": "https://ztgfyldc.dev",
+   "b": "https://esgy.dev",
+   "which": "b",
+   "tgt": "https://esgy.dev"
+  },
+  {
+   "a": "https://vgbu.com/zj55ru/1hc/8dambzi",
+   "b": "https://gli.com?kfh=22k&iaa=eem",
+   "which": "a",
+   "tgt": "https://vgbu.com/zj55ru/1hc/8dambzi"
+  },
+  {
+   "a": "https://dhdcfyfq.co/k357tss/nbrz",
+   "b": "https://gybee.org/tx4xa9/eve",
+   "which": "a",
+   "tgt": "https://dhdcfyfq.co/k357tss/nbrz"
+  }
+ ],
+ "val_w": [
+  {
+   "a": "https://aikgfwikc.dev/hhcef8p",
+   "b": "https://drbh.in/99ezu3o/5517/vj",
+   "which": "a",
+   "tgt": "https://aikgfwikc.dev/hhcef8p"
+  },
+  {
+   "a": "https://nwcvmj.io/e7uz",
+   "b": "https://rgme.org/hfo1lc",
+   "which": "a",
+   "tgt": "https://nwcvmj.io/e7uz"
+  },
+  {
+   "a": "https://wgv.co/ie4z/an?zgbp=4&gnh=uk",
+   "b": "https://nfpbjfeb.dev/zyj",
+   "which": "a",
+   "tgt": "https://wgv.co/ie4z/an?zgbp=4&gnh=uk"
+  },
+  {
+   "a": "https://wbgtye.io?z=t0&t=37",
+   "b": "https://kjxseupi.net",
+   "which": "a",
+   "tgt": "https://wbgtye.io?z=t0&t=37"
+  },
+  {
+   "a": "https://jtnlgd.net/p4b/ecy",
+   "b": "https://iwhyv.in/9b",
+   "which": "b",
+   "tgt": "https://iwhyv.in/9b"
+  },
+  {
+   "a": "https://gmjxsm.in/26uk2/p6cemg3/zv9ev",
+   "b": "https://wvga.in/ok",
+   "which": "b",
+   "tgt": "https://wvga.in/ok"
+  },
+  {
+   "a": "https://vvhudwgetz.co/34tbvlx?vn=hd6&ze=0k6",
+   "b": "https://blx.in/1kh7ad/5jr74",
+   "which": "a",
+   "tgt": "https://vvhudwgetz.co/34tbvlx?vn=hd6&ze=0k6"
+  },
+  {
+   "a": "https://aftktyb.dev?vlyq=9rad&oubs=6yzn",
+   "b": "https://waru.in/ue007j/vm42dh/vl7",
+   "which": "b",
+   "tgt": "https://waru.in/ue007j/vm42dh/vl7"
+  },
+  {
+   "a": "https://hqq.org/v033cn/ip2/69hilu",
+   "b": "https://wvohsbib.org?cqq=d8zb&ad=kj",
+   "which": "b",
+   "tgt": "https://wvohsbib.org?cqq=d8zb&ad=kj"
+  },
+  {
+   "a": "https://cyxbefzu.net",
+   "b": "https://tcjwtvgl.net/eg63f",
+   "which": "b",
+   "tgt": "https://tcjwtvgl.net/eg63f"
+  }
+ ],
+ "val_pathq": [
+  {
+   "a": "https://zji.com/l5q3ctz",
+   "b": "https://xilfnijd.dev/cpmo3/7e5jtyu/9gky6bi?ku=vp1l",
+   "which": "b",
+   "tgt": "https://xilfnijd.dev/cpmo3/7e5jtyu/9gky6bi?ku=vp1l"
+  },
+  {
+   "a": "https://aga.dev/z7/pupf9k/1q1lkvc",
+   "b": "https://vebh.com/tu/oab1gmq/ki?knh=o90j&dkr=n",
+   "which": "b",
+   "tgt": "https://vebh.com/tu/oab1gmq/ki?knh=o90j&dkr=n"
+  },
+  {
+   "a": "https://adgem.com/3la3t12/cu7nytl/lb0dk?phq=c8p&xnuh=dd",
+   "b": "https://tdnpyf.dev/h1xfiy",
+   "which": "a",
+   "tgt": "https://adgem.com/3la3t12/cu7nytl/lb0dk?phq=c8p&xnuh=dd"
+  },
+  {
+   "a": "https://bxl.com/aejvj/qtjrp1e/p8piv4?hfv=5a74",
+   "b": "https://ybmvr.dev",
+   "which": "a",
+   "tgt": "https://bxl.com/aejvj/qtjrp1e/p8piv4?hfv=5a74"
+  },
+  {
+   "a": "https://enjnhz.net/vbrqypc",
+   "b": "https://uhzxbx.in/mbgv2/74tv6/d8lgc5?tnbg=4l&tcbd=ey",
+   "which": "b",
+   "tgt": "https://uhzxbx.in/mbgv2/74tv6/d8lgc5?tnbg=4l&tcbd=ey"
+  },
+  {
+   "a": "https://dmjjqix.dev/v1/7klj1o/hlk33e?s=x4tn&kkp=a1kf",
+   "b": "https://lylz.dev/dt7/fvg294/gz2gk3",
+   "which": "a",
+   "tgt": "https://dmjjqix.dev/v1/7klj1o/hlk33e?s=x4tn&kkp=a1kf"
+  },
+  {
+   "a": "https://zuugiq.org/3q7te/ut01f?n=ccv",
+   "b": "https://gihhr.dev/qten",
+   "which": "a",
+   "tgt": "https://zuugiq.org/3q7te/ut01f?n=ccv"
+  },
+  {
+   "a": "https://aepy.com/4yy3/3dctik?gs=go1d&m=et",
+   "b": "https://otvg.com/kld32g/q1km",
+   "which": "a",
+   "tgt": "https://aepy.com/4yy3/3dctik?gs=go1d&m=et"
+  },
+  {
+   "a": "https://kkgavim.com/7il04vy/xbd/bclvfd?aa=xn&eix=j2u1",
+   "b": "https://aad.net/6p8/eseqd/d7zdk?xxmb=989",
+   "which": "b",
+   "tgt": "https://aad.net/6p8/eseqd/d7zdk?xxmb=989"
+  },
+  {
+   "a": "https://pacr.dev/jc/v7me",
+   "b": "https://zqs.co/ok5/thd7m9/ill640?vpli=e",
+   "which": "b",
+   "tgt": "https://zqs.co/ok5/thd7m9/ill640?vpli=e"
+  }
+ ],
+ "test_ord": [
+  {
+   "a": "https://mfla.org/tla8n",
+   "b": "https://mdsuqs.co",
+   "which": "b",
+   "tgt": "https://mdsuqs.co"
+  },
+  {
+   "a": "https://vlbrdsfd.net/a8z40e/blq/74?mkb=c&mmu=oijg",
+   "b": "https://thy.co/b4t5b/3kb/zlx",
+   "which": "a",
+   "tgt": "https://vlbrdsfd.net/a8z40e/blq/74?mkb=c&mmu=oijg"
+  },
+  {
+   "a": "https://ygtquzh.com/ys5a92e/tbsemj9",
+   "b": "https://arrtgvs.org/ly79cuy/q6q",
+   "which": "a",
+   "tgt": "https://ygtquzh.com/ys5a92e/tbsemj9"
+  },
+  {
+   "a": "https://gsoghokp.com",
+   "b": "https://fqaqp.in/y5oj/ug2ig",
+   "which": "a",
+   "tgt": "https://gsoghokp.com"
+  },
+  {
+   "a": "https://zhfi.net/b0ig0/m68f?e=a1v",
+   "b": "https://zfsxcuk.io/kh?gsi=1p1",
+   "which": "a",
+   "tgt": "https://zhfi.net/b0ig0/m68f?e=a1v"
+  },
+  {
+   "a": "https://buntlx.in/p3six/72r2du6",
+   "b": "https://vbxllftc.com/p18l/aet3a/e1y?k=7k",
+   "which": "b",
+   "tgt": "https://vbxllftc.com/p18l/aet3a/e1y?k=7k"
+  },
+  {
+   "a": "https://qbhaonmf.org?dm=mt&im=0u",
+   "b": "https://opeg.co/bhpo",
+   "which": "b",
+   "tgt": "https://opeg.co/bhpo"
+  },
+  {
+   "a": "https://zer.net",
+   "b": "https://xvuho.org/z592",
+   "which": "a",
+   "tgt": "https://zer.net"
+  },
+  {
+   "a": "https://msgq.in/n7ce/x0m?znrf=ttn&c=r",
+   "b": "https://ehz.com/mljo8",
+   "which": "b",
+   "tgt": "https://ehz.com/mljo8"
+  },
+  {
+   "a": "https://snutbycy.net/q6t8de/sb9jp7v",
+   "b": "https://ggayjf.in/9n4vupn/hqyi9u/5y451ds",
+   "which": "a",
+   "tgt": "https://snutbycy.net/q6t8de/sb9jp7v"
+  }
+ ],
+ "test_w": [
+  {
+   "a": "https://mpjkby.net/1l3fy/y9e6y/uqsf2q",
+   "b": "https://sqwooc.io/lbc/fqkd?s=s&hzzm=vk9b",
+   "which": "b",
+   "tgt": "https://sqwooc.io/lbc/fqkd?s=s&hzzm=vk9b"
+  },
+  {
+   "a": "https://wqbhs.io/kmhyp9p/afg3/fal",
+   "b": "https://ussyaj.net/r6vtbv/8o1go",
+   "which": "a",
+   "tgt": "https://wqbhs.io/kmhyp9p/afg3/fal"
+  },
+  {
+   "a": "https://hfqhmm.dev/13jai7/xmumk",
+   "b": "https://ikwpr.net",
+   "which": "b",
+   "tgt": "https://ikwpr.net"
+  },
+  {
+   "a": "https://djacyrjt.in",
+   "b": "https://aztuwjem.net/diprazu/ulcg?vn=yd&l=iiol",
+   "which": "b",
+   "tgt": "https://aztuwjem.net/diprazu/ulcg?vn=yd&l=iiol"
+  },
+  {
+   "a": "https://wkay.io/vl",
+   "b": "https://uoigm.dev",
+   "which": "a",
+   "tgt": "https://wkay.io/vl"
+  },
+  {
+   "a": "https://uqdcpwvs.net/460gf3q/a95g19l/k2g5vkb",
+   "b": "https://kgun.net?gjj=zr",
+   "which": "a",
+   "tgt": "https://uqdcpwvs.net/460gf3q/a95g19l/k2g5vkb"
+  },
+  {
+   "a": "https://scewihbvpj.org/knpe/k7t5z?mksi=a5&hkqe=gf",
+   "b": "https://daavat.net/m1ad5he",
+   "which": "a",
+   "tgt": "https://scewihbvpj.org/knpe/k7t5z?mksi=a5&hkqe=gf"
+  },
+  {
+   "a": "https://wipvqnu.dev/y9b",
+   "b": "https://vrtuxyrm.com/jmdi?mhvd=k1j&zpru=yz1",
+   "which": "a",
+   "tgt": "https://wipvqnu.dev/y9b"
+  },
+  {
+   "a": "https://rpc.org/dxgds?dt=q",
+   "b": "https://wncsv.org/ynp/72tuyj7/yh5ka",
+   "which": "b",
+   "tgt": "https://wncsv.org/ynp/72tuyj7/yh5ka"
+  },
+  {
+   "a": "https://ysuugyep.dev/smvkv57/m6y/hcp7gn8?rzta=vrb&aas=yt",
+   "b": "https://rwrle.net",
+   "which": "b",
+   "tgt": "https://rwrle.net"
+  }
+ ],
+ "test_pathq": [
+  {
+   "a": "https://dnv.in/z8xi72/tk7t?q=f&hiy=0vv",
+   "b": "https://vilissp.co/j85n55/zr",
+   "which": "a",
+   "tgt": "https://dnv.in/z8xi72/tk7t?q=f&hiy=0vv"
+  },
+  {
+   "a": "https://krfemm.io/x34g/itpe/qr",
+   "b": "https://pucqhh.dev/6x/xj75n?qylp=68v&d=t",
+   "which": "b",
+   "tgt": "https://pucqhh.dev/6x/xj75n?qylp=68v&d=t"
+  },
+  {
+   "a": "https://etujtby.dev/cy8z",
+   "b": "https://ehbryi.com/3op/kpl6/k0b1uf?cb=gae&h=x7n",
+   "which": "b",
+   "tgt": "https://ehbryi.com/3op/kpl6/k0b1uf?cb=gae&h=x7n"
+  },
+  {
+   "a": "https://gvrihk.in/y6qgove/ygdrhf/jb1?i=2qk&k=psx",
+   "b": "https://lhpnlh.com/05s2dsm/gzh",
+   "which": "a",
+   "tgt": "https://gvrihk.in/y6qgove/ygdrhf/jb1?i=2qk&k=psx"
+  },
+  {
+   "a": "https://vrp.com",
+   "b": "https://hbnu.co/24p/mle/jp4a?jkel=9",
+   "which": "b",
+   "tgt": "https://hbnu.co/24p/mle/jp4a?jkel=9"
+  },
+  {
+   "a": "https://mcpy.co/u3/vnf/jvh043?gun=g&f=u",
+   "b": "https://rfftr.dev?ud=sks7",
+   "which": "a",
+   "tgt": "https://mcpy.co/u3/vnf/jvh043?gun=g&f=u"
+  },
+  {
+   "a": "https://uxnt.com/l0bl/e7i",
+   "b": "https://hgtel.org/bczbvf/z9bl0?vpl=34pk&nx=600",
+   "which": "b",
+   "tgt": "https://hgtel.org/bczbvf/z9bl0?vpl=34pk&nx=600"
+  },
+  {
+   "a": "https://vojpdbs.org/flx6",
+   "b": "https://cvzhgml.org/4i2/6m2zz?pcms=gs&i=9v3v",
+   "which": "b",
+   "tgt": "https://cvzhgml.org/4i2/6m2zz?pcms=gs&i=9v3v"
+  },
+  {
+   "a": "https://erkyxgm.co/p0ei4vx",
+   "b": "https://mvrfzuoo.dev/8t4ydt/f3bst0l?khko=q&fo=f",
+   "which": "b",
+   "tgt": "https://mvrfzuoo.dev/8t4ydt/f3bst0l?khko=q&fo=f"
+  },
+  {
+   "a": "https://cycdmh.co/apz2f4/jpp8ckp/8d8vq?y=q2",
+   "b": "https://fdgducqz.org?j=j1c3",
+   "which": "a",
+   "tgt": "https://cycdmh.co/apz2f4/jpp8ckp/8d8vq?y=q2"
+  }
+ ]
+}

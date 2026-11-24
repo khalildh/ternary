@@ -1,0 +1,10 @@
+{'beta': 0.03, 'dmax': 0.001, 'mean_log10_mse_at_100_labels': -1.8548014584189236, 'diverged_tasks': 0, 'diverged_meta_episodes': 0}
+{'beta': 0.03, 'dmax': 0.002, 'mean_log10_mse_at_100_labels': -1.949137017101993, 'diverged_tasks': 0, 'diverged_meta_episodes': 0}
+{'beta': 0.03, 'dmax': 0.005, 'mean_log10_mse_at_100_labels': -1.931997051688318, 'diverged_tasks': 0, 'diverged_meta_episodes': 0}
+{'beta': 0.1, 'dmax': 0.001, 'mean_log10_mse_at_100_labels': -1.9872263561898305, 'diverged_tasks': 0, 'diverged_meta_episodes': 0}
+{'beta': 0.1, 'dmax': 0.002, 'mean_log10_mse_at_100_labels': -2.1929107175493967, 'diverged_tasks': 0, 'diverged_meta_episodes': 0}
+{'beta': 0.1, 'dmax': 0.005, 'mean_log10_mse_at_100_labels': -2.040268481702115, 'diverged_tasks': 0, 'diverged_meta_episodes': 0}
+{'beta': 0.3, 'dmax': 0.001, 'mean_log10_mse_at_100_labels': -2.038868936006153, 'diverged_tasks': 0, 'diverged_meta_episodes': 0}
+{'beta': 0.3, 'dmax': 0.002, 'mean_log10_mse_at_100_labels': -2.213724831685678, 'diverged_tasks': 0, 'diverged_meta_episodes': 0}
+{'beta': 0.3, 'dmax': 0.005, 'mean_log10_mse_at_100_labels': -2.1100135035038976, 'diverged_tasks': 0, 'diverged_meta_episodes': 0}
+selected {'beta': 0.3, 'dmax': 0.002, 'mean_log10_mse_at_100_labels': -2.213724831685678, 'diverged_tasks': 0, 'diverged_meta_episodes': 0}

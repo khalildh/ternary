@@ -1,0 +1,26 @@
+# Independent numerical-check bridge: identity main, normalized outer network.
+import tryte_hnet as H
+import tryte_hnet_train as Train
+import tryte_hnet_alignment as A
+let a = args()
+let p = H.load(a[0])
+let source = load_tensor(a[0] + "/source.npy", "int16", 1)
+let labels = load_tensor(a[0] + "/labels.npy", "int16", 1)
+let offsets = load_tensor(a[0] + "/offsets.npy", "int64", 1)
+let w = A.window(source, labels, offsets, 0, len(offsets) - 1)
+let period = parse_int(a[2])
+let e = H.encode_mode(p, w.input, true, period)
+let tape = Train.tape(p, e, e.chunks)
+let alpha = 0.03
+if period > 0 { alpha = 0.0 }
+let g = Train.decoder_backward(p, tape, w.targets, 4.0, alpha)
+let targets = A.targets(load_tensor(a[0] + "/teacher_embedding.npy", "float32", 2),
+                        load_tensor(a[0] + "/teacher_hidden.npy", "float32", 2))
+let loss = A.auxiliary(tape, g, w, targets, [1.0, 0.02, 0.01])
+Train.encoder_backward(p, tape, g, w.input, g.main + loss.input_gradient)
+for i in 0..9 { save_tensor(a[1] + "/g" + str(i) + ".npy", g.weights[i]) }
+save_tensor(a[1] + "/logits.npy", tape.logits)
+save_tensor(a[1] + "/probability.npy", e.probability)
+save_tensor(a[1] + "/teacher_index.npy", tensor(w.teacher_index, "int64"))
+save_tensor(a[1] + "/boundary.npy", tensor(w.boundary, "int64"))
+print(g.nll, g.ratio, loss.boundary, loss.embedding, loss.hidden)

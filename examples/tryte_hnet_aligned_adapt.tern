@@ -1,0 +1,171 @@
+# BASE DATA OUT INITIAL STEPS MAX_SYMBOLS RATE GPU OFFSET MODE WIDTH REPLAY
+# MODE learned|fixed|no-trunk; REPLAY '-' or a language corpus (every fourth update).
+# Positive steps train; negative steps evaluate. Teacher targets are loss-only.
+# Checkpoints include global backward RNG iteration and architecture metadata.
+import hybrid_int_model as HM
+import tryte_hnet as H
+import tryte_hnet_train as Train
+import tryte_hnet_m5c as Main
+import tryte_hnet_alignment as A
+import train_files as Files
+
+type Corpus = { symbols: tensor[int16, 1], labels: tensor[int16, 1], bytes: tensor[int8, 1],
+                documents: tensor[int64, 2], offsets: tensor[int64, 1], ids: tensor[int64, 1] }
+fn corpus(path: str) -> Corpus {
+    return Corpus { symbols: load_tensor(path + "/symbols.npy", "int16", 1),
+        labels: load_tensor(path + "/labels.npy", "int16", 1),
+        bytes: load_tensor(path + "/byte_flags.npy", "int8", 1),
+        documents: load_tensor(path + "/documents.npy", "int64", 2),
+        offsets: load_tensor(path + "/legacy_offsets.npy", "int64", 1),
+        ids: load_tensor(path + "/legacy_ids.npy", "int64", 1) }
+}
+fn save(p: H.Params, dir: str, period: int, enabled: logic, next: int) {
+    Train.save(p, dir)
+    let active = 0
+    if enabled { active = 1 }
+    save_tensor(dir + "/architecture.npy", tensor([2, 1, period, active, shape(p.embedding)[1], next, 1], "int64"))
+}
+let a = args()
+assert(len(a) == 12, "aligned adapt: BASE DATA OUT INITIAL STEPS MAX RATE GPU OFFSET MODE WIDTH REPLAY")
+let steps = parse_int(a[4])
+let maximum = parse_int(a[5])
+let rate = parse_float(a[6])
+let gpu = a[7] == "1"
+let offset = parse_int(a[8])
+let mode = a[9]
+let width = parse_int(a[10])
+let replay_period = 4
+let requested_period = env("TERN_TRYTE_REPLAY_PERIOD")
+if len(requested_period) > 0 { replay_period = parse_int(requested_period) }
+assert(replay_period == 2 | replay_period == 4 | replay_period == 8, "aligned adaptation: replay period2/4/8")
+assert(mode == "learned" || mode == "fixed" || mode == "no-trunk", "aligned adapt: unknown control")
+assert(steps != 0 & abs(steps) <= 1024 & maximum >= 8 & maximum <= 2048 & offset >= 0,
+       "aligned adaptation: bounded steps/windows")
+assert(width >= 2 & width <= 256 & rate > 0.0 & rate <= 0.1, "aligned adaptation: width/rate bounds")
+assert(-gpu || env("TERN_DEVICE") == "gpu", "aligned adaptation GPU needs explicit environment")
+assert(Files.make_dir(a[2]) == 0, "aligned adaptation requires fresh output")
+let period = 0
+if mode == "fixed" { period = 4 }
+let enabled = mode != "no-trunk"
+let data = corpus(a[1])
+let replay = data
+if a[11] != "-" { replay = corpus(a[11]) }
+if steps < 0 { assert(offset + abs(steps) <= len(data.documents) & a[11] == "-", "evaluation cannot repeat/replay held-out data") }
+let trunk = Main.load(a[0])
+let p = Train.initialize(width, trunk.cfg.D)
+# Wider recurrent outer network remains much smaller than Appendix F's Mamba2.
+# RMS normalization is explicit; the down projection starts at M5c embedding scale.
+if a[3] == "-" {
+    assign(p.enc, Train.identity(width) * 0.5)
+    assign(p.dec, Train.identity(width) * 0.5)
+    assign(p.down, p.down * 0.35)
+    # Independent projections avoid identity cosine + recurrence selecting only
+    # BOS. Seeded streams are shared by all controls; no teacher boundaries enter.
+    assign(p.wq, Train.random_matrix(width, width, 2.0 / sqrt(float(width)), 6))
+    assign(p.wk, Train.random_matrix(width, width, 2.0 / sqrt(float(width)), 7))
+} else {
+    p = H.load(a[3])
+    let meta = load_tensor(a[3] + "/architecture.npy", "int64", 1)
+    let active = 0
+    if enabled { active = 1 }
+    assert(len(meta) == 7 & meta[0] == 2 & meta[1] == 1 & meta[2] == period & meta[3] == active &
+           meta[4] == width & meta[6] == 1, "aligned adaptation: checkpoint architecture mismatch")
+    if steps > 0 { assert(meta[5] == offset, "aligned adaptation: resume requires exact global iteration") }
+}
+let teacher = A.load_teacher(a[0])
+let result = zeros("float64", [abs(steps), 19])
+let begin = clock_ns()
+for step in 0..abs(steps) {
+    let iteration = offset + step
+    let current = data
+    let selected = iteration
+    let is_replay = 0
+    if steps > 0 & a[11] != "-" {
+        let replay_before = HM.fdiv(iteration + replay_period - 1, replay_period)
+        if iteration % replay_period == 0 { current = replay; selected = HM.fdiv(iteration, replay_period); is_replay = 1 } else { selected = iteration - replay_before }
+    }
+    let chosen = selected - len(current.documents) * HM.fdiv(selected, len(current.documents))
+    let doc = current.documents[chosen]
+    let old_end = doc[1]
+    while current.offsets[old_end] - doc[2] > maximum + 1 { old_end = old_end - 1 }
+    let window = A.window(current.symbols, current.labels, current.offsets, doc[0], old_end)
+    let supervised = 0
+    for y in window.targets { if y >= 0 { supervised = supervised + 1 } }
+    if supervised == 0 {
+        assign(result[step], tensor([float(chosen), float(doc[0]), float(old_end), float(len(window.input)),
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            float(iteration), float(is_replay), 0.0], "float64"))
+        print(format("step={} iteration={} doc={} skipped=no_supervised_targets", step, iteration, chosen))
+        continue
+    }
+    let start = clock_ns()
+    let encoded = H.encode_mode(p, window.input, true, period)
+    let X = Main.context(trunk, len(encoded.starts), gpu)
+    let target = A.targets(zeros("float32", [old_end - doc[0], trunk.cfg.D]),
+                           zeros("float32", [old_end - doc[0], trunk.cfg.D]))
+    if steps > 0 & enabled { target = A.teacher(teacher, trunk, X, current.ids[doc[0]..old_end]) }
+    let hidden = zeros("float32", [len(encoded.starts), trunk.cfg.D])
+    if enabled { hidden = Main.forward(trunk, X, encoded.chunks) }
+    let tape = Train.tape(p, encoded, hidden)
+    let alpha = 0.03
+    if period > 0 { alpha = 0.0 }
+    let gradient = Train.decoder_backward(p, tape, window.targets, 4.0, alpha)
+    let norm = 0.0
+    let boundary_loss = 0.0
+    let embedding_loss = 0.0
+    let hidden_loss = 0.0
+    let accuracy = 0.0
+    let target_rms = 0.0
+    let input_rms = 0.0
+    if steps > 0 {
+        let extra = zeros("float32", [len(encoded.starts), trunk.cfg.D])
+        let weights = [1.0, 0.02, 0.01]
+        if -enabled { weights = [1.0, 0.0, 0.0] }
+        let aux = A.auxiliary(tape, gradient, window, target, weights)
+        extra = aux.input_gradient
+        boundary_loss = aux.boundary
+        accuracy = float(aux.boundary_correct) / float(max(1, aux.boundary_count))
+        input_rms = aux.input_rms
+        if enabled {
+            embedding_loss = aux.embedding
+            hidden_loss = aux.hidden
+            target_rms = aux.target_embedding_rms
+        }
+        let dx = zeros("float32", [len(encoded.starts), trunk.cfg.D])
+        if enabled { dx = Main.backward(trunk, X, gradient.main, iteration) }
+        Train.encoder_backward(p, tape, gradient, window.input, dx + extra)
+        norm = Train.update(p, gradient, rate)
+    }
+    let byte_nll = 0.0
+    let control_nll = 0.0
+    let byte_count = 0
+    for j in 0..len(window.targets) {
+        let y = window.targets[j]
+        if y < 0 { continue }
+        let row = tape.logits[j]
+        let mx = tmax(row)
+        let loss = log(float(tsum(texp(row - mx)))) + float(mx) - float(row[y])
+        if current.bytes[window.source_positions[j] + 1] != 0 { byte_nll = byte_nll + loss; byte_count = byte_count + 1 } else { control_nll = control_nll + loss }
+    }
+    let seconds = float(clock_ns() - start) / 1000000000.0
+    assign(result[step], tensor([float(chosen), float(doc[0]), float(old_end), float(len(window.input)),
+        float(byte_count), byte_nll, control_nll, seconds, float(len(encoded.starts)), float(supervised),
+        boundary_loss, embedding_loss, hidden_loss, accuracy, target_rms, input_rms,
+        float(iteration), float(is_replay), norm], "float64"))
+    print(format("step={} iteration={} replay={} doc={} bytes={} byte_nll={} control_nll={} chunks={} symbols={} seconds={}",
+        step, iteration, is_replay, chosen, byte_count, byte_nll, control_nll, len(encoded.starts), len(window.input), seconds))
+    print(format("boundary={} embedding={} hidden={} boundary_accuracy={} target_rms={} input_rms={} gradient={}",
+        boundary_loss, embedding_loss, hidden_loss, accuracy, target_rms, input_rms, norm))
+    if steps > 0 & (step + 1) % 64 == 0 {
+        let checkpoint = a[2] + "/step_" + str(iteration + 1)
+        assert(Files.make_dir(checkpoint) == 0, "aligned checkpoint already exists")
+        save(p, checkpoint, period, enabled, iteration + 1)
+    }
+}
+let next = offset
+if steps > 0 { next = offset + steps }
+save(p, a[2], period, enabled, next)
+save_tensor(a[2] + "/documents.npy", result)
+write_file(a[2] + "/configuration.txt", join(a, "\n") + "\n")
+write_file(a[2] + "/replay_period.txt", str(replay_period) + "\n")
+print(format("done updates_budget={} seconds={}", steps, float(clock_ns() - begin) / 1000000000.0))

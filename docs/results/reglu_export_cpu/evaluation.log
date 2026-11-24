@@ -1,0 +1,100 @@
+Memory probe complete: packed
+Memory probe complete: exported
+Memory probe complete: incremental
+Raw tick parity: leaf[0], 55 ticks
+Raw tick parity: leaf[71], 55 ticks
+Raw tick parity: delegate[0], 181 ticks
+Raw tick parity: delegate[71], 181 ticks
+Raw tick parity: nested[0], 313 ticks
+Raw tick parity: nested[71], 313 ticks
+Raw tick parity: deep[0], 385 ticks
+Raw tick parity: deep[71], 385 ticks
+Raw tick parity: chain[0], 313 ticks
+Raw tick parity: chain[63], 313 ticks
+Raw tick parity: siblings[0], 331 ticks
+Raw tick parity: siblings[71], 331 ticks
+Raw tick parity: ood_nested[0], 313 ticks
+Raw tick parity: ood_nested[59], 313 ticks
+Edge trajectory exact: budget=80, delta=0, frozen=7
+Edge trajectory exact: budget=80, delta=1, frozen=7
+Edge trajectory exact: budget=80, delta=100, frozen=7
+Edge trajectory exact: budget=0, delta=0, frozen=7
+Edge trajectory exact: budget=17, delta=0, frozen=7
+1/28 complete conversation triples exact
+2/28 complete conversation triples exact
+3/28 complete conversation triples exact
+4/28 complete conversation triples exact
+5/28 complete conversation triples exact
+6/28 complete conversation triples exact
+7/28 complete conversation triples exact
+8/28 complete conversation triples exact
+9/28 complete conversation triples exact
+10/28 complete conversation triples exact
+11/28 complete conversation triples exact
+12/28 complete conversation triples exact
+13/28 complete conversation triples exact
+14/28 complete conversation triples exact
+15/28 complete conversation triples exact
+16/28 complete conversation triples exact
+17/28 complete conversation triples exact
+18/28 complete conversation triples exact
+19/28 complete conversation triples exact
+20/28 complete conversation triples exact
+21/28 complete conversation triples exact
+22/28 complete conversation triples exact
+23/28 complete conversation triples exact
+24/28 complete conversation triples exact
+25/28 complete conversation triples exact
+26/28 complete conversation triples exact
+27/28 complete conversation triples exact
+28/28 complete conversation triples exact
+{
+  "summary": {
+    "packed": {
+      "total_seconds": 187.5347849985119,
+      "median_seconds": 7.179936500149779,
+      "total_cpu_seconds": 170.38784000000027,
+      "median_cpu_seconds": 6.963549999999998
+    },
+    "exported": {
+      "total_seconds": 361.2885581685696,
+      "median_seconds": 14.549448833568022,
+      "total_cpu_seconds": 347.3109650000001,
+      "median_cpu_seconds": 14.415366000000006
+    },
+    "incremental": {
+      "total_seconds": 153.54867674969137,
+      "median_seconds": 5.9376759375445545,
+      "total_cpu_seconds": 141.8842499999995,
+      "median_cpu_seconds": 5.8110774999999535
+    },
+    "speedup": 0.5190720291535281,
+    "speedup_vs_incremental": 0.42500287727918806,
+    "cpu_speedup": 0.49059159419283005,
+    "cpu_speedup_vs_incremental": 0.4085222302152178,
+    "pairs": 28,
+    "correct_pairs": 24
+  },
+  "validation": {
+    "trajectories": 19,
+    "raw_microticks": 4689,
+    "raw_scalar_values_compared": 805345128,
+    "all_exact": true,
+    "standalone": {
+      "ticks": 313,
+      "output_sha256": "9ba23ffeca4c6f38018c72a3610c16b6d70c36bbdbd5b393b45609119a3cad9e",
+      "gpu_used": false,
+      "exact": true,
+      "isolated": true,
+      "site_packages": false,
+      "archive_present": false,
+      "repository_imports": false,
+      "files": [
+        "program.py",
+        "program.so",
+        "manifest.json",
+        "build.json"
+      ]
+    }
+  }
+}

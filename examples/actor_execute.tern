@@ -1,0 +1,142 @@
+# Native v2 actor execution with real GPU decoders and compiled TFS skills.
+# Host work is descriptor binding and submission of generic model/copy kernels.
+# Actor parsing, scheduling, mailbox state, reply framing and token roles are
+# outputs of the compiled circuits. JSON registry semantics are not implemented.
+import actor_model as A
+import actor_progress as Progress
+import actor_memory as M
+import hybrid_int_decode as D
+import skill_runtime as S
+import skill_session as Skills
+from skill_runtime import Engine
+from actor_model import Bank
+from skill_session import Session
+
+type Runtime = { bank: Bank, control: Engine, reply: Engine, bootstrap: Engine,
+    skills: list[Session], constraints: list[tensor[int64, 1]],
+    arena: tensor[int64, 1], table: tensor[int64, 1], prompt: tensor[int64, 1],
+    actors: int, inbox: int, context: int, ns: int, width: int }
+
+gpu kernel copy_prefix(src: buf[int64], dst: buf[int64], n: int64) group 64 {
+    let i = int64(global_id())
+    if i < n { dst[i] = src[i] }
+}
+gpu kernel copy_fields(src: buf[int64], dst: buf[int64], offset: int64, n: int64) group 64 {
+    let i = int64(global_id())
+    if i < n { dst[offset + i] = src[i] }
+}
+gpu kernel retain_enabled(src: buf[int64], dst: buf[int64], enabled: buf[int64], n: int64) group 64 {
+    let i = int64(global_id())
+    if i < n & enabled[0] != 0 { dst[i] = src[i] }
+}
+gpu kernel event_input(state: buf[int64], input: buf[int64], n: int64, event: int64, actor: int64, source: int64, length: int64) group 64 {
+    let i = int64(global_id())
+    if i < n { input[i] = state[i] }
+    if i == n { input[i] = event }
+    if i == n + 1 { input[i] = actor }
+    if i == n + 2 { input[i] = source }
+    if i == n + 3 { input[i] = length }
+    if i == n + 4 { input[i] = 0 }
+}
+gpu kernel choice_trace(control: buf[int64], token: buf[int64], ctrl: buf[int64], trace: buf[int64], n: int64, actor: int64) group 1 {
+    trace[0] = actor
+    trace[1] = token[0]
+    trace[2] = ctrl[0]
+    trace[3] = control[n + 6]
+    trace[4] = control[n]
+    trace[5] = control[5]
+    trace[6] = control[1]
+}
+
+fn event(rt: Runtime, kind: int, actor: int, source: int, length: int) {
+    let input = zeros("int64", [rt.ns + 5])
+    launch(event_input, (rt.ns + 5 + 32) / 64, rt.control.output, input, rt.ns, kind, actor, source, length)
+    S.step(rt.control, 0, 0, input)
+}
+
+fn make(bank: Bank, actor_artifacts: str, skill_artifacts: str, components: list[str], prompt: tensor[int64, 1]) -> Runtime {
+    let meta = load_ints(actor_artifacts + "/native_config.npy")
+    assert(len(meta) >= 7 & meta[0] == 2, "native actor artifact version")
+    let actors = meta[1]
+    let inbox = meta[2]
+    let context = meta[3]
+    assert(bank.slots == actors & len(prompt) < context, "actor context bounds")
+    let control = S.load(actor_artifacts + "/system.npy")
+    let ns = control.a[17] - 5
+    assert(ns == 8 + actors * (15 + 3 * inbox + 7), "native actor state ABI")
+    assert(len(control.output) == ns + 11, "native token-write output ABI")
+    let skills: list[Session] = []
+    let constraints: list[tensor[int64, 1]] = []
+    let first = Skills.load(skill_artifacts, join(components, ","))
+    assert(first.vocabulary == bank.decoders[0].c.V, "native actor skill vocabulary")
+    for actor in 0..actors {
+        push(skills, Skills.new_context(first))
+        push(constraints, zeros("int64", [len(first.composition.output)]))
+    }
+    let rt = Runtime { bank: bank, control: control, reply: S.load(actor_artifacts + "/reply.npy"),
+        bootstrap: S.load(actor_artifacts + "/bootstrap.npy"), skills: skills,
+        constraints: constraints, arena: zeros("int64", [actors * context]),
+        table: load_tensor(actor_artifacts + "/descriptor_tokens.npy", "int64", 1), prompt: prompt,
+        actors: actors, inbox: inbox, context: context, ns: ns, width: meta[6] }
+    event(rt, 0, 0, 0, len(prompt))
+    return rt
+}
+
+# Native skill state advances once per enabled model token. Opaque replay does
+# not modify either parser caches or the last active arbitration constraints.
+fn clock_skills(rt: Runtime, actor: int, token: tensor[int64, 1], enabled: tensor[int64, 1]) {
+    let output = Skills.step(rt.skills[actor], token, enabled)
+    launch(retain_enabled, (len(output) + 32) / 64, output, rt.constraints[actor], enabled, len(output))
+}
+
+# Pending and stopped calls leave all decoder positions unchanged.
+fn prepare(rt: Runtime) -> Progress.Outcome {
+    let progress=Progress.read(rt.control.output,rt.actors)
+    let ready=Progress.selected(progress)
+    if ready == None { return progress }
+    let initial = S.step(rt.bootstrap, 0, 0, contiguous(rt.control.output[0..rt.ns]))
+    launch(M.copy_segments, (2 * rt.actors * rt.context + 32) / 64, initial, rt.arena, rt.table, rt.prompt,
+        0, 2 * rt.actors, rt.context, len(rt.arena), len(rt.table), len(rt.prompt))
+    let reply = S.step(rt.reply, 0, 0, contiguous(rt.control.output[0..rt.ns]))
+    launch(M.copy_segments, (10 * rt.width + 32) / 64, reply, rt.arena, rt.table, rt.prompt,
+        rt.ns + 5, 10, rt.width, len(rt.arena), len(rt.table), len(rt.prompt))
+    launch(copy_prefix, (rt.ns + 32) / 64, reply, rt.control.output, rt.ns)
+    let next=Progress.read(rt.control.output,rt.actors)
+    let selected=Progress.selected(next)
+    if selected == None { return next }
+    let actor=unwrap(selected)
+
+    let base = 8 + actor * (15 + 3 * rt.inbox)
+    let pos = rt.control.output[base + 9]
+    let end = rt.control.output[base + 3]
+    let decoder = rt.bank.decoders[actor]
+    assert(D.position(decoder) == pos, "actor KV position differs from compiled state")
+    let token = zeros("int64", [1])
+    for p in pos..end {
+        launch(M.read_cell, 1, rt.arena, token, actor * rt.context + p)
+        D.step(decoder, token)
+        if p == 0 { clock_skills(rt, actor, token, tensor([1], "int64")) }
+    }
+    if end > pos { event(rt, 12, actor, 0, end - pos) }
+    return next
+}
+
+fn consume(rt: Runtime, token: tensor[int64, 1]) -> tensor[int64, 1] {
+    let actor = rt.control.output[1]
+    let ctrl = rt.constraints[actor]
+    let choice = A.accept(rt.control, token, ctrl)
+    let trace = zeros("int64", [7])
+    launch(choice_trace, 1, choice.control, token, ctrl, trace, rt.ns, actor)
+    launch(M.copy_segments, 1, choice.control, rt.arena, rt.table, rt.prompt, rt.ns + 7, 1, 1,
+        len(rt.arena), len(rt.table), len(rt.prompt))
+    let enabled = contiguous(choice.control[rt.ns + 6..rt.ns + 7])
+    clock_skills(rt, actor, token, enabled)
+    A.commit(rt.bank, rt.control, choice)
+    return trace
+}
+
+fn advance(rt: Runtime) -> tensor[int64, 1] {
+    let actor = rt.control.output[1]
+    let token = D.skill_sample(rt.bank.decoders[actor], rt.constraints[actor])
+    return consume(rt, token)
+}

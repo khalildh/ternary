@@ -78,6 +78,7 @@ type Dec = {
                                                                # 1 when it is steered ([] none); [the first position]
     PS: list[PStat],                                           # (scan) the rounding statistics' buffers while a chunk
                                                                # gathers them ([] otherwise)
+    padding: tensor[int32, 1], npadding: list[int],             # checkpoint padding; never a sampled token
     FS: list[PsBufs], hc: list[int]                            # (attn=fast) ps_*'s buffers; per layer its global heads,
                                                                # local heads and largest window (3 NL ints)
 }
@@ -85,7 +86,8 @@ type Dec = {
 # the buffers of the ps_* kernels (attn=fast; examples/hybrid_int_kernels.tern "stored int32 scores by head class") for
 # chunks of up to C positions: the scores S (g, C, nv 256) int32 and the chunks' maxima MB (g, C, nv) of up to G heads
 # of a head class at a time (g < R G), MS (m, Ss per query), the splits' partial sums PART (R H, C, NSP, DH)
-type PsBufs = { G: int, S: tensor[int32, 1], MB: tensor[int64, 1], MS: tensor[int64, 1], PART: tensor[int64, 1] }
+type PsBufs = { G: int, S: tensor[int32, 1], MB: tensor[int64, 1], MS: tensor[int64, 1], PART: tensor[int64, 1],
+                KMX: tensor[int64, 1], KMN: tensor[int64, 1], BT: tensor[int32, 1] }   # (sparse) sp_kst, sp_sel
 
 # scan's rounding statistics of a stored-scores chunk of up to C positions (examples/hybrid_int_kernels.tern pf_stat):
 # per layer, query and head the float sums sum_j r_j v^_j, sum_j (r_j - p_j) v^_j (STF: 4 elements of a word by 2) and
@@ -106,16 +108,90 @@ fn gain_name(c: HM.Cfg, i) {
     return format("{}.gm", HM.fdiv(i, 2))
 }
 
-# the config of a run directory (RUN/cfg.npy) and the parameters of one of its checkpoints (RUN/step_NNNNN, as
-# examples/hybrid_int_train.tern save_state writes them; the rule's state is not read)
-fn load_cfg(run) -> HM.Cfg { return HM.cfg_of(load_tensor(run + "/cfg.npy", "int64", 1)) }
+# Accept either a run directory or a checkpoint. Prepared checkpoints carry their
+# own cfg; trained checkpoints may share RUN/cfg.npy. A local cfg takes priority.
+# Parameters still come from the explicitly selected checkpoint below.
+fn load_cfg(run) -> HM.Cfg {
+    let path = run + "/cfg.npy"
+    if -file_exists(path) { path = run + "/../cfg.npy" }
+    assert(file_exists(path), "decoder: no cfg.npy in checkpoint or parent run")
+    return HM.cfg_of(load_tensor(path, "int64", 1))
+}
 fn load_params(c: HM.Cfg, dir) -> HM.Params {
+    return _load_params(c, dir, false, false)
+}
+
+# Frozen bases need W8 and row scales for forward/backward-through only. Avoid
+# allocating masters, full matrix gradients and momentum for inference or a
+# separate latent-module training pilot. The default loader remains trainable.
+fn load_params_frozen(c: HM.Cfg, dir) -> HM.Params {
+    return _load_params(c, dir, true, true)
+}
+
+fn load_params_inference(c: HM.Cfg, dir) -> HM.Params {
+    return _load_params(c, dir, true, false)
+}
+
+# Check the checkpoint writer's canonical little-endian, C-order int16 NPY
+# header before reading rows. Unusual legacy arrays keep load_tensor's semantics.
+fn frozen_master_offset(path: str, rows, cols) -> int {
+    let size = file_size(path)
+    if size < 12 { return 0 }
+    let h = read_bytes_at(path,0,12)
+    if h[0]!=147 | h[1]!=78 | h[2]!=85 | h[3]!=77 | h[4]!=80 | h[5]!=89 | h[7]!=0 { return 0 }
+    let start = 10
+    let length = h[8]+256*h[9]
+    if h[6]==2 | h[6]==3 {
+        start=12
+        length=length+65536*h[10]+16777216*h[11]
+    } else if h[6]!=1 { return 0 }
+    if length<=0 | length>2048 | length>size-start { return 0 }
+    let want = format("{{'descr': '<i2', 'fortran_order': False, 'shape': ({}, {}), }}",rows,cols)
+    if trim(bytes_str(read_bytes_at(path,start,length)))!=want { return 0 }
+    let offset = start+length
+    assert(rows>0 & cols>0 & size-offset>=2*rows*cols,"frozen master payload size")
+    return offset
+}
+
+# Same little-endian sign extension and rshr/cast as the trainer's row loader.
+# One call per chunk lets the collector reuse the temporary byte/int buffers.
+fn frozen_w8_rows(path: str, offset, w: tensor[int8,2], first, end) {
+    let cols = shape(w)[1]
+    let count = 2*cols*(end-first)
+    let bytes = read_bytes_at(path,offset+2*cols*first,count)
+    assert(len(bytes)==count,"short frozen master row read")
+    let halves = transpose(reshape(tensor_of(bytes),[-1,2]))
+    let v = halves[0]+halves[1]*256
+    assign(w[first..end],reshape(cast(rshr(where(ge(v,32768),v-65536,v),8),"int8"),[end-first,cols]))
+}
+
+fn frozen_w8(path: str, rows, cols) -> tensor[int8,2] {
+    let offset = frozen_master_offset(path,rows,cols)
+    if offset==0 { return cast(rshr(cast(load_tensor(path,"int16",2),"int64"),8),"int8") }
+    let w = zeros("int8",[rows,cols])
+    let step = max(1,HM.fdiv(131072,cols))
+    let first = 0
+    while first<rows {
+        let end = min(rows,first+step)
+        frozen_w8_rows(path,offset,w,first,end)
+        first=end
+    }
+    return w
+}
+
+fn _load_params(c: HM.Cfg, dir, frozen: logic, stream: logic) -> HM.Params {
     if c.NG > 0 { load_groups(c, dir) }
     let mats = []
     let gains = []
     for i in 0..HM.n_mats(c) {
         let p = dir + "/" + mat_name(c, i)
-        push(mats, HM.mat_of(load_tensor(p + ".npy", "int16", 2), load_tensor(p + ".e.npy", "int64", 1), 0))
+        let scales = load_tensor(p + ".e.npy", "int64", 1)
+        if frozen {
+            let dims = HM.mat_shape(c,i)
+            let w = zeros("int8", [0, 0])
+            if stream { w = frozen_w8(p+".npy",dims[0],dims[1]) } else { w = cast(rshr(cast(load_tensor(p+".npy", "int16", 2), "int64"), 8), "int8") }
+            push(mats, HM.mat_frozen(w,scales,0))
+        } else { push(mats, HM.mat_of(load_tensor(p+".npy","int16",2),scales,0)) }
     }
     for i in 0..2 * c.NL + 1 {
         push(gains, HM.gain_of(load_tensor(dir + "/" + gain_name(c, i) + ".npy", "int64", 1), 0))
@@ -129,6 +205,83 @@ fn load_groups(c: HM.Cfg, dir) {
     if -file_exists(p) { p = dir + "/../groups.npy" }
     if -file_exists(p) { panic(format("{}: a two-level head (cfg NG = {}) without groups.npy", dir, c.NG)) }
     HM.set_groups(c, load_tensor(p, "int64", 1))
+}
+
+# Policy updates change weights, not the inference architecture. Retain the
+# decoder workspaces, update the shared parameter buffers in place, and rebuild
+# every derived matrix representation. The caller invalidates ALL KV contexts.
+# The host additionally verifies tokenizer/tool/attention metadata before reload.
+fn reload_weights(d: Dec, dir: str) -> list[int] {
+    assert(-HM.sparse() & len(d.sv) == 0 & -HM.lora_on(), "weight reload requires a dense unsteered decoder")
+    let c = d.c
+    let costs = [0, 0, 0, 0]
+    if c.NG > 0 {
+        let path = dir + "/groups.npy"
+        if -file_exists(path) { path = dir + "/../groups.npy" }
+        let groups = load_tensor(path, "int64", 1)
+        assert(len(groups) == c.V, "weight reload changed vocabulary")
+        assert(tmin(cast(eq(groups, HM.groups()), "int64")) == 1, "weight reload changed group map")
+    }
+    for i in 0..HM.n_mats(c) {
+        let started = clock_ns()
+        let path = dir + "/" + mat_name(c, i)
+        let master = load_tensor(path + ".npy", "int16", 2)
+        let scales = load_tensor(path + ".e.npy", "int64", 1)
+        costs[0] = costs[0] + clock_ns() - started
+        started = clock_ns()
+        let dst = d.P.mats[i]
+        assert(HM.is_frozen(dst), "weight reload requires inference-only parameters")
+        assert(shape(master)[0] == shape(dst.W)[0] & shape(master)[1] == shape(dst.W)[1] &
+               len(scales) == len(dst.e), "weight reload changed matrix shape")
+        assign(dst.e, scales)
+        costs[1] = costs[1] + clock_ns() - started
+        started = clock_ns()
+        if d.gpu {
+            let trit = 0
+            if i == 0 & len(d.ET) > 0 { trit = 1 }
+            let count = shape(master)[0] * shape(master)[1]
+            gpu_batch_begin()
+            launch(K.dn_reload, HM.cdiv(count, 256), master, dst.W, count, trit)
+            gpu_batch_end()
+        } else { assign(dst.W, cast(rshr(cast(master, "int64"), 8), "int8")) }
+        costs[2] = costs[2] + clock_ns() - started
+    }
+    for i in 0..len(d.P.gains) {
+        let gain = load_tensor(dir + "/" + gain_name(c, i) + ".npy", "int64", 1)
+        assert(len(gain) == shape(d.P.gains[i].g)[1], "weight reload changed gain shape")
+        assign(d.P.gains[i].g, reshape(gain, [1, len(gain)]))
+    }
+    # All row-count contexts share this half-weight cache and sync flag.
+    d.X.G.sync[0] = 0
+    if d.mv {
+        let started = clock_ns()
+        gpu_batch_begin()
+        for i in 0..HM.n_mats(c) {
+            let W = d.P.mats[i].W
+            if i == 0 & len(d.ET) > 0 {
+                launch(K.dn_pack_t, HM.cdiv(c.V * (c.D / 16), 256), W, d.ET[0], c.V, c.D / 16)
+            } else {
+                let rows = shape(W)[0]
+                let cols = shape(W)[1]
+                let seg = cols
+                if i > 0 & HM.mat_kind_c(c, i) == "C" { seg = c.F }
+                let kw = HM.cdiv(cols, seg) * HM.cdiv(seg, 4)
+                launch(K.dn_pack, HM.cdiv(rows * kw, 256), W, d.PW[i], rows, cols, seg, kw)
+            }
+        }
+        gpu_batch_end()
+        costs[3] = clock_ns() - started
+    }
+    reset(d)
+    return costs
+}
+
+# Per-context output-head permutations must also be invalidated: these are
+# mutable derived weights even though the matrix half copies are shared.
+fn invalidate_weights(d: Dec) {
+    reset(d)
+    if len(d.X.H2B) > 0 { d.X.H2B[0].cur[0] = 0 }
+    for x in d.PX { if len(x.H2B) > 0 { x.H2B[0].cur[0] = 0 } }
 }
 
 # sparse pairs (HM.set_sparse; tern/intref_hybrid.py sparse_pairs) from a .npy of thresholds (NL, F^2) int64: for
@@ -317,6 +470,21 @@ let PREFILL = 128
 # tern/intref_hybrid_decode.py Decoder pbits: p = ((e << N) + Ss / 2) // Ss, O = rshr(sum p v^, N - 4), local heads
 # at 15; the CPU and every GPU attention kernel, examples/hybrid_int_kernels.tern hbits)
 fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
+    return new_opts_shared(c, P, R, Tmax, gpu, o, [])
+}
+
+fn actor_context(c: HM.Cfg, gpu: logic, shared: list[Dec]) -> HM.Ctx {
+    if len(shared) > 0 { return HM.infer_ctx(shared[0].X, c) }
+    return HM.ctx(c, gpu)
+}
+
+# Internal allocation path: immutable packed matrices can be shared by actor
+# descriptors; mutable contexts, positions, sampling state and K/V remain private.
+fn new_opts_shared(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int], shared: list[Dec]) -> Dec {
+    # Trainer imports can enable the gathered (target-group-only) head globally.
+    # Decoder kernels always expect full vocabulary score storage, even when a
+    # caller later enables lazy scoring. Reject before allocation or GPU writes.
+    assert(-HM.gathered(c), "decoder requires full vocabulary logits; gathered training head is enabled")
     let yarn = o[0]
     let ql = o[1]
     let ri = 1
@@ -326,10 +494,14 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
     if len(o) > 7 { if o[7] != 0 { pb = o[7] } }
     if pb == -1 { pb = pbits_auto(Tmax) }
     if pb < 15 | pb > PBITS_MAX { panic(format("hybrid_int_decode: pbits={}: 15..{} (or auto)", pb, PBITS_MAX)) }
-    let X = HM.ctx(with_bt(c, R, 1), gpu)
+    let X = actor_context(with_bt(c, R, 1), gpu, shared)
     let kt = Tabs { tab: zeros("int64", [1, 1, 1]), rc: zeros("int64", [1, 1]), rs: zeros("int64", [1, 1]) }
     let qt = kt
-    if ri == 1 {
+    if len(shared) > 0 {
+        let parent = shared[0]
+        kt = Tabs { tab: parent.tab, rc: parent.rc, rs: parent.rs }
+        qt = Tabs { tab: parent.tabq, rc: parent.rcq, rs: parent.rsq }
+    } else if ri == 1 {
         let (tk, tq) = ropeint.tables(Tmax, X.DH, c.T, yarn)
         kt = tabs_of(c, tk, Tmax, -gpu)
         qt = kt
@@ -350,7 +522,11 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
     let tabk = kt.tab
     let tabq = qt.tab
     for l in 0..c.NL { push(gf, zeros("int64", [c.H])) }
-    if HM.rope_glob_on() {
+    if len(shared) > 0 {
+        let parent = shared[0]
+        rg = parent.rg; gf = parent.gf
+        gc = [parent.rcg, parent.rsg, parent.rcgq, parent.rsgq]
+    } else if HM.rope_glob_on() {
         if ri != 1 { panic("hybrid_int_decode: rope_glob needs the integer RoPE tables (rope_int=1)") }
         rg = 1
         for l in 0..c.NL { gf[l] = HM.glob_flags(c, l) }
@@ -365,7 +541,9 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
     }
     let tabs = []
     let tabsq = []
-    if gpu {
+    if len(shared) > 0 {
+        tabs = shared[0].tabs; tabsq = shared[0].tabsq
+    } else if gpu {
         tabs = per_pos(tabk, Tmax, 1 + rg)
         tabsq = tabs
         if yarn > 0 | rg == 1 { tabsq = per_pos(tabq, Tmax, 1 + rg) }
@@ -439,7 +617,9 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
     if len(o) > 4 { et = o[4] }
     if et < -1 | et > 1 { panic(format("hybrid_int_decode: etrit={}: -1 (auto), 0 or 1", et)) }
     let ET = []
-    if mv & et != 0 & c.D % 16 == 0 {
+    if len(shared) > 0 {
+        ET = shared[0].ET
+    } else if mv & et != 0 & c.D % 16 == 0 {
         if is_trit(P.mats[0].W) {
             push(ET, zeros("int32", [c.V, c.D / 16]))
         } else if et == 1 {
@@ -450,7 +630,11 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
     }
     let PW = []
     let CW = []
-    if mv {
+    if len(shared) > 0 {
+        PW = shared[0].PW
+        CW = shared[0].CW
+    }
+    if mv & len(shared) == 0 {
         gpu_batch_begin()
         for i in 0..HM.n_mats(c) {
             let W = P.mats[i].W
@@ -489,9 +673,56 @@ fn new_opts(c: HM.Cfg, P: HM.Params, R, Tmax, gpu: logic, o: list[int]) -> Dec {
                  NK: zeros("int32", [R]), A2: zeros("int64", [R]), PART: zeros("int64", [R * SP_SPLIT * c.D]),
                  ql: ql, tab: tabk, tabq: tabq, pfc: pfc, PX: PX, PB: PB, qp: [2, rc, 96], ET: ET,
                  BX: [], BXC: [], h2: c.NG > 0, lz: [0], pb: pb, ri: ri, rg: rg, gf: gf, rcg: gc[0], rsg: gc[1],
-                 rcgq: gc[2], rsgq: gc[3], sv: [], so: [], st: [0], PS: [], FS: FS, hc: hc }
+                 rcgq: gc[2], rsgq: gc[3], sv: [], so: [], st: [0], PS: [], FS: FS, hc: hc,
+                 padding: zeros("int32", [c.V]), npadding: [0] }
     if wd & (Tmax > SPLIT_AT | -mv) { split_bufs(d) }
     return d
+}
+
+# Allocate a different row count with the same immutable weights and attention configuration.
+fn new_rows(parent: Dec, rows) -> Dec {
+    let o = [0, parent.ql, parent.pfc, parent.qp[1], -1, 0, parent.ri, parent.pb]
+    let child = new_opts_shared(parent.c, parent.P, rows, parent.Tmax, parent.gpu, o, [parent])
+    assert(child.mv == parent.mv & child.wd == parent.wd, "shared-prefix decoder features changed")
+    set_kvpack(child, parent.kp[0])
+    set_split(child, parent.split[0])
+    return Dec { rc: parent.rc, rs: parent.rs, rcq: parent.rcq, rsq: parent.rsq,
+                     tabs: parent.tabs, tabsq: parent.tabsq, tab: parent.tab, tabq: parent.tabq,
+                     rg: parent.rg, gf: parent.gf, rcg: parent.rcg, rsg: parent.rsg,
+                     rcgq: parent.rcgq, rsgq: parent.rsgq, padding: parent.padding,
+                     npadding: parent.npadding, fz: parent.fz, qp: parent.qp, ..child }
+}
+
+# An empty one-row actor with shared immutable model and packed matrices. No
+# checkpoint/cache files are written or loaded. The actor owns its mutable state.
+# This is allocation machinery; a compiled controller chooses which actor runs.
+fn new_actor(parent: Dec) -> Dec {
+    assert(parent.R == 1, "new_actor: actor descriptors have one row")
+    let o = [0, parent.ql, 0, parent.qp[1], -1, 0, parent.ri, parent.pb]
+    let child = new_opts_shared(parent.c, parent.P, 1, parent.Tmax, parent.gpu, o, [parent])
+    assert(child.mv == parent.mv & child.wd == parent.wd & child.sp == parent.sp,
+           "new_actor: decoder feature configuration changed")
+    return Dec { rc: parent.rc, rs: parent.rs, rcq: parent.rcq, rsq: parent.rsq,
+                 tabs: parent.tabs, tabsq: parent.tabsq, tab: parent.tab, tabq: parent.tabq,
+                 rg: parent.rg, gf: parent.gf, rcg: parent.rcg, rsg: parent.rsg,
+                 rcgq: parent.rcgq, rsgq: parent.rsgq, padding: parent.padding, npadding: parent.npadding, ..child }
+}
+
+fn load_padding(d: Dec, step: str) {
+    let path = step + "/padding.npy"
+    if -file_exists(path) { return () }
+    let ids = load_tensor(path, "int64", 1)
+    let count = zeros("int64", [max(d.c.NG, 1)])
+    for i in 0..len(ids) {
+        let v = ids[i]
+        assert(v >= 0 & v < d.c.V, "decoder: padding ID out of range")
+        d.padding[v] = 1
+        if d.h2 { count[HM.groups()[v]] = count[HM.groups()[v]] + 1 }
+    }
+    if d.h2 {
+        assert(tmax(count) < d.c.V / d.c.NG, "decoder: an entire group cannot be padding")
+    }
+    d.npadding[0] = len(ids)
 }
 
 # the guard of the RoPE tables in use (ropeint.hash: sum_i t_i (i + 1) mod (2^31 - 1), k's then q's): equal on two
@@ -545,6 +776,21 @@ fn set_fast_mb(mb) { FAST_MB[0] = max(mb, 1) }
 # the most splits of a query's keys in ps_pv (PART's NSP)
 let PS_SPLITS = 32
 
+# The block-sparse prefill (hybrid_int_gen sattn=W,N; tern/intref_sparse.py, docs/latent_sparse_attention.md
+# "Block-sparse prefill"): [on, the window W, the chosen blocks N]. attn=fast's chunks of 8 positions and more: each
+# query block of 64 positions of a global head reads key blocks of 64 only (block 0, the window's, the N of the
+# highest bound; sp_kst, sp_sel, ps_* through the table). Set before new.
+let SPARSE = [0, 256, 4]
+fn set_sparse_attn(w, n) {
+    if w < 1 | n < 0 { panic(format("sattn={},{}: a window of at least 1 key and 0 or more blocks", w, n)) }
+    SPARSE[0] = 1
+    SPARSE[1] = w
+    SPARSE[2] = n
+}
+fn sparse_on() -> logic { return SPARSE[0] > 0 }
+# the table's slots per (row, head, query block) (intref_sparse.nslots: a multiple of 4)
+fn sp_nsl() -> int { return 4 * HM.cdiv(3 + HM.fdiv(SPARSE[1] + 62, 64) + SPARSE[2], 4) }
+
 # per layer l: [its global heads, its local heads, its largest window] (3 NL ints, from HM's window vector)
 fn head_classes(c: HM.Cfg) -> list[int] {
     let w = HM.win_buf(c)
@@ -573,7 +819,11 @@ fn ps_nvl(c: HM.Cfg, Tmax, C, wl) -> int {
 fn ps_nv(c: HM.Cfg, hc: list[int], Tmax, C) -> int {
     let n = 1
     for l in 0..c.NL {
-        if hc[3 * l] > 0 { n = max(n, HM.cdiv(Tmax, 256)) }
+        if hc[3 * l] > 0 {
+            let ng = HM.cdiv(Tmax, 256)
+            if sparse_on() { ng = HM.fdiv(sp_nsl(), 4) }
+            n = max(n, ng)
+        }
         if hc[3 * l + 1] > 0 { n = max(n, ps_nvl(c, Tmax, C, hc[3 * l + 2])) }
     }
     return n
@@ -581,7 +831,13 @@ fn ps_nv(c: HM.Cfg, hc: list[int], Tmax, C) -> int {
 
 # the bytes of PsBufs for chunks of C positions, G heads per pass
 fn ps_bytes(c: HM.Cfg, R, Tmax, C, DH, G, hc: list[int]) -> int {
-    return R * G * C * ps_nv(c, hc, Tmax, C) * (4 * 256 + 8) + 8 * R * c.H * C * (PS_SPLITS * DH + 4)
+    return R * G * C * ps_nv(c, hc, Tmax, C) * (4 * 256 + 8) + 8 * R * c.H * C * (PS_SPLITS * DH + 4) + sp_bytes(c, R, Tmax, C, DH)
+}
+
+# (sparse) the bytes of sp_kst's statistics and sp_sel's table
+fn sp_bytes(c: HM.Cfg, R, Tmax, C, DH) -> int {
+    if SPARSE[0] == 0 { return 0 }
+    return 16 * R * c.H * HM.cdiv(Tmax, 64) * DH + 4 * R * c.H * HM.cdiv(C, 64) * sp_nsl()
 }
 
 # PsBufs with as many heads per pass (at most H) as FAST_MB allows (at least 1)
@@ -589,8 +845,15 @@ fn ps_bufs(c: HM.Cfg, hc: list[int], R, Tmax, C, DH) -> PsBufs {
     let G = 1
     while G < c.H & ps_bytes(c, R, Tmax, C, DH, G + 1, hc) <= FAST_MB[0] * 1048576 { G = G + 1 }
     let n = G * ps_nv(c, hc, Tmax, C)
+    let nst = 1
+    let nbt = 1
+    if sparse_on() {
+        nst = R * c.H * HM.cdiv(Tmax, 64) * DH
+        nbt = R * c.H * HM.cdiv(C, 64) * sp_nsl()
+    }
     return PsBufs { G: G, S: zeros("int32", [R * C * n * 256]), MB: zeros("int64", [R * C * n]),
-                    MS: zeros("int64", [4 * R * c.H * C]), PART: zeros("int64", [R * c.H * C * PS_SPLITS * DH]) }
+                    MS: zeros("int64", [4 * R * c.H * C]), PART: zeros("int64", [R * c.H * C * PS_SPLITS * DH]),
+                    KMX: zeros("int64", [nst]), KMN: zeros("int64", [nst]), BT: zeros("int32", [nbt]) }
 }
 
 # (tests, timing) the score kernel: 0 pf_sc (the ALUs, q as int32), 1 pf_sct for quantized queries (n_q packed as
@@ -762,6 +1025,22 @@ fn step(d: Dec, tok: tensor[int64, 1]) -> tensor[int32, 2] {
     return d.X.LOG
 }
 
+# Advance the existing private KV cache from Q16 residual vectors. This seam
+# intentionally excludes token embedding and final norm/head; H-Net owns them.
+fn residual_step(d: Dec, residual: tensor[int32, 2]) -> tensor[int32, 2] {
+    assert(d.pos[0] < d.Tmax, "decoder residual context full")
+    assert(len(residual) == d.R & shape(residual)[1] == d.c.D, "decoder residual shape")
+    assert(-d.gpu || d.mv, "decoder residual GPU requires matrix-vector path")
+    assign(d.X.X[0], residual)
+    if d.gpu {
+        gpu_batch_begin()
+        mv_layers(d, 0, d.c.NL)
+        gpu_batch_end()
+    } else { cpu_step_mode(d, zeros("int64", [d.R]), false, false) }
+    d.pos[0] = d.pos[0] + 1
+    return d.X.X[d.c.NL]
+}
+
 # RoPE of rows (R, D) Q12 at position p (layer l: rope_glob's tables on its global heads), clamped to +-(2^20 - 1)
 fn rope_at(d: Dec, x: tensor[int32, 2], p, q: logic, l) -> tensor[int64, 2] {
     let X = d.X
@@ -824,6 +1103,11 @@ fn pb_mults(d: Dec, l) -> (tensor[int64, 4], tensor[int64, 4]) {
 }
 
 fn cpu_step(d: Dec, tok: tensor[int64, 1]) {
+    cpu_step_mode(d, tok, true, true)
+}
+
+# Residual-entry clients share the exact same cached layers without a token head.
+fn cpu_step_mode(d: Dec, tok: tensor[int64, 1], embed: logic, head: logic) {
     let c = d.c
     let X = d.X
     let P = d.P
@@ -834,7 +1118,7 @@ fn cpu_step(d: Dec, tok: tensor[int64, 1]) {
     let p = d.pos[0]
     let L = p + 1
     let none = zeros("int32", [0, 0])
-    HM.embed(P.mats[0], tok, X.X[0])
+    if embed { HM.embed(P.mats[0], tok, X.X[0]) }
     for l in 0..c.NL {
         HM.inorm(X.X[l], P.gains[HM.gi(l, 0)].g[0], X.HQ[l], X.HA[l], c.D0)
         HM.lin(X.HQ[l], X.HA[l], P.mats[HM.mi(l, 0)], X.RAW, 20, HM.QKV_MAX, none, false)
@@ -871,9 +1155,11 @@ fn cpu_step(d: Dec, tok: tensor[int64, 1]) {
         HM.cube(X, l, P.mats[HM.mi(l, 3)])
         steer_cpu(d, X.X[l + 1], l, R, steer_row(d, p, R))
     }
-    HM.inorm(X.X[c.NL], P.gains[2 * c.NL].g[0], X.FQ, X.FA, c.D0)
-    HM.lin(X.FQ, X.FA, P.mats[0], X.LOG, 16, HM.HI32, none, false)
-    if d.h2 { HM.lin(X.FQ, X.FA, P.mats[HM.hi(c)], X.GL, 16, HM.HI32, none, false) }
+    if head {
+        HM.inorm(X.X[c.NL], P.gains[2 * c.NL].g[0], X.FQ, X.FA, c.D0)
+        HM.lin(X.FQ, X.FA, P.mats[0], X.LOG, 16, HM.HI32, none, false)
+        if d.h2 { HM.lin(X.FQ, X.FA, P.mats[HM.hi(c)], X.GL, 16, HM.HI32, none, false) }
+    }
 }
 
 # the head of the matrix-vector path on the final norm's words (QW, QA): the logits into Y.LOG and (two-level) the
@@ -957,7 +1243,10 @@ fn mvnorm(d: Dec, x: tensor[int32, 2], g: tensor[int64, 2]) {
 # the GPU step below MV_ROWS rows: eight dispatches per layer (examples/hybrid_int_kernels.tern dn_norm, dn_lin (qkv),
 # dn_attn, dn_quant, dn_lin (o), dn_norm, dn_lin (xy), dn_cube; past SPLIT_AT positions attn_split's four instead of
 # dn_attn; set_fuse: norms / quantizations fused into the products, 5 to 8)
-fn mv_step(d: Dec, tok: tensor[int64, 1]) {
+# Exact block-range interface for in-forward experiments. The caller owns the
+# GPU batch, embedding/final head and position advance. Original mv_step below
+# uses precisely the same kernels in the same order through this interface.
+fn mv_layers(d: Dec, lo: int, hi: int) {
     let c = d.c
     let X = d.X
     let G = X.G
@@ -965,9 +1254,8 @@ fn mv_step(d: Dec, tok: tensor[int64, 1]) {
     let D = c.D
     let R = d.R
     let p = d.pos[0]
-    gpu_batch_begin()
-    embed_gpu(d, tok, X.X[0], R, G.SAT)
-    for l in 0..c.NL {
+    assert(lo >= 0 & hi >= lo & hi <= c.NL, "decoder layer range")
+    for l in lo..hi {
         let g0 = P.gains[HM.gi(l, 0)].g
         if c.GT > 0 {                                 # the output gate's z = lin(h, L.g) (the norm's words, then dn_lin)
             mvnorm(d, X.X[l], g0)
@@ -998,8 +1286,14 @@ fn mv_step(d: Dec, tok: tensor[int64, 1]) {
         }
         steer_gpu(d, X.X[l + 1], l, R, steer_row(d, p, R))
     }
-    mvnorm(d, X.X[c.NL], P.gains[2 * c.NL].g)
-    mv_head(d, X)
+}
+
+fn mv_step(d: Dec, tok: tensor[int64, 1]) {
+    gpu_batch_begin()
+    embed_gpu(d, tok, d.X.X[0], d.R, d.X.G.SAT)
+    mv_layers(d, 0, d.c.NL)
+    mvnorm(d, d.X.X[d.c.NL], d.P.gains[2 * d.c.NL].g)
+    mv_head(d, d.X)
     gpu_batch_end()
 }
 
@@ -1099,6 +1393,7 @@ fn pf_attn_b(d: Dec, l, RAW: tensor[int32, 2], C, O: tensor[int32, 2], SAT: tens
         ps_attn(d, l, C, O, SAT, bd)
         return ()
     }
+    if sparse_on() & C >= 8 & bd == 0 { panic("sattn=: the block-sparse prefill runs in attn=fast (the GPU, DH <= 96)") }
     if d.qp[1] == 1 & C >= 8 {
         # the recomputed attention: the chunk maxima, the chunks' sums of iexp, P v^, each pass recomputing the scores
         let nd = HM.cdiv(DH, d.qp[2])
@@ -1146,6 +1441,16 @@ fn ps_attn(d: Dec, l, C, O: tensor[int32, 2], SAT: tensor[int32, 1], bd) {
     let WB = HM.win_buf(c)
     let wo = HM.win_off(c, l)
     let nsp = [1, 1]
+    let nsl = 0
+    if sparse_on() & bd == 0 & d.hc[3 * l] > 0 {
+        # the block-sparse prefill: the key blocks' statistics, then each query block's table (its global heads)
+        nsl = sp_nsl()
+        let NBT = HM.cdiv(d.Tmax, 64)
+        launch(K.sp_kst, HM.cdiv(R * c.H * HM.cdiv(p0 + C, 64) * DH, 256), d.KW[l], d.KS[l], F.KMX, F.KMN, R, c.H, DH,
+               p0 + C, NBT, d.kp[0])
+        launch(K.sp_sel, R * c.H * HM.cdiv(C, 64), B.QB, B.QS, F.KMX, F.KMN, F.BT, R, p0, C, c.H, DH, NBT, nsl,
+               SPARSE[1], SPARSE[2], WB, wo)
+    }
     for cls in 0..2 {
         let nh = d.hc[3 * l + cls]
         if nh == 0 { continue }
@@ -1156,6 +1461,11 @@ fn ps_attn(d: Dec, l, C, O: tensor[int32, 2], SAT: tensor[int32, 1], bd) {
             ns = min(HM.cdiv(HM.sinks(c), 256), cl)
         }
         let nv = ns + nkc - cl
+        let tsl = 0                                   # (the class's table slots: the global heads' with sparse)
+        if cls == 0 & nsl > 0 {
+            nv = HM.fdiv(nsl, 4)
+            tsl = nsl
+        }
         let cpt = HM.cdiv(nv, PS_SPLITS)
         nsp[cls] = HM.cdiv(nv, cpt)
         let k0 = 0
@@ -1163,14 +1473,15 @@ fn ps_attn(d: Dec, l, C, O: tensor[int32, 2], SAT: tensor[int32, 1], bd) {
             let n = min(F.G, nh - k0)
             for z in 0..PS_REP[0] {
                 launch(K.ps_qk, [nsp[cls], HM.cdiv(C, 64), R * n], B.QB, B.QS, d.KW[l], d.KS[l], F.S, F.MB, R, p0, C,
-                       c.H, DH, d.X.isq, c.KVQ, bd, d.kp[0], WB, wo, cls, n, k0, ns, cl, nv, cpt)
+                       c.H, DH, d.X.isq, c.KVQ, bd, d.kp[0], WB, wo, cls, n, k0, ns, cl, nv, cpt, F.BT, tsl)
             }
             for z in 0..PS_REP[1] {
-                launch(K.ps_st, R * n * C, F.S, F.MB, F.MS, p0, C, c.H, bd, WB, wo, cls, n, k0, ns, cl, nv, d.pb)
+                launch(K.ps_st, R * n * C, F.S, F.MB, F.MS, p0, C, c.H, bd, WB, wo, cls, n, k0, ns, cl, nv, d.pb, F.BT,
+                       tsl)
             }
             for z in 0..PS_REP[2] {
                 launch(K.ps_pv, [nsp[cls], HM.cdiv(C, 64), R * n], F.S, F.MS, d.VW[l], d.VS[l], F.PART, R, p0, C, c.H,
-                       DH, ps_pw(c.KVQ), bd, d.kp[0], WB, wo, d.pb, cls, n, k0, ns, cl, nv, cpt, PS_SPLITS)
+                       DH, ps_pw(c.KVQ), bd, d.kp[0], WB, wo, d.pb, cls, n, k0, ns, cl, nv, cpt, PS_SPLITS, F.BT, tsl)
             }
             k0 = k0 + n
         }
@@ -2017,11 +2328,87 @@ fn sample_launch(d: Dec, slot, temp, top_k, seed) {
         if len(d.ET) > 0 { pe = d.ET[0] }                 # (a trit E: its packed codes)
         launch(K.dn_head2, d.R, d.QW, d.QA, d.PW[ng], d.P.mats[ng].e, pe, d.P.mats[0].e, HM.GMEM32[0], d.TOK, d.OUT,
                d.X.G.SAT, HM.cdiv(c.D, 4), c.NG, HM.fdiv(c.V, c.NG), temp, eff_k(c.V, top_k), HM.prng_key(seed, d.pos[0]),
-               d.R, slot, etrit(d))
+               d.R, slot, etrit(d), d.padding, d.npadding[0], d.TOK, 0, d.TOK)
         return ()
     }
     launch(K.dn_sample, d.R, d.X.LOG, d.TOK, d.OUT, d.c.V, temp, eff_k(d.c.V, top_k),
            HM.prng_key(seed, d.pos[0]), d.R, slot)
+}
+
+# Independent row seeds preserve the single-row sampler's exact PRNG streams.
+# Group/token draws use elements 0/1 for every row, not row/R+row.
+fn sample_independent(d: Dec, seeds: list[int], temp, active: list[int]) -> tensor[int64, 1] {
+    assert(len(seeds) == d.R & len(active) == d.R & d.h2, "independent sampling requires one seed per row and grouped head")
+    if d.gpu {
+        assert(d.mv, "independent GPU sampling requires matrix-vector decoder")
+        let keys = []
+        for r in 0..d.R {
+            if active[r] != 0 { push(keys, HM.prng_key(seeds[r], d.pos[0])) } else { push(keys, -1) }
+        }
+        let c = d.c
+        let ng = HM.hi(c)
+        let pe = d.PW[0]
+        if len(d.ET) > 0 { pe = d.ET[0] }
+        gpu_batch_begin()
+        launch(K.dn_head2, d.R, d.QW, d.QA, d.PW[ng], d.P.mats[ng].e, pe, d.P.mats[0].e,
+               HM.GMEM32[0], d.TOK, d.OUT, d.X.G.SAT, HM.cdiv(c.D, 4), c.NG,
+               HM.fdiv(c.V, c.NG), temp, c.V, 0, d.R, 0, etrit(d), d.padding, d.npadding[0],
+               tensor(keys, "int64"), 1, d.TOK)
+        gpu_batch_end()
+        return contiguous(d.OUT[0])
+    }
+    let ids = []
+    for r in 0..d.R {
+        if active[r] != 0 {
+            push(ids, sample_masked(d, d.X.LOG[r], d.X.GL[r], [temp, 0, seeds[r], d.pos[0], 0, 1]))
+        } else { push(ids, 0) }
+    }
+    return tensor(ids, "int64")
+}
+
+# Logical attempts may share one computed row but always draw independently.
+fn sample_shared(d: Dec, seeds: list[int], temp, active: list[int], owners: list[int], out: tensor[int64, 1]) {
+    let R = len(seeds)
+    assert(len(active) == R & len(owners) == R & len(out) == R & d.h2, "shared sampler row mismatch")
+    let keys = []
+    for r in 0..R {
+        assert(owners[r] >= 0 & owners[r] < d.R, "shared sampler owner outside cache")
+        if active[r] != 0 { push(keys, HM.prng_key(seeds[r], d.pos[0])) } else { push(keys, -1) }
+    }
+    if d.gpu {
+        assert(d.mv, "shared sampling requires matrix-vector decoder")
+        let pe = d.PW[0]
+        if len(d.ET) > 0 { pe = d.ET[0] }
+        let ng = HM.hi(d.c)
+        gpu_batch_begin()
+        launch(K.dn_head2, R, d.QW, d.QA, d.PW[ng], d.P.mats[ng].e, pe, d.P.mats[0].e,
+               HM.GMEM32[0], out, out, d.X.G.SAT, HM.cdiv(d.c.D, 4), d.c.NG,
+               HM.fdiv(d.c.V, d.c.NG), temp, d.c.V, 0, R, 0, etrit(d), d.padding, d.npadding[0],
+               tensor(keys, "int64"), 2, tensor(owners, "int64"))
+        gpu_batch_end()
+    } else {
+        for r in 0..R {
+            out[r] = 0
+            if active[r] != 0 { out[r] = sample_masked(d, d.X.LOG[owners[r]], d.X.GL[owners[r]],
+                                                    [temp, 0, seeds[r], d.pos[0], 0, 1]) }
+        }
+    }
+}
+
+# Exact greedy joint-Q30 selection constrained by compiled circuit outputs.
+# CTRL=[force,token,deny0,...]. Forced tokens bypass distribution; denial filters
+# candidates without renormalizing groups. Padding is excluded from member softmax.
+# The final norm words must have been produced by step/steps; set_lazy may skip E.
+fn skill_sample(d: Dec, ctrl: tensor[int64, 1]) -> tensor[int64, 1] {
+    assert(d.mv & d.h2, "compiled skill readout requires GPU matrix-vector grouped decoder")
+    assert(len(ctrl) >= d.c.V + 2, "compiled skill control vocabulary mismatch")
+    let pe = d.PW[0]
+    if len(d.ET) > 0 { pe = d.ET[0] }
+    let ng = HM.hi(d.c)
+    launch(K.skill_head2, d.R, d.QW, d.QA, d.PW[ng], d.P.mats[ng].e, pe, d.P.mats[0].e,
+           HM.GMEM32[0], d.TOK, d.OUT, d.X.G.SAT, d.padding, ctrl, HM.cdiv(d.c.D, 4), d.c.NG,
+           HM.fdiv(d.c.V, d.c.NG), d.R, etrit(d))
+    return d.TOK
 }
 
 # sample (below) on the GPU: the tokens (R) drawn from the current logits (ctr = the position), kept on the GPU as
@@ -2313,6 +2700,42 @@ fn sample2(lg: tensor[int32, 1], gl: tensor[int32, 1], temp, top_k, seed, ctr, r
     let g = sample(gl, temp, top_k, seed, ctr, row)
     let j = sample(cast(group_scores(lg, g), "int32"), temp, top_k, seed, ctr, R + row)
     return HM.members()[g][j]
+}
+
+# Padding excludes nonexistent vocabulary slots within their group. It does not
+# alter group scores, and is separate from dynamic skill masks/readout.
+fn sample_masked(d: Dec, lg: tensor[int32, 1], gl: tensor[int32, 1], opts: list[int]) -> int {
+    let temp = opts[0]
+    let top_k = opts[1]
+    let seed = opts[2]
+    let ctr = opts[3]
+    let row = opts[4]
+    let R = opts[5]
+    if d.npadding[0] == 0 { return sample2(lg, gl, temp, top_k, seed, ctr, row, R) }
+    if -d.h2 { panic("decoder: padding metadata currently requires a grouped head") }
+    let pg = isoft30(cast(gl, "int64"))
+    let chosen_group = -1
+    if temp > 0 { chosen_group = sample(gl, temp, top_k, seed, ctr, row) }
+    let best_token = -1
+    let best_p = -1
+    for g in 0..len(pg) {
+        if chosen_group < 0 | g == chosen_group {
+            let ids: list[int] = []
+            let mem = HM.members()[g]
+            for j in 0..len(mem) { if d.padding[mem[j]] == 0 { push(ids, mem[j]) } }
+            let kept = tensor(ids, "int64")
+            let scores = take(lg, kept)
+            if temp > 0 { return kept[sample(scores, temp, top_k, seed, ctr, R + row)] }
+            let probs = rshr(isoft30(cast(scores, "int64")) * pg[g], 30)
+            for j in 0..len(ids) {
+                if probs[j] > best_p | (probs[j] == best_p & (best_token < 0 | ids[j] < best_token)) {
+                    best_p = probs[j]
+                    best_token = ids[j]
+                }
+            }
+        }
+    }
+    return best_token
 }
 
 # The full distribution (tern/intref_head2.py full_dist) of one row: p(v) Q30 for every token, group by group

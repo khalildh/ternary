@@ -1,0 +1,15 @@
+# SUPPLIED protected-delivery fixture: validates paging, not physical admission.
+import skill_provider_tape as Tape
+import skill_runtime as S
+let a=args()
+let engine=S.load(a[0])
+let projector=S.load(a[1])
+let maps=load_tensor(a[2],"int64",2)
+let payload=load_tensor(a[3],"int8",1)
+let c=load_tensor(a[4],"int64",1)
+let config:list[int]=[]
+for i in 0..len(c) { push(config,c[i]) }
+let port=Tape.make(engine,projector,maps,config)
+assert(Tape.install_payload(port,payload),"fixture byte installation")
+save_tensor(a[5]+".cache.npy",engine.cache)
+save_tensor(a[5]+".pages.npy",engine.pages)

@@ -1,0 +1,58 @@
+test_A_seencombo_literaltmpl | cov lit/para: 1.0 1.0
+  literal supplied select [0.994, 0.989, 0.987] order [1.0, 1.0, 1.0] answer [0.994, 0.99, 0.988]
+  literal absent   select [0.152, 0.165, 0.149] order [1.0, 0.925, 0.656] answer [0.186, 0.189, 0.162]
+  literal shuffled select [0.001, 0.003, 0.003] order [1.0, 0.0, 1.0] answer [0.035, 0.041, 0.037]
+  para    supplied select [0.994, 1.0, 1.0] order [1.0, 1.0, 1.0] answer [0.995, 1.0, 1.0]
+  para    absent   select [0.161, 0.16, 0.165] order [0.584, 0.867, 0.633] answer [0.171, 0.189, 0.181]
+  para    shuffled select [0.001, 0.0, 0.0] order [0.0, 0.0, 0.0] answer [0.036, 0.038, 0.035]
+test_B_newcombo_literaltmpl | cov lit/para: 1.0 1.0
+  literal supplied select [0.74, 0.317, 0.536] order [1.0, 0.0, 1.0] answer [0.752, 0.341, 0.582]
+  literal absent   select [0.167, 0.167, 0.172] order [0.51, 0.0, 0.485] answer [0.179, 0.166, 0.189]
+  literal shuffled select [0.049, 0.134, 0.097] order [0.194, 0.053, 0.129] answer [0.07, 0.131, 0.099]
+  para    supplied select [0.745, 0.497, 0.905] order [0.995, 0.833, 1.0] answer [0.764, 0.524, 0.909]
+  para    absent   select [0.167, 0.157, 0.166] order [0.479, 0.573, 0.479] answer [0.191, 0.185, 0.185]
+  para    shuffled select [0.053, 0.102, 0.022] order [0.0, 0.02, 0.0] answer [0.079, 0.099, 0.074]
+test_C_seencombo_heldouttmpl | cov lit/para: 0.509 1.0
+  literal supplied select [0.265, 0.226, 0.227] order [0.723, 0.667, 0.851] answer [0.271, 0.232, 0.246]
+  literal absent   select [0.166, 0.17, 0.154] order [0.48, 0.465, 0.542] answer [0.17, 0.17, 0.165]
+  literal shuffled select [0.141, 0.141, 0.15] order [0.424, 0.478, 0.448] answer [0.143, 0.143, 0.154]
+  para    supplied select [0.867, 0.868, 0.911] order [0.986, 0.962, 0.986] answer [0.869, 0.865, 0.909]
+  para    absent   select [0.167, 0.16, 0.152] order [0.664, 0.619, 0.467] answer [0.18, 0.172, 0.16]
+  para    shuffled select [0.025, 0.026, 0.015] order [0.636, 0.462, 0.375] answer [0.053, 0.061, 0.054]
+test_D_newcombo_heldouttmpl | cov lit/para: 0.539 1.0
+  literal supplied select [0.296, 0.142, 0.209] order [0.664, 0.368, 0.852] answer [0.299, 0.176, 0.243]
+  literal absent   select [0.166, 0.16, 0.176] order [0.675, 0.364, 0.415] answer [0.191, 0.172, 0.181]
+  literal shuffled select [0.151, 0.175, 0.15] order [0.603, 0.539, 0.564] answer [0.17, 0.183, 0.157]
+  para    supplied select [0.636, 0.405, 0.79] order [0.489, 0.566, 0.987] answer [0.593, 0.431, 0.803]
+  para    absent   select [0.171, 0.162, 0.152] order [0.388, 0.193, 0.291] answer [0.188, 0.171, 0.162]
+  para    shuffled select [0.076, 0.111, 0.037] order [0.157, 0.113, 0.25] answer [0.095, 0.116, 0.067]
+test_E_seencombo_paratraintmpl | cov lit/para: 0.532 1.0
+  literal supplied select [0.336, 0.311, 0.322] order [0.802, 0.811, 0.881] answer [0.352, 0.323, 0.336]
+  literal absent   select [0.158, 0.152, 0.171] order [0.595, 0.466, 0.5] answer [0.173, 0.155, 0.179]
+  literal shuffled select [0.138, 0.14, 0.148] order [0.561, 0.517, 0.463] answer [0.158, 0.148, 0.152]
+  para    supplied select [0.993, 1.0, 0.999] order [1.0, 1.0, 1.0] answer [0.994, 1.0, 0.999]
+  para    absent   select [0.166, 0.164, 0.174] order [0.705, 0.682, 0.578] answer [0.185, 0.178, 0.181]
+  para    shuffled select [0.001, 0.0, 0.001] order [1.0, 0.0, 0.0] answer [0.042, 0.037, 0.041]
+test_F_seencombo_OOVverbwords | cov lit/para: 0.779 0.821
+  literal supplied select [0.261, 0.294, 0.164] order [0.02, 0.0, 0.092] answer [0.223, 0.212, 0.17]
+  literal absent   select [0.159, 0.151, 0.176] order [0.522, 0.107, 0.565] answer [0.164, 0.143, 0.194]
+  literal shuffled select [0.153, 0.139, 0.172] order [0.569, 0.147, 0.454] answer [0.164, 0.141, 0.178]
+  para    supplied select [0.35, 0.567, 0.655] order [0.593, 0.925, 0.803] answer [0.367, 0.578, 0.632]
+  para    absent   select [0.171, 0.192, 0.17] order [0.569, 0.364, 0.516] answer [0.177, 0.191, 0.171]
+  para    shuffled select [0.121, 0.092, 0.071] order [0.602, 0.539, 0.483] answer [0.134, 0.105, 0.086]
+test_G_seencombo_heldoutframe_canonicalphrase | cov lit/para: 0.719 1.0
+  literal supplied select [0.541, 0.432, 0.482] order [0.984, 0.926, 0.972] answer [0.559, 0.444, 0.501]
+  literal absent   select [0.169, 0.163, 0.167] order [0.567, 0.413, 0.468] answer [0.178, 0.172, 0.171]
+  literal shuffled select [0.089, 0.12, 0.103] order [0.385, 0.384, 0.41] answer [0.102, 0.124, 0.116]
+  para    supplied select [0.882, 0.887, 0.913] order [1.0, 0.933, 1.0] answer [0.888, 0.877, 0.915]
+  para    absent   select [0.175, 0.168, 0.165] order [0.631, 0.741, 0.56] answer [0.187, 0.18, 0.173]
+  para    shuffled select [0.023, 0.021, 0.015] order [0.412, 0.893, 0.778] answer [0.056, 0.054, 0.05]
+selected steps {'literal': [2500, 2000, 2000], 'para': [4000, 4000, 2500]} train s {'literal': [636, 645, 638], 'para': [636, 641, 649]}
+PARA {'request': 'what is the minimum of <n1> and <n2> and double it , please ?', 'numbers_in_text': [-2, 7], 'picked_def': 'takes two whole numbers ; result is the larger of the second input and the first input , then multiplied by two', 'correct_def': 'takes two whole numbers ; result is the smaller of the second input and the first input , then multiplied by two', 'swap': True, 'call': 'CALL 600 (7,-2)', 'result': 14, 'expected': -4, 'ok': False}
+PARA {'request': 'can you tell me <n1> plus <n2> and then the next integer after that ?', 'numbers_in_text': [0, 6], 'picked_def': 'takes two whole numbers ; result is the sum of the second input and the first input , then increased by one', 'correct_def': 'takes two whole numbers ; result is the sum of the second input and the first input , then increased by one', 'swap': True, 'call': 'CALL 643 (6,0)', 'result': 7, 'expected': 7, 'ok': True}
+PARA {'request': 'what is the maximum of <n1> and <n2> and double it , please ?', 'numbers_in_text': [13, 8], 'picked_def': 'takes two whole numbers ; result is the larger of the second input and the first input , then multiplied by two', 'correct_def': 'takes two whole numbers ; result is the larger of the second input and the first input , then multiplied by two', 'swap': True, 'call': 'CALL 600 (8,13)', 'result': 26, 'expected': 26, 'ok': True}
+PARA {'request': 'please work out the minimum of <n1> and <n2> and double it .', 'numbers_in_text': [11, 3], 'picked_def': 'takes two whole numbers ; result is the smaller of the second input and the first input , then multiplied by two', 'correct_def': 'takes two whole numbers ; result is the smaller of the second input and the first input , then multiplied by two', 'swap': True, 'call': 'CALL 229 (3,11)', 'result': 6, 'expected': 6, 'ok': True}
+LIT {'request': 'what is the minimum of <n1> and <n2> and double it , please ?', 'numbers_in_text': [-2, 7], 'picked_def': 'takes two whole numbers ; result is the smaller of the second input and the first input , then multiplied by two', 'correct_def': 'takes two whole numbers ; result is the smaller of the second input and the first input , then multiplied by two', 'swap': True, 'call': 'CALL 229 (7,-2)', 'result': -4, 'expected': -4, 'ok': True}
+LIT {'request': 'can you tell me <n1> plus <n2> and then the next integer after that ?', 'numbers_in_text': [0, 6], 'picked_def': 'takes two whole numbers ; result is the product of the second input and the first input , then multiplied by two', 'correct_def': 'takes two whole numbers ; result is the sum of the second input and the first input , then increased by one', 'swap': True, 'call': 'CALL 193 (6,0)', 'result': 0, 'expected': 7, 'ok': False}
+LIT {'request': 'what is the maximum of <n1> and <n2> and double it , please ?', 'numbers_in_text': [13, 8], 'picked_def': 'takes two whole numbers ; result is the remainder of the first input divided by the second input , then multiplied by two', 'correct_def': 'takes two whole numbers ; result is the larger of the second input and the first input , then multiplied by two', 'swap': False, 'call': 'CALL 127 (13,8)', 'result': 10, 'expected': 26, 'ok': False}
+LIT {'request': 'please work out the minimum of <n1> and <n2> and double it .', 'numbers_in_text': [11, 3], 'picked_def': 'takes two whole numbers ; result is the smaller of the second input and the first input , then decreased by one', 'correct_def': 'takes two whole numbers ; result is the smaller of the second input and the first input , then multiplied by two', 'swap': True, 'call': 'CALL 121 (3,11)', 'result': 2, 'expected': 6, 'ok': False}

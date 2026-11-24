@@ -1,0 +1,50 @@
+# Read-only ALL heldout prefix projection from the sealed native record stream.
+# No task selection or model inference: preserve every VALID/TEST record order.
+import sha256 as H
+import train_files as Files
+
+fn export_split(index: tensor[int64, 2], question: tensor[int64, 1], split: int, name: str, out: str) {
+    let count = 0
+    let width = 0
+    for i in 0..shape(index)[0] {
+        if index[i][0] == split { count = count + 1; width = max(width,index[i][2]+4) }
+    }
+    assert(count > 0 & count <= 10000 & width > 4 & width <= 512, "native prefix bounded split")
+    let prefixes = zeros("int64", [count,width])
+    let lengths = zeros("int64", [count])
+    let records = zeros("int64", [count])
+    let row = 0
+    for i in 0..shape(index)[0] {
+        if index[i][0] != split { continue }
+        let q = index[i][1]
+        let n = index[i][2]
+        assert(q >= 0 & n > 0 & q+n <= len(question), "native prefix question bounds")
+        prefixes[row][0] = 0
+        prefixes[row][1] = 2
+        for j in 0..n { prefixes[row][2+j] = question[q+j] }
+        prefixes[row][2+n] = 4
+        prefixes[row][3+n] = 3
+        lengths[row] = n+4
+        records[row] = i
+        row = row+1
+    }
+    save_tensor(out + "/" + name + ".prefixes.npy",prefixes)
+    save_tensor(out + "/" + name + ".lengths.npy",lengths)
+    save_tensor(out + "/" + name + ".record_indices.npy",records)
+}
+let a = args()
+assert(len(a) == 3, "VERIFIED_RECORDS OUT INVENTORY_SHA256")
+assert(H.hex_bytes(read_bytes(a[0]+"/inventory.tsv")) == a[2], "native prefix inventory pin")
+for line in split(read_file(a[0]+"/inventory.tsv"),"\n") {
+    if len(line) == 0 { continue }
+    let p = split(line,"\t")
+    assert(len(p) == 2 & -contains(p[0],"..") & -starts_with(p[0],"/"), "native prefix relative path")
+    assert(H.hex_bytes(read_bytes(a[0]+"/"+p[0])) == p[1], "native prefix input changed")
+}
+assert(-file_exists(a[1]+"/valid.prefixes.npy"), "native prefix output exists")
+Files.make_dir(a[1])
+let index = load_tensor(a[0]+"/index.npy","int64",2)
+let question = load_tensor(a[0]+"/questions.npy","int64",1)
+assert(shape(index)[1] == 5, "native prefix index schema")
+export_split(index,question,1,"valid",a[1])
+export_split(index,question,2,"test",a[1])

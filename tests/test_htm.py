@@ -131,3 +131,69 @@ def test_tern_htm_compiled(tmp_path):
     r = check_full("ternary", "ternary", 130, 3, tmp_path, columns=256, k=20, cells=4, compiled=True)
     assert r["segments"] > 0 and r["inhibitory"] > 0
     assert r["same_raw"] and r["same_lik"] and r["same_synapses"] and r["same_sp"]
+
+
+def test_emeans_law_and_defaults():
+    from htm.core import emeans_law
+
+    B, a = emeans_law(20000, 1024)
+    assert B == 525 and abs(a - 0.1106) < 1e-3  # e-means' default law: n = steps, k = columns
+    assert emeans_law(20000, 1024, batch=1)[0] == 1 and emeans_law(20000, 1024, batch=1)[1] < 1e-3
+    # the default pooler is untouched by the new options
+    a, b = SpatialPooler(170, 64, 4, seed=1), SpatialPooler(170, 64, 4, seed=1, learn="hebb", boost=0.0)
+    xs = [ScalarEncoder().encode(v) for v in make_series(1, n=50).x]
+    assert all(np.array_equal(a.step(x), b.step(x)) for x in xs) and np.array_equal(a.w, b.w)
+
+
+@pytest.mark.parametrize("mode", ["float", "int", "ternary"])
+def test_emeans_pooler_moves_centroids(mode):
+    """A winner's centroid S / N moves toward its inputs; a loser's stays put. Per step and per batch."""
+    x = np.array([1, 1, 1, 0, 0, 0], np.int8)
+    for batch in (1, 4):
+        sp = SpatialPooler(6, columns=2, k=1, potential=1.0, mode=mode, seed=0, learn="emeans", batch=batch,
+                           alpha=0.25, n_hint=100)
+        sp.prio[:] = [1, 0]
+        sp.S = sp.S * 0 + (sp.N[:, None] // 2 if mode != "float" else sp.N[:, None] / 2)  # every centroid at 0.5
+        c1 = (sp.S[1] / sp.N[1]).copy()
+        for _ in range(40):
+            sp.learn(x, np.array([0]))
+            sp.t += 1
+        c0 = sp.S[0] / sp.N[0]
+        assert (c0[:3] > 0.95).all() and (c0[3:] < 0.05).all(), c0
+        assert np.allclose(sp.S[1] / sp.N[1], c1, atol=1e-3)
+        if mode != "float":
+            assert sp.w[0].tolist() == [1, 1, 1] + ([-1] * 3 if mode == "ternary" else [0] * 3)
+
+
+def test_nab_scorer():
+    from htm.nab import nab_score
+
+    wins = [(100, 119), (300, 339)]
+    perfect = np.zeros(500)
+    perfect[[100, 300]] = 1
+    assert abs(nab_score([(perfect, wins)])["score"] - 100) < 1e-9
+    assert nab_score([(np.zeros(500), wins)])["score"] == 0
+    late = np.zeros(500)
+    late[[119, 339]] = 1  # detected at the windows' last rows: worth less than at their starts
+    r = nab_score([(late, wins)])
+    assert r["tp"] == 2 and 50 < r["score"] < 100
+
+
+@pytest.mark.parametrize("mode,batch", [("int", 16), ("ternary", 1)])
+def test_tern_htm_emeans_bit_exact(mode, batch, tmp_path):
+    """examples/htm.tern with the e-means pooler (integer S / N, alpha = 2^-shift) against Python."""
+    from htm.check_tern import check_full
+
+    sp_kw = dict(learn="emeans", batch=batch, n_hint=110)
+    r = check_full(mode, mode, steps=110, seed=2, out_dir=tmp_path, columns=128, k=10, cells=4, sp_kw=sp_kw)
+    assert r["same_raw"] and r["same_lik"] and r["same_synapses"] and r["same_sp"]
+    assert r["segments"] > 0 and r["mean_raw"] < 1.0
+
+
+@native
+def test_tern_htm_emeans_compiled(tmp_path):
+    from htm.check_tern import check_full
+
+    sp_kw = dict(learn="emeans", batch="auto", n_hint=130)
+    r = check_full("ternary", "ternary", 130, 3, tmp_path, columns=256, k=20, cells=4, compiled=True, sp_kw=sp_kw)
+    assert r["same_raw"] and r["same_lik"] and r["same_synapses"] and r["same_sp"]

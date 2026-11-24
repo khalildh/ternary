@@ -1,0 +1,1182 @@
+{
+  "method": "repeat-and-context-gated recursive adjacent-pair merges",
+  "eligibility": "at least 2 occurrences and at least 2 distinct outer context pairs",
+  "selection": "highest pair frequency; tie by merged length and lexical order",
+  "original_sentences": 18,
+  "original_characters": 358,
+  "merges": 98,
+  "final_token_positions": 47,
+  "compression_ratio_token_positions": 0.1313,
+  "created_token_types": 98,
+  "final_used_token_types": 24,
+  "full_sentence_tokens": [],
+  "fox_is_created_token": true,
+  "created_tokens": [
+    " fox",
+    " fox ",
+    " fox runs",
+    " r",
+    " ru",
+    " run",
+    " runs",
+    " wolf",
+    " wolf ",
+    " wolf runs",
+    "abbit ",
+    "abbit hops",
+    "all",
+    "an",
+    "ar",
+    "are ",
+    "ay",
+    "bbit ",
+    "bit ",
+    "brigh",
+    "ck",
+    "clever",
+    "distan",
+    "e ",
+    "ed",
+    "er",
+    "es",
+    "ever",
+    "fox",
+    "gh",
+    "gray",
+    "hare ",
+    "hare hops",
+    "he ",
+    "hi",
+    "hid",
+    "hides",
+    "hite ",
+    "ho",
+    "hops",
+    "ick",
+    "id",
+    "igh",
+    "imid",
+    "istan",
+    "it ",
+    "ju",
+    "jum",
+    "jumps",
+    "lever",
+    "lf",
+    "ll",
+    "mall",
+    "mid",
+    "olf",
+    "ox",
+    "ps",
+    "quick",
+    "ray",
+    "red",
+    "righ",
+    "small",
+    "st",
+    "stan",
+    "t ",
+    "t m",
+    "t mo",
+    "t moo",
+    "t moon",
+    "t moon ",
+    "t moon g",
+    "t moon gl",
+    "t moon glo",
+    "t moon glow",
+    "t moon glows",
+    "t st",
+    "t star",
+    "t star ",
+    "t star s",
+    "t star shi",
+    "t star shin",
+    "t star shines",
+    "te ",
+    "the ",
+    "the brigh",
+    "the clever",
+    "the distan",
+    "the gray",
+    "the quick",
+    "the red",
+    "the small",
+    "the timid",
+    "the white ",
+    "timid",
+    "uick",
+    "ver",
+    "white ",
+    "wolf"
+  ],
+  "merge_events": [
+    {
+      "pieces": [
+        "e",
+        " "
+      ],
+      "new_token": "e ",
+      "pair_occurrences": 23,
+      "distinct_outer_contexts": 12,
+      "actual_replacements": 23
+    },
+    {
+      "pieces": [
+        "h",
+        "e "
+      ],
+      "new_token": "he ",
+      "pair_occurrences": 18,
+      "distinct_outer_contexts": 9,
+      "actual_replacements": 18
+    },
+    {
+      "pieces": [
+        "t",
+        "he "
+      ],
+      "new_token": "the ",
+      "pair_occurrences": 18,
+      "distinct_outer_contexts": 9,
+      "actual_replacements": 18
+    },
+    {
+      "pieces": [
+        "h",
+        "i"
+      ],
+      "new_token": "hi",
+      "pair_occurrences": 8,
+      "distinct_outer_contexts": 4,
+      "actual_replacements": 8
+    },
+    {
+      "pieces": [
+        "t",
+        " "
+      ],
+      "new_token": "t ",
+      "pair_occurrences": 7,
+      "distinct_outer_contexts": 6,
+      "actual_replacements": 7
+    },
+    {
+      "pieces": [
+        "p",
+        "s"
+      ],
+      "new_token": "ps",
+      "pair_occurrences": 6,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 6
+    },
+    {
+      "pieces": [
+        "e",
+        "s"
+      ],
+      "new_token": "es",
+      "pair_occurrences": 6,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 6
+    },
+    {
+      "pieces": [
+        " ",
+        "r"
+      ],
+      "new_token": " r",
+      "pair_occurrences": 6,
+      "distinct_outer_contexts": 4,
+      "actual_replacements": 6
+    },
+    {
+      "pieces": [
+        "a",
+        "r"
+      ],
+      "new_token": "ar",
+      "pair_occurrences": 5,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 5
+    },
+    {
+      "pieces": [
+        "hi",
+        "d"
+      ],
+      "new_token": "hid",
+      "pair_occurrences": 4,
+      "distinct_outer_contexts": 3,
+      "actual_replacements": 4
+    },
+    {
+      "pieces": [
+        "hid",
+        "es"
+      ],
+      "new_token": "hides",
+      "pair_occurrences": 4,
+      "distinct_outer_contexts": 3,
+      "actual_replacements": 4
+    },
+    {
+      "pieces": [
+        " r",
+        "u"
+      ],
+      "new_token": " ru",
+      "pair_occurrences": 4,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 4
+    },
+    {
+      "pieces": [
+        " ru",
+        "n"
+      ],
+      "new_token": " run",
+      "pair_occurrences": 4,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 4
+    },
+    {
+      "pieces": [
+        " run",
+        "s"
+      ],
+      "new_token": " runs",
+      "pair_occurrences": 4,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 4
+    },
+    {
+      "pieces": [
+        "s",
+        "t"
+      ],
+      "new_token": "st",
+      "pair_occurrences": 4,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 4
+    },
+    {
+      "pieces": [
+        "o",
+        "x"
+      ],
+      "new_token": "ox",
+      "pair_occurrences": 4,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 4
+    },
+    {
+      "pieces": [
+        "f",
+        "ox"
+      ],
+      "new_token": "fox",
+      "pair_occurrences": 4,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 4
+    },
+    {
+      "pieces": [
+        " ",
+        "fox"
+      ],
+      "new_token": " fox",
+      "pair_occurrences": 4,
+      "distinct_outer_contexts": 4,
+      "actual_replacements": 4
+    },
+    {
+      "pieces": [
+        "l",
+        "f"
+      ],
+      "new_token": "lf",
+      "pair_occurrences": 4,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 4
+    },
+    {
+      "pieces": [
+        "o",
+        "lf"
+      ],
+      "new_token": "olf",
+      "pair_occurrences": 4,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 4
+    },
+    {
+      "pieces": [
+        "w",
+        "olf"
+      ],
+      "new_token": "wolf",
+      "pair_occurrences": 4,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 4
+    },
+    {
+      "pieces": [
+        " ",
+        "wolf"
+      ],
+      "new_token": " wolf",
+      "pair_occurrences": 4,
+      "distinct_outer_contexts": 4,
+      "actual_replacements": 4
+    },
+    {
+      "pieces": [
+        "h",
+        "o"
+      ],
+      "new_token": "ho",
+      "pair_occurrences": 4,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 4
+    },
+    {
+      "pieces": [
+        "ho",
+        "ps"
+      ],
+      "new_token": "hops",
+      "pair_occurrences": 4,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 4
+    },
+    {
+      "pieces": [
+        "ar",
+        "e "
+      ],
+      "new_token": "are ",
+      "pair_occurrences": 3,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 3
+    },
+    {
+      "pieces": [
+        "h",
+        "are "
+      ],
+      "new_token": "hare ",
+      "pair_occurrences": 3,
+      "distinct_outer_contexts": 3,
+      "actual_replacements": 3
+    },
+    {
+      "pieces": [
+        "i",
+        "t "
+      ],
+      "new_token": "it ",
+      "pair_occurrences": 3,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 3
+    },
+    {
+      "pieces": [
+        "b",
+        "it "
+      ],
+      "new_token": "bit ",
+      "pair_occurrences": 3,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 3
+    },
+    {
+      "pieces": [
+        "b",
+        "bit "
+      ],
+      "new_token": "bbit ",
+      "pair_occurrences": 3,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 3
+    },
+    {
+      "pieces": [
+        "a",
+        "bbit "
+      ],
+      "new_token": "abbit ",
+      "pair_occurrences": 3,
+      "distinct_outer_contexts": 3,
+      "actual_replacements": 3
+    },
+    {
+      "pieces": [
+        "abbit ",
+        "hops"
+      ],
+      "new_token": "abbit hops",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        " wolf",
+        " runs"
+      ],
+      "new_token": " wolf runs",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "hare ",
+        "hops"
+      ],
+      "new_token": "hare hops",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        " fox",
+        " runs"
+      ],
+      "new_token": " fox runs",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        " wolf",
+        " "
+      ],
+      "new_token": " wolf ",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        " fox",
+        " "
+      ],
+      "new_token": " fox ",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "t ",
+        "st"
+      ],
+      "new_token": "t st",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "t st",
+        "ar"
+      ],
+      "new_token": "t star",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "t star",
+        " "
+      ],
+      "new_token": "t star ",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "t star ",
+        "s"
+      ],
+      "new_token": "t star s",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "t star s",
+        "hi"
+      ],
+      "new_token": "t star shi",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "t star shi",
+        "n"
+      ],
+      "new_token": "t star shin",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "t star shin",
+        "es"
+      ],
+      "new_token": "t star shines",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "t ",
+        "m"
+      ],
+      "new_token": "t m",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "t m",
+        "o"
+      ],
+      "new_token": "t mo",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "t mo",
+        "o"
+      ],
+      "new_token": "t moo",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "t moo",
+        "n"
+      ],
+      "new_token": "t moon",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "t moon",
+        " "
+      ],
+      "new_token": "t moon ",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "t moon ",
+        "g"
+      ],
+      "new_token": "t moon g",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "t moon g",
+        "l"
+      ],
+      "new_token": "t moon gl",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "t moon gl",
+        "o"
+      ],
+      "new_token": "t moon glo",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "t moon glo",
+        "w"
+      ],
+      "new_token": "t moon glow",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "t moon glow",
+        "s"
+      ],
+      "new_token": "t moon glows",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "t",
+        "e "
+      ],
+      "new_token": "te ",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "hi",
+        "te "
+      ],
+      "new_token": "hite ",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "w",
+        "hite "
+      ],
+      "new_token": "white ",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "the ",
+        "white "
+      ],
+      "new_token": "the white ",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "l",
+        "l"
+      ],
+      "new_token": "ll",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "a",
+        "ll"
+      ],
+      "new_token": "all",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "m",
+        "all"
+      ],
+      "new_token": "mall",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "s",
+        "mall"
+      ],
+      "new_token": "small",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "the ",
+        "small"
+      ],
+      "new_token": "the small",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "j",
+        "u"
+      ],
+      "new_token": "ju",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "ju",
+        "m"
+      ],
+      "new_token": "jum",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "jum",
+        "ps"
+      ],
+      "new_token": "jumps",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "i",
+        "d"
+      ],
+      "new_token": "id",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "m",
+        "id"
+      ],
+      "new_token": "mid",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "i",
+        "mid"
+      ],
+      "new_token": "imid",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "t",
+        "imid"
+      ],
+      "new_token": "timid",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "the ",
+        "timid"
+      ],
+      "new_token": "the timid",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "g",
+        "h"
+      ],
+      "new_token": "gh",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "i",
+        "gh"
+      ],
+      "new_token": "igh",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "r",
+        "igh"
+      ],
+      "new_token": "righ",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "b",
+        "righ"
+      ],
+      "new_token": "brigh",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "the ",
+        "brigh"
+      ],
+      "new_token": "the brigh",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "e",
+        "r"
+      ],
+      "new_token": "er",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "v",
+        "er"
+      ],
+      "new_token": "ver",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "e",
+        "ver"
+      ],
+      "new_token": "ever",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "l",
+        "ever"
+      ],
+      "new_token": "lever",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "c",
+        "lever"
+      ],
+      "new_token": "clever",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "the ",
+        "clever"
+      ],
+      "new_token": "the clever",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "e",
+        "d"
+      ],
+      "new_token": "ed",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "r",
+        "ed"
+      ],
+      "new_token": "red",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "the ",
+        "red"
+      ],
+      "new_token": "the red",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "c",
+        "k"
+      ],
+      "new_token": "ck",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "i",
+        "ck"
+      ],
+      "new_token": "ick",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "u",
+        "ick"
+      ],
+      "new_token": "uick",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "q",
+        "uick"
+      ],
+      "new_token": "quick",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "the ",
+        "quick"
+      ],
+      "new_token": "the quick",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "a",
+        "y"
+      ],
+      "new_token": "ay",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "r",
+        "ay"
+      ],
+      "new_token": "ray",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "g",
+        "ray"
+      ],
+      "new_token": "gray",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "the ",
+        "gray"
+      ],
+      "new_token": "the gray",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "a",
+        "n"
+      ],
+      "new_token": "an",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "st",
+        "an"
+      ],
+      "new_token": "stan",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "i",
+        "stan"
+      ],
+      "new_token": "istan",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "d",
+        "istan"
+      ],
+      "new_token": "distan",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    },
+    {
+      "pieces": [
+        "the ",
+        "distan"
+      ],
+      "new_token": "the distan",
+      "pair_occurrences": 2,
+      "distinct_outer_contexts": 2,
+      "actual_replacements": 2
+    }
+  ],
+  "tokenized_sentences": [
+    [
+      "the red",
+      " fox runs"
+    ],
+    [
+      "the gray",
+      " fox runs"
+    ],
+    [
+      "the quick",
+      " fox ",
+      "jumps"
+    ],
+    [
+      "the clever",
+      " fox ",
+      "hides"
+    ],
+    [
+      "the red",
+      " wolf runs"
+    ],
+    [
+      "the gray",
+      " wolf runs"
+    ],
+    [
+      "the quick",
+      " wolf ",
+      "jumps"
+    ],
+    [
+      "the clever",
+      " wolf ",
+      "hides"
+    ],
+    [
+      "the small",
+      " r",
+      "abbit hops"
+    ],
+    [
+      "the white ",
+      "r",
+      "abbit hops"
+    ],
+    [
+      "the timid",
+      " r",
+      "abbit ",
+      "hides"
+    ],
+    [
+      "the small",
+      " ",
+      "hare hops"
+    ],
+    [
+      "the white ",
+      "hare hops"
+    ],
+    [
+      "the timid",
+      " ",
+      "hare ",
+      "hides"
+    ],
+    [
+      "the brigh",
+      "t star shines"
+    ],
+    [
+      "the distan",
+      "t star shines"
+    ],
+    [
+      "the brigh",
+      "t moon glows"
+    ],
+    [
+      "the distan",
+      "t moon glows"
+    ]
+  ],
+  "limitation": "This is a lossless tokenizer demonstration, not a trained associative memory. It uses exact frequency and context counts to choose merges; the merge rule does not establish semantic word discovery."
+}

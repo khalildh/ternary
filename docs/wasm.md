@@ -528,6 +528,11 @@ lines, and "checkpoint vs native: 437 / 437 files identical". Memory: here the h
 Mac, the GPU buffers); the device copies are ~4 GB (the first step uploads 3.9 GB), so a GPU with 8 GB holds them.
 Chrome 137+ (JSPI).
 
+**In the crowd.** The LLM crowd's volunteer page (`/train-llm`, [crowd_training.md](crowd_training.md) "In a
+browser") runs its full-weight jobs this way: one fresh trainer instance per job (one instance running `main` again
+runs out of the 12 GB heap by the third job), the round's state kept in memory across rounds, every result checked by
+the coordinator's native replay.
+
 ## Running the tests
 
 ```sh

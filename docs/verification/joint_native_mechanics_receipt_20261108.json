@@ -1,0 +1,198 @@
+{
+  "browser_profile_verified": false,
+  "candidate_continuation": {
+    "base_rule_domains": {
+      "0.C": {
+        "bias_q32": 132653040,
+        "steps": 4
+      },
+      "0.ga": {
+        "bias_q32": 132653040,
+        "steps": 4
+      },
+      "0.gm": {
+        "bias_q32": 132653040,
+        "steps": 4
+      },
+      "0.o": {
+        "bias_q32": 132653040,
+        "steps": 4
+      },
+      "0.qkv": {
+        "bias_q32": 132653040,
+        "steps": 4
+      },
+      "0.xy": {
+        "bias_q32": 132653040,
+        "steps": 4
+      },
+      "1.C": {
+        "bias_q32": 132653040,
+        "steps": 4
+      },
+      "1.ga": {
+        "bias_q32": 132653040,
+        "steps": 4
+      },
+      "1.gm": {
+        "bias_q32": 132653040,
+        "steps": 4
+      },
+      "1.o": {
+        "bias_q32": 132653040,
+        "steps": 4
+      },
+      "1.qkv": {
+        "bias_q32": 132653040,
+        "steps": 4
+      },
+      "1.xy": {
+        "bias_q32": 132653040,
+        "steps": 4
+      },
+      "E": {
+        "bias_q32": 0,
+        "steps": 0
+      },
+      "gf": {
+        "bias_q32": 132653040,
+        "steps": 4
+      },
+      "grp": {
+        "bias_q32": 132653040,
+        "steps": 4
+      }
+    },
+    "bucket_cursors": [
+      0,
+      2
+    ],
+    "embedding_u_steps": 4,
+    "latent_effective_flips": 370,
+    "latent_offset": 0,
+    "latent_u_steps": 4,
+    "next_schedule_position": 0,
+    "phase_steps": 4,
+    "seeds_i64_decimal": [
+      "123",
+      "0"
+    ]
+  },
+  "candidate_package_id": "86f3f7a2f1d3fa03c523f97c2bc086c4d2d407af0ba72959267bf4319d70dbff",
+  "changed_file_counts": {
+    "continuation": 4,
+    "learned": 21,
+    "optimizer": 48,
+    "protected": 2
+  },
+  "compiled_skills_executed": false,
+  "device_log_lines": [
+    "tern: metal ready on Apple M4 Pro in 59.0 ms",
+    "gpu: Apple M4 Pro"
+  ],
+  "exact_state_files": 114,
+  "exact_state_inventory_sha256": "4e22b3e9b317acb9981ea6fc41f953db2d071cdc043922256a7a5d2e8c32d12b",
+  "frozen_parent_files_preserved": 13,
+  "frozen_quality_judge_executed": false,
+  "full_model": false,
+  "gpu_dispatch_examples": [
+    "gpu: kernel hybrid_int_kernels.w2h, 1 x 32 x 1 groups of 256 x 1 x 1, queued",
+    "gpu: kernel hybrid_int_kernels.pf_copy, 1 x 1 x 1 groups of 256 x 1 x 1, queued",
+    "gpu: kernel hybrid_int_kernels.pf_copy, 1 x 1 x 1 groups of 256 x 1 x 1, queued"
+  ],
+  "input_inventory_sha256": "ad388a9eeb2a3e2a4991fda5a083e53ec96a2c6cd6f20e35fda0cb37b6e27617",
+  "job_sha256": "83b57502468961048b78f8f91cab01daa4f7fc3bc825cce12fcbe96e08c49af0",
+  "logical_schedule_sha256": "560c8adc394877f9a8ffac26e2ce13a1eb254217d68b332737760da4bad46dcf",
+  "mapping_sha256": "de832892c550f5e3eac6ae59ca8ecb61036a3b6f79132623479fd4e83c04b57b",
+  "model_peer_network_executed": false,
+  "native_replay_executed": true,
+  "observed_gpu_kernel_dispatches": 732,
+  "parent_package_id": "d11014699950d7cc764899b32698df0569b3a8310ec19e25270f2f8545fca33e",
+  "qualification": "unqualified-source-snapshot",
+  "quality_promotion": false,
+  "read_only_inputs_preserved": true,
+  "retained_source_inventory_sha256": "41170659839be7323a63f3eb96ba1d3d70fc27ec44dbf4caf71446e744eaf8cd",
+  "runner_sha256": "6aac01b069620beb2e27ade5ec9d0b040f8f4a7960022589c1dc6651cb486481",
+  "scope": "tiny-native-joint-mechanics-fixture",
+  "seconds": 7.106959666998591,
+  "source_commit": "5bfc6f880e7de8e31363f78472f072de29993ecc",
+  "source_continuation": {
+    "base_rule_domains": {
+      "0.C": {
+        "bias_q32": 99878912,
+        "steps": 3
+      },
+      "0.ga": {
+        "bias_q32": 99878912,
+        "steps": 3
+      },
+      "0.gm": {
+        "bias_q32": 99878912,
+        "steps": 3
+      },
+      "0.o": {
+        "bias_q32": 99878912,
+        "steps": 3
+      },
+      "0.qkv": {
+        "bias_q32": 99878912,
+        "steps": 3
+      },
+      "0.xy": {
+        "bias_q32": 99878912,
+        "steps": 3
+      },
+      "1.C": {
+        "bias_q32": 99878912,
+        "steps": 3
+      },
+      "1.ga": {
+        "bias_q32": 99878912,
+        "steps": 3
+      },
+      "1.gm": {
+        "bias_q32": 99878912,
+        "steps": 3
+      },
+      "1.o": {
+        "bias_q32": 99878912,
+        "steps": 3
+      },
+      "1.qkv": {
+        "bias_q32": 99878912,
+        "steps": 3
+      },
+      "1.xy": {
+        "bias_q32": 99878912,
+        "steps": 3
+      },
+      "E": {
+        "bias_q32": 0,
+        "steps": 0
+      },
+      "gf": {
+        "bias_q32": 99878912,
+        "steps": 3
+      },
+      "grp": {
+        "bias_q32": 99878912,
+        "steps": 3
+      }
+    },
+    "bucket_cursors": [
+      0,
+      1
+    ],
+    "embedding_u_steps": 3,
+    "latent_effective_flips": 233,
+    "latent_offset": 0,
+    "latent_u_steps": 3,
+    "next_schedule_position": 3,
+    "phase_steps": 3,
+    "seeds_i64_decimal": [
+      "123",
+      "0"
+    ]
+  },
+  "trainer_sha256": "5fa290090bf31ab004feba949c39ade8e84a8a49283650e6e0a645bdbd9245d3"
+}

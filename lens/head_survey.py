@@ -14,9 +14,9 @@ Per layer and head, over the queries q >= min_query of every window (each window
   mass (means and quarter-octave histograms; medians / percentiles read from those);
 - sharpness: the share of queries whose top position has >= 0.9 / >= 0.99 of the mass, the mean top mass;
 - rules, each choosing one key position per query (position 0 where the rule has none: the head's default):
-  sink (0), prev (q - 1), self (q), offset (q - k, the best k in 2..max_offset; queries q >= k only), same (the most
-  recent earlier occurrence of the query's token), induction (the position after it), set (the most recent key
-  at or before q whose token is in the head's token set, below). fidelity = the share of queries where the rule's
+  sink (0), prev (q - 1), self (q), offset (q - k, the k in 2..max_offset with the most hits; measured on queries
+  q >= k only), same (the most recent earlier occurrence of the query's token), induction (the position after it),
+  set (the most recent key at or before q whose token is in the head's token set, below). fidelity = the share of queries where the rule's
   position has the row's largest probability (ties count: the integer probabilities can tie), fid_def the same over
   the queries where the rule has its own position (coverage: their share), mass = the mean probability on it;
 - token set: the key tokens the head's mass concentrates on beyond chance: lift(t) = (mass on keys with token t + 1)
@@ -504,7 +504,9 @@ class Survey:
         nqo = np.array([(g.q >= o).sum() for o in range(g.kmax + 1)]) * self.n
         fo = self.offhit[l, h] / np.maximum(nqo, 1)
         if g.kmax >= 2:
-            k = int(2 + np.argmax(fo[2:]))
+            # the k whose position is the argmax on the most queries (not the best share: a k near T has only a few
+            # queries q >= k, and one of them hitting position 0 = q - k gave a sink head "offset-(T - 1)", fid 1)
+            k = int(2 + np.argmax(self.offhit[l, h, 2:]))
             rules["offset"] = {"k": k, "fid": float(fo[k]), "fid_def": float(fo[k]), "coverage": float(nqo[k] / nq),
                                "mass": float(self.prof[l, h, k] / max(self.counts[k], 1))}
         best = max((r for r in ORDER if rules.get(r)), key=lambda r: (rules[r]["fid"], -ORDER.index(r)))

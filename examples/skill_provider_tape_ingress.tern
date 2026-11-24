@@ -1,0 +1,26 @@
+# Optional glue to the existing compiled actor/physical/logical ingress.
+# Not installed in any advertised Session2 package.
+import skill_provider_tape as Tape
+import actor_provider_run as Run
+
+# Only call with Run.take_result's protected delivery. This is not an alternate
+# raw transport ingress: Run owns scope/nonce/epoch/ledger/replay validation.
+fn install(p:Tape.Port,delivery:Run.Delivery) -> logic {
+    let c=p.config
+    let witness=delivery.witness
+    assert(len(witness)==6 & len(delivery.result)==24,"provider tape delivery ABI")
+    assert(witness[0]==c[1] & witness[1]==c[2] & witness[3]==c[3] & witness[4]==c[4],
+        "provider tape immutable owner binding differs")
+    if delivery.result[6]!=1 || delivery.result[16]!=0 { return false }
+    assert(len(delivery.payload)<=c[5] & delivery.result[11]==len(delivery.payload),"provider tape payload bound")
+    return Tape.install_payload(p,delivery.payload)
+}
+
+fn take_protected(p:Tape.Port,physical:Run.RunContext,scope:tensor[int64,1],tick:tensor[int64,1]) -> logic {
+    assert(len(scope)==6 & scope[0]==p.config[1] & scope[1]==p.config[2] &
+        scope[3]==p.config[3] & scope[4]==p.config[4],"provider tape selected scope differs")
+    return match Run.take_result(physical,scope,tick) {
+        None => false,
+        Some(delivery) => install(p,delivery)
+    }
+}

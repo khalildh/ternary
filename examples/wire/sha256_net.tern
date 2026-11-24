@@ -1,0 +1,235 @@
+# SHA-256 as one exact wire circuit per block (docs/wire_sha256.md): build it, check it, export it.
+#
+#   uv run python -m tern.compiler examples/wire/sha256_net.tern --run -- stats 16
+#   ... -- vectors LIMB [million]          the NIST vectors (and a million 'a's: 15,625 forward passes)
+#   ... -- fuzz LIMB N SEED OUT            N random messages vs tern/std/sha256.tern; OUT: "hex digest" lines
+#   ... -- reduced LIMB ROUNDS N SEED      a ROUNDS-round circuit vs ref_compress on N random blocks (both runners)
+#   ... -- digest LIMB HEX                   the digest of the bytes HEX
+#   ... -- seg LIMB PER OUTDIR HEX         the block as segments of PER rounds (and the schedule), one .wnet each
+#   ... -- stark LIMB ROUNDS OUT HEX      the circuit and the run on the first block of HEX, as wire_stark's .wnet
+#
+# LIMB 32: 4 levels per round; LIMB 16: 5, every wire below 2^20 (what wire_stark proves). The interpreter takes
+# minutes to build the full circuit (it builds 1.5M trit weights one term at a time); the compiled program, seconds.
+import wire
+import sha256_wire
+import sha256
+
+let NIST = [
+    ("", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+    ("abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+    ("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+        "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"),
+    ("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu",
+        "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1"),
+]
+let MILLION = "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+
+fn to_int(s: str) -> int { return unwrap(try_parse_int(s)) }
+
+fn hexval(c: int) -> int {
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    if c >= 65 && c <= 70 { return c - 55 }
+    panic("sha256_net: not hex")
+    return 0
+}
+
+fn unhex(h: str) -> list[int] {
+    let out: list[int] = []
+    let i = 0
+    while i + 1 < len(h) {
+        push(out, 16 * hexval(h[i]) + hexval(h[i + 1]))
+        i = i + 2
+    }
+    return out
+}
+
+fn ints_of(b: list[int]) -> ints {
+    let v = ints_zeros(len(b))
+    for i in 0..len(b) { v[i] = b[i] }
+    return v
+}
+
+fn ms(t0: int) -> int { return (clock_ns() - t0) / 1000000 }
+
+fn build(limb: int, rounds: int) -> sha256_wire.Block {
+    let t0 = clock_ns()
+    let blk = sha256_wire.compress_rounds(limb, rounds)
+    print(sha256_wire.stats(blk), format("(built in {} ms)", ms(t0)))
+    return blk
+}
+
+fn cmd_vectors(limb: int, million: logic) {
+    let blk = build(limb, 64)
+    let net = sha256_wire.snet(blk.s.c)
+    let f = sha256_wire.fnet(blk.s.c)
+    let bad = 0
+    for v in NIST {
+        let b = sha256_wire.str_list(v.0)
+        let t0 = clock_ns()
+        let d = sha256_wire.digest_hex(sha256_wire.hash_bytes(blk, net, b))
+        let t1 = ms(t0)
+        let d2 = sha256_wire.digest_hex(sha256_wire.hash_bytes_flat(blk, f, b))
+        let ok = d == v.1 && d2 == v.1 && sha256.hex(v.0) == v.1
+        if ok == false { bad = bad + 1 }
+        print(format("{} bytes: {} {} ({} blocks, {} ms layered)", len(b), d, ok, len(sha256_wire.pad_words(b)) / 16, t1))
+    }
+    if million {
+        let b: list[int] = []
+        for _ in 0..1000000 { push(b, 97) }
+        let t0 = clock_ns()
+        let d = sha256_wire.digest_hex(sha256_wire.hash_bytes_flat(blk, f, b))
+        print(format("a million 'a's: {} {} (15625 blocks, {} ms flat)", d, d == MILLION, ms(t0)))
+        if d != MILLION { bad = bad + 1 }
+    }
+    print(format("vectors: {} wrong", bad))
+}
+
+fn cmd_fuzz(limb: int, n: int, seed: int, out: str) {
+    rand_seed(seed)
+    let blk = build(limb, 64)
+    let f = sha256_wire.fnet(blk.s.c)
+    let net = sha256_wire.snet(blk.s.c)
+    let lines: list[str] = []
+    let bad = 0
+    let nb = 0
+    for i in 0..n {
+        let ln = rand_int(0, 200)
+        if i % 4 == 0 { ln = rand_int(50, 70) }       # around the one / two block edge (55, 56, 64)
+        let b: list[int] = []
+        for _ in 0..ln { push(b, rand_int(0, 255)) }
+        let d = sha256_wire.digest_hex(sha256_wire.hash_bytes_flat(blk, f, b))
+        if i % 8 == 0 {
+            if sha256_wire.digest_hex(sha256_wire.hash_bytes(blk, net, b)) != d { bad = bad + 1 }
+        }
+        if d != sha256.hex_bytes(ints_of(b)) { bad = bad + 1 }
+        nb = nb + len(sha256_wire.pad_words(b)) / 16
+        push(lines, sha256.hex_bytes(ints_of(b)) + " " + d + " " + sha256_wire_hex(b))
+    }
+    write_file(out, join(lines, "\n") + "\n")
+    print(format("fuzz: {} messages, {} blocks, {} wrong", n, nb, bad))
+}
+
+fn sha256_wire_hex(b: list[int]) -> str {
+    let d = "0123456789abcdef"
+    let out = ""
+    for x in b {
+        let hi = bit_shr(x, 4)
+        let lo = bit_and(x, 15)
+        out = out + substr(d, hi, hi + 1) + substr(d, lo, lo + 1)
+    }
+    if out == "" { return "-" }
+    return out
+}
+
+fn cmd_reduced(limb: int, rounds: int, n: int, seed: int) {
+    rand_seed(seed)
+    let blk = build(limb, rounds)
+    let net = sha256_wire.snet(blk.s.c)
+    let bad = 0
+    for _ in 0..n {
+        let m: list[int] = []
+        for _ in 0..16 { push(m, rand_int(0, 4294967295)) }
+        let h: list[int] = []
+        for _ in 0..8 { push(h, rand_int(0, 4294967295)) }
+        let xs = sha256_wire.block_inputs(m, 0, h)
+        let want = sha256_wire.ref_compress(h, m, rounds)
+        let v = sha256_wire.s_run(net, xs)
+        let r = wire.w_ref(blk.s.c, xs)
+        let ob: list[int] = []
+        for o in blk.hout {
+            if v[o] != r[o] | (v[o] != 0 & v[o] != 1) { bad = bad + 1 }
+            push(ob, v[o])
+        }
+        for i in 0..8 {
+            if sha256_wire.bits_list_word(ob, i) != want[i] { bad = bad + 1 }
+        }
+    }
+    print(format("reduced {} rounds: {} blocks, {} wrong", rounds, n, bad))
+}
+
+fn cmd_stark(limb: int, rounds: int, out: str, hx: str) {
+    let blk = build(limb, rounds)
+    let net = sha256_wire.snet(blk.s.c)
+    let w = sha256_wire.pad_words(unhex(hx))
+    let xs = sha256_wire.block_inputs(w, 0, sha256_wire.IV)
+    let v = sha256_wire.s_run(net, xs)
+    let mx = 0
+    for i in 0..wire.w_size(blk.s.c) { mx = max(mx, abs(v[i])) }
+    sha256_wire.stark_export(blk.s.c, blk.hout, xs, v, out)
+    let ob = sha256_wire.int_list(v, blk.hout)
+    let h: list[int] = []
+    for i in 0..8 { push(h, sha256_wire.bits_list_word(ob, i)) }
+    print(format("exported to {}: first block's chaining value {}, max |wire| {}", out, sha256_wire.digest_hex(h), mx))
+}
+
+# The block circuit as 1 + 64 / PER segments (schedule, then PER rounds each), chained on their own outputs; each one
+# exported with its run as OUTDIR/seg_I.wnet. Prints the per-segment sizes and the first block's chaining value.
+fn cmd_seg(limb: int, per: int, outdir: str, hx: str) {
+    let w = sha256_wire.pad_words(unhex(hx))
+    let m = w[0..16]
+    let xs0: list[int] = []
+    for t in 0..16 { sha256_wire.word_bits(m[t], xs0) }
+    let nseg = 1 + 64 / per
+    let wbits: list[int] = []
+    let st: list[int] = []
+    for i in 0..8 { sha256_wire.word_bits(sha256_wire.IV[i], st) }
+    let hin: list[int] = []
+    for x in st { push(hin, x) }
+    let tot = 0
+    for i in 0..nseg {
+        let sg = sha256_wire.segment(limb, i, per)
+        let xs: list[int] = []
+        if i == 0 {
+            xs = xs0
+        } else {
+            for x in st { push(xs, x) }
+            let t0 = (i - 1) * per
+            for t in t0..t0 + per {
+                if t < 16 {
+                    sha256_wire.word_bits(m[t], xs)
+                } else {
+                    for j in 0..32 { push(xs, wbits[32 * (t - 16) + j]) }
+                }
+            }
+            if i == nseg - 1 {
+                for x in hin { push(xs, x) }
+            }
+        }
+        let v = sha256_wire.s_run(sha256_wire.snet(sg.s.c), xs)
+        let ob = sha256_wire.int_list(v, sg.outs)
+        if i == 0 {
+            wbits = ob
+        } else {
+            st = ob
+        }
+        let nt = sha256_wire.n_trits(sg.s.c)
+        tot = tot + nt
+        let mx = 0
+        for k in 0..wire.w_size(sg.s.c) { mx = max(mx, abs(v[k])) }
+        sha256_wire.stark_export(sg.s.c, sg.outs, xs, v, format("{}/seg_{}.wnet", outdir, i))
+        print(format("segment {}: {} wires, {} trits, {} levels, {} inputs, {} outputs, max |wire| {}", i,
+            wire.w_size(sg.s.c), nt, wire.w_layers(sg.s.c), len(xs), len(sg.outs), mx))
+    }
+    let h: list[int] = []
+    for i in 0..8 { push(h, sha256_wire.bits_list_word(st, i)) }
+    let want = sha256_wire.ref_compress(sha256_wire.IV, m, 64)
+    print(format("segments: {} trits in all; chaining value {} {}", tot, sha256_wire.digest_hex(h),
+        sha256_wire.digest_hex(h) == sha256_wire.digest_hex(want)))
+}
+
+let argv = args()
+let cmd = "stats"
+if len(argv) > 0 { cmd = argv[0] }
+let limb = 16
+if len(argv) > 1 { limb = to_int(argv[1]) }
+if cmd == "stats" { build(limb, 64) }
+if cmd == "vectors" { cmd_vectors(limb, len(argv) > 2 && argv[2] == "million") }
+if cmd == "fuzz" { cmd_fuzz(limb, to_int(argv[2]), to_int(argv[3]), argv[4]) }
+if cmd == "reduced" { cmd_reduced(limb, to_int(argv[2]), to_int(argv[3]), to_int(argv[4])) }
+if cmd == "digest" {
+    let blk = build(limb, 64)
+    print(sha256_wire.digest_hex(sha256_wire.hash_bytes_flat(blk, sha256_wire.fnet(blk.s.c), unhex(argv[2]))))
+}
+if cmd == "seg" { cmd_seg(limb, to_int(argv[2]), argv[3], argv[4]) }
+if cmd == "stark" { cmd_stark(limb, to_int(argv[2]), argv[3], argv[4]) }

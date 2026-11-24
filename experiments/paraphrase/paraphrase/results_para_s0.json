@@ -1,0 +1,237 @@
+{
+ "selected_step": 4000,
+ "train_time_s": 636,
+ "test_A_seencombo_literaltmpl": {
+  "supplied": {
+   "select": 0.994,
+   "order_noncomm_given_correct_select": 1.0,
+   "order_n": 700,
+   "answer": 0.995
+  },
+  "absent": {
+   "select": 0.161,
+   "order_noncomm_given_correct_select": 0.584,
+   "order_n": 125,
+   "answer": 0.171
+  },
+  "shuffled": {
+   "select": 0.001,
+   "order_noncomm_given_correct_select": 0.0,
+   "order_n": 0,
+   "answer": 0.036
+  },
+  "req_token_coverage": 1.0
+ },
+ "test_B_newcombo_literaltmpl": {
+  "supplied": {
+   "select": 0.745,
+   "order_noncomm_given_correct_select": 0.995,
+   "order_n": 369,
+   "answer": 0.764
+  },
+  "absent": {
+   "select": 0.167,
+   "order_noncomm_given_correct_select": 0.479,
+   "order_n": 94,
+   "answer": 0.191
+  },
+  "shuffled": {
+   "select": 0.053,
+   "order_noncomm_given_correct_select": 0.0,
+   "order_n": 40,
+   "answer": 0.079
+  },
+  "req_token_coverage": 1.0
+ },
+ "test_C_seencombo_heldouttmpl": {
+  "supplied": {
+   "select": 0.867,
+   "order_noncomm_given_correct_select": 0.986,
+   "order_n": 656,
+   "answer": 0.869
+  },
+  "absent": {
+   "select": 0.167,
+   "order_noncomm_given_correct_select": 0.664,
+   "order_n": 110,
+   "answer": 0.18
+  },
+  "shuffled": {
+   "select": 0.025,
+   "order_noncomm_given_correct_select": 0.636,
+   "order_n": 11,
+   "answer": 0.053
+  },
+  "req_token_coverage": 1.0
+ },
+ "test_D_newcombo_heldouttmpl": {
+  "supplied": {
+   "select": 0.636,
+   "order_noncomm_given_correct_select": 0.489,
+   "order_n": 284,
+   "answer": 0.593
+  },
+  "absent": {
+   "select": 0.171,
+   "order_noncomm_given_correct_select": 0.388,
+   "order_n": 80,
+   "answer": 0.188
+  },
+  "shuffled": {
+   "select": 0.076,
+   "order_noncomm_given_correct_select": 0.157,
+   "order_n": 51,
+   "answer": 0.095
+  },
+  "req_token_coverage": 1.0
+ },
+ "test_E_seencombo_paratraintmpl": {
+  "supplied": {
+   "select": 0.993,
+   "order_noncomm_given_correct_select": 1.0,
+   "order_n": 710,
+   "answer": 0.994
+  },
+  "absent": {
+   "select": 0.166,
+   "order_noncomm_given_correct_select": 0.705,
+   "order_n": 122,
+   "answer": 0.185
+  },
+  "shuffled": {
+   "select": 0.001,
+   "order_noncomm_given_correct_select": 1.0,
+   "order_n": 1,
+   "answer": 0.042
+  },
+  "req_token_coverage": 1.0
+ },
+ "test_F_seencombo_OOVverbwords": {
+  "supplied": {
+   "select": 0.35,
+   "order_noncomm_given_correct_select": 0.593,
+   "order_n": 81,
+   "answer": 0.367
+  },
+  "absent": {
+   "select": 0.171,
+   "order_noncomm_given_correct_select": 0.569,
+   "order_n": 116,
+   "answer": 0.177
+  },
+  "shuffled": {
+   "select": 0.121,
+   "order_noncomm_given_correct_select": 0.602,
+   "order_n": 113,
+   "answer": 0.134
+  },
+  "req_token_coverage": 0.821
+ },
+ "test_G_seencombo_heldoutframe_canonicalphrase": {
+  "supplied": {
+   "select": 0.882,
+   "order_noncomm_given_correct_select": 1.0,
+   "order_n": 638,
+   "answer": 0.888
+  },
+  "absent": {
+   "select": 0.175,
+   "order_noncomm_given_correct_select": 0.631,
+   "order_n": 141,
+   "answer": 0.187
+  },
+  "shuffled": {
+   "select": 0.023,
+   "order_noncomm_given_correct_select": 0.412,
+   "order_n": 17,
+   "answer": 0.056
+  },
+  "req_token_coverage": 1.0
+ },
+ "samples_D": [
+  {
+   "request": "what is the minimum of <n1> and <n2> and double it , please ?",
+   "numbers_in_text": [
+    -2,
+    7
+   ],
+   "picked_def": "takes two whole numbers ; result is the larger of the second input and the first input , then multiplied by two",
+   "correct_def": "takes two whole numbers ; result is the smaller of the second input and the first input , then multiplied by two",
+   "swap": true,
+   "call": "CALL 600 (7,-2)",
+   "result": 14,
+   "expected": -4,
+   "ok": false
+  },
+  {
+   "request": "can you tell me <n1> plus <n2> and then the next integer after that ?",
+   "numbers_in_text": [
+    0,
+    6
+   ],
+   "picked_def": "takes two whole numbers ; result is the sum of the second input and the first input , then increased by one",
+   "correct_def": "takes two whole numbers ; result is the sum of the second input and the first input , then increased by one",
+   "swap": true,
+   "call": "CALL 643 (6,0)",
+   "result": 7,
+   "expected": 7,
+   "ok": true
+  },
+  {
+   "request": "what is the maximum of <n1> and <n2> and double it , please ?",
+   "numbers_in_text": [
+    13,
+    8
+   ],
+   "picked_def": "takes two whole numbers ; result is the larger of the second input and the first input , then multiplied by two",
+   "correct_def": "takes two whole numbers ; result is the larger of the second input and the first input , then multiplied by two",
+   "swap": true,
+   "call": "CALL 600 (8,13)",
+   "result": 26,
+   "expected": 26,
+   "ok": true
+  },
+  {
+   "request": "please work out the minimum of <n1> and <n2> and double it .",
+   "numbers_in_text": [
+    11,
+    3
+   ],
+   "picked_def": "takes two whole numbers ; result is the smaller of the second input and the first input , then multiplied by two",
+   "correct_def": "takes two whole numbers ; result is the smaller of the second input and the first input , then multiplied by two",
+   "swap": true,
+   "call": "CALL 229 (3,11)",
+   "result": 6,
+   "expected": 6,
+   "ok": true
+  },
+  {
+   "request": "what is whichever is lower , <n1> or <n2> then take twice that , please ?",
+   "numbers_in_text": [
+    0,
+    7
+   ],
+   "picked_def": "takes two whole numbers ; result is the smaller of the second input and the first input , then multiplied by two",
+   "correct_def": "takes two whole numbers ; result is the smaller of the second input and the first input , then multiplied by two",
+   "swap": true,
+   "call": "CALL 229 (7,0)",
+   "result": 0,
+   "expected": 0,
+   "ok": true
+  },
+  {
+   "request": "can you tell me <n1> groups of <n2> and then that number to the power of 2 ?",
+   "numbers_in_text": [
+    -4,
+    7
+   ],
+   "picked_def": "takes two whole numbers ; result is the product of the second input and the first input , then multiplied by itself",
+   "correct_def": "takes two whole numbers ; result is the product of the second input and the first input , then multiplied by itself",
+   "swap": true,
+   "call": "CALL 971 (7,-4)",
+   "result": 784,
+   "expected": 784,
+   "ok": true
+  }
+ ]
+}

@@ -1,0 +1,19 @@
+import actor_common as C
+import actor_common_tokens as T
+let a = args()
+let parser = C.load(a[0],4096)
+let s = T.load(parser,a[1],a[2])
+assign(parser.state,load_tensor(a[3]+"/state.npy","int64",1))
+assign(parser.byte_values,load_tensor(a[3]+"/arena.npy","int64",1))
+assign(s.raw_count,load_tensor(a[3]+"/count.npy","int64",1))
+let tape = load_tensor(a[3]+"/tokens.npy","int64",2)
+let descriptors = zeros("int64",[len(tape),4])
+for i in 0..len(tape) {
+    let row = contiguous(tape[i])
+    T.feed(s,contiguous(row[0..1]),contiguous(row[1..2]))
+    assign(descriptors[i],s.graph.output)
+}
+let parsed = T.finish(s)
+save_tensor(a[3]+"/actual.npy",parsed)
+save_tensor(a[3]+"/actual_arena.npy",parser.byte_values)
+save_tensor(a[3]+"/descriptors.npy",descriptors)

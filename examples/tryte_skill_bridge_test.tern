@@ -1,0 +1,62 @@
+import tryte_skill_bridge as B
+import tryte_codec as Codec
+import skill_session_v2 as Q
+import skill_calls as C
+let a = args()
+let direct = Q.load(a[0])
+let controls = load_tensor(a[3], "int8", 1)
+let wrapped = B.create(Q.new_context(direct), controls, 0, 1)
+let cd = C.load(a[1])
+let cw = C.load(a[1])
+let actor = tensor([0], "int64")
+let epoch = tensor([1], "int64")
+gpu_batch_begin()
+C.queue_initialize(cd, actor, epoch)
+C.queue_initialize(cw, actor, epoch)
+gpu_batch_end()
+let tape = load_tensor(a[2], "int64", 2)
+for t in 0..len(tape) {
+    let id = tape[t][0]
+    let role = tape[t][1]
+    let enabled = tape[t][2]
+    let token = tensor([id], "int64")
+    let source = tensor([role], "int64")
+    let outer = tensor([enabled], "int64")
+    gpu_batch_begin()
+    Q.queue_preview(direct, token, source, outer)
+    C.queue_admit(cd, direct.router.output, source, outer, actor, epoch)
+    Q.queue_prepare(direct, cd.grants, cd.tickets)
+    gpu_batch_end()
+    Q.execute(direct)
+    gpu_batch_begin()
+    C.queue_complete(cd, direct.event, direct.resolved_operation, direct.route_input)
+    gpu_batch_end()
+    let origin = 1
+    if role == 1 { origin = 2 }
+    if enabled == 0 { origin = 0 }
+    let control = controls[id] != 0 & enabled != 0
+    let frame = Codec.frame(id, control, direct.vocabulary)
+    for i in 0..5 {
+        let consumed = B.feed(wrapped, cw, frame[i], origin, enabled, role)
+        assert(consumed == (i == 4), "tryte bridge: native clock advanced inside frame")
+    }
+    assert(wrapped.session.control == direct.control, "tryte bridge: arbitration differs")
+    assert(wrapped.session.event == direct.event, "tryte bridge: event differs")
+    assert(wrapped.session.route_input == direct.route_input, "tryte bridge: source ownership differs")
+    assert(cw.ledger.output == cd.ledger.output, "tryte bridge: call ledger differs")
+    for i in 0..direct.components {
+        assert(wrapped.session.engines[i].clock == direct.engines[i].clock, "tryte bridge: skill clock differs")
+        assert(wrapped.session.engines[i].cache == direct.engines[i].cache, "tryte bridge: skill history differs")
+    }
+    let forced = B.forced(wrapped)
+    if direct.control[0] != 0 {
+        assert_list_eq(forced, Codec.frame(direct.control[1], controls[direct.control[1]] != 0, direct.vocabulary))
+    } else { assert_eq(len(forced), 0) }
+}
+let before = wrapped.events[0]
+for byte in Codec.bytes("<|calc|> 1+2") {
+    assert(-B.feed(wrapped, cw, byte, 0, 0, 3), "raw text invoked skill")
+}
+assert_eq(wrapped.events[0], before)
+Codec.finish(wrapped.parser)
+print("PASS tryte framed exact circuit inputs/results/arbitration/ledger/history; CPU plumbing fixture only")

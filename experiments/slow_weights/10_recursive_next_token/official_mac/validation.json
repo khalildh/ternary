@@ -1,0 +1,176 @@
+{
+ "seeds": {
+  "0": {
+   "one_step_30_max_err": {
+    "W": 2.220446049250313e-16,
+    "H": 2.4424906541753444e-15,
+    "dphi": 1.9539925233402755e-14,
+    "phi": 6.661338147750939e-16,
+    "W_feedback_cut": 2.220446049250313e-16,
+    "phi_feedback_cut": 6.661338147750939e-16
+   },
+   "numpy_ref_traj50_max_err": 4.007461029686965e-12,
+   "torch_fixture_traj_max_err": 8.549250196665525e-10,
+   "tied_ok": true,
+   "n_blocks": 8,
+   "stream_dim": 74,
+   "fixed_sha256": "51958e689d3a0141373785a7d9e53808b9de19a69dd6b91df149a21a36a257f0",
+   "protected_writable": false,
+   "nan_commit_rejected": true,
+   "wrong_shape_rejected": true
+  },
+  "1": {
+   "one_step_30_max_err": {
+    "W": 4.440892098500626e-16,
+    "H": 2.6645352591003757e-15,
+    "dphi": 1.4210854715202004e-14,
+    "phi": 6.661338147750939e-16,
+    "W_feedback_cut": 4.440892098500626e-16,
+    "phi_feedback_cut": 6.661338147750939e-16
+   },
+   "numpy_ref_traj50_max_err": 1.085354028873553e-12,
+   "torch_fixture_traj_max_err": 2.8212525648996234e-09,
+   "tied_ok": true,
+   "n_blocks": 8,
+   "stream_dim": 74,
+   "fixed_sha256": "51958e689d3a0141373785a7d9e53808b9de19a69dd6b91df149a21a36a257f0",
+   "protected_writable": false,
+   "nan_commit_rejected": true,
+   "wrong_shape_rejected": true
+  },
+  "2": {
+   "one_step_30_max_err": {
+    "W": 2.220446049250313e-16,
+    "H": 3.9968028886505635e-15,
+    "dphi": 3.375077994860476e-14,
+    "phi": 6.661338147750939e-16,
+    "W_feedback_cut": 2.220446049250313e-16,
+    "phi_feedback_cut": 6.661338147750939e-16
+   },
+   "numpy_ref_traj50_max_err": 4.902744876744691e-13,
+   "torch_fixture_traj_max_err": 1.0459189070388675e-09,
+   "tied_ok": true,
+   "n_blocks": 8,
+   "stream_dim": 74,
+   "fixed_sha256": "51958e689d3a0141373785a7d9e53808b9de19a69dd6b91df149a21a36a257f0",
+   "protected_writable": false,
+   "nan_commit_rejected": true,
+   "wrong_shape_rejected": true
+  },
+  "3": {
+   "one_step_30_max_err": {
+    "W": 2.220446049250313e-16,
+    "H": 2.886579864025407e-15,
+    "dphi": 2.4868995751603507e-14,
+    "phi": 6.661338147750939e-16,
+    "W_feedback_cut": 2.220446049250313e-16,
+    "phi_feedback_cut": 6.661338147750939e-16
+   },
+   "numpy_ref_traj50_max_err": 3.7125857943465235e-13,
+   "torch_fixture_traj_max_err": 7.494236342608929e-10,
+   "tied_ok": true,
+   "n_blocks": 8,
+   "stream_dim": 74,
+   "fixed_sha256": "51958e689d3a0141373785a7d9e53808b9de19a69dd6b91df149a21a36a257f0",
+   "protected_writable": false,
+   "nan_commit_rejected": true,
+   "wrong_shape_rejected": true
+  },
+  "4": {
+   "one_step_30_max_err": {
+    "W": 4.440892098500626e-16,
+    "H": 2.886579864025407e-15,
+    "dphi": 1.5987211554602254e-14,
+    "phi": 6.661338147750939e-16,
+    "W_feedback_cut": 4.440892098500626e-16,
+    "phi_feedback_cut": 6.661338147750939e-16
+   },
+   "numpy_ref_traj50_max_err": 8.183453914512029e-13,
+   "torch_fixture_traj_max_err": 1.5934347175061703e-09,
+   "tied_ok": true,
+   "n_blocks": 8,
+   "stream_dim": 74,
+   "fixed_sha256": "51958e689d3a0141373785a7d9e53808b9de19a69dd6b91df149a21a36a257f0",
+   "protected_writable": false,
+   "nan_commit_rejected": true,
+   "wrong_shape_rejected": true
+  }
+ },
+ "reduce_sum_max_err": 1.4921397450962104e-13,
+ "audit": {
+  "circuit_forbidden_hits": [],
+  "run": {
+   "binops": [
+    "Add",
+    "MatMult",
+    "Mult"
+   ],
+   "calls": [
+    "np.maximum"
+   ]
+  },
+  "commit": {
+   "binops": [],
+   "calls": [
+    "np.copyto",
+    "np.isfinite",
+    "np.isfinite(theta_new).all"
+   ]
+  },
+  "deploy_binops": [],
+  "deploy_calls": [
+   "c.reshape",
+   "cR.forward",
+   "cR.get",
+   "cS.forward",
+   "cS.get",
+   "cU.commit",
+   "cU.forward",
+   "cU.get",
+   "cU.theta.copy",
+   "ext",
+   "hyper",
+   "info.update",
+   "lm.grad",
+   "self_update",
+   "w_update"
+  ],
+  "evaluate_imports": [
+   "Adamm",
+   "Circuit",
+   "Count",
+   "FLOPS_PER_CHUNK_GRAD",
+   "SGDm",
+   "baselines_lm",
+   "circuit_lm",
+   "circuit_macs",
+   "compile_U",
+   "compile_lm",
+   "compile_reduce",
+   "deploy",
+   "json",
+   "lm",
+   "numpy",
+   "os",
+   "platform",
+   "sys",
+   "time"
+  ],
+  "deploy_imports": [
+   "lm",
+   "numpy"
+  ],
+  "theta_assignments": {
+   "evaluate.py": [],
+   "deploy.py": []
+  },
+  "checks": {
+   "run_allowlisted": true,
+   "commit_copy_only": true,
+   "circuit_no_forbidden": true,
+   "deploy_no_arithmetic_on_phi_or_W": true,
+   "evaluate_deploy_no_torch_or_reference": true,
+   "no_direct_theta_assignment": true
+  }
+ }
+}

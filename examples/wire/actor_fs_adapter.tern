@@ -1,0 +1,134 @@
+# Common typed-IR -> native FS TOKEN/SPAN execution plan, in trit weights.
+# Mechanical executor clocks the selected native frontend; this graph chooses
+# operation, token order, byte spans and lifecycle under an existing ticket.
+import wire as W
+import actor_control as C
+
+type Adapter = { c: W.Circuit, inputs: list[int], outputs: list[int], size: int }
+# State active,op,stage,ticket,path_offset,path_len,text_offset,text_len,actor,epoch.
+# Input tail event,parser_valid,cap,op,actor,epoch,grant,ticket,argc,
+# max_args*6 typed records[key,type,int,offset,len,symbol],terminal_status.
+# Events start0/ack1/native_result2/cancel3/poll5 (no transition).
+# Output state then plan[kind,token,space,offset,len,cap,op,ticket,actor,epoch,error,terminal_status].
+# kind NONE0/TOKEN1/SPAN2/WAIT3/COMPLETE4/ERROR5; space4 is COMMON_CALL_BYTES.
+# Whole accepted SPAN is atomic on one GPU queue, with immutable ticket witness.
+fn build_profile(max_args: int,path_key: int,text_key: int,fs_lo: int,arena_bytes: int,payload_limit: int,preview_enabled: logic) -> Adapter {
+    assert(max_args > 0 & max_args <= 32 & arena_bytes > 0, "FS adapter bounds")
+    assert(payload_limit > 0 & payload_limit <= arena_bytes,"FS adapter payload bound")
+    let c = W.w_new()
+    let n = 10
+    let x: list[int] = []
+    for i in 0..n + 10 + 6*max_args { push(x, W.w_input(c)) }
+    let out: list[int] = []
+    for i in 0..n { push(out, x[i]) }
+    let ev = x[n]
+    let parser_valid = x[n+1]
+    let cap = x[n+2]
+    let op = x[n+3]
+    let actor = x[n+4]
+    let epoch = x[n+5]
+    let grant = x[n+6]
+    let ticket = x[n+7]
+    let argc = x[n+8]
+    let terminal = x[n+9+6*max_args]
+    let zero = C.kon(c, 0)
+    let one = C.kon(c, 1)
+    let path_off = zero
+    let path_len = zero
+    let text_off = zero
+    let text_len = zero
+    let has_path = zero
+    let has_text = zero
+    for j in 0..max_args {
+        let b = n+9+6*j
+        let present = W.w_gt(c, argc, C.kon(c, j))
+        let string = C.eqk(c, x[b+1], 2)
+        let path = C.band(c, present, C.band(c, string, C.eqk(c, x[b], path_key)))
+        let text = C.band(c, present, C.band(c, string, C.eqk(c, x[b], text_key)))
+        has_path = C.bor(c, has_path, path); has_text = C.bor(c, has_text, text)
+        path_off = C.choose(c, path, x[b+3], path_off)
+        path_len = C.choose(c, path, x[b+4], path_len)
+        text_off = C.choose(c, text, x[b+3], text_off)
+        text_len = C.choose(c, text, x[b+4], text_len)
+    }
+    let path_ok = C.band(c, has_path, C.band(c, W.w_ge(c, path_off, zero), C.band(c,
+        W.w_ge(c, path_len, one), C.band(c, W.w_le(c, path_len, C.kon(c, 64)),
+        W.w_le(c, W.w_add(c, path_off, path_len), C.kon(c, arena_bytes))))))
+    let text_ok = C.band(c, has_text, C.band(c, W.w_ge(c, text_off, zero), C.band(c,
+        W.w_ge(c, text_len, zero), C.band(c,W.w_le(c,text_len,C.kon(c,payload_limit)),
+        W.w_le(c, W.w_add(c, text_off, text_len), C.kon(c, arena_bytes))))))
+    let fields_ok = C.bor(c, C.eqk(c, op, 2), C.band(c, path_ok, C.bor(c, C.inv(c, C.eqk(c, op, 0)), text_ok)))
+    let scope = C.band(c, C.eqk(c, grant, 1), C.band(c, C.eqk(c, cap, 0), C.band(c,
+        W.w_ge(c, op, zero), C.band(c, W.w_le(c, op, C.kon(c, 3)), W.w_ge(c, ticket, one)))))
+    let start0 = C.eqk(c, ev, 0)
+    let start = C.band(c, start0, C.band(c, C.eqk(c, x[0], 0), C.band(c, scope,
+        C.band(c, C.eqk(c, parser_valid, 1), fields_ok))))
+    let exact = C.band(c, scope, C.band(c, W.w_eq(c, op, x[1]), C.band(c,
+        W.w_eq(c, ticket, x[3]), C.band(c, W.w_eq(c, actor, x[8]), W.w_eq(c, epoch, x[9])))))
+    let active = C.eqk(c, x[0], 1)
+    let preview = C.kon(c,0)
+    let preview_ok = C.kon(c,0)
+    if preview_enabled {
+        preview = C.eqk(c,ev,4)
+        preview_ok = C.band(c,preview,C.band(c,C.inv(c,active),C.band(c,C.eqk(c,cap,0),
+            C.band(c,W.w_ge(c,op,zero),C.band(c,W.w_le(c,op,C.kon(c,3)),
+            C.band(c,C.eqk(c,parser_valid,1),fields_ok))))))
+    }
+    let waiting = C.bor(c, C.band(c, C.eqk(c, x[1], 0), C.eqk(c, x[2], 5)),
+        C.bor(c, C.band(c, C.eqk(c, x[1], 2), C.eqk(c, x[2], 2)),
+        C.band(c, C.bor(c, C.eqk(c, x[1], 1), C.eqk(c, x[1], 3)), C.eqk(c, x[2], 3))))
+    let ack = C.band(c, active, C.band(c, exact, C.band(c, C.eqk(c, ev, 1), C.inv(c, waiting))))
+    let result = C.band(c, active, C.band(c, exact, C.band(c, C.eqk(c, ev, 2), C.band(c,
+        C.bor(c, waiting, W.w_ge(c, terminal, C.kon(c, 2))), C.band(c, W.w_ge(c, terminal, one), W.w_le(c, terminal, C.kon(c, 3)))))))
+    let cancel = C.band(c, active, C.band(c, C.eqk(c, ev, 3), C.band(c, W.w_eq(c, actor, x[8]), W.w_eq(c, epoch, x[9]))))
+    let values = [one,op,zero,ticket,path_off,path_len,text_off,text_len,actor,epoch]
+    for f in 0..n { C.set_if(c, out, f, start, values[f]) }
+    C.set_if(c, out, 2, ack, W.w_addk(c, x[2], 1))
+    C.set_if(c, out, 0, C.bor(c, result, cancel), zero)
+    let error = zero
+    error = C.choose(c, C.band(c, start0, C.inv(c, start)), C.kon(c, 1), error)
+    error = C.choose(c, C.band(c, active, C.band(c, C.inv(c, C.eqk(c, ev, 3)), C.inv(c, exact))), C.kon(c, 2), error)
+    error = C.choose(c, C.band(c, active, C.band(c, C.eqk(c, ev, 1), waiting)), C.kon(c, 3), error)
+    let poll = C.band(c, active, C.band(c, exact, C.eqk(c, ev, 5)))
+    let accepted_event = C.bor(c, poll, C.bor(c, start, C.bor(c, ack, C.bor(c, result, cancel))))
+    error = C.choose(c, C.band(c, active, C.inv(c, accepted_event)), C.kon(c, 4), error)
+    error = C.choose(c,C.band(c,preview,C.inv(c,preview_ok)),C.kon(c,1),error)
+    let kind = zero
+    let token = zero
+    let offset = zero
+    let length = zero
+    let running = C.eqk(c, out[0], 1)
+    # Post-transition plan. WRITE path TEXT text END; READ/DELETE path END;
+    # LIST END. Canonical bytes spell marker text as ordinary byte IDs.
+    let first = C.band(c, running, C.eqk(c, out[2], 0))
+    kind = C.choose(c, first, one, kind)
+    let opener = C.choose(c, C.eqk(c, out[1], 3), C.kon(c, fs_lo+106), W.w_addk(c, out[1], fs_lo))
+    token = C.choose(c, first, opener, token)
+    let list_end = C.band(c, running, C.band(c, C.eqk(c, out[1], 2), C.eqk(c, out[2], 1)))
+    let path_span = C.band(c, running, C.band(c, C.inv(c, C.eqk(c, out[1], 2)), C.eqk(c, out[2], 1)))
+    let middle = C.band(c, running, C.band(c, C.inv(c, C.eqk(c, out[1], 2)), C.eqk(c, out[2], 2)))
+    let text_span = C.band(c, running, C.band(c, C.eqk(c, out[1], 0), C.eqk(c, out[2], 3)))
+    let write_end = C.band(c, running, C.band(c, C.eqk(c, out[1], 0), C.eqk(c, out[2], 4)))
+    kind = C.choose(c, C.bor(c, path_span, text_span), C.kon(c, 2), kind)
+    offset = C.choose(c, path_span, out[4], C.choose(c, text_span, out[6], zero))
+    length = C.choose(c, path_span, out[5], C.choose(c, text_span, out[7], zero))
+    let delimiter = C.bor(c, list_end, C.bor(c, middle, write_end))
+    kind = C.choose(c, delimiter, one, kind)
+    token = C.choose(c, delimiter, C.choose(c, C.band(c, middle, C.eqk(c, out[1], 0)), C.kon(c, fs_lo+3), C.kon(c, fs_lo+4)), token)
+    let wait = C.band(c, running, C.bor(c, C.band(c, C.eqk(c, out[1], 0), C.eqk(c, out[2], 5)),
+        C.bor(c, C.band(c, C.eqk(c, out[1], 2), C.eqk(c, out[2], 2)),
+        C.band(c, C.bor(c, C.eqk(c, out[1], 1), C.eqk(c, out[1], 3)), C.eqk(c, out[2], 3)))))
+    kind = C.choose(c, wait, C.kon(c, 3), kind)
+    kind = C.choose(c, C.bor(c, result, cancel), C.kon(c, 4), kind)
+    kind = C.choose(c, W.w_gt(c, error, zero), C.kon(c, 5), kind)
+    kind = C.choose(c,preview_ok,zero,kind)
+    for value in [kind,token,C.kon(c, 4),offset,length,C.kon(c, 0),C.choose(c,preview,op,out[1]),out[3],out[8],out[9],error,C.choose(c, cancel, C.kon(c, 3), C.choose(c, result, terminal, zero))] { push(out, value) }
+    return Adapter { c: c, inputs: x, outputs: out, size: n }
+}
+fn build(max_args: int,path_key: int,text_key: int,fs_lo: int,arena_bytes: int) -> Adapter {
+    return build_profile(max_args,path_key,text_key,fs_lo,arena_bytes,arena_bytes,false)
+}
+fn build_common(max_args: int,path_key: int,text_key: int,fs_lo: int,arena_bytes: int,payload_limit: int) -> Adapter {
+    return build_profile(max_args,path_key,text_key,fs_lo,arena_bytes,payload_limit,true)
+}
+fn export(net: Adapter, directory: str) { C.export_graph(net.c, net.inputs, net.outputs, [net.size], directory) }

@@ -1,0 +1,1052 @@
+% An LLM agent as one clocked circuit: exact, replayable and provable tick by tick.
+% Draft, updated 2026-11-19. Sources for every number: docs/paper/recurrent_reglu.md (the long working paper) and the reports
+% it cites; the per-tick proofs: docs/wire_stark.md, "Per-tick proofs of the recurrent ReGLU toy".
+% The full 55-tick leaf proof: 2026-11-11, PR #400 (docs/wire_stark.md). \tbd{} marks what is still open.
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{placeins}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc,backgrounds}
+\setlist{nosep,leftmargin=*}
+
+\newcommand{\tbd}[1]{\textcolor{red}{[#1]}}
+\newcommand{\relu}{\operatorname{relu}}
+\newcommand{\F}{\mathbb{F}_p}
+
+\title{An LLM Agent as One Clocked Circuit:\\Exact, Replayable and Provable Tick by Tick}
+\author{Khalil Hughes}
+\date{Draft, November 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We compile a small trained transformer language model, together with everything that turns it into an agent (the
+greedy decoding loop, the key/value cache manager, a runtime that lets the model delegate questions to isolated copies
+of itself, and an exact addition tool that runs between its layers), into a single synchronous sequential circuit.
+The combinational part is one fixed program of 5{,}908{,}241 scalar gates of a single kind,
+$v = (\sum \pm v_i)\cdot\relu(\sum \pm v_j)$, with every edge coefficient $-1$ or $+1$; the sequential part is a
+195{,}600-byte state vector. One evaluation of the program is one \emph{microtick}; six make a token. The host only
+copies part of the output back into the state. Each lowering was checked against its predecessor by whole-state
+equality, at every microtick on full conversations, and the circuit runs bit-identically on a CPU, an event-driven CPU
+executor, an Apple GPU and WebAssembly in a browser. Because every tick is the same fixed integer function of the
+state, the run can be paused, replayed and \emph{proved} at microtick granularity: we give a segmented STARK over the
+Goldilocks field whose static bound analysis makes every field value the exact int64 integer the circuit computes, and
+we prove a complete 55-microtick conversation, chained from the public prompt to a halted final state
+(4.7\,h to prove on a laptop, 283\,s and 5.0\,MB per tick, 11\,s to verify). Because model, runtime and
+tool share one representation, the same wires serve interpretation: we trace behaviors exactly from learned
+activations through cache state, compiled delegation and the tool and back, and we prove one counterfactual
+intervention, a single transplanted cache entry that changes the operand the agent writes. We also export the entire
+inline circuit, including its actors, as checked C instructions without a graph interpreter: 19 trajectories match
+over 4{,}689 microticks, but the native program uses 2.04$\times$ the CPU time of packed evaluation with comparable
+peak memory. This is literal extraction, with learned values retained as constants, not high-level rule discovery.
+Source-level joint interventions and rescues distinguish the first measured book/context coupling in shared
+quantization from later nonlinear combination: fixing the shared maximum removes local non-additivity but retains
+89--145\% of the final score interaction in six fresh requests. Full traces also expose a change in delegated task
+type, not just book selection. These are scoped causal measurements, not a unique recovered algorithm.
+The system is a toy (width 128,
+four layers, one skill) and slower than the tensor software it replaces; we report the costs and what is not shown.
+\end{abstract}
+
+% ---------------------------------------------------------------------------------------------------------------------
+\section{Introduction}
+
+An LLM agent today lives in four places. A trained network runs on an accelerator; a decoding loop and a K/V cache
+manager run in an inference server; an agent runtime decides who calls whom, what each call may see and when it
+returns; tools run as host code. Only the first is a fixed function. Everything else is ordinary software, with its
+own state, scheduling and failure modes, and none of it is captured by the network's weights.
+
+We ask a narrow question: can all four be \emph{one fixed circuit}, so that running the agent is nothing but clocking
+it? Not whether a transformer can simulate a computer, which is known
+\cite{weiss2021rasp,lindner2023tracr,giannou2023looped}, but whether a \emph{trained} model, the loop that runs it, the
+runtime that isolates its delegated calls and a compiled tool can be lowered together into identical gates and a
+register file, \emph{exactly}, so that the circuit's run equals the original software's run in every bit of state.
+
+For a toy the answer is yes, and the form has a consequence we think is the interesting part: the entire agent is a
+195{,}600-byte state and one fixed function applied to it once per microtick. That is the shape that exact replay,
+checkpointing mid-forward-pass and per-step proofs need. We exercise the last of these: a STARK proof of each
+microtick, chained across a conversation, checked from the public prompt alone. The proof covers the agent's whole
+execution (sampling, cache management, delegation, isolation and tool use), not only the network's forward pass. The
+idea underneath is that an agent needs no special architecture: it can be treated as a circuit with state, with the
+wiring expressing everything else, and one uniform substrate then serves execution, verification and interpretability
+at once (\S\ref{sec:substrate}).
+
+\paragraph{Three guarantees, kept apart.} The paper establishes three different things by three different means, and
+they should not be confused (Table~\ref{tab:guarantees}). The \emph{lowering} from the software agent to the circuit is
+checked by testing: whole-state equality on sampled runs, not a proof for all inputs. The \emph{executors} agree with
+each other, again by testing. The \emph{execution} of the circuit is proved: a verifier that accepts our chain of proofs
+knows, under standard cryptographic assumptions, that the circuit with a given hash turned this prompt into this
+final state. A verified execution of an incorrectly compiled agent is still a verified execution of the wrong program;
+the STARK says nothing about whether the circuit is the agent we meant, and that link rests on the tests of
+\S\ref{sec:exact}. Likewise the proof says the agent did what its circuit computes, not that the answer is right: the
+trained policy's mistakes are proved as faithfully as its successes.
+
+\begin{table}[h]\centering\footnotesize
+\begin{tabular}{@{}lll@{}}\toprule
+claim & established by & scope \\\midrule
+lowering preserves the agent & equality tests & 968 runs (tensor stages), 224 (scalar) \\
+executors agree (CPU, Metal, wasm) & equality tests & 16--56 runs per pair \\
+native export preserves the circuit & equality tests & 19 trajectories; 28 timed groups \\
+this circuit execution is correct & STARK, chained & every gate, every tick, 1 run \\\bottomrule
+\end{tabular}
+\caption{What is tested and what is proved.}\label{tab:guarantees}
+\end{table}
+
+\paragraph{A feasibility result.} Proving the 55-microtick conversation took 4.7 hours on a laptop, about $2\times10^4$
+times longer than running it, and produced 276\,MB of proofs that verify in 11 seconds. This is not a deployable
+verification system; it shows that a complete, gate-by-gate proof of an agent's execution, runtime included, is within
+reach of commodity hardware for a small agent, and \S\ref{sec:scaling} measures how the cost grows.
+
+\paragraph{Contributions.}
+\begin{enumerate}
+\item A complete lowering of a trained integer transformer \emph{plus} its decoding loop, cache, multi-actor runtime
+and a compiled skill into one synchronous circuit of a single gate type with $\pm1$ edges (\S\ref{sec:machine},
+\S\ref{sec:construction}).
+\item An exactness discipline: whole-state equality between every lowering and its predecessor and across circuit
+executors and a native export, at every microtick on full conversations, with negative controls for isolation (\S\ref{sec:exact}).
+\item Per-tick STARK proofs of real runs of the 5.9M-gate circuit, with a static bound analysis that makes field
+arithmetic over Goldilocks coincide with the circuit's checked int64 arithmetic, chained by state commitments into a
+proof of a whole conversation (\S\ref{sec:proofs}).
+\item Measured costs of each step: gates, bytes, levels, time on CPU, incremental CPU, Metal and WebAssembly, and
+prover time, memory and proof size (\S\ref{sec:cost}, \S\ref{sec:proofs}).
+\item Exact native program extraction for the complete inline toy, including actor control and learned computation,
+with per-tick validation and a three-backend CPU comparison (\S\ref{sec:native}).
+\item Exact interpretability down to single gates: provenance for every gate, exact patching and attribution, a
+mechanism for one behavior that is complete at the level of residual sites, heads, cache entries and FFN codes, an
+exact causal trace of a delegated conversation across learned and compiled state, gate-level repairs of a failure
+(14 gates), a counterfactual intervention whose execution the STARK proves, a pre-registered hypothesis-free screen that recovers
+the known mechanisms and finds one carrier the targeted trace missed, a localization of the model's out-of-range failure to one cache bank, with the runtime and tool cleared, and native
+source interventions separating early arithmetic coupling from downstream nonlinear combination and task construction
+(\S\ref{sec:lens}).
+\end{enumerate}
+
+\paragraph{What we do not claim.} No speedup: every lowering is slower than the tensor program it replaces. No accuracy
+gain: the circuit reproduces the trained policy's failures exactly. No proof of compiler correctness: the lowering is
+tested, not verified. No hardware: nothing was synthesized. No scale: one $d{=}128$, four-layer model with one skill,
+trained once. The proofs are not zero-knowledge, not aggregated, and the prover is not audited.
+
+% ---------------------------------------------------------------------------------------------------------------------
+\section{The machine view}\label{sec:machine}
+
+The artifact is a clocked digital machine in the ordinary sense of synchronous logic: combinational logic between
+registers, one clock edge per microtick. Let $S_t\in\mathbb{Z}^{n}$ be the state ($n = 170{,}370$ values in 42 tensors)
+and $P$ the program. A microtick computes
+\[
+  (S_{t+1}, O_t) = P(S_t), \qquad
+  P:\; v_o = \Big(\sum_{i\in L_o}\pm v_i\Big)\cdot\relu\Big(\sum_{j\in G_o}\pm v_j\Big)\ \text{for each gate } o,
+\]
+evaluated in topological order over 6{,}091{,}150 wires, where some wires are the state, some are constant cells
+(integer constants, including every learned weight), and $O_t$ are observer outputs (logits, events) used only for
+traces. All gate arithmetic is checked int64: an overflow is an error, not a wrap. The host stores $S_t$, writes the
+prompt into it before the first tick, calls $P$, and narrows each state port back to its dtype.
+
+\begin{figure}[t]\centering
+\begin{tikzpicture}[font=\footnotesize, >=Stealth,
+  box/.style={draw, rounded corners=2pt, align=center, inner sep=4pt},
+  ph/.style={draw, fill=white, minimum width=1.5cm, minimum height=0.75cm, align=center, inner sep=1pt, text width=1.4cm}]
+\node[box, fill=gray!12, text width=13.4cm] (state) at (0,0)
+  {\textbf{state $S_t$} (195{,}600 bytes): token / owner / position memory $\cdot$ K/V cache (4 banks) $\cdot$ residual
+   $\cdot$ logits $\cdot$ actor registers $\cdot$ phase};
+\node[box, fill=blue!5, minimum width=13.8cm, minimum height=3.2cm, below=0.6cm of state] (prog) {};
+\node[anchor=north west] at (prog.north west) {\textbf{program $P$}: 5{,}908{,}241 gates
+  $v=(\sum\pm v)\cdot\relu(\sum\pm v)$, 12{,}414 levels};
+\node[ph] (p0) at ($(prog.west)+(1.05,0.0)$) {0: choose token};
+\node[ph, right=0.2cm of p0] (p1) {1: block};
+\node[ph, right=0.2cm of p1, fill=orange!15] (p2) {2: block + skill};
+\node[ph, right=0.2cm of p2] (p3) {3: block};
+\node[ph, right=0.2cm of p3] (p4) {4: block};
+\node[ph, right=0.2cm of p4] (p5) {5: logits, commit};
+\node[box, fill=green!8, right=0.35cm of p5, text width=2.3cm] (ctl)
+  {compiled: clock, argmax, actor controller, region mask, cache writes};
+\node[below=0.15cm of p2.south east, anchor=north, text width=9.5cm, align=center]
+  {one shared block: the phase selects its weights and cache bank\\
+   (learned 1.39M $\cdot$ model arithmetic 2.96M $\cdot$ compiled 1.55M gates)};
+\node[box, below=0.6cm of prog, text width=13.4cm] (host) {\textbf{host}: $S_{t+1} \leftarrow \mathrm{narrow}(P(S_t))$, nothing else};
+\draw[->, thick] (state.south) -- (prog.north);
+\draw[->, thick] (prog.south) -- (host.north);
+\draw[->, thick] (host.east) -- ++(0.3,0) |- (state.east);
+\begin{scope}[on background layer]
+\node[draw=red!70, dashed, thick, rounded corners=4pt, fit=(state)(prog), inner sep=4pt] (pb) {};
+\end{scope}
+\node[red!70, anchor=south east] at (pb.north east) {per-tick STARK: $P$ maps root$(S_t)$ to root$(S_{t+1})$};
+\end{tikzpicture}
+\caption{The agent as a clocked machine. One evaluation of $P$ is a microtick; the phase in the state selects which of
+the six steps of a token the shared gates perform. The skill's result enters the residual in phase 2. The dashed box is
+what each tick's proof covers.}\label{fig:arch}
+\end{figure}
+
+\begin{table}[h]\centering\footnotesize
+\begin{tabular}{@{}lll@{}}\toprule
+function & conventional system & here \\\midrule
+transformer forward (attention, triadic FFN, norms) & accelerator kernels & gates \\
+greedy argmax over 85 logits, first-index ties & sampler in the server & gates (balanced tournament) \\
+K/V write at (layer, address) & cache manager & gates (one-hot selectors) \\
+which block runs, RoPE position & the loop & gates (phase counter in the state) \\
+spawn a child, allocate an owner, copy the question & agent framework & gates (controller) \\
+region isolation (owner-equal, causal) & separate contexts & gates (mask per query) \\
+return the child's answer, re-encode it in the parent & agent framework & gates \\
+depth limit, refusal, halting, faults & host code & gates (absorbing halt/fault) \\
+the addition tool & host tool call & gates, injected after block 2 \\\bottomrule
+\end{tabular}
+\caption{What runs inside the circuit.}\label{tab:inside}
+\end{table}
+
+Six microticks make one token: phase 0 chooses the token, writes token memory, latches actor transitions and loads the
+embedding; phases 1--4 each run one transformer block and write only that block's addressed K/V row (phase 2 also adds
+the skill's result to the residual); phase 5 computes logits and commits the actor registers. Every gate runs every
+microtick; compiled selectors decide which candidates become state. After the run halts, further ticks leave every
+state value unchanged (checked for 974 extra microticks).
+
+Three properties follow from the form. \textbf{The whole agent is its state}: a run can be serialized and resumed
+between any two microticks, including mid-forward-pass right after the tool fires (tested). \textbf{Replay is exact by
+construction}: there is no scheduler, thread interleaving or float reduction order. \textbf{Each tick is one statement
+about integers}: ``$P$ maps $S_t$ to $S_{t+1}$'', the same statement every tick with a different witness, which is what
+a STARK proves well (\S\ref{sec:proofs}).
+
+% ---------------------------------------------------------------------------------------------------------------------
+\section{One substrate, three jobs}\label{sec:substrate}
+
+Inside $P$ there is no distinction of kind between a learned matrix product, an integer square root, a branch, a
+cache write, the allocation of a new actor, the addition tool and halting: each is a set of gates of the same form,
+reading and writing integer wires. What distinguishes neural computation from conventional software here is wiring and
+constants, not the computational substrate. That uniformity does three jobs that usually need separate
+infrastructure:
+\begin{itemize}
+\item \textbf{Execution.} Every function of the agent runs through one primitive, on any executor that evaluates it
+(\S\ref{sec:cost}).
+\item \textbf{Verification.} Every function is covered by the same proof: the STARK constrains a learned attention
+score and a runtime decision with the same constraints (\S\ref{sec:proofs}).
+\item \textbf{Interpretability.} Every function exposes the same interface: read a wire, patch its integer value,
+replay, and observe exactly what changes, whether the wire is a learned representation, a tool result or a runtime
+decision (\S\ref{sec:lens}).
+\end{itemize}
+
+Three qualifications keep this honest. \emph{Expressiveness is not the point}: products and ReLU over integers express
+any piecewise-polynomial function, so it is unsurprising that one gate can do all of the above; what matters is that
+each step reproduces the original software's rounding, saturation and overflow bit for bit, so uniformity costs no
+fidelity. \emph{Uniformity has a price}: functions that are cheap in specialized code become large when spelled out in
+one primitive (the integer softmax alone is 2.26M of the 5.9M gates, more than all learned weight products, 1.39M), and
+\S\ref{sec:scaling} measures how that price grows. \emph{Meaning lives in wiring and time}: the four transformer layers
+share one set of gates and the phase in the state selects which layer they compute, so there is no fixed ``block 3''
+in the circuit, only a state in which the shared gates act as block 3. Finally, intervention and verification overlap
+only partly: any wire can be patched and replayed, but only a change to the \emph{state}, at a tick boundary, yields a
+run of the same program that the STARK can prove. Where they overlap, causal claims about the model can be proved
+rather than measured.
+
+% ---------------------------------------------------------------------------------------------------------------------
+\section{Construction}\label{sec:construction}
+
+\paragraph{Model and tasks.} The model is an integer-only ternary hybrid transformer (width 128, 4 blocks, 4 heads, a
+triadic FFN, 2-trit K/V, vocabulary 85) trained by an integer trainer (seed 0, 6{,}000 updates, 965{,}818 supervised
+tokens, 700\,s on two CPU threads). A leaf task is \texttt{BOS BOOK a + b =}: the tool computes $a{+}b$ exactly for
+sums up to 30, and the model must publish the sum's label in one of two random codebooks, or the number itself. Other
+families delegate: one child, child plus grandchild, depth-limit refusals, two dependent children (the first child's
+answer is the second's operand), two siblings. No weight changes after training.
+
+\paragraph{Actors in one flat cache.} A parent writes \texttt{ASK q GO}; the controller allocates a fresh owner and
+forces a copy of the question's \emph{token IDs} into the child's region, which re-encodes them through every layer. The
+child's public answer is copied back as token IDs and decoded afresh in the parent. The attention mask is
+$(\mathrm{owner}_q = \mathrm{owner}_k)\wedge(\mathrm{pos}_k\le\mathrm{pos}_q)$ at every layer, with RoPE on
+region-local positions so that a private prefix's length does not leak either. Reusing the parent's or the child's K/V
+instead would leak; both leaky variants are kept as negative controls and both are detected.
+
+\paragraph{The skill between blocks.} A compiled circuit parses the last visible tokens, checks bounds, adds and emits
+31 one-hot wires; a frozen $31\times128$ matrix adds the result's encoding to the residual after block 2, inside the
+forward pass of the child's \texttt{PUBLISH} token, so blocks 3--4 predict the answer directly. Permission gates
+silence it everywhere else.
+
+\paragraph{Lowering.} Table~\ref{tab:lowering} lists the stages; each is a pull request in the repository and each
+was checked against its predecessor (\S\ref{sec:exact}). The compiled clock turns argmax, token priority, stop, cache
+addressing and actor bookkeeping into ReGLU weights. The recurrent graph makes clock, controller, skill, transformer
+and cache updates one state-to-state integer tensor graph with no conditional execution. Division, integer square
+root, normalization and the integer softmax's range reduction become ReGLU programs with $\pm1$ coefficients that
+reproduce the reference's rounding and saturation (tested exhaustively on 8- and 16-bit domains). Finally every tensor
+operation is resolved into scalar gates: reshapes and static gathers become wiring, matrix products become sparse
+affine forms over constant cells, and products of two changing values, max/sign/abs/clip, dynamic selection, cache
+writes and narrowing casts become gates. The loader checks ternary coefficients and causal single-assignment wiring.
+
+\begin{table}[h]\centering\small
+\begin{tabular}{@{}ll@{}}\toprule
+stage & result \\\midrule
+actors in one cache & compiled ownership mask and controller; trained $d128$/L4 \\
+mid-layer skill & compiled addition between blocks 2 and 3; trained to read it \\
+compiled clock & argmax, priority, stop, cache addressing as ReGLU weights (20{,}323 wires, 58 levels) \\
+recurrent graph & one state-to-state integer graph, six microticks per token (606 tensor nodes) \\
+compiled arithmetic & division, isqrt, normalization as ReGLU programs (878 nodes) \\
+scalar ReGLU & 5{,}908{,}241 gates, 15{,}593{,}046 nonzero $\pm1$ edges, 12{,}414 levels per microtick \\
+packed & uint32 wiring, one sign bit per edge: 38.7\,MB archive, 136.7\,MB resident \\
+executors & packed CPU, incremental CPU, Apple Metal, WebAssembly \\
+native export & literal checked C for the full inline circuit; 173.17\,MB native library \\\bottomrule
+\end{tabular}
+\caption{The lowering pipeline.}\label{tab:lowering}
+\end{table}
+
+% ---------------------------------------------------------------------------------------------------------------------
+\section{Exactness}\label{sec:exact}
+
+Two runs are \emph{equal} when their token, control and logit records, tool events and every final state tensor (with
+dtype) are equal; in the every-microtick checks, every state and observer scalar is compared after every microtick,
+before narrowing. Each stage is compared with its predecessor rather than with task answers, so wrong trajectories must
+match too.
+
+\begin{table}[h]\centering\small
+\begin{tabular}{@{}lr@{}}\toprule
+comparison & equal runs \\\midrule
+compiled clock vs Python loop (all held-out tasks $\times$ 2 modes) & 968/968 \\
+recurrent graph vs compiled clock & 968/968 \\
+compiled arithmetic vs recurrent graph (+ every microtick, 1 run per mode) & 968/968 \\
+scalar ReGLU vs arithmetic graph (16 per family $\times$ 7 $\times$ 2; + every microtick) & 224/224 sampled \\
+packed CPU vs unpacked CPU & 56/56 \\
+Metal vs packed CPU & 28/28 \\
+incremental vs packed CPU & 28/28 \\
+WebAssembly vs packed vs incremental (incl. per-microtick phase trace) & 16/16 \\
+direct C vs packed (raw state and observers at every microtick) & 19/19 trajectories \\
+direct C vs packed vs incremental (records and final state) & 28/28 groups \\\bottomrule
+\end{tabular}
+\caption{Equality checks along the lowering and across executors.}\label{tab:exact}
+\end{table}
+
+\paragraph{Controls.} Leaky K/V reuse in either direction changes logits. Changing a parent's secret and its length
+leaves every child logit and K/V cell equal. Adding 1 to the first child's tool result changes the second child's
+operand and the final answer in 32/32 cases per mode at every stage. Tests replace the decoder, the old clock, the actor
+and skill callbacks, host argmax and the tensor kernels by functions that fail, and still run.
+
+\paragraph{Scope.} Equality is shown per tested run: the tensor stages on all 968 held-out pairs, the scalar lowering on
+a 224-pair sample, the executors on 16--56 runs. There is no translation-validation proof for all inputs; isolation is
+tested, not proved.
+
+\paragraph{Task accuracy} is a property of the trained policy and every lowering preserves it exactly: 424/424
+held-out tasks in the training operand range with exact execution traces (child questions, publications, number of
+calls, halting), and 0/60 nested tasks with an operand above the training range. The failure is the learned caller's:
+for $0+16$ the root writes a child question with 4 instead of 16, and the circuit then correctly computes $0+4$. An
+exact tool does not repair a learned caller.
+
+% ---------------------------------------------------------------------------------------------------------------------
+\section{Running ticks: cost}\label{sec:cost}
+
+Each lowering was slower than the stage before it (Table~\ref{tab:cost}); multiplied, the packed circuit is roughly
+an order of magnitude slower than the compiled clock with tensor kernels. The GPU is slower than the CPU because a
+microtick is 12{,}414 dependent levels with little width per level. The incremental executor exploits that only
+28--30\% of gates have a changed input from one microtick to the next: it re-evaluates a gate exactly when an input
+changed (event-driven simulation \cite{ulrich1969}), so outputs, overflow semantics and the first failing gate equal
+the full evaluator's.
+
+\begin{table}[h]\centering\small
+\begin{tabular}{@{}lrr@{}}\toprule
+stage vs previous (paired, warm, M4 Pro unless noted) & inline & token \\\midrule
+compiled clock vs Python loop & 1.03$\times$ & 1.07$\times$ \\
+recurrent graph vs compiled clock & 4.37$\times$ & 4.07$\times$ \\
+compiled arithmetic vs recurrent graph & 2.51$\times$ & 2.19$\times$ \\
+scalar ReGLU vs arithmetic graph & 3.09$\times$ & 3.66$\times$ \\
+packed vs unpacked scalar & 0.67$\times$ & 0.61$\times$ \\
+Metal vs packed CPU & 1.46$\times$ & 1.38$\times$ \\
+incremental vs packed CPU (x86-64 Linux) & 0.42$\times$ & 0.42$\times$ \\\bottomrule
+\end{tabular}
+\caption{Time ratios of each stage to the previous one ($>1$: slower).}\label{tab:cost}
+\end{table}
+
+In a browser the incremental executor compiled to WebAssembly runs a 55-microtick leaf conversation in 1.2--1.4\,s and
+a 313-microtick chain in 7.0--7.4\,s (about 22\,ms per microtick, single-threaded; native: 0.7\,s and 3.9\,s). Memory is
+far above the state: 137\,MB of packed program, a 49\,MB workspace (136\,MB more for the incremental executor), about
+450\,MB on Metal, against 195{,}600 bytes of state.
+
+\subsection{Exact native program extraction}\label{sec:native}
+
+The entire inline circuit can also be exported from its packed weights to ordinary C instructions
+(PR~\#421). Each of its 5{,}908{,}241 gates becomes a fixed call site or explicit arithmetic: wire addresses are
+literals, small affine forms share fixed-arity functions with fixed signs, and larger forms are emitted directly.
+Constants, input scatter, output gather and initial state become assignments. No graph tables or graph interpreter
+are needed at inference time. For affine values $l$ and $g$, a gate computes $lg$ if $g>0$ and zero otherwise;
+a positive $g$ scales the value, rather than merely selecting a Boolean branch. Ordered checked int64 negation,
+accumulation and multiplication are preserved, including a left-form overflow when the gate is zero. Feedback
+retains the same per-port narrowing.
+
+This exports the \emph{combined} transition function: learned transformer computation, owner allocation,
+parent/child call and return, token copying, private actor state, attention isolation, depth bounds, faults and
+halting, the phase clock, and the skill between blocks. The host still invokes ticks and feeds state back.
+The actors remain bounded and serial. Learned values remain encoded as constants; literal extraction does not
+recover human-readable rules or a symbolic policy. Equal wire initialization and ordered gate operations give
+an inductive equivalence argument, but the exporter and native compiler are not machine-verified, and the circuit
+STARK does not certify execution of the resulting binary.
+
+\paragraph{Validation.} The first and last held-out case in each family give 14 of the 484 inline cases.
+Five additional trajectories cover ordinary and changed skill results, a rejected result, zero/17-token budgets,
+and seven frozen stopped-state ticks per control trajectory. All 19 trajectories matched at every microtick:
+4{,}689 ticks and 805{,}345{,}128 raw state/observer scalar comparisons before narrowing. A complete 313-tick
+changed-result conversation also matched in an isolated process with site packages disabled, no repository imports
+and no archive. Eight exporter tests passed, including overflow ordering, state narrowing and function partitioning.
+
+\paragraph{Cost.} We run each of the 14 cases twice on packed full evaluation, direct C and incremental packed
+evaluation: 28 matched groups, or 84 conversations. Case order is randomized, with each case's executor order
+reversed on repetition. Warm inference uses identical diagnostics; load, build and equality checks are excluded.
+All groups match token/control/logit records, skill events, attention isolation and final state. All backends retain
+12/14 correct distinct cases and the same two out-of-range failures.
+
+\begin{table}[htbp]\centering\small
+\begin{tabular}{@{}lrrr@{}}\toprule
+backend, 28 conversations & CPU time (s) & wall time (s) & peak RSS (MB) \\\midrule
+packed full evaluation & 170.39 & 187.53 & 274.48 \\
+direct exported C & 347.31 & 361.29 & 272.01 \\
+incremental packed & 141.88 & 153.55 & 372.42 \\\bottomrule
+\end{tabular}
+\caption{Native-export comparison on a shared M4 Pro, one CPU thread per executor. MB are decimal. Peak RSS is
+measured separately in fresh processes, each loading one backend and running two conversations.}
+\label{tab:native-cost}
+\end{table}
+
+Direct C uses 2.04$\times$ the CPU time of packed full evaluation and 2.45$\times$ that of incremental evaluation
+(wall-time ratios: 1.93$\times$ and 2.35$\times$). Peak RSS is comparable to full packed evaluation; this single
+measurement establishes no general RAM advantage. The emitted source is 348.00\,MB and the native library
+173.17\,MB, against 136.75\,MB of packed arrays and a 38.68\,MB archive; both full evaluators use a 48.73\,MB
+wire workspace. Clang uses \texttt{-O1} without inlining for the export and the existing production
+\texttt{-O3} configuration for the packed backends. A recorded 1{,}519.41\,s final build reused 374 object files,
+so it is not a clean-build timing. These are implementation measurements, not optimal compilation bounds.
+
+Background load varied substantially. An initial external-drive run stopped with an instruction-fetch
+\texttt{SIGBUS} matching the packed baseline's code page; its underlying OS/storage cause is unresolved.
+The completed run used checksum-identical sources, NumPy and native binaries staged on internal storage.
+Raw results, source hashes, build history and the separately retained interrupted run are in
+\texttt{docs/results/reglu\_export\_cpu/}; \texttt{docs/tfs\_reglu\_export.md} gives reproduction commands.
+
+% ---------------------------------------------------------------------------------------------------------------------
+\section{Proving ticks}\label{sec:proofs}
+
+\paragraph{Statement.} For tick $t$: \emph{the program with SHA-256 hash $H$ and range widths with hash $H_w$, applied to
+the state committed by root $r_t$, produces the state committed by root $r_{t+1}$.} A chain verifier is given $H$,
+$H_w$, the public prompt and budget, the final state $S_T$ and $T$ proofs. It builds $S_0$ from the prompt exactly as the
+host does, computes $r_0$ and $r_T$, checks that consecutive proofs agree on their shared root, that $S_T$ is halted,
+and reads the answer from $S_T$. The proof system is a self-contained STARK \cite{bensasson2018stark} (DEEP-ALI \cite{bensasson2019deepfri} with FRI \cite{bensasson2018fri}, blowup 8, 40 queries,
+SHA-256 Merkle commitments) over the Goldilocks field $p = 2^{64}-2^{32}+1$ \cite{polygonzero2022plonky2}, written for this repository without
+external dependencies.
+
+\paragraph{Rows.} Only the cone of the next state is proved (5{,}908{,}238 gates; 3 feed only observers). Reads of
+constant cells are folded into preprocessed per-gate offsets; 66\% of gates then have a constant gate input, so
+$\relu(G)$ is a preprocessed constant and needs no sign proof. \emph{Gate rows} read two terms each and accumulate $L$
+and $G$ over a gate's rows; on its last row $\mathrm{OUT} = L\cdot R$ (6.11M rows; 17 preprocessed, 6 main columns).
+\emph{Range rows} check a value as a sign and four 16-bit limbs looked up in a $2^{18}$-row table of per-class limb
+ranges, and write back $R = \relu$ of it: every dynamic $G$ (2.02M), the $L$ sums and gate outputs the bound analysis
+asks for, and all 170{,}370 state inputs (3.01M rows). \emph{State segments} have a single main column, so that column's
+Merkle root is the state commitment and chaining is root equality.
+
+\paragraph{One lookup across segments.} A tick is 12 segments of at most $2^{20}$ rows (6 gate, 3 range, the limb
+table, state in, state out; 10.2M padded rows). All segments' main traces are committed first; the LogUp challenges
+are drawn after, so one logarithmic-derivative lookup (LogUp \cite{haboeck2022logup}) over (key, value) pairs ties every read of a wire, in any
+segment, to its single write. Each segment is then proved separately, with its own partial sum $\Delta_s$; the verifier
+checks $\sum_s \Delta_s + \Delta_{\text{public}} = 0$. The prover's memory is one segment's.
+
+\paragraph{Exact integers in a 64-bit field.} The circuit's honest values are large: over 368 real ticks the largest
+$|L|$, $|G|$ and $|\mathrm{OUT}|$ are exactly $2^{62}$ (constants of the compiled arithmetic), and on the leaf run alone
+1.29M (gate, tick) pairs have $\mathrm{bits}(L)+\mathrm{bits}(R)\ge 63$. A uniform bit width cannot work. Instead every
+dynamic wire gets a static bound $B(w)$ from its range check or from $B(L)\cdot B(R)$, and an analysis the
+\emph{verifier} runs on $(P, \text{widths})$ checks:
+\begin{description}
+\item[(C1)] every range-checked value's true integer is bounded by $A + \mathrm{bound} < p$, where $A$ sums
+$|\mathrm{coeff}|\cdot B(\mathrm{src})$ and the constant part; so its field decomposition \emph{is} the integer and $R =
+\relu(G)$ exactly;
+\item[(C2)] every gate has $B(L)\cdot B(R)\le (p-1)/2$, so $L\cdot R$ in $\F$ is the integer product;
+\item[(C3)] every proper prefix of every sum, in the executor's edge order, is below $2^{63}$, and every full sum is
+range-checked or bounded below $2^{63}$: the checked int64 executor would not have failed.
+\end{description}
+Widths are calibrated on real runs (each dynamic $G$ at its measured width, plus $L$ and output checks until the
+analysis passes; 0 failing gates). Any widths that pass are sound; wrong widths only make an honest run unprovable.
+An accepted chain therefore means that every proved wire is the exact integer the program computes, that no int64
+overflow occurs anywhere, and that each $S_{t+1}$ is exactly the executor's next state.
+
+\paragraph{Results.} On an Apple M4 Pro laptop (24\,GB, 6 threads, shared with other work):
+
+\begin{table}[h]\centering\small
+\begin{tabular}{@{}ll@{}}\toprule
+setup (once per program and widths) & 47\,s, 3.0\,GB \\
+prove one tick & 284\,s ($\pm$1\%); peak 6.4\,GB \\
+proof per tick & 5{,}017{,}068 bytes \\
+verify one tick / five ticks & 2.0\,s / 2.6\,s (0.15\,s per tick + fixed cost) \\
+55-tick conversation: prove & 16{,}964\,s = 4.71\,h (ticks 41--54 under load) \\
+55-tick conversation: proofs & 276\,MB \\
+55-tick conversation: verify & 11.0\,s (68.5\,s recomputing the setup) \\\bottomrule
+\end{tabular}
+\caption{Per-tick STARK proofs of the 5.9M-gate circuit.}\label{tab:stark}
+\end{table}
+
+All 55 microticks of the leaf conversation \texttt{["leaf",2,3,0]} (prompt \texttt{0 12 25 15 26 16}, budget 160)
+are proved, and the chain verifies from the public prompt to a halted $S_{55}$ with answer token 56. The median tick
+took 283\,s on a quiet machine (ticks 0--40); the run was stopped three times by a memory guard when other jobs ran,
+and resumed from the last proved tick. Each proved
+$S_{t+1}$ equals the incremental executor's state bit for bit. On the whole chain the verifier rejects: a wrong answer (57); a final state from before the halt; a different final state; another
+prompt or budget; a missing or swapped tick; a prover claiming a wrong next state (the segments' LogUp sums do not
+balance); a prover with one wire value off by one (constraints fail at the out-of-domain point); and 13/13 single-bit
+flips in a proof. A test program also checks rejection of a proof against another program hash and of widths that
+fail the bound analysis.
+
+\paragraph{What the proof does not cover.} It proves $S_0\to S_T$ and that $S_T$ is halted, not that the run did not
+halt earlier (halted states are absorbing, so an earlier halt would only repeat the state). It covers the state, not
+the observer outputs. Proofs are per tick with no aggregation, not zero-knowledge, and the prover is not audited;
+security is that of FRI at these parameters (about 120 bits under the usual conjecture, far fewer proven). Widths are
+calibrated on the proved runs; another conversation may need a recalibration and a new setup. The incremental
+executor's saving does not transfer: an unchanged gate must still be shown unchanged.
+
+% ---------------------------------------------------------------------------------------------------------------------
+\section{Looking inside ticks}\label{sec:lens}
+
+The same properties that make a tick provable make it inspectable: every wire has an exact integer value at every
+microtick, and any wire can be patched and the run replayed exactly. We rebuilt the lowering with recorders that
+label each gate with the source operation that produced it (100\% of gates; the rebuilt program hashes to the
+published one) and a kind: \emph{learned} (reads trained weights, 1.39M gates), \emph{model} (weight-free transformer
+arithmetic: RoPE, quantizers, the integer softmax, 2.96M, of which softmax alone is 2.26M) and \emph{compiled}
+(clock, controller, cache, skill, 1.55M). One structural fact surfaced: the four transformer blocks share the same
+gates, and the phase counter selects which layer's weights and cache bank they use, so a gate's layer is a property of
+the microtick, not of the gate. Attribution is an exact integer decomposition (each product holds one factor at its
+value; the parts are checked to sum to the value).
+
+\paragraph{One behavior, end to end.} The leaf answer is computed, not looked up. For a direct leaf
+\texttt{BOS BOOK a + b =} the model writes \texttt{PUBLISH}; inside that forward the skill's 31 one-hot wires enter
+after block 2, and blocks 3--4 turn them into the label $\mathrm{BOOKS}[\mathit{book}, a{+}b]$. We traced this by
+resample patching over all 72 held-out leaves (both codebooks), every count exact, and re-ran the decisive
+interventions on the shipped circuit as state edits: all $3\times72$ logit vectors matched the tensor-level replay bit
+for bit. Two paths meet in block 4's FFN (Figure~\ref{fig:leaf}). The \emph{sum} rides the skill's port through block
+3: the residual entering block 4 carries the sum only (taken from the other book it keeps the label, 72/72; taken from
+another sum it writes that sum's label, 72/72), and blocks 1--2 at \texttt{PUBLISH} are irrelevant (any other leaf's
+residual works, 5112/5112). The \emph{book} rides the block-4 cache entries of \texttt{BOOK} and \texttt{+}, read by
+heads 0 and 3: transplanting those two entries from the other book makes the model write the other book's label
+(72/72, also on the circuit), while all other prompt entries of blocks 3--4, swapped jointly, change nothing (72/72).
+FFN4 combines them: its bilinear pairs mix 7 of its 16 code projections, which carry the book (from the other book:
+72/72 flip; the other 9: 72/72 kept), with codes that carry the sum. An exact decomposition of the margin between the
+two books' labels, through the final norm with explicit rounding terms, sums to the integer margin; pairs that touch a
+book code write 81.7\% of it, the injection 0.3\% and rounding 0.01\%. A lookup in the unembedding is ruled out: no
+readout additive in a sum part and a book part can realize both codebooks, since $B\circ A^{-1}$ has cycles of length
+8 and 21. (Zeroing FFN4 leaves 53/72; injecting every sum into every held-out leaf gives the right label in 2159/2232
+cases.) ``Complete'' here means at the granularity of residual sites, heads, cache entries and FFN codes; single FFN4
+pairs are not separable, and this is one seed.
+
+\begin{figure}[h]\centering
+\begin{tikzpicture}[font=\scriptsize, >=Stealth, node distance=0.5cm and 0.45cm,
+  b/.style={draw, rounded corners=2pt, align=center, inner sep=3pt, minimum height=0.9cm},
+  a/.style={->, thick}]
+\node[b, fill=green!10] (y) {skill $y_{0..30}$\\one-hot $a{+}b$};
+\node[b, fill=green!10, right=of y] (inj) {frozen $31{\times}128$\\after block 2};
+\node[b, fill=orange!15, right=of inj] (b3) {block 3};
+\node[b, fill=orange!15, right=of b3] (x3) {residual: sum only\\(other book: 72/72 kept)};
+\node[b, fill=gray!10, below=1.5cm of y] (bk) {\texttt{BOOK}, \texttt{+}\\in the prompt};
+\node[b, fill=orange!15, right=of bk] (kv) {their block-4 K/V\\(swap: 72/72 flip)};
+\node[b, fill=orange!15, right=of kv] (hd) {block-4\\heads 0, 3};
+\node[b, fill=orange!25, text width=3.1cm] (f4) at ($(x3.east)!0.5!(hd.east)+(2.6,0)$) {FFN4: 7 book codes $\times$ sum codes; 81.7\% of the book margin};
+\node[b, fill=orange!15, right=0.45cm of f4] (lg) {norm,\\unembed\\$\to$ label};
+\draw[a] (y)--(inj); \draw[a] (inj)--(b3); \draw[a] (b3)--(x3); \draw[a] (x3.east)-|(f4.north);
+\draw[a] (bk)--(kv); \draw[a] (kv)--(hd); \draw[a] (hd.east)-|(f4.south); \draw[a] (f4)--(lg);
+\node[below=0.25cm of kv.south west, anchor=north west, text=gray, align=left]
+  {not needed: blocks 1--2 at \texttt{PUBLISH} (5112/5112), other prompt K/V (72/72), block-4 heads 1, 2};
+\end{tikzpicture}
+\caption{How the leaf answer is computed. Green: compiled; orange: learned. The sum and the book arrive by separate
+paths and are combined by bilinear pairs in block 4's FFN; every arrow is backed by an exact intervention count over
+the 72 held-out leaves.}\label{fig:leaf}
+\end{figure}
+
+\paragraph{Dataflow across ticks.} Between microticks the state is the only carrier, so a dependency across ticks is a
+dependency on state entries. Each position's forward leaves three carriers: its token in token memory (read only by
+compiled code), its K/V cache rows (read by later forwards of the same actor) and the logits register. We edited one
+carrier at a time in the shipped circuit's state (token memory after the forward had embedded the token; a cache row
+zeroed after block 4 wrote it) and replayed exactly to the end. For the held-out $\mathrm{nested}(1{+}9, A)$
+(52 tokens, 313 microticks, three actors), 31 of 145 carriers change the root's answer, and together they form a connected
+trace from prompt to answer (Figure~\ref{fig:dataflow}); the other 114 change nothing. Actors meet only through token
+memory, and each crossing is a compiled copy whose exact attribution has one term, the source token with coefficient 1
+(13/13 copies). Inside an actor, learned tokens read cache rows, never token memory. The root and the child read the
+operand from block 2's cache row (zeroing the row of block 1, 3 or 4 instead changes nothing); the grandchild's skill
+reads its operands from token memory; the book reaches the label through block 4's cache row of \texttt{BOOK}, the
+leaf mechanism above, now inside a live conversation; the answers travel back up by copy. This is a trace at the
+granularity of single carriers edited one at a time: it finds every carrier that is necessary alone, not dependencies
+that only matter jointly (redundant pairs would be missed), and it is one conversation. The screen below found one
+such redundant carrier.
+
+\begin{figure}[h]\centering
+\begin{tikzpicture}[x=1.62cm, y=0.95cm, font=\scriptsize, >=Stealth,
+  t/.style={draw, rounded corners=2pt, inner sep=2pt, fill=white},
+  c/.style={->, thick, green!50!black}, l/.style={->, thick, dashed, orange!80!black}]
+\node[t, fill=gray!10] (p3) at (0,2) {prompt `1'}; \node[t, fill=gray!10] (p5) at (0,1) {prompt `9'};
+\node[t] (r11) at (1.25,2) {root $t_{11}$}; \node[t] (r13) at (1.25,1) {root $t_{13}$};
+\node[t] (c19) at (2.5,2) {child $t_{19}$}; \node[t] (c21) at (2.5,1) {child $t_{21}$};
+\node[t] (c26) at (3.75,2) {child $t_{26}$}; \node[t] (c28) at (3.75,1) {child $t_{28}$};
+\node[t] (g33) at (5,2) {gc $t_{33}$}; \node[t] (g35) at (5,1) {gc $t_{35}$};
+\node[t] (gb) at (5,0) {gc \texttt{BOOK} cache};
+\node[t] (lab) at (6.4,1) {gc label $t_{38}$};
+\node[t] (c41) at (6.4,-1) {child $t_{41}$}; \node[t] (c44) at (5,-1) {child $t_{44}$};
+\node[t] (r47) at (3.75,-1) {root $t_{47}$}; \node[t, fill=gray!10] (ans) at (2.5,-1) {\textbf{answer} $t_{50}$};
+\draw[l] (p3)--node[above]{blk 2}(r11); \draw[l] (p5)--node[above]{blk 2}(r13);
+\draw[c] (r11)--node[above]{$\times1$}(c19); \draw[c] (r13)--node[above]{$\times1$}(c21);
+\draw[l] (c19)--node[above]{blk 2}(c26); \draw[l] (c21)--node[above]{blk 2}(c28);
+\draw[c] (c26)--node[above]{$\times1$}(g33); \draw[c] (c28)--node[above]{$\times1$}(g35);
+\draw[c] (g33)--node[above, sloped]{skill}(lab); \draw[c] (g35)--(lab); \draw[l] (gb)--node[below, sloped]{blk 4}(lab);
+\draw[c] (lab)--node[right]{$\times1$}(c41); \draw[l] (c41)--node[above]{blk 1}(c44);
+\draw[c] (c44)--node[above]{$\times1$}(r47); \draw[l] (r47)--node[above]{blk 1}(ans);
+\end{tikzpicture}
+\caption{The cross-tick dataflow of a nested conversation, carriers edited one at a time (gc: grandchild; $t_i$: token $i$). Solid green:
+compiled reads of token memory (exact attribution coefficient 1). Dashed orange: learned reads of a cache row, at the
+one block whose row, zeroed alone, changes the next token. Every carrier drawn changes the answer when edited alone;
+the other 114 tested carriers do not.}\label{fig:dataflow}
+\end{figure}
+
+\paragraph{The out-of-range failure, localized.} In all 60 failing nested tasks the in-range operand is copied correctly
+and the out-of-range one is replaced by an in-range number. Comparing $\mathrm{nested}(0{+}12)$ with
+$\mathrm{nested}(0{+}16)$: of all cache entries that differ, only block 2's \emph{value} vector at the operand position
+flips the written token when patched, in both directions; patching the keys does not. All four block-2 heads put
+weight exactly $32768/32768$ on the operand, so attention finds it and what it reads is wrong. Transplanting that one
+entry from operands $b\in 0..15$ makes the root write $b$ (16/16); entries from $16..30$ never produce $16..30$ and have
+about half the $L_1$ norm. No child operand above 15 occurs in training. On the compiled side, the child's copied
+operand decomposes exactly to the root's written token times 1, and no compiled decision reads a learned wire within a
+microtick: learned outputs reach the compiled runtime only through registers (logits, token memory, residual, caches).
+The blame is therefore exact: the learned encoding of unseen operands, in one cache bank, and nothing in the runtime or
+the tool. This is one pair and one seed, with single-group patches.
+
+\begin{figure}[h]\centering
+\begin{tikzpicture}[font=\footnotesize, >=Stealth, node distance=0.42cm,
+  st/.style={draw, rounded corners=2pt, align=center, text width=3.3cm, inner sep=3pt, minimum height=1.05cm}]
+\node[st, fill=gray!10] (a) {prompt operand \textbf{16}\\(outside the trained range)};
+\node[st, fill=orange!18, right=of a] (b) {block 2 \textbf{value} vector cached at the operand\\(half the $L_1$ norm)};
+\node[st, fill=orange!18, right=of b] (c) {root writes the child question with \textbf{4}\\(learned caller)};
+\node[st, fill=green!10, below=0.75cm of c] (d) {controller copies the question exactly\\(token memory $\times 1$)};
+\node[st, fill=green!10, left=of d] (e) {skill computes $0{+}4$ exactly};
+\node[st, fill=green!10, left=of e] (f) {answer returned and published exactly: \textbf{wrong}};
+\draw[->, thick] (a) -- (b); \draw[->, thick] (b) -- (c); \draw[->, thick] (c) -- (d);
+\draw[->, thick] (d) -- (e); \draw[->, thick] (e) -- (f);
+\node[above=0.08cm of b, text width=4.6cm, align=center, orange!60!black]
+  {patch V (not K) here: flips the token both ways; all 4 heads attend 32768/32768};
+\end{tikzpicture}
+\caption{The out-of-range failure as an exact causal chain. Orange: learned; green: compiled. Every compiled step does
+exactly what it should with the wrong input it is given; execution is correct and behavior is not.}\label{fig:chain}
+\end{figure}
+
+\paragraph{The number code.} Block 2's value entry at the operand slot is a lookup code, not a number line. Sweeping
+the out-of-range slot over $0..30$ in all 60 failing contexts (1860 runs), in-range operands are copied 960/960 and
+out-of-range ones never. Centred per context, the 16 in-range entries span a 3-dimensional subspace (97.3\% of the
+variance); they sit on a shell, each in its own direction, and neighbours are not close (rank correlation of the first
+principal component with $k$ is 0.52; a linear probe for order succeeds in 5/60). Entries for 16..30 lie inside the
+shell (radius 26k against 66k), and each is read as the in-range number whose direction is nearest: this predicts the
+wrong operand in 53/60 failures, against 12/60 for the best constant guess (we report six other metrics, 34--44/60;
+this one was chosen after looking). Causally, moving each failing entry out onto the shell along its own direction
+makes the root write the predicted number in 57/60 cases, so restoring the magnitude does not repair the failure: the
+direction picks the number. The collapse depends on the operand and its slot (54/60 follow their group's majority);
+it is not a fixed shift. Nor can that entry be repaired by an exact edit: writing 2{,}200 synthetic entries into the
+slot (directions on shells of 0.5--2.5 times the radius in the code subspace, and random 128-dimensional entries), the
+root writes only $0..15$ or a malformed question, never $16..30$. The code has no point for an out-of-range operand;
+a repair has to change the readout downstream, which is retraining, not an edit.
+
+
+\paragraph{Gate level.} Below heads and cache entries the circuit is individual gates, and every one can be compared
+across runs. Changing the single prompt token 12 to 16 changes the value of 2.24M of the 5.91M gates at some microtick
+(37.8\%: 70.5\% of learned, 31.0\% of model and 21.6\% of compiled gates); 26.2\% ever carry the difference into the
+next state, and the rest compute values that a phase multiplexer discards (Figure~\ref{fig:footprint}). While a child
+processes tokens that agree in both runs, \emph{not one learned gate differs}: the child's compiled mask confines the
+root's differing cache entries to masked score gates and the multiplexers that carry them, so actor isolation holds
+exactly, gate by gate. The same comparison localizes repairs below the tensor level. Writing the clean values of 14
+gates into the corrupted run (14 of the 128 cached 2-trit value levels of block 2 at the operand, with the wrong scales
+left in place) makes the root write 12, and the rest of the run then equals the clean run in all 313 microticks; six
+gain products in block 2's input norm do the same. Conversely, nine pre-quantization gates break the clean run (it
+writes 15), because they move the head maxima and with them 46 cached levels. Each set was found by delta debugging over
+the 182k differing gates of the value's cone and is minimal under removal of any single gate, not necessarily the
+smallest. These are mid-tick patches, runs of a modified program that the STARK does not cover; patches of the state at
+tick boundaries remain provable. Compiled decisions read differently: the child's copy of the operand depends, within
+its microtick, on 2{,}852 gates, all compiled, whose leaves are registers and constants. The token travels a path of 20
+gates, each mapped to a line of the compiled clock's source, gated by eight flags with values in $\{0,1\}$; the argmax
+over the logits register is computed on that tick too, and a \texttt{forced} flag discards it. A learned decision
+differs in 0.09--0.57M gates per microtick; a compiled one is a path one can read line by line.
+
+\paragraph{A hypothesis-free screen.} The mechanisms above were found where we looked. To test whether exact tracing
+also finds what we did not look for, we pre-registered a screen of every unit: each of the 77 provenance groups of
+gates in each of the six microtick phases (462 units), and each of the 42 state ports. Each unit was forced, at every
+tick of a whole conversation, to its values in a donor task of the same family with a different sum and book, on six
+task families, one task and one donor each. Before running it we wrote down the known story as a fixed rule table. Of
+944 sites localized by bisection, 915 match it, and the screen recovers the story's main split unaided: block-2 and
+skill units move the sum, block-4 units move the book, and the depth-limited \texttt{deep} answer depends on no unit.
+Forcing all sub-threshold units together flips the answer in five families, and delta debugging reduces each to a
+pair, mostly a sum-side with a book-side group, as the bilinear combination predicts. One lead was new and replicated
+on held-out tasks with disjoint operands. When the root gets a result back, it reads it not only from the copied
+label's block-1 cache row (the known path) but also from the block-2 \emph{value} row of the \texttt{DONE} token
+copied after it. Forcing that row alone from the donor moves the answer margin by 65--106\% in four of four families
+whose answers differ, and changes the answer in two of them; blocks 1, 3 and 4 of that row do nothing; with a donor
+whose answer is the same, it does nothing. Our earlier single-carrier trace had zeroed this row and seen no change:
+zero-ablation removes a redundant copy, while resampling inserts a conflicting one. Two other leads failed to
+replicate, and a third (the book needs a key and a value together) held in four of five families. This is one model
+and one seed, with one task per family and half; we do not know what the \texttt{DONE} value encodes or why its weight
+varies across families. The screen does show that exhaustive exact patching can surface a carrier that a targeted
+trace missed, and that most of what it finds is the story we already had.
+
+\paragraph{A proved interpretability claim.} The results above are measurements a reader must trust. One of them can
+instead be verified. A cache entry is part of the state, so transplanting it is not a modified program but a run of the
+same program from a patched state, and the per-tick STARK of \S\ref{sec:proofs} proves it without change. Take the
+failing run $\mathrm{nested}(0{+}16)$, which writes 4. Its state $S_{72}$ is the input of the microtick that begins the
+forward pass choosing the root's operand. $S'_{72}$ equals $S_{72}$ except for block 2's value entry at the operand
+slot, copied from $\mathrm{nested}(0{+}12)$: 108 values differ, all in that entry. We proved seven ticks from each start
+(blocks 1--4, the finish, and the begin tick that writes the operand into token memory; Figure~\ref{fig:proved}).
+\begin{itemize}[nosep]
+\item \emph{Statement.} Program $H$ with widths $H_w$, started from the committed $r(S'_{72})$, reaches $r(S'_{79})$;
+the final state is given in full, is bound by its root, and its token-memory slot $t[13]$ holds \texttt{12}. The
+unpatched control from $r(S_{72})$ ends with \texttt{4}.
+\item \emph{Verification.} Seven proofs of 35\,MB per chain, each chain verified in 3.0\,s (46.8\,s with the setup
+recomputed). The patched proofs are rejected from the unpatched start (the first tick's input commitment does not
+match) and against the unpatched final state.
+\item \emph{Not proved.} That $S_{72}$ is what the honest run reaches from the prompt (that is the 72-tick prefix,
+about 5.7\,h more), that the donor entry is what $\mathrm{nested}(0{+}12)$ computes, or anything about other contexts.
+\end{itemize}
+The proof does not prove an interpretation. It proves a computational relationship, that from these two committed
+states the shipped program writes 12 and 4, and that relationship supports the interpretation ``this one cache entry
+decides the operand the root writes''; the choice of site and the reading of the result remain experimental design.
+What the proof removes is trust in our simulator and analysis code for that step. The range widths calibrated on the leaf and chain
+runs do not cover the nested run, so they were recalibrated on these sequences (a new $H_w$, the program unchanged, no
+failing gate); proving took 283\,s per tick on a quiet machine. Mid-tick interventions, like the gate repairs above,
+cannot be proved this way: they change the program, and a proof of them would be a proof about a different circuit.
+
+\begin{figure}[h]\centering
+\begin{tikzpicture}[node distance=5mm and 8mm,every node/.style={font=\scriptsize},
+  s/.style={draw,rounded corners,align=center,inner sep=3pt},a/.style={-Stealth}]
+\node[s] (u0) {$S_{72}$\\\texttt{6a407fef}};
+\node[s,right=of u0] (u1) {7 tick proofs\\blocks 1--4, finish, begin};
+\node[s,right=of u1] (u2) {$S_{79}$: $t[13]=\mathtt{4}$\\\texttt{169e4a07}};
+\node[s,below=9mm of u0] (p0) {$S'_{72}$\\\texttt{cdbe2593}};
+\node[s,right=of p0] (p1) {7 tick proofs\\same $H$, $H_w$};
+\node[s,right=of p1] (p2) {$S'_{79}$: $t[13]=\mathtt{12}$\\\texttt{96d38cc4}};
+\draw[a] (u0)--(u1); \draw[a] (u1)--(u2); \draw[a] (p0)--(p1); \draw[a] (p1)--(p2);
+\draw[dashed] (u0) -- node[left=3pt,align=right]{differ only in\\block 2's value entry\\(operand slot)} (p0);
+\end{tikzpicture}
+\caption{Two verified proof chains of the same program. The start states (commitment prefixes shown) differ only in one
+cache entry, and the proved end states hold different operand tokens.}\label{fig:proved}
+\end{figure}
+
+\begin{figure}[h]\centering
+\includegraphics[width=\linewidth]{footprint.pdf}
+\caption{Gates whose value differs between $\mathrm{nested}(0{+}16)$ and $\mathrm{nested}(0{+}12)$ per microtick (top),
+and those whose difference reaches the next state (bottom), by kind. Dotted: the operand is written (31), block 2 caches
+its value (33), the root chooses the child's operand (78). Shaded: child regions whose tokens agree; no learned gate
+differs there.}\label{fig:footprint}
+\end{figure}
+
+% ---------------------------------------------------------------------------------------------------------------------
+\FloatBarrier
+\subsection{Interventions in the exported program}\label{sec:native-interaction}
+
+The native export permits a second kind of experiment: replacing an executed source assignment after its original
+checked arithmetic completes, before its consumers run. A prior native branch-replay screen identified block-1
+head 0's weighted value from the original BOOK token and head 3's from the current question-start BOS. We follow
+these contributions with \emph{value} interventions, rather than only branch-decision replay. Provenance maps the
+assignments to source tensor operations and lowered gates. The full trained toy continues on CPU, including actors
+and the mid-forward skill; these modified-program runs are not covered by the circuit STARK.
+
+\paragraph{Design.} At the BOS forward immediately before the first root-written book token inside an ASK question
+(the second child question in a chain), N leaves both contributions intact, B0 removes the BOOK contribution, C0
+removes the BOS contribution, and BC0 removes both. For $M=\ell(\mathtt{BOOK\_B})-\ell(\mathtt{BOOK\_A})$, define
+\[
+ I=M_N-M_{B0}-M_{C0}+M_{BC0}.
+\]
+The same contrast applies elementwise to intermediate tensors. Earlier token, owner and control prefixes must
+agree before comparing scores. Captures follow the contributions through quantization, projection, residual and
+FFN paths; complete questions, actor records and skill events follow them to behavior. Four diagnostic requests
+include both previous exception contexts. Six fresh requests are three new templates paired across books, separate
+from discovery but not claimed unseen in training. Predictions were frozen before their intervention outcomes.
+
+\paragraph{First coupling versus final interaction.} The attended head vectors have exactly zero interaction before
+shared quantization. The quantizer's shared absolute maximum, which sets codes and scale across heads, is
+non-additive: this is the first \emph{measured operation boundary}, not a minimal C branch or a newly learned
+semantic feature. Fix that maximum to its own natural value in all four conditions. The quantizer tuple then has
+exactly zero interaction in all six fresh requests; output projection introduces only $\pm1$-unit rounding
+interaction per affected coordinate. Yet the final score interaction retains its sign and 89.2--145.2\% of its
+magnitude (Table~\ref{tab:native-interaction}). Ratios above one mean the intervention increased non-additivity;
+they are intervention outcomes, not additive percentages of causal attribution. The complete quantized
+representation remains on the causal path, but its earliest shared scalar does not explain most of the final
+interaction by itself.
+
+\begin{table}[ht]\centering\small
+\begin{tabular}{@{}lrrr@{}}\toprule
+fresh request & original score $I$ & $I$, maximum fixed & ratio \\\midrule
+delegate 9,1,A & $-9{,}900$ & $-12{,}173$ & 1.230 \\
+delegate 9,1,B & $-171{,}063$ & $-152{,}637$ & 0.892 \\
+chain 4,2,A,3 & $-47{,}576$ & $-49{,}243$ & 1.035 \\
+chain 4,2,B,3 & $52{,}560$ & $76{,}311$ & 1.452 \\
+siblings 10,14,A,9,1 & $-445{,}211$ & $-438{,}741$ & 0.985 \\
+siblings 10,14,B,9,1 & $-551{,}609$ & $-571{,}293$ & 1.036 \\\bottomrule
+\end{tabular}
+\caption{Removing the local quantizer interaction leaves substantial final book-score interaction. The six requests
+are three paired templates, not independent model runs.}\label{tab:native-interaction}
+\end{table}
+
+\paragraph{Rescue, reproduction and bypass.} A rescue restores a same-request natural intermediate while source
+removal stays active; reproduction inserts the ablated intermediate into an otherwise natural run. Full quantizer
+codes-plus-scale rescues and reproductions match their target final state, records, skill events and every decision
+logit in 52/52 controls; natural-to-natural shams match in 44/44. Restoring a complete bottleneck is an intervention
+and routing control, not by itself a novel semantic explanation. Partial restores differ. For book B, 11+15, the
+natural margin is 729{,}507; joint removal gives $-10{,}695$. Restoring only the maximum gives 9{,}212 but does not
+repair the request. Restoring codes alone gives 554{,}623 and the correct book/answer; scale alone gives
+$-382{,}216$ and the wrong book. Restoring the FFN normalization tuple gives 117{,}920 and the correct book/answer,
+but not the exact natural state: the changed residual still bypasses that branch. The prior chain exception does
+not regain its natural answer under that partial restore.
+
+Cross the whole residual and FFN paths using N, normalization reproduction in N, normalization rescue in BC0, and
+BC0. This is a \emph{different factorial comparison}, not a crossing of pure book/context channels. The crossed
+block-1 output and block-2 input are exactly additive coordinate by coordinate. Block-2 input normalization then
+produces a non-additive effective codes-times-scale vector in 128/128 coordinates on every fresh request, and the
+crossed final scores are non-additive. Codes times scale is a derived representation, not an extra captured native
+variable. The normalizer includes normalization and quantization, whose internal operations are not separately
+isolated here. No block-2-normalizer rescue was performed: the observation locates a later nonlinear combination,
+not a sole or necessary mediator of the final decision.
+
+\paragraph{The question changes type.} For the diagnostic book-B request, the complete questions are
+\begin{quote}\small\ttfamily
+Natural: ASK BOS BOOK\_B 11 + 15 EQ GO\\
+Joint: ASK BOS NEST BOOK\_B 11 + 15 QEND GO
+\end{quote}
+The second is a valid nested request of the wrong type. It retains the book and operands, creates extra delegation,
+hits the compiled depth limit and returns UNKNOWN: three actors, no numerical skill event. The book-A twin and
+fresh delegate-A request also change type. Other fresh cases emit numbers where a book header is expected. A book
+margin alone cannot distinguish these outcomes from a book swap; the runtime follows a changed learned request,
+and the numerical skill has not failed.
+
+\paragraph{Checks and scope.} All three frozen predictions hold on 6/6 fresh requests: zero attended-vector
+interaction followed by quantizer/projection interaction; same-sign final interaction retaining at least half its
+magnitude under the clamp (all original effects exceed the 1{,}000-unit threshold); and additive crossed block-1
+output followed by non-additive block-2 normalization and final scores. This is one checkpoint and a small paired
+set, not a population estimate. All 218 experimental continuations, including controls and failures, are archived.
+Ten natural baselines match plain native execution on 2{,}506 ticks and 430{,}410{,}512 raw scalars. All 74
+intervention-query checks match native and lowered execution; the 72 within-domain checks also match the structured
+reference. Five diagnostic scalar reproductions exceed the compiled rounding circuit's 40-bit input bound; two
+were explicitly checked against the structured reference and disagree despite native/lowered agreement. All five
+are retained but excluded from semantic claims. No native exception was raised, which is distinct from satisfying
+mathematical lowering bounds. Later probes retain original output hashes and agree across all three forms on 160
+query-block ticks (27{,}480{,}320 scalars); 18 supporting tests pass. Even within bounds, value patches can be outside
+the normal representation distribution. Exact intervention outcomes establish scoped causal dependence, not
+unique algorithm recovery. Protocols, raw outcomes and source identities are listed in Appendix~\ref{app:repro}.
+
+\section{Scaling}\label{sec:scaling}
+
+To see how the circuit grows, we re-lowered the whole program (graph $\to$ arithmetic $\to$ scalar ReGLU) at 37 shapes
+with random integer weights: width $D$ 32--512, layers $L$ 2--16, heads $H$ 1--16, cache slots $N$ 40--512, vocabulary
+$V$ 85--1360 and FFN code width $F$ 4--32, varying one dimension at a time (26 shapes) and several at once (11). The
+rebuilt toy hashes to the shipped program. Weight values barely change the count (random weights $+0.1\%$, half the
+entries zeroed $-0.4\%$): each block's weights are selected by the phase every tick, so they are changing wires, and
+only a weight that is zero in every layer folds away. Fitting each group of source operations with terms from its
+construction predicts every shape within 0.3\% (0.4\% leave-one-out), and a 44.1M-gate shape held out of a fit made
+only on shapes up to 18.5M gates is predicted within 0.12\%.
+
+Per microtick the dominant term is $16\,LND$ gates of K/V cache multiplexers: every tick writes through a 5-gate mux
+at every (layer, slot, element) and reads every layer's bank through the layer one-hot. Next come $3{,}964\,HN$ for
+the integer softmax (bit-serial exponent, rounding and division per head and key), $16\,D^2 + 3.8\,F^2 D$ for the dense
+layers, and about $1{,}000\,V$ for the vocabulary. Depth stays at about 12.4k levels at every shape, because
+reductions are single gates of unbounded fan-in. The typed state is exactly $2LND + 8LNH + 48N + 8V + 16D + 872$ bytes.
+A static model of the STARK layout reproduces the toy's measured 10{,}223{,}616 padded rows exactly.
+
+Extrapolated, not measured, to $D{=}768$, $L{=}12$, $H{=}12$, $N{=}2048$, $V{=}32$k, $F{=}80$
+(Table~\ref{tab:scaling}): about 495M gates per microtick, 63\% of them cache muxes, and 40.5\,MB of state; at the
+measured prover rate, 8.2\,h per microtick and 4.8 days per token. Running is a different matter: at the packed
+executor's measured rate (about $2.8\times10^8$ gates/s on one CPU) the same circuit would take roughly 25\,s per token, about
+$10^3$ times slower than a tensor implementation (an estimate, not a measurement), so the circuit form remains usable
+for execution, replay and inspection at this size; it is proving that is out of reach. The construction as it stands does not scale to a
+useful model, and the fits say why and what would change it. Keeping the cache in addressed memory with a
+memory-checking argument in the proof would remove the $LND$ term, and lookup tables for the exponent and division
+would shrink the softmax; the dense layers and the vocabulary head would then dominate, as in any per-token proof of
+a transformer. Caveats: one seed per shape; the arithmetic circuits' int64 domain checks were bypassed for counting
+($N{=}2048$ would need a wider probability division, so the softmax term is likely an underestimate); range-check rows
+are taken at the toy's share; prover time is assumed linear in padded rows.
+
+\begin{table}[h]\centering\small
+\begin{tabular}{@{}lrr@{}}\toprule
+ & toy (measured) & $D768$ $L12$ $N2048$ $V32$k (extrapolated) \\\midrule
+gates per microtick & 5{,}908{,}241 & 495M \\
+\quad K/V cache muxes ($16LND$) & 1.52M & 311M (63\%) \\
+\quad softmax and attention ($3{,}964HN$) & 2.74M & 107M (22\%) \\
+\quad vocabulary ($\approx1{,}000V$) & 0.12M & 40M (8\%) \\
+\quad dense layers ($16D^2{+}3.8F^2D$) & 1.53M & 37M (7\%) \\
+nonzero edges & 15.6M & 1.42G \\
+levels per microtick & 12{,}414 & $\approx$12.5k \\
+state (typed / raw) & 195.6\,kB / 1.36\,MB & 40.5\,MB / 307\,MB \\
+padded proof rows per microtick & 10.2M & 1.06G \\
+prove one microtick / one token & 284\,s / 28\,min & 8.2\,h / 4.8\,days \\\bottomrule
+\end{tabular}
+\caption{Circuit size per microtick, from per-group fits over 37 re-lowered shapes. The right column is an
+extrapolation ($H{=}12$, $F{=}80$, $L{+}2{=}14$ microticks per token). The toy's group split differs slightly from
+\S\ref{sec:substrate}'s provenance kinds because attention arithmetic is grouped with the softmax here.}\label{tab:scaling}
+\end{table}
+
+% ---------------------------------------------------------------------------------------------------------------------
+\section{Security assumptions and reproducibility}\label{sec:security}
+
+\paragraph{What a verifier must trust.} (i) SHA-256 as a collision-resistant hash and, through Fiat--Shamir, as a
+random oracle. (ii) FRI soundness at our parameters (blowup 8, 40 queries over Goldilocks with an extension field for
+challenges): about 120 bits under the commonly used proximity-gap conjecture, far fewer under proven bounds. (iii) The
+correctness of our prover and verifier, about 5{,}000 lines of dependency-free Rust written for this project and not
+audited; one soundness bug (a lookup-key encoding that let a limb reach another range class) was found in review and
+fixed before the measured runs. (iv) The verifier's static bound analysis, which runs on the program and the published
+range widths; widths that fail it are rejected, so wrong widths can make an honest run unprovable but cannot make a
+false one provable. The proofs are not zero-knowledge: they reveal information about the internal wire values.
+
+\paragraph{What is tested, not proved.} The equivalence of the circuit to the software agent
+(Table~\ref{tab:guarantees}), the isolation of actors, and the cross-executor agreement.
+
+\paragraph{Artifacts.} The packed program archives are published with SHA-256 hashes in a manifest that the loader
+checks; the program hash $H$ in every proof is the hash of the decoded program. Each verification command, the range
+widths, the per-tick logs and the measured numbers are in the repository (Appendix~\ref{app:repro}); the proofs
+themselves (276\,MB) can be regenerated from the published program and prompt.
+
+% ---------------------------------------------------------------------------------------------------------------------
+\section{Limitations}\label{sec:limits}
+
+\begin{itemize}
+\item \textbf{Toy scale.} $d{=}128$, four blocks, vocabulary 85, a 160-token cache, one addition skill on 0..30, depth
+$\le 2$, serial actors. Cache selection and tool input gathering are bounded multiplexers, so gate count grows with
+capacity; \S\ref{sec:scaling} measures the growth on re-lowered shapes, but the large-model costs there are
+extrapolated, not run.
+\item \textbf{Slower than tensors.} The tensor version remains the practical way to run this model; the circuit is
+about an order of magnitude slower even with the incremental executor, and proving costs about $2\times10^4$ times more
+than running.
+\item \textbf{Sampled, not proved, equivalence of the lowering.} The STARK proves that the \emph{circuit} ran correctly,
+not that the circuit equals the original software for all inputs; that link rests on the tested runs of
+\S\ref{sec:exact}.
+\item \textbf{One seed, development splits.} One training run, whose held-out split informed the design; timings are
+single benchmarks on a shared machine.
+\item \textbf{Local interpretability.} Every mechanism in \S\ref{sec:lens} comes from one trained model on one task
+family; targeted studies examine chosen cache entries, heads, FFN codes and intervention sites.
+Exact access to every gate makes the system \emph{inspectable}; it does not supply the abstractions that make it
+\emph{understandable}. A pre-registered screen found one carrier the targeted trace had missed, but 915 of 944 of its
+sites matched what we already knew, and it ran on one task per family. The separate native follow-up
+(\S\ref{sec:native-interaction}) confirms local interaction patterns on three new templates paired across books,
+not a unique learned algorithm. Five scalar reproductions exceed lowering bounds and are excluded from semantic
+claims; complete bottleneck rescues are controls, and later normalization has not been tested for necessity.
+\item \textbf{Ternary edges $\neq$ ternary model.} Edges are $\pm1$, but constant cells (including learned weights) and
+activations are int64.
+\item \textbf{Native extraction is literal.} The C export preserves the tested actor and model behavior but retains
+learned values as constants. It is slower than the packed backends in \S\ref{sec:native}, recovers no high-level
+policy, and has not been applied to the production model. Native compiler correctness is not proved by the circuit STARK.
+\item \textbf{No hardware.} Gates are checked int64 products 12{,}414 levels deep; synthesis would need narrow datapaths
+derived from the proven bounds and time-multiplexing, neither done.
+\end{itemize}
+
+% ---------------------------------------------------------------------------------------------------------------------
+\section{Related work}\label{sec:related}
+
+\paragraph{Networks as circuits.} FINN \cite{umuroglu2017finn}, LogicNets \cite{umuroglu2020logicnets} and NullaNet
+\cite{nazemi2018nullanet} realize quantized networks as LUT or Boolean netlists; hls4ml \cite{duarte2018hls4ml}
+synthesizes them; differentiable logic gate networks \cite{petersen2022dlgn} train gates directly. Under homomorphic encryption, programmable bootstrapping \cite{chillotti2021pbs} and Concrete ML \cite{zama2022concreteml} run quantized networks. These lower one
+forward pass; the loop and any runtime stay outside.
+
+\paragraph{Programs in weights.} RASP \cite{weiss2021rasp}, Tracr \cite{lindner2023tracr} and ALTA
+\cite{shaw2025alta} compile programs into transformers; looped transformers \cite{giannou2023looped} put a computer in
+a transformer's loop. We go the other way: a trained transformer and its loop inside a circuit. IGC
+\cite{dietz2025igc} inserts a fixed calculator inside a frozen LLM's forward pass; our mid-layer skill is a small
+instance with the parsing compiled as well.
+
+\paragraph{Agents and isolation.} THREAD \cite{schroeder2024thread}, APR \cite{pan2025apr} and recursive language
+models \cite{zhang2025rlm} let a model call itself; APR's children see only the passed tokens and return only a message,
+the protocol of our actors, but run by an inference server. Block-Attention \cite{ma2025blockattn} and Parallel Context
+Windows \cite{ratner2023pcw} use block masks with re-encoded positions, our region mask's mechanism; Hogwild! Inference \cite{rodionov2025hogwild} shares one cache between workers instead, and CaMeL \cite{debenedetti2025camel} isolates untrusted data by a system design around the model. We found no agent
+runtime compiled into a model's weights.
+
+\paragraph{Verifiable inference.} zkCNN \cite{liu2021zkcnn}, zkLLM \cite{sun2024zkllm} and EZKL \cite{zkonduit2022ezkl} prove one forward pass
+of a quantized network, with the decoding loop and any tool use outside the statement. zkVMs such as Cairo
+\cite{goldberg2021cairo} prove machine traces step by step. Closest to us, zkAgent \cite{wang2026zkagent} proves
+complete agent executions: the whole inference pipeline of a GPT-2-sized model with decoding, over a multi-step
+transcript in one batched proof, with tool observations bound by zkTLS or zkVM subproofs, far faster than our prover.
+VET \cite{grigor2025vet} authenticates agent outputs by TEEs, proofs and notarized TLS transcripts. So proving what an
+agent did is not new, and we do not claim it. The difference is the object: in zkAgent the tools are proved by separate
+systems around the model; here the runtime and the tool are compiled into the same gates as the model, so one
+representation is executed, proved and patched. Our per-tick statement covers the forward pass, the
+sampler, the cache, the actor runtime and the tool together, because they are one circuit; the price is a toy model
+and a circuit far larger than the forward pass alone.
+
+\paragraph{Formal guarantees for interpretability.} Formal mechanistic interpretability
+\cite{hadad2026formalmi} uses neural network verification to certify discovered circuits: agreement with the model
+over continuous input regions, robustness under continuous patching, and minimality. Our proved intervention is a
+different and narrower statement: one counterfactual state transition of the exact compiled agent, with no claim over
+an input region.
+
+\paragraph{Sequential machines and simulation.} Synchronous neural nets as automata go back to McCulloch and Pitts \cite{mcculloch1943};
+on their computational power see \cite{siegelmann1995}, and \cite{omlin1996} construct automata in recurrent nets. The incremental executor is event-driven
+logic simulation \cite{ulrich1969}; delta networks \cite{neil2016delta} and DeltaCNN \cite{parger2022deltacnn} propagate changes approximately, ours exactly.
+
+\paragraph{Novelty, stated narrowly.} Every component is known: networks as circuits, programs in weights, isolated
+self-calls, event-driven simulation, STARKs over machine traces. We claim no new gate type and no new proof system. What
+we did not find is the composition: a \emph{trained} language model, its decoder, a stateful multi-actor runtime and an
+internal tool composed into \emph{one fixed transition system}, validated bit-exactly across circuit executors and a native export at every
+microtick, with a complete execution proved tick by tick, and the same representation used for exact causal tracing
+across learned and compiled state and for a proved counterfactual intervention. We do not claim the first
+cryptographic proof of an LLM agent \cite{wang2026zkagent} nor the first formal approach to mechanistic
+interpretability \cite{hadad2026formalmi}; the contribution is architectural and experimental: the unified
+compilation, and what it lets one measure and verify.
+
+% ---------------------------------------------------------------------------------------------------------------------
+\section{Discussion: proofs of agent executions, or a compilation architecture?}\label{sec:discussion}
+
+What this paper demonstrates is narrow: a complete execution of a small agent, runtime included, can be compiled into
+one transition function, checked across executors and proved. A broader reading is tempting: that agents in general
+could be compiled, model and runtime together, into one fixed transition system that serves as the common object for
+execution, replay, verification and inspection, so that the boundary between ``the model'' and ``the software that
+runs it'' stops mattering for these purposes. We state this as a conjecture, not a result. The evidence for it here is
+one toy; the evidence against it is cost (\S\ref{sec:scaling}): at a small real size the circuit would be about
+495M gates per microtick, dominated by cache multiplexers (63\%) and the softmax (22\%), and at the toy's measured prover rate a
+token would take days. The structure of that cost (which terms dominate and how they grow) is measured; the wall-clock
+figures are an extrapolation of the toy's prover to a shape we did not build. Whether addressed memory with memory-checking arguments, lookup-based arithmetic and proof aggregation change that
+picture is the question a follow-up would have to answer.
+
+The analogy to nervous systems, where heterogeneous behavior arises from the organization of a fairly uniform element,
+is suggestive but breaks where it would matter most: here the runtime is compiled by hand and only the transformer is
+learned. A system in which the controlling machinery is itself learned, or rewired by the model, is a different and
+open problem. What the uniform substrate does make possible is to study the boundaries between model, memory,
+control and tool as objects rather than assume them: in \S\ref{sec:lens} one trace crosses all four without a change
+of representation.
+
+% ---------------------------------------------------------------------------------------------------------------------
+\section{Conclusion}
+
+A small trained transformer and everything that makes it an agent can be one clocked circuit of identical $\pm1$ ReGLU
+gates, equal to the original software in every bit of state at every microtick, on CPUs, a GPU and a browser. It is
+slower, and it repeats the trained policy's mistakes exactly. What the form buys is a machine whose entire state is
+195{,}600 bytes and whose every step is the same fixed integer function: one exact object that can be executed,
+replayed, causally interrogated and cryptographically verified. We used it to prove a whole conversation, tick by tick,
+from its public prompt, to trace behaviors across learned and compiled state, and to prove one counterfactual
+intervention. The same transition function also exports to ordinary checked C, including its actor machinery and
+mid-forward skill, with exact agreement on the tested trajectories; this literal representation change gives no
+speedup or recovered symbolic policy. Intervening on its source assignments distinguishes the first measured
+book/context coupling from later nonlinear combination and exposes a change in the delegated task type. These
+claims depend on full trajectories, rescue controls and numerical-domain checks, not only output margins.
+Scaling the model, aggregating the per-tick proofs, and deriving
+narrow hardware datapaths from the proven bounds are engineering next steps; the scientific one is to scale the hypothesis-free screen, which found one carrier a targeted trace missed, to more
+tasks and models and see whether it finds mechanisms, not only carriers.
+
+\appendix
+\section{Reproduction}\label{app:repro}
+\begin{itemize}
+\item Code: \url{https://github.com/khalildh/ternary}.
+\item Packed archives: Hugging Face model repository \texttt{loveofdoing/ternary-recurrent-reglu}.
+\item Proving commands: \texttt{docs/wire\_stark.md}, section ``Per-tick proofs of the recurrent ReGLU toy''.
+\item In the browser: Hugging Face Space \texttt{loveofdoing/ternary-reglu}.
+\item Exact native export, tests and CPU comparison: \texttt{docs/tfs\_reglu\_export.md}; raw evidence in
+\texttt{docs/results/reglu\_export\_cpu/}.
+\item Native branch-replay discovery: \texttt{docs/native\_agent\_discovery.md}.
+\item Native intervention study:
+\path{docs/native_interaction_rescue.md}. Evidence:\\
+\path{docs/results/native_interaction_rescue/}. This includes the initial protocol, frozen confirmation plan,
+summary, all 218 outcomes (\texttt{runs.json.gz}), natural baselines and query probes. The methods document gives
+CPU reproduction commands and pinned export/provenance requirements; matched values must not be reused with a
+different checkpoint.
+\end{itemize}
+{\small
+\begin{verbatim}
+python -m tfs.reglu_weights          # fetch the archives, check SHA-256
+python -m tfs.packed_reglu run \
+    examples/weights/recurrent_reglu/inline.npz
+wire_stark reglu-calibrate | reglu-setup | reglu-prove | reglu-verify
+python -m tfs.reglu_export \
+    examples/weights/recurrent_reglu/inline.npz build/exact-inline
+python build/exact-inline/build.py --jobs 8
+python -m tfs.reglu_export_eval \
+    --source examples/weights/recurrent_reglu/inline.npz \
+    --exported build/exact-inline --out build/exact-inline-results
+\end{verbatim}
+}
+
+\bibliographystyle{plain}
+\bibliography{refs}
+\end{document}

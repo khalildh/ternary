@@ -1,0 +1,279 @@
+{
+  "format": "legacy-graph-prefill-audit-v1",
+  "rule": "BOS0 USER2 payload END4 ASSISTANT3; compare actual first-mask1 boundary",
+  "rows": [
+    {
+      "case": 0,
+      "chat_prompt_tokens": 13,
+      "old_prefill_tokens": 13,
+      "extra_assistant_tokens": 0,
+      "first_extra_ids": []
+    },
+    {
+      "case": 1,
+      "chat_prompt_tokens": 13,
+      "old_prefill_tokens": 13,
+      "extra_assistant_tokens": 0,
+      "first_extra_ids": []
+    },
+    {
+      "case": 2,
+      "chat_prompt_tokens": 106,
+      "old_prefill_tokens": 106,
+      "extra_assistant_tokens": 0,
+      "first_extra_ids": []
+    },
+    {
+      "case": 3,
+      "chat_prompt_tokens": 97,
+      "old_prefill_tokens": 97,
+      "extra_assistant_tokens": 0,
+      "first_extra_ids": []
+    },
+    {
+      "case": 4,
+      "chat_prompt_tokens": 15,
+      "old_prefill_tokens": 22,
+      "extra_assistant_tokens": 7,
+      "first_extra_ids": [
+        178609,
+        177286,
+        178610,
+        177289,
+        178612,
+        177291,
+        178632
+      ]
+    },
+    {
+      "case": 5,
+      "chat_prompt_tokens": 26,
+      "old_prefill_tokens": 26,
+      "extra_assistant_tokens": 0,
+      "first_extra_ids": []
+    },
+    {
+      "case": 6,
+      "chat_prompt_tokens": 10,
+      "old_prefill_tokens": 10,
+      "extra_assistant_tokens": 0,
+      "first_extra_ids": []
+    },
+    {
+      "case": 7,
+      "chat_prompt_tokens": 10,
+      "old_prefill_tokens": 10,
+      "extra_assistant_tokens": 0,
+      "first_extra_ids": []
+    },
+    {
+      "case": 8,
+      "chat_prompt_tokens": 137,
+      "old_prefill_tokens": 150,
+      "extra_assistant_tokens": 13,
+      "first_extra_ids": [
+        178609,
+        177417,
+        178611,
+        177420,
+        178610,
+        177420,
+        178641,
+        177420,
+        178613,
+        177420,
+        178614,
+        177422
+      ]
+    },
+    {
+      "case": 9,
+      "chat_prompt_tokens": 140,
+      "old_prefill_tokens": 140,
+      "extra_assistant_tokens": 0,
+      "first_extra_ids": []
+    },
+    {
+      "case": 10,
+      "chat_prompt_tokens": 15,
+      "old_prefill_tokens": 15,
+      "extra_assistant_tokens": 0,
+      "first_extra_ids": []
+    },
+    {
+      "case": 11,
+      "chat_prompt_tokens": 17,
+      "old_prefill_tokens": 17,
+      "extra_assistant_tokens": 0,
+      "first_extra_ids": []
+    },
+    {
+      "case": 12,
+      "chat_prompt_tokens": 20,
+      "old_prefill_tokens": 20,
+      "extra_assistant_tokens": 0,
+      "first_extra_ids": []
+    },
+    {
+      "case": 13,
+      "chat_prompt_tokens": 24,
+      "old_prefill_tokens": 24,
+      "extra_assistant_tokens": 0,
+      "first_extra_ids": []
+    },
+    {
+      "case": 14,
+      "chat_prompt_tokens": 146,
+      "old_prefill_tokens": 155,
+      "extra_assistant_tokens": 9,
+      "first_extra_ids": [
+        178609,
+        177418,
+        178612,
+        177420,
+        178637,
+        177421,
+        178611,
+        177422,
+        178632
+      ]
+    },
+    {
+      "case": 15,
+      "chat_prompt_tokens": 149,
+      "old_prefill_tokens": 149,
+      "extra_assistant_tokens": 0,
+      "first_extra_ids": []
+    },
+    {
+      "case": 16,
+      "chat_prompt_tokens": 196,
+      "old_prefill_tokens": 196,
+      "extra_assistant_tokens": 0,
+      "first_extra_ids": []
+    },
+    {
+      "case": 17,
+      "chat_prompt_tokens": 201,
+      "old_prefill_tokens": 201,
+      "extra_assistant_tokens": 0,
+      "first_extra_ids": []
+    },
+    {
+      "case": 18,
+      "chat_prompt_tokens": 17,
+      "old_prefill_tokens": 17,
+      "extra_assistant_tokens": 0,
+      "first_extra_ids": []
+    },
+    {
+      "case": 19,
+      "chat_prompt_tokens": 26,
+      "old_prefill_tokens": 26,
+      "extra_assistant_tokens": 0,
+      "first_extra_ids": []
+    },
+    {
+      "case": 20,
+      "chat_prompt_tokens": 67,
+      "old_prefill_tokens": 67,
+      "extra_assistant_tokens": 0,
+      "first_extra_ids": []
+    },
+    {
+      "case": 21,
+      "chat_prompt_tokens": 65,
+      "old_prefill_tokens": 65,
+      "extra_assistant_tokens": 0,
+      "first_extra_ids": []
+    },
+    {
+      "case": 22,
+      "chat_prompt_tokens": 33,
+      "old_prefill_tokens": 55,
+      "extra_assistant_tokens": 22,
+      "first_extra_ids": [
+        178609,
+        177419,
+        178611,
+        177420,
+        178612,
+        177420,
+        178614,
+        177421,
+        178610,
+        177422,
+        178632,
+        178609
+      ]
+    },
+    {
+      "case": 23,
+      "chat_prompt_tokens": 29,
+      "old_prefill_tokens": 29,
+      "extra_assistant_tokens": 0,
+      "first_extra_ids": []
+    },
+    {
+      "case": 24,
+      "chat_prompt_tokens": 160,
+      "old_prefill_tokens": 160,
+      "extra_assistant_tokens": 0,
+      "first_extra_ids": []
+    },
+    {
+      "case": 25,
+      "chat_prompt_tokens": 154,
+      "old_prefill_tokens": 154,
+      "extra_assistant_tokens": 0,
+      "first_extra_ids": []
+    },
+    {
+      "case": 26,
+      "chat_prompt_tokens": 141,
+      "old_prefill_tokens": 141,
+      "extra_assistant_tokens": 0,
+      "first_extra_ids": []
+    },
+    {
+      "case": 27,
+      "chat_prompt_tokens": 136,
+      "old_prefill_tokens": 136,
+      "extra_assistant_tokens": 0,
+      "first_extra_ids": []
+    },
+    {
+      "case": 28,
+      "chat_prompt_tokens": 169,
+      "old_prefill_tokens": 169,
+      "extra_assistant_tokens": 0,
+      "first_extra_ids": []
+    },
+    {
+      "case": 29,
+      "chat_prompt_tokens": 19,
+      "old_prefill_tokens": 19,
+      "extra_assistant_tokens": 0,
+      "first_extra_ids": []
+    },
+    {
+      "case": 30,
+      "chat_prompt_tokens": 10,
+      "old_prefill_tokens": 10,
+      "extra_assistant_tokens": 0,
+      "first_extra_ids": []
+    }
+  ],
+  "source": "runs/graph-valid-v2",
+  "input_sha256": {
+    "legacy_ids.npy": "86b89bbb4abb0ec466e90be597944ad0e17887e8a87062b353c98dca42d627c5",
+    "legacy_mask.npy": "1ddca0666236b476856b5986d10001a155580b834f304ee40904462342d72f46",
+    "documents.npy": "4e9e1489c6ead682837ed77c9684e92f1d078249b807eafd6719c95a6c2c8540"
+  },
+  "smoke_case0_unassisted": true,
+  "clean_first_event": {
+    "cases": 27,
+    "baseline_exact": 26,
+    "hnet_exact": 0
+  }
+}

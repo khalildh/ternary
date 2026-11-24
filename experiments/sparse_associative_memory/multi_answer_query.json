@@ -1,0 +1,104 @@
+{
+  "cue_roles": [
+    0,
+    1,
+    2
+  ],
+  "target_role": 4,
+  "min_overlap_per_cue": 5,
+  "cue_active_bits": [
+    [
+      10,
+      30,
+      33,
+      39,
+      51
+    ],
+    [
+      15,
+      16,
+      27,
+      50,
+      54
+    ],
+    [
+      9,
+      17,
+      23,
+      57,
+      59
+    ]
+  ],
+  "candidates": [
+    {
+      "target_active_bits": [
+        4,
+        12,
+        20,
+        22,
+        61
+      ],
+      "supporting_rows": [
+        0
+      ],
+      "support_weight": 125,
+      "other_missing_role": 3,
+      "other_missing_vectors": [
+        [
+          4,
+          16,
+          17,
+          28,
+          29
+        ]
+      ]
+    },
+    {
+      "target_active_bits": [
+        11,
+        13,
+        22,
+        49,
+        62
+      ],
+      "supporting_rows": [
+        1
+      ],
+      "support_weight": 125,
+      "other_missing_role": 3,
+      "other_missing_vectors": [
+        [
+          1,
+          10,
+          17,
+          21,
+          35
+        ]
+      ]
+    },
+    {
+      "target_active_bits": [
+        15,
+        32,
+        43,
+        47,
+        56
+      ],
+      "supporting_rows": [
+        2
+      ],
+      "support_weight": 125,
+      "other_missing_role": 3,
+      "other_missing_vectors": [
+        [
+          5,
+          8,
+          22,
+          39,
+          40
+        ]
+      ]
+    }
+  ],
+  "note": "These are all stored associations satisfying the stated cue criterion. With relaxed matching they are candidates, not guaranteed true answers."
+}

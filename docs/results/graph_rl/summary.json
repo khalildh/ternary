@@ -1,0 +1,357 @@
+{
+  "date": "2026-11-15",
+  "source_commit": "40227a4a",
+  "base_checkpoint": "runs/tools-unified-m5c/step_05860",
+  "manifest": {
+    "seed": 20261115,
+    "lengths": [
+      1,
+      2,
+      3,
+      4
+    ],
+    "train": 128,
+    "test": 24,
+    "heldout": "graph shapes, phrasing sets and operand keys",
+    "exclusions": [
+      "/Volumes/PRO-G40/Code/ternary/build/tools_unified/m5_data/graphs_m5c/keys.json",
+      "/Volumes/PRO-G40/Code/ternary/build/tools_unified/m5_data/graphs_m5b/keys.json"
+    ],
+    "tokenizer_sha256": "0166d81792777697d0e1301d4b985e6300ac1c88936c751bdc11a7c26cfe4303",
+    "tools_sha256": "56ceec1c758e2f92367999fe521fbf9f1aa6e86a3ffbe3ef6e5a664b8899eb28"
+  },
+  "confirmation_sha256": "6f33dada24a283818562a4b568b2f0a17108c5abeb21a8c01f9c025d7aa01e6f",
+  "tests_passed": 22,
+  "promoted": false,
+  "runs": {
+    "base": {
+      "confirmation": {
+        "success": 23,
+        "answer_ok": 31,
+        "call_exact": 24,
+        "stopped": 72,
+        "invalid": 0,
+        "n": 72
+      },
+      "language_ce": 3.8648226587706076
+    },
+    "batched_rl": {
+      "confirmation": {
+        "success": 23,
+        "answer_ok": 31,
+        "call_exact": 23,
+        "stopped": 65,
+        "invalid": 0,
+        "n": 72
+      },
+      "baseline": {
+        "success": 7,
+        "answer_ok": 9,
+        "call_exact": 7,
+        "stopped": 24,
+        "invalid": 0,
+        "n": 24
+      },
+      "final": {
+        "success": 7,
+        "answer_ok": 9,
+        "call_exact": 7,
+        "stopped": 22,
+        "invalid": 0,
+        "n": 24
+      },
+      "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-batched16/step_0016",
+      "baseline_language_ce": 3.8648226587706076,
+      "final_language_ce": 3.8527861574528512,
+      "language_pass": true,
+      "promoted": false,
+      "config": {
+        "command": "run",
+        "step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "data": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_m5c_data",
+        "out": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-batched16",
+        "decoder": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_gen",
+        "trainer": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_train_accum",
+        "updates": 16,
+        "resume": false,
+        "group": 4,
+        "graphs_per_update": 4,
+        "microbatch": 2,
+        "budget": 384,
+        "seed": 31,
+        "lr": 16777,
+        "hint_weight": 0.05,
+        "policy_weight": 1.0,
+        "normalization": "group",
+        "replay": "/Volumes/PRO-G40/Code/ternary/data/next-pile/train.bin",
+        "replay_weight": 0.2,
+        "replay_length": 128,
+        "language_valid": "/Volumes/PRO-G40/Code/ternary/data/next-pile/valid.bin",
+        "language_tokens": 4096,
+        "device": "gpu",
+        "initial_step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "objective": "group-mean REINFORCE + graph CE + language CE; forced positions excluded",
+        "skill_device": "CPU compiled C circuit executor",
+        "policy_device": "gpu"
+      },
+      "training_seconds": 279.37951679108664,
+      "optimizer_updates": 16,
+      "forced_tokens_verified": 16644,
+      "training_successes": 85,
+      "max_batch_length": 453,
+      "normalization": "group",
+      "paired_vs_base": {
+        "gained": [
+          "test-0038",
+          "test-0073"
+        ],
+        "lost": [
+          "test-0040",
+          "test-0080"
+        ]
+      }
+    },
+    "batched_control": {
+      "confirmation": {
+        "success": 22,
+        "answer_ok": 33,
+        "call_exact": 22,
+        "stopped": 72,
+        "invalid": 0,
+        "n": 72
+      },
+      "baseline": {
+        "success": 7,
+        "answer_ok": 9,
+        "call_exact": 7,
+        "stopped": 24,
+        "invalid": 0,
+        "n": 24
+      },
+      "final": {
+        "success": 7,
+        "answer_ok": 10,
+        "call_exact": 7,
+        "stopped": 24,
+        "invalid": 0,
+        "n": 24
+      },
+      "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-aux-batched16/step_0016",
+      "baseline_language_ce": 3.8648226587706076,
+      "final_language_ce": 3.8532509180102363,
+      "language_pass": true,
+      "promoted": false,
+      "config": {
+        "command": "run",
+        "step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "data": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_m5c_data",
+        "out": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-aux-batched16",
+        "decoder": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_gen",
+        "trainer": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_train_accum",
+        "updates": 16,
+        "resume": false,
+        "group": 4,
+        "graphs_per_update": 4,
+        "microbatch": 2,
+        "budget": 384,
+        "seed": 31,
+        "lr": 16777,
+        "hint_weight": 0.05,
+        "policy_weight": 0.0,
+        "normalization": "group",
+        "replay": "/Volumes/PRO-G40/Code/ternary/data/next-pile/train.bin",
+        "replay_weight": 0.2,
+        "replay_length": 128,
+        "language_valid": "/Volumes/PRO-G40/Code/ternary/data/next-pile/valid.bin",
+        "language_tokens": 4096,
+        "device": "gpu",
+        "initial_step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "objective": "group-mean REINFORCE + graph CE + language CE; forced positions excluded",
+        "skill_device": "CPU compiled C circuit executor",
+        "policy_device": "gpu"
+      },
+      "training_seconds": 278.1761523340829,
+      "optimizer_updates": 16,
+      "forced_tokens_verified": 18438,
+      "training_successes": 85,
+      "max_batch_length": 412,
+      "normalization": "group",
+      "paired_vs_base": {
+        "gained": [
+          "test-0038"
+        ],
+        "lost": [
+          "test-0058",
+          "test-0080"
+        ]
+      }
+    },
+    "initial_rl": {
+      "confirmation": {
+        "success": 6,
+        "answer_ok": 8,
+        "call_exact": 6,
+        "stopped": 67,
+        "invalid": 1,
+        "n": 72
+      },
+      "baseline": {
+        "success": 7,
+        "answer_ok": 9,
+        "call_exact": 7,
+        "stopped": 24,
+        "invalid": 0,
+        "n": 24
+      },
+      "final": {
+        "success": 1,
+        "answer_ok": 4,
+        "call_exact": 1,
+        "stopped": 23,
+        "invalid": 0,
+        "n": 24
+      },
+      "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64/step_0064",
+      "baseline_language_ce": 3.8648226587706076,
+      "final_language_ce": 3.8537180043150787,
+      "language_pass": true,
+      "promoted": false,
+      "config": {
+        "command": "run",
+        "step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "data": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_m5c_data",
+        "out": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-rl-64",
+        "decoder": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_gen",
+        "trainer": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_train",
+        "updates": 64,
+        "resume": true,
+        "group": 4,
+        "budget": 384,
+        "seed": 31,
+        "lr": 16777,
+        "hint_weight": 0.05,
+        "policy_weight": 1.0,
+        "replay": "/Volumes/PRO-G40/Code/ternary/data/next-pile/train.bin",
+        "replay_weight": 0.2,
+        "replay_length": 128,
+        "language_valid": "/Volumes/PRO-G40/Code/ternary/data/next-pile/valid.bin",
+        "language_tokens": 4096,
+        "device": "gpu",
+        "initial_step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "objective": "group-mean REINFORCE + graph CE + language CE; forced positions excluded",
+        "skill_device": "CPU compiled C circuit executor",
+        "policy_device": "gpu"
+      },
+      "training_seconds": 705.9183704579482,
+      "optimizer_updates": 64,
+      "forced_tokens_verified": 14852,
+      "training_successes": 50,
+      "max_batch_length": 472,
+      "normalization": "sequence",
+      "paired_vs_base": {
+        "gained": [
+          "test-0032",
+          "test-0056",
+          "test-0073"
+        ],
+        "lost": [
+          "test-0030",
+          "test-0033",
+          "test-0034",
+          "test-0035",
+          "test-0044",
+          "test-0051",
+          "test-0054",
+          "test-0055",
+          "test-0057",
+          "test-0058",
+          "test-0061",
+          "test-0069",
+          "test-0070",
+          "test-0074",
+          "test-0078",
+          "test-0080",
+          "test-0081",
+          "test-0083",
+          "test-0088",
+          "test-0094"
+        ]
+      }
+    },
+    "initial_control": {
+      "confirmation": {
+        "success": 19,
+        "answer_ok": 25,
+        "call_exact": 19,
+        "stopped": 72,
+        "invalid": 0,
+        "n": 72
+      },
+      "baseline": {
+        "success": 7,
+        "answer_ok": 9,
+        "call_exact": 7,
+        "stopped": 24,
+        "invalid": 0,
+        "n": 24
+      },
+      "final": {
+        "success": 6,
+        "answer_ok": 8,
+        "call_exact": 6,
+        "stopped": 24,
+        "invalid": 0,
+        "n": 24
+      },
+      "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-aux-control-64/step_0064",
+      "baseline_language_ce": 3.8648226587706076,
+      "final_language_ce": 3.867096033695429,
+      "language_pass": true,
+      "promoted": false,
+      "config": {
+        "command": "run",
+        "step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "data": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_m5c_data",
+        "out": "/Volumes/PRO-G40/Code/ternary/runs/m5c-graph-aux-control-64",
+        "decoder": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_gen",
+        "trainer": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_train",
+        "updates": 64,
+        "resume": false,
+        "group": 4,
+        "budget": 384,
+        "seed": 31,
+        "lr": 16777,
+        "hint_weight": 0.05,
+        "policy_weight": 0.0,
+        "replay": "/Volumes/PRO-G40/Code/ternary/data/next-pile/train.bin",
+        "replay_weight": 0.2,
+        "replay_length": 128,
+        "language_valid": "/Volumes/PRO-G40/Code/ternary/data/next-pile/valid.bin",
+        "language_tokens": 4096,
+        "device": "gpu",
+        "initial_step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "objective": "group-mean REINFORCE + graph CE + language CE; forced positions excluded",
+        "skill_device": "CPU compiled C circuit executor",
+        "policy_device": "gpu"
+      },
+      "training_seconds": 705.4313117499696,
+      "optimizer_updates": 64,
+      "forced_tokens_verified": 17510,
+      "training_successes": 76,
+      "max_batch_length": 453,
+      "normalization": "sequence",
+      "paired_vs_base": {
+        "gained": [
+          "test-0038"
+        ],
+        "lost": [
+          "test-0040",
+          "test-0058",
+          "test-0061",
+          "test-0063",
+          "test-0080"
+        ]
+      }
+    }
+  }
+}

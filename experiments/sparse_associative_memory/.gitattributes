@@ -1,0 +1,4 @@
+*.csv linguist-generated=true
+*_results.json linguist-generated=true
+*.npz linguist-generated=true
+*.npy linguist-generated=true

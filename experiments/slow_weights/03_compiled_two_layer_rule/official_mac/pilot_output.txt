@@ -1,0 +1,1 @@
+{'readout': {'loss_first100': 0.364089514463446, 'loss_last100': 0.002586619474193788, 'finite': True}, 'twolayer': {'loss_first100': 0.39376524613933783, 'loss_last100': 0.0015238592058027238, 'finite': True}}

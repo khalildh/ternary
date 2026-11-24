@@ -1,0 +1,5 @@
+import skill_provider_control as P
+import skill_call_control as F
+let a=args()
+assert(len(a)==3,"skill_provider_control_export OUT CONFIG TERMINAL")
+F.export(P.build(F.read_config(a[1]),parse_int(a[2])),a[0])

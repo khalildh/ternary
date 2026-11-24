@@ -1,0 +1,51 @@
+gpu: Apple M4 Pro
+gpu: kernel hybrid_int_kernels.dn_pack_t, 33626 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.dn_pack, 1728 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.dn_pack, 576 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.dn_pack, 120 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.dn_pack, 4800 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.dn_pack, 1728 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.dn_pack, 576 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.dn_pack, 120 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.dn_pack, 4800 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.dn_pack, 1728 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.dn_pack, 576 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.dn_pack, 120 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.dn_pack, 4800 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.dn_pack, 1728 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.dn_pack, 576 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.dn_pack, 120 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.dn_pack, 4800 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.dn_pack, 1728 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.dn_pack, 576 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.dn_pack, 120 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.dn_pack, 4800 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.dn_pack, 1728 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.dn_pack, 576 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.dn_pack, 120 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.dn_pack, 4800 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.dn_pack, 1728 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.dn_pack, 576 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.dn_pack, 120 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.dn_pack, 4800 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.dn_pack, 1728 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.dn_pack, 576 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.dn_pack, 120 x 1 x 1 groups of 256 x 1 x 1, queued
+        3.05 real         2.28 user         0.64 sys
+           567263232  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+               38080  page reclaims
+                  15  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   4  voluntary context switches
+               35744  involuntary context switches
+         18944312111  instructions retired
+          6557730893  cycles elapsed
+           655705360  peak memory footprint

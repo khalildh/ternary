@@ -28,7 +28,7 @@ Contents: 1 Pitfalls · 2 Quick tour · 3 Lexical syntax · 4 Grammar · 5 Types
 19 Model and training builtins · 20 User-defined types, tuples, patterns · 21 Type annotations ·
 22 Maps and sets · 23 Recoverable errors (Result, `?`) · 24 Interpreter vs compiler ·
 25 Environment variables · 26 Error messages · 27 Idioms · 30 Standard library in tern ·
-31 Tensors · 32 GPU kernels · 33 Tensor logic · 34 Adaptive programs (learn, proofs, rules)
+31 Tensors · 32 GPU kernels · 33 Tensor logic · 34 Adaptive programs (learn, proofs, rules) · 35 Superposition (sup fn)
 
 ---------------------------------------------------------------------------------------------
 
@@ -3923,3 +3923,118 @@ print(sym.add_rule(db, "bogus", sym.Mul(x, sym.C(2)), sym.Shl(x, 1)), len(db.rul
 print(sym.show(sym.diff(sym.Mul(sym.Mul(x, x), x), 0)))   # expect: 3 * x * x
 ```
 
+
+## 35. Superposition (`sup fn`, `sup f(...)`)
+
+A **superposition** `&{a, b, c}` is several values at once. A function applied to it runs once for all of them, as
+an Interaction Calculus net (docs/ic.md): the work the branches share is done once, and duplicating a value or a
+function copies it lazily, node by node. A `sup fn` is an ordinary function that can also be called superposed:
+
+```tern
+sup fn collatz(n) {
+    if n == 1 { return 0 }
+    if n % 2 == 0 { return 1 + collatz(n / 2) }
+    return 1 + collatz(3 * n + 1)
+}
+print(collatz(27))                       # expect: 111
+print(sup collatz(&{6, 7, 27}))          # expect: [8, 16, 111]
+print(sup collatz(&{1..6}))              # expect: [0, 1, 7, 2, 5]
+```
+
+`sup f(args)` is a `list[int]`: the result for every combination of the arguments' values (`&{a, b, ...}`, a range
+`&{lo..hi}` (half-open), or one value), the last argument fastest. A superposition inside a function's body is a
+choice the function makes: the list then holds every branch, left to right. Each `&{...}` in a body is one choice
+however often it runs (every recursive call takes the same branch); different `&{...}` choose independently:
+
+```tern
+sup fn pick(a, b) { return &{a + b, a - b, a * b} }
+print(sup pick(&{1, 2}, 10))             # expect: [11, -9, 10, 12, -8, 20]
+
+sup fn twice(x) { return &{1, 2} * 10 + &{1, 2} + x }
+print(sup twice(100))                    # expect: [111, 112, 121, 122]
+
+# one &{...} is one choice: the three calls of step take the same branch (+ + +, - - -, * * *)
+sup fn step(x, k) { return &{x + k, x - k, x * k} }
+sup fn same(x) { return step(step(step(x, 3), 5), 2) }
+print(sup same(2))                       # expect: [12, -8, 60]
+```
+
+For independent choices, superpose arguments. A search over the 27 ways to put + - * between 2, 3, 5 and 2 (op
+code 0, 1, 2 per step), in one reduction, row-major: the first is + + + (12), the last * * * (60), and r[19] is
+`* + -` (2 * 3 + 5 - 2 = 9):
+
+```tern
+sup fn op(c, x, k) {
+    if c == 0 { return x + k }
+    if c == 1 { return x - k }
+    return x * k
+}
+sup fn prog(a, b, c) { return op(c, op(b, op(a, 2, 3), 5), 2) }
+let r = sup prog(&{0..3}, &{0..3}, &{0..3})
+print(len(r), r[0], r[26], r[19])         # expect: 27 12 60 9
+```
+
+`sup find f(args)` is the search form: a `list[list[int]]` of the argument values for which `f` gives something
+other than 0, row-major. The leaves that are 0 are dropped inside the reducer, so a search pays for its misses only
+in interactions:
+
+```tern
+sup fn op(c, x, k) {
+    if c == 0 { return x + k }
+    if c == 1 { return x - k }
+    return x * k
+}
+sup fn makes64(a, b, c, d) { return op(d, op(c, op(b, op(a, 2, 3), 5), 2), 4) == 64 }
+print(sup find makes64(&{0..3}, &{0..3}, &{0..3}, &{0..3}))   # expect: [[2, 2, 2, 0]]
+```
+
+`sup gpu f(...)` (and `sup gpu find`) reduces on the GPU (`tern/std/ic_gpu.tern`; the interpreter simulates its
+kernels); the results are the same. On the CPU there are two ways a call runs, with the same results:
+- **Lanes,** for a sup fn that is not recursive, holds no `&{...}` and divides only by nonzero literals (the same holds
+  for every sup fn it calls). Its lanes version, generated at parse time, is ordinary compiled tern over lane values:
+  one int per combination of the superposed arguments the value depends on. Work shared by many combinations is done
+  once, and the operations run fused in C (`ic_lane_run`: a program of lane nodes evaluated when a value is
+  needed, if / else chains in one pass). An `if` whose condition differs between lanes computes both
+  arms and picks per lane.
+  Above 4 million combinations (or with `sup.force_mode(1)` after `import sup`, or `TERN_SUP_MDD=1`) the lanes run
+  on decision diagrams instead (`ic_mdd_run`): equal intermediate values share one node, so a search whose states are
+  bounded costs about its depth times its distinct states, not its number of combinations. `sup find` then visits
+  only the paths to hits (docs/ic.md "Sharing by value").
+- **The net,** for everything else: the Interaction Calculus reducer in C (`ic_reduce_native`).
+
+`sup net f(...)` forces the net. A sup fn is also an ordinary function, called as usual, unless it (or a sup fn it calls) holds a
+`&{...}`: that has no single value, and calling it without `sup` is an error that says so:
+
+```tern error
+sup fn coin() { return &{0, 1} }
+print(coin())
+# error: coin() superposes (&{...} in its body or a callee's): call it as sup coin(...)
+```
+
+**The superposable subset.** A sup fn takes ints and returns an int. Its body may use `let`, assignment, `if` /
+`else` (any nesting, every path ending in `return`), int literals, `true` / `false` (1 / 0), `+ - * / %`
+(tern's rounding), comparisons (1 / 0), `&& || & |` (lazily: `n != 0 && 10 / n > 1` never divides by 0), unary
+`-`, calls of the same file's sup fns (recursion included) and `&{...}`. No loops (write recursion), lists,
+strings or other calls:
+
+```tern error
+sup fn total(n) {
+    let s = 0
+    while n > 0 { s = s + n; n = n - 1 }
+    return s
+}
+# error: sup fn total: only let, assignment, if / else and return are allowed here (loops: write recursion)
+```
+
+```tern error
+print(&{1, 2})
+# error: a superposition &{...} is only allowed in a sup fn's body or a sup call's arguments (sup f(&{1, 2}))
+```
+
+**Lowering.** Everything is rewritten at parse time (tern/sup.py), so the interpreter and the compilers run the
+same code. A sup fn becomes Interaction Calculus definitions: parameters and lets are lambdas, a variable used
+twice is duplicated, `if` / `else` (and `&&` / `||`) is a switch whose branches are lifted into definitions of
+their own and referenced lazily, so the branch not taken is erased before it expands. `sup f(...)` becomes a call
+of the std module sup with the file's definitions as a string. A runtime error in the net (a division by zero, no
+normal form within 10^8 interactions) stops the program (`sup f: ...`). On the GPU, numbers must stay in tern's
+int range (`gpu_fail(1)` / `gpu_fail(2)` instead of wrapping) and a division by zero is `gpu_fail(4)`.

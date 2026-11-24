@@ -1,0 +1,125 @@
+# Interaction Calculus benchmarks (docs/ic.md), on the tern reducer (tern/std/ic.tern). Counts are exact and the
+# same on every implementation; the timings are this machine's and noisy.
+#
+#   uv run python -m tern examples/ic_bench.tern              # interpreted (small sizes)
+#   uv run python -m tern.compiler examples/ic_bench.tern --run -- big
+#   ... --run -- big gpu                                     # the GPU reducer (tern/std/ic_gpu.tern): a Metal /
+#                                                            # CUDA device; interpreted, the kernels' simulation
+#
+# 1. not tower: `not` applied 2^N times to true, (Church N · Church 2) not true. Optimal sharing composes the nots
+#    symbolically: the interactions grow linearly in N, eager evaluation needs 2^N applications.
+# 2. superposed search: f(x) = op_d(... op_1(x, k_1) ..., k_d) with every op one of + - * (a three-way
+#    superposition per level, 3^d candidates), compared with running each candidate on its own. The superposed run
+#    shares every prefix: it pays per distinct partial result, not per candidate.
+import ic
+import ic_gpu
+
+let big = has(args(), "big")
+let use_gpu = has(args(), "gpu")
+
+fn church(n: int) -> str {
+    if n == 0 { return "λf λx x" }
+    let s = "λf "
+    let cur = "f"
+    let names: list[str] = []
+    for i in 0..n - 1 {
+        s = s + format("!{{f{} r{}}} = {}; ", i, i, cur)
+        push(names, format("f{}", i))
+        cur = format("r{}", i)
+    }
+    push(names, cur)
+    let body = "x"
+    let i = len(names) - 1
+    while i >= 0 {
+        body = format("({} {})", names[i], body)
+        i = i - 1
+    }
+    return s + "λx " + body
+}
+
+fn must(src: str) -> ic.Done {
+    let r = ic.run(src, 100000000)
+    if use_gpu { r = ic_gpu.run(src, 100000000) }
+    match r {
+        Ok(d) => { return d }
+        Err(e) => { return panic("ic: " + e) }
+    }
+}
+
+fn field(stats: str, key: str) -> int {
+    for part in split(stats, " ") {
+        let kv = split(part, "=")
+        if kv[0] == key { return parse_int(kv[1]) }
+    }
+    return -1
+}
+
+print("not tower: (2^N not true)")
+print("    N   interactions  rounds   peak   result      eager applications")
+let ns = [4, 8, 16, 32]
+if big { ns = [4, 8, 16, 32, 64, 128, 256] }
+for n in ns {
+    let src = "@c2 = λf !{a b} = f; λx (a (b x))\n@not = λb λt λf (b f t)\n" +
+        format("@main = ({} @c2 @not λt λf t)", church(n))
+    let t0 = clock_ns()
+    let d = must(src)
+    let us = (clock_ns() - t0) / 1000
+    print(format("  {}  {}  {}  {}  {}  2^{}   ({} us)", n, field(d.stats, "interactions"), field(d.stats, "rounds"),
+        field(d.stats, "peak"), d.text, n, us))
+}
+
+fn floor3(x: int) -> int {
+    let q = x / 3
+    if q * 3 > x { return q - 1 }
+    return q
+}
+
+let KS = [3, 5, 2, 7, 4, 6, 3, 2, 5, 4]
+let OPN = ["+", "-", "*"]
+
+fn sup_expr(i: int) -> str {
+    if i == 0 { return "X" }
+    let k = KS[i - 1]
+    return format("!&{}{{a{} b{} c{}}} = {}; &{}{{(+ a{} {}) (- b{} {}) (* c{} {})}}", 100 + i, i, i, i, sup_expr(i - 1),
+        i, i, k, i, k, i, k)
+}
+
+fn one_expr(ops: list[int], i: int) -> str {
+    if i == 0 { return "X" }
+    return format("({} {} {})", OPN[ops[i - 1]], one_expr(ops, i - 1), KS[i - 1])
+}
+
+print("")
+print("superposed search: 3^d candidates f(x) = op_d(..op_1(x, k_1).., k_d), x = 2, the ones giving the target")
+print("    d  candidates  superposed  separately  ratio  matches")
+let ds = [1, 2, 3, 4]
+if big { ds = [1, 2, 3, 4, 5, 6, 7, 8] }
+for d in ds {
+    # the target: the all-* candidate's value
+    let all_mul: list[int] = []
+    for i in 0..d { push(all_mul, 2) }
+    let target = parse_int(must(replace(one_expr(all_mul, d), "X", "2")).text)
+    let src = format("(== {} {})", replace(sup_expr(d), "X", "2"), target)
+    let sd = must(src)
+    let hits = 0
+    for b in ic.collapse(sd.term) {
+        if ic.show(b) == "1" { hits = hits + 1 }
+    }
+    # every candidate on its own: ops in base 3
+    let total = 0
+    let ncand = 1
+    for i in 0..d { ncand = ncand * 3 }
+    for c in 0..ncand {
+        let ops: list[int] = []
+        let x = c
+        for i in 0..d {
+            let r = x - 3 * floor3(x)
+            push(ops, r)
+            x = floor3(x)
+        }
+        let one = must(format("(== {} {})", replace(one_expr(ops, d), "X", "2"), target))
+        total = total + field(one.stats, "interactions")
+    }
+    let si = field(sd.stats, "interactions")
+    print(format("  {}  {}  {}  {}  {}  {}", d, ncand, si, total, round(float(total * 10) / float(si)) / 10.0, hits))
+}

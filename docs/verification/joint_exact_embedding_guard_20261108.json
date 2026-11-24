@@ -1,0 +1,27 @@
+{
+  "base_commit": "e750415ed45914ba336a7ae421e15867b8276061",
+  "full_model": false,
+  "invariants": [
+    "Authenticated source archive alone cannot authorize implicit E conversion",
+    "Only exact int16 masters -256,0,256 enter embedding-U continuation",
+    "Known phase/latent-step advancement stays within serialized counter bounds",
+    "Full E validation uses bounded mapped slices under the full-package resource lease"
+  ],
+  "native_gpu_proof_status": "queued; no explicit main lease granted yet",
+  "native_hazard": "HT.setup_etrit automatically ternarizes a nontrit saved master before restoring its U state; exact continuation must reject this",
+  "quality_promotion": false,
+  "scope": "pre-dispatch exact embedding continuation guard",
+  "source_sha256": {
+    "crowd/agent_joint_jobs.py": "1e24076a0496604bba653c665cd0799be6271d2a701f0ecfd748c3f39154219e",
+    "examples/hybrid_int_model.tern": "bbeb16ce879ab2c7a191c9af2e11e05581ce2448ed918ed0d2f61a54902128c2",
+    "examples/hybrid_int_train.tern": "d823a74e741480fda92d42306720797adb2f3d936914355030e11627475f4af5",
+    "tests/test_agent_joint_jobs.py": "a1c15d87ffbd4a87d86b05fd644b52a44e3e0ebafa06b9d7953cd9387d67bfbc"
+  },
+  "tests": {
+    "backend": "TERN_NO_GPU=1 TERN_DEVICE=cpu TERN_THREADS=1",
+    "junit_sha256": "c1699209d00602ee71ff677d9ee8a511aeeac4252d2f01188612609393238763",
+    "native_training_executed": false,
+    "passed": 46,
+    "seconds": "9.386"
+  }
+}

@@ -1,0 +1,68 @@
+# Bridge Session2 request/events to the unchanged actor logical-call ledger.
+# Admission, op resolution and consumed-terminal matching are compiled weights.
+import wire as W
+import actor_control as C
+type Binding = { c: W.Circuit, inputs: list[int], outputs: list[int], state_size: int }
+# Inputs: ledger state[n], request[N],op_hint[N],role,outer,actor,epoch,
+# phase(init0/admit1/resolve2/terminal3),Session2 event12,resolved_op,next_owner.
+# Outputs: ledger input[n+10],requested_cap. No current force edge is an input.
+fn build_profile(caps: int,calls: int,retirement: logic) -> Binding {
+    let c = W.w_new()
+    let n = 3 + 6 * calls
+    let at = n + 2 * caps
+    let x: list[int] = []
+    let extra = 0
+    if retirement { extra = caps }
+    for i in 0..at + 19 + extra { push(x, W.w_input(c)) }
+    let zero = C.kon(c, 0)
+    let one = C.kon(c, 1)
+    let absent = C.kon(c, -1)
+    let requests: list[int] = []
+    for cap in 0..caps { push(requests, x[n+cap]) }
+    let single = C.eqk(c, W.w_sum(c, requests), 1)
+    let admitted = C.band(c, C.eqk(c, x[at+4], 1), single)
+    let requestcap = absent
+    let requestop = absent
+    let request_eligible = one
+    for cap in 0..caps {
+        requestcap = C.choose(c, x[n+cap], C.kon(c, cap), requestcap)
+        if retirement {
+            request_eligible = C.choose(c,x[n+cap],C.eqk(c,x[at+19+cap],1),request_eligible)
+        }
+        requestop = C.choose(c,x[n+cap],x[n+caps+cap],requestop)
+    }
+    let phase_resolve = C.eqk(c, x[at+4], 2)
+    let phase_terminal = C.eqk(c, x[at+4], 3)
+    let found = zero
+    let cap = absent
+    let op = absent
+    let ticket = absent
+    for j in 0..calls {
+        let p = 3 + 6*j
+        let mine = C.band(c, W.w_eq(c, x[p+1], x[at+2]), W.w_eq(c, x[p+2], x[at+3]))
+        let live = C.band(c, mine, C.eqk(c, x[p+5], 1))
+        let resolve = C.band(c, phase_resolve, C.band(c, live,
+            C.band(c, W.w_eq(c, x[p+3], x[at+18]), C.band(c, C.eqk(c, x[p+4], -1), W.w_ge(c, x[at+17], zero)))))
+        let finish = C.band(c, phase_terminal, C.band(c, live,
+            C.band(c, W.w_eq(c, x[p+3], x[at+8]), W.w_gt(c, x[at+9], zero))))
+        let matching = C.bor(c, resolve, finish)
+        found = W.w_add(c, found, matching)
+        cap = C.choose(c, matching, x[p+3], cap)
+        op = C.choose(c, matching, C.choose(c, resolve, x[at+17], x[p+4]), op)
+        ticket = C.choose(c, matching, x[p], ticket)
+    }
+    let matched = C.eqk(c, found, 1)
+    let event = C.choose(c, C.eqk(c, x[at+4], 0), zero,
+        C.choose(c, admitted, one, C.choose(c, matched, C.choose(c, phase_resolve, C.kon(c, 6), C.kon(c, 3)), absent)))
+    let out: list[int] = []
+    for i in 0..n { push(out, x[i]) }
+    let schema = one
+    if retirement { schema = C.choose(c,admitted,request_eligible,one) }
+    for value in [event,x[at+2],x[at+3],C.choose(c, admitted, requestcap, cap),
+        C.choose(c, admitted, requestop, op),x[at],x[at+1],schema,ticket,x[at+9]] { push(out, value) }
+    push(out, C.choose(c, admitted, requestcap, absent))
+    return Binding { c:c, inputs:x, outputs:out, state_size:n }
+}
+fn build(caps: int,calls: int) -> Binding { return build_profile(caps,calls,false) }
+fn build_retired(caps: int,calls: int) -> Binding { return build_profile(caps,calls,true) }
+fn export(net: Binding, dir: str) { C.export_graph(net.c, net.inputs, net.outputs, [net.state_size], dir) }

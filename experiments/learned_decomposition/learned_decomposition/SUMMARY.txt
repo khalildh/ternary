@@ -1,0 +1,34 @@
+res_ask_s0.json sel 2500 val 0.13 train_s 1018 eval_s 27
+  S2_seen: succ 0.226 exh 0.0 err 0.0 units 4.304 tools 2.0 reason 0.304 ask_rate 0.0 asks 0.0 aligned 0.0 succ|ask 0.0 @G {'6': 0.226, '8': 0.226, '10': 0.226, '12': 0.226, '16': 0.226, '24': 0.226}
+  S2_seen__ask_ablated_at_inference: succ 0.226 exh 0.0 err 0.0 units 4.304 tools 2.0 reason 0.304 ask_rate 0.0 asks 0.0 aligned 0.0 succ|ask 0.0 @G {'6': 0.226, '8': 0.226, '10': 0.226, '12': 0.226, '16': 0.226, '24': 0.226}
+  S3_seen: succ 0.132 exh 0.0 err 0.0 units 7.432 tools 3.002 reason 0.36 ask_rate 0.69 asks 0.69 aligned 0.986 succ|ask 0.154 @G {'6': 0.026, '8': 0.112, '10': 0.132, '12': 0.132, '16': 0.132, '24': 0.132}
+  S3_seen__ask_ablated_at_inference: succ 0.098 exh 0.0 err 0.0 units 5.358 tools 3.0 reason 0.358 ask_rate 0.0 asks 0.0 aligned 0.0 succ|ask 0.0 @G {'6': 0.098, '8': 0.098, '10': 0.098, '12': 0.098, '16': 0.098, '24': 0.098}
+  S4_seen: succ 0.118 exh 0.0 err 0.0 units 9.238 tools 4.01 reason 0.42 ask_rate 0.936 asks 0.936 aligned 0.983 succ|ask 0.124 @G {'6': 0.0, '8': 0.002, '10': 0.118, '12': 0.118, '16': 0.118, '24': 0.118}
+  S4_seen__ask_ablated_at_inference: succ 0.09 exh 0.0 err 0.0 units 6.412 tools 4.0 reason 0.412 ask_rate 0.0 asks 0.0 aligned 0.0 succ|ask 0.0 @G {'6': 0.054, '8': 0.09, '10': 0.09, '12': 0.09, '16': 0.09, '24': 0.09}
+  S4_heldout_wording: succ 0.086 exh 0.0 err 0.0 units 9.208 tools 4.036 reason 0.358 ask_rate 0.938 asks 0.938 aligned 0.902 succ|ask 0.085 @G {'6': 0.0, '8': 0.006, '10': 0.086, '12': 0.086, '16': 0.086, '24': 0.086}
+  S4_heldout_wording__ask_ablated_at_inference: succ 0.106 exh 0.0 err 0.0 units 6.342 tools 4.0 reason 0.342 ask_rate 0.0 asks 0.0 aligned 0.0 succ|ask 0.0 @G {'6': 0.064, '8': 0.106, '10': 0.106, '12': 0.106, '16': 0.106, '24': 0.106}
+  S4_heldout_seq: succ 0.118 exh 0.0 err 0.0 units 9.206 tools 4.002 reason 0.432 ask_rate 0.922 asks 0.924 aligned 0.974 succ|ask 0.115 @G {'6': 0.0, '8': 0.012, '10': 0.116, '12': 0.118, '16': 0.118, '24': 0.118}
+  S4_heldout_seq__ask_ablated_at_inference: succ 0.082 exh 0.0 err 0.0 units 6.43 tools 4.0 reason 0.43 ask_rate 0.0 asks 0.0 aligned 0.0 succ|ask 0.0 @G {'6': 0.044, '8': 0.082, '10': 0.082, '12': 0.082, '16': 0.082, '24': 0.082}
+res_ask_s1.json sel 2500 val 0.103 train_s 1013 eval_s 28
+  S2_seen: succ 0.152 exh 0.0 err 0.0 units 4.242 tools 2.0 reason 0.242 ask_rate 0.0 asks 0.0 aligned 0.0 succ|ask 0.0 @G {'6': 0.152, '8': 0.152, '10': 0.152, '12': 0.152, '16': 0.152, '24': 0.152}
+  S2_seen__ask_ablated_at_inference: succ 0.152 exh 0.0 err 0.0 units 4.242 tools 2.0 reason 0.242 ask_rate 0.0 asks 0.0 aligned 0.0 succ|ask 0.0 @G {'6': 0.152, '8': 0.152, '10': 0.152, '12': 0.152, '16': 0.152, '24': 0.152}
+  S3_seen: succ 0.084 exh 0.0 err 0.002 units 7.432 tools 2.996 reason 0.452 ask_rate 0.662 asks 0.662 aligned 0.997 succ|ask 0.106 @G {'6': 0.014, '8': 0.058, '10': 0.084, '12': 0.084, '16': 0.084, '24': 0.084}
+  S3_seen__ask_ablated_at_inference: succ 0.056 exh 0.0 err 0.002 units 5.446 tools 2.996 reason 0.452 ask_rate 0.0 asks 0.0 aligned 0.0 succ|ask 0.0 @G {'6': 0.056, '8': 0.056, '10': 0.056, '12': 0.056, '16': 0.056, '24': 0.056}
+  S4_seen: succ 0.092 exh 0.0 err 0.002 units 9.488 tools 3.956 reason 0.606 ask_rate 0.976 asks 0.976 aligned 0.992 succ|ask 0.092 @G {'6': 0.0, '8': 0.002, '10': 0.092, '12': 0.092, '16': 0.092, '24': 0.092}
+  S4_seen__ask_ablated_at_inference: succ 0.078 exh 0.0 err 0.002 units 6.582 tools 3.994 reason 0.59 ask_rate 0.0 asks 0.0 aligned 0.0 succ|ask 0.0 @G {'6': 0.038, '8': 0.078, '10': 0.078, '12': 0.078, '16': 0.078, '24': 0.078}
+  S4_heldout_wording: succ 0.098 exh 0.0 err 0.002 units 9.57 tools 3.964 reason 0.662 ask_rate 0.982 asks 0.982 aligned 0.898 succ|ask 0.096 @G {'6': 0.0, '8': 0.004, '10': 0.098, '12': 0.098, '16': 0.098, '24': 0.098}
+  S4_heldout_wording__ask_ablated_at_inference: succ 0.074 exh 0.0 err 0.002 units 6.63 tools 3.994 reason 0.638 ask_rate 0.0 asks 0.0 aligned 0.0 succ|ask 0.0 @G {'6': 0.038, '8': 0.074, '10': 0.074, '12': 0.074, '16': 0.074, '24': 0.074}
+  S4_heldout_seq: succ 0.074 exh 0.0 err 0.0 units 9.516 tools 3.958 reason 0.618 ask_rate 0.98 asks 0.98 aligned 0.984 succ|ask 0.073 @G {'6': 0.002, '8': 0.002, '10': 0.074, '12': 0.074, '16': 0.074, '24': 0.074}
+  S4_heldout_seq__ask_ablated_at_inference: succ 0.062 exh 0.0 err 0.0 units 6.616 tools 4.0 reason 0.616 ask_rate 0.0 asks 0.0 aligned 0.0 succ|ask 0.0 @G {'6': 0.014, '8': 0.062, '10': 0.062, '12': 0.062, '16': 0.062, '24': 0.062}
+res_noask_s0.json sel 2500 val 0.513 train_s 1031 eval_s 10
+  S2_seen: succ 0.624 exh 0.0 err 0.0 units 4.0 tools 2.0 reason 0.0 ask_rate 0.0 asks 0.0 aligned 0.0 succ|ask 0.0 @G {'6': 0.624, '8': 0.624, '10': 0.624, '12': 0.624, '16': 0.624, '24': 0.624}
+  S3_seen: succ 0.556 exh 0.0 err 0.0 units 5.002 tools 3.002 reason 0.0 ask_rate 0.0 asks 0.0 aligned 0.0 succ|ask 0.0 @G {'6': 0.556, '8': 0.556, '10': 0.556, '12': 0.556, '16': 0.556, '24': 0.556}
+  S4_seen: succ 0.498 exh 0.0 err 0.0 units 6.0 tools 4.0 reason 0.0 ask_rate 0.0 asks 0.0 aligned 0.0 succ|ask 0.0 @G {'6': 0.498, '8': 0.498, '10': 0.498, '12': 0.498, '16': 0.498, '24': 0.498}
+  S4_heldout_wording: succ 0.368 exh 0.0 err 0.0 units 6.0 tools 4.0 reason 0.0 ask_rate 0.0 asks 0.0 aligned 0.0 succ|ask 0.0 @G {'6': 0.368, '8': 0.368, '10': 0.368, '12': 0.368, '16': 0.368, '24': 0.368}
+  S4_heldout_seq: succ 0.474 exh 0.0 err 0.0 units 6.0 tools 4.0 reason 0.0 ask_rate 0.0 asks 0.0 aligned 0.0 succ|ask 0.0 @G {'6': 0.474, '8': 0.474, '10': 0.474, '12': 0.474, '16': 0.474, '24': 0.474}
+res_noask_s1.json sel 2500 val 0.29 train_s 1031 eval_s 12
+  S2_seen: succ 0.568 exh 0.0 err 0.0 units 5.0 tools 2.0 reason 1.0 ask_rate 0.0 asks 0.0 aligned 0.0 succ|ask 0.0 @G {'6': 0.568, '8': 0.568, '10': 0.568, '12': 0.568, '16': 0.568, '24': 0.568}
+  S3_seen: succ 0.214 exh 0.0 err 0.0 units 7.0 tools 3.0 reason 2.0 ask_rate 0.0 asks 0.0 aligned 0.0 succ|ask 0.0 @G {'6': 0.0, '8': 0.214, '10': 0.214, '12': 0.214, '16': 0.214, '24': 0.214}
+  S4_seen: succ 0.12 exh 0.0 err 0.0 units 7.96 tools 4.0 reason 1.96 ask_rate 0.0 asks 0.0 aligned 0.0 succ|ask 0.0 @G {'6': 0.0, '8': 0.116, '10': 0.12, '12': 0.12, '16': 0.12, '24': 0.12}
+  S4_heldout_wording: succ 0.08 exh 0.0 err 0.0 units 7.978 tools 4.0 reason 1.978 ask_rate 0.0 asks 0.0 aligned 0.0 succ|ask 0.0 @G {'6': 0.0, '8': 0.076, '10': 0.08, '12': 0.08, '16': 0.08, '24': 0.08}
+  S4_heldout_seq: succ 0.096 exh 0.0 err 0.0 units 7.96 tools 4.0 reason 1.96 ask_rate 0.0 asks 0.0 aligned 0.0 succ|ask 0.0 @G {'6': 0.0, '8': 0.088, '10': 0.096, '12': 0.096, '16': 0.096, '24': 0.096}

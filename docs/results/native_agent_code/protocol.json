@@ -1,0 +1,69 @@
+{
+  "format": "native-agent-code-pilot-v1",
+  "scope": "full d128/L4 inline recurrent ReGLU toy; CPU only; no training",
+  "protocol_commit": "26162603",
+  "implementation_commit": "980d24c0a1dca35127d88cb41144cf85acb73800",
+  "original_archive_sha256": "f01d9db286da21189c7cdbbd790a2d74487f5c4e8266f5c7e47f844b68815a37",
+  "provenance": {
+    "program_sha256": "403804a7199b7c64393e65c37386f5ff651159d254b3ddf3c0207d0e39335aa1",
+    "labels_sha256": "98a94f59e962cbd83d58a318b7c4bc57cee07820153b5059b5d28d196cca8371",
+    "mapping_sha256": "9c5a5c1af6a95178369fbff5b7802c4a60d795a1697fd98ff8e3af971d266f42"
+  },
+  "source_sites_by_component": {
+    "actor.control": 210,
+    "skill.projection": 221,
+    "attn.mask": 1280,
+    "ffn.codes": 7144
+  },
+  "recipients": [
+    [
+      "leaf",
+      2,
+      3,
+      0
+    ],
+    [
+      "leaf",
+      2,
+      3,
+      1
+    ],
+    [
+      "delegate",
+      4,
+      7,
+      1
+    ],
+    [
+      "nested",
+      5,
+      3,
+      0
+    ],
+    [
+      "chain",
+      2,
+      3,
+      0,
+      4
+    ],
+    [
+      "siblings",
+      1,
+      9,
+      1,
+      3,
+      5
+    ]
+  ],
+  "donor": [
+    "leaf",
+    7,
+    4,
+    0
+  ],
+  "sampling": "Fixed diagnostic cases; no claim of held-out selection or generalization.",
+  "intervention": "Closure of source predicates by component/phase; donor boolean predicates at individual aligned block-2 ticks.",
+  "artifacts": "Full pilot used evaluation_build; final standalone package has identical generated C and an updated Python wrapper. Two isolated complete delegated trajectories check natural and intervened behavior of that package.",
+  "runtime": "Native C program only; Run is an observation shell. Provenance and the source archive are used at instrumentation time, not inference."
+}

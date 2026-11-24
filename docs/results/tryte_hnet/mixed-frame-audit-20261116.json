@@ -1,0 +1,77 @@
+{
+  "corpora": [
+    {
+      "path": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/mixed-joint-data-v3/train-mixed",
+      "legacy_ids": 385060,
+      "frames": 256537,
+      "forced_frames": 176774,
+      "all_wire_frames_exact": true,
+      "all_forced_frame_labels_masked": true,
+      "prompt_prefixes_equal": 2048,
+      "input_sha256": {
+        "legacy_ids.npy": "bb7f6f6964018dee8f727539489f830e9af6b451d8adc1102eee71bf38c481e2",
+        "native_mode.npy": "c124dcc8e59165a3c9785888d5b69b24b495d634321d71db36426156920d4673",
+        "source_roles.npy": "f0db92d001e5943f8fd6e2dc29cf0da13ad8ba91a55f9268592a18b8bc185a25",
+        "legacy_offsets.npy": "a35a420d0241ed35a4f2ed1df41c6faee54db7410980654c626531d581985c9c",
+        "symbols.npy": "72dd2754f1fae162e99bf493d4d1cdcc25bcdb5a479636da01532a12cd355d2a",
+        "labels.npy": "05faeba02d1c6882c09b3a7ad3e5799e56a699338c67d3e2518513591bc30830",
+        "controls.npy": "69779710a76bcb5cf6a4a755167386626097e8ebea12b68c08cbdffa74935a72",
+        "documents.npy": "37fff4ea03d0dccddf159ab20b8b6bb7e6bde5d0e4e0e467fc9bc50ae87b5222",
+        "prompt_end.npy": "cbb9748c419ffaecef898402b992befa50c98498a4b0bf237566884b6cf2c503"
+      }
+    },
+    {
+      "path": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/mixed-joint-data-v3/valid-mixed",
+      "legacy_ids": 24139,
+      "frames": 16119,
+      "forced_frames": 10929,
+      "all_wire_frames_exact": true,
+      "all_forced_frame_labels_masked": true,
+      "prompt_prefixes_equal": 128,
+      "input_sha256": {
+        "legacy_ids.npy": "1d84fc2f0e19c1e080a779a19b83b53a0a24038af5f5c614922e13ea20b52c45",
+        "native_mode.npy": "4e91b48d06b3cbfac5c2c89bb228a5237f3e8501aca51d83ce4ac0dcb934c98b",
+        "source_roles.npy": "c6289ad5d0bd08037eb012a274e80ecd61d623f91d60e606c99d2d438bb08076",
+        "legacy_offsets.npy": "4d9d339f2de9615e93396fcd2d3f545d792919080ee769838cae4c36794ce0fe",
+        "symbols.npy": "6862862241d5652e2af79e9be900a64828101be738399d2166a201be5ce8818f",
+        "labels.npy": "2a3de713f98ab9f3388d1b256ba674c4f45ecd8ccd721ca3f491edad34cfc68f",
+        "controls.npy": "69779710a76bcb5cf6a4a755167386626097e8ebea12b68c08cbdffa74935a72",
+        "documents.npy": "eeb74cfa45bad23d41a36d3852d1a7fc2b096f408a2a3435b2f59c7e7aade4a1",
+        "prompt_end.npy": "cc009a7f8c23510190f05dc20fa24dfa4beb373021c40d191ac24044691c9b55"
+      }
+    }
+  ],
+  "first_reference_native_id": 178609,
+  "first_reference_frame": [
+    257,
+    436,
+    444,
+    261,
+    258
+  ],
+  "actual_generated_frame": [
+    257,
+    261,
+    258,
+    257,
+    261
+  ],
+  "violations": [
+    {
+      "slot": 2,
+      "actual": 258,
+      "expected": "ID digit259..514"
+    },
+    {
+      "slot": 3,
+      "actual": 257,
+      "expected": "ID digit259..514"
+    },
+    {
+      "slot": 4,
+      "actual": 261,
+      "expected": "terminator258"
+    }
+  ],
+  "scope": "CPU wire-layout/provenance audit; no model, native skill execution or constrained generation"
+}

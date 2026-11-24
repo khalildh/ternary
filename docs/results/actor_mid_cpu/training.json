@@ -1,0 +1,16 @@
+{
+  "command": ["/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-actors-midlayer-skills/build/actor_mid_final/train", "actor-mid-train", "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-actors-midlayer-skills/build/actor_mid_final/data", "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-actors-midlayer-skills/build/actor_mid_final/trained", "6000", "seed=0", "warm_steps=0", "balance=1", "leaf_slots=2"],
+  "joint_steps": 6000,
+  "warmup_steps": 0,
+  "balance": 1,
+  "leaf_slots": 2,
+  "seed": 0,
+  "cpu_threads": 2,
+  "seconds": 699.5973492909689,
+  "input_positions": 3840000,
+  "train_tasks": 3114,
+  "rows": 7988,
+  "binary_sha256": "079ed2e3c71749f4c58ef6e029e59eecdc98b0fbc698529673fd7cb470184fb6",
+  "cpu": "Apple M4 Pro",
+  "inline_stage": "publish"
+}

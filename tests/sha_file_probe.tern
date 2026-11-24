@@ -1,0 +1,2 @@
+import sha256 as Hash
+for path in args() { print(Hash.hex_file(path)) }

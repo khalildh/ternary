@@ -1,0 +1,125 @@
+# list indexes proven in range (tern/ranges.py inbounds_indexes): no bounds check where proved
+fn sum3(xs) {
+    let s = 0
+    for i in 0..len(xs) {
+        s = s + xs[i] * 3 + 1
+    }
+    return s
+}
+
+fn bump(xs: ints) {
+    for i in 1..len(xs) {
+        xs[i] = xs[i] + xs[i] - min(xs[i], 2)
+        if xs[i] > 10 { continue }
+    }
+}
+
+fn nested(m) {
+    let t = 0
+    for i in 0..len(m) {
+        let row = m[i]
+        for j in 0..len(row) {
+            t = t + row[j] * (i + 1)
+            row[j] = 0
+        }
+    }
+    return t
+}
+
+fn add_one(l) {
+    push(l, 1)
+}
+
+# each must keep its check: the body may change the list or the names
+fn pushes(xs) {
+    let s = 0
+    for i in 0..len(xs) {
+        s = s + xs[i]
+        if i == 0 { push(xs, 9) }
+    }
+    return s
+}
+
+fn pops(xs) {
+    let s = 0
+    for i in 0..len(xs) {
+        s = s + xs[i]
+        let v = pop(xs)
+        push(xs, v)
+    }
+    return s
+}
+
+fn reassigns(xs) {
+    let s = 0
+    for i in 0..len(xs) {
+        s = s + xs[i]
+        xs = [1, 2, 3, 4]
+    }
+    return s
+}
+
+fn passes(xs) {
+    let s = 0
+    for i in 0..len(xs) {
+        s = s + xs[i]
+        add_one(xs)
+    }
+    return s
+}
+
+fn aliased(xs) {
+    let ys = xs
+    let s = 0
+    for i in 0..len(xs) {
+        s = s + xs[i]
+        push(ys, 0)
+    }
+    return s
+}
+
+fn shadows(xs) {
+    let s = 0
+    for i in 0..len(xs) {
+        let i = i + 1
+        if i < len(xs) { s = s + xs[i] }
+    }
+    return s
+}
+
+fn other_list(xs, ys) {
+    let s = 0
+    for i in 0..len(xs) { s = s + ys[i] }
+    return s
+}
+
+fn offset(xs) {
+    let s = 0
+    for i in 0..len(xs) { s = s + xs[i] }
+    for i in 0..len(xs) + 1 {
+        if i < len(xs) { s = s + xs[i] }
+    }
+    return s
+}
+
+let a = [1, 2, 3, 4, 5]
+print(sum3(a))
+let b = ints_zeros(5)
+for i in 0..len(b) { b[i] = i * 4 }
+bump(b)
+print(b)
+let m = [[1, 2], [3, 4, 5], []]
+print(nested(m))
+print(m)
+print(pushes([1, 2, 3]))
+print(pops([1, 2, 3, 4]))
+print(reassigns([5, 6, 7]))
+print(passes([1, 2]))
+print(aliased([3, 4]))
+print(shadows([1, 2, 3]))
+print(other_list([1, 2], [10, 20, 30]))
+print(offset([2, 3]))
+let top = [7, 8, 9]
+let t = 0
+for k in 0..len(top) { t = t + top[k] }
+print(t)

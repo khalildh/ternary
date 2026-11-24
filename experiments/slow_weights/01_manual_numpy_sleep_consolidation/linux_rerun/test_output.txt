@@ -1,0 +1,11 @@
+test_checkpoint_roundtrip (test_slowweights.T.test_checkpoint_roundtrip) ... ok
+test_deterministic_small_run (test_slowweights.T.test_deterministic_small_run) ... ok
+test_fast_store_rejects_unverified (test_slowweights.T.test_fast_store_rejects_unverified) ... ok
+test_manual_grads_match_finite_differences (test_slowweights.T.test_manual_grads_match_finite_differences) ... ok
+test_mlp_and_readout_identical_at_init (test_slowweights.T.test_mlp_and_readout_identical_at_init) ... ok
+test_step_is_pure_and_theta_immutable (test_slowweights.T.test_step_is_pure_and_theta_immutable) ... ok
+
+----------------------------------------------------------------------
+Ran 6 tests in 0.093s
+
+OK

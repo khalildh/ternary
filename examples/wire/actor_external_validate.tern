@@ -1,0 +1,66 @@
+# Structural admission for the external ABI, as compiled trit weights. This
+# validates spans/scalars, not application responses or transport scheduling.
+import wire as W
+import actor_control as C
+type Validator = { c: W.Circuit, inputs: list[int], outputs: list[int] }
+
+fn bounded(c: W.Circuit, value: int, lo: int, hi: int) -> int {
+    return C.band(c, W.w_ge(c, value, C.kon(c, lo)), W.w_le(c, value, C.kon(c, hi)))
+}
+
+# Inputs: Intent32,Result24,current_relative_tick, then byte capacities for each
+# RunContext arena space. These capacities are bounded configuration data.
+fn build(actors: int, capabilities: int, components: int, services: int, spaces: int, max_tick: int) -> Validator {
+    assert(actors > 0 & capabilities > 0 & components > 0 & services > 0 & spaces > 0, "external ABI bounds")
+    assert(max_tick > 0 & max_tick <= 4294967295, "relative tick bound")
+    let c = W.w_new()
+    let input: list[int] = []
+    for i in 0..57 + spaces { push(input, W.w_input(c)) }
+    let iv = input[1]
+    let rv = input[33]
+    let tick = input[56]
+    let tick_ok = bounded(c, tick, 0, max_tick)
+    let shape_i = W.w_sum(c, [C.inv(c, C.eqk(c, input[0], 1)), C.inv(c, bounded(c, iv, 0, 1)), C.inv(c, C.eqk(c, input[31], 0))])
+    let shape_r = W.w_sum(c, [C.inv(c, C.eqk(c, input[32], 1)), C.inv(c, bounded(c, rv, 0, 1)), C.inv(c, C.eqk(c, input[55], 0))])
+    let bi: list[int] = []
+    let br: list[int] = []
+    for row in [(2, 1, 1048576), (3, 0, actors - 1), (4, 0, 4294967295), (5, 0, capabilities - 1),
+            (6, 0, 255), (7, 1, 1048576), (8, 0, services - 1), (9, -1, 4294967295), (10, -1, 4294967295),
+            (11, 0, spaces - 1), (12, 0, 16777216), (13, 0, 65536), (14, 0, 7), (15, -1, components - 1),
+            (16, 0, spaces - 1), (17, 0, 65536), (18, 0, 1), (20, 0, 16777216), (21, 0, 16), (22, 0, 16),
+            (23, 0, 4294967295), (24, 0, 4294967295), (25, 0, 4294967295), (26, 0, 4294967295), (27, 0, 4294967295),
+            (28, 0, 4294967295), (29, 0, 4294967295), (30, 0, 4294967295)] {
+        push(bi, C.inv(c, bounded(c, input[row.0], row.1, row.2)))
+    }
+    for row in [(2, 1, 1048576), (3, 0, actors - 1), (4, 0, 4294967295), (5, 1, 1048576),
+            (6, 1, 6), (7, -1, 4294967295), (8, -1, components - 1), (9, 0, spaces - 1),
+            (10, 0, 16777216), (11, 0, 65536), (12, 0, max_tick), (13, -1, 4294967295),
+            (14, 0, 4294967295), (15, 0, 4294967295), (16, 0, 4294967295), (17, 0, 4294967295),
+            (18, 0, 4294967295), (19, -1, 4294967295), (20, 0, 4294967295), (21, 0, 4294967295), (22, 0, 4294967295)] {
+        push(br, C.inv(c, bounded(c, input[32 + row.0], row.1, row.2)))
+    }
+    push(bi, C.inv(c, bounded(c, input[19], -1, max_tick)))
+    push(bi, C.inv(c, W.w_le(c, input[22], input[21])))
+    push(bi, C.inv(c, W.w_le(c, input[13], input[20])))
+    push(bi, C.band(c, W.w_ge(c, input[19], C.kon(c, 0)), W.w_lt(c, input[19], tick)))
+    push(br, C.inv(c, W.w_le(c, input[44], tick)))
+    let payload_capacity = C.kon(c, 0)
+    let result_capacity = C.kon(c, 0)
+    for space in 0..spaces {
+        let capacity = input[57 + space]
+        payload_capacity = C.choose(c, C.eqk(c, input[11], space), capacity, payload_capacity)
+        result_capacity = C.choose(c, C.eqk(c, input[41], space), capacity, result_capacity)
+        let invalid = C.inv(c, bounded(c, capacity, 0, 16777216))
+        push(bi, invalid); push(br, invalid)
+    }
+    push(bi, C.inv(c, W.w_le(c, W.w_add(c, input[12], input[13]), payload_capacity)))
+    push(br, C.inv(c, W.w_le(c, W.w_add(c, input[42], input[43]), result_capacity)))
+    let error_i = C.choose(c, W.w_gt(c, shape_i, C.kon(c, 0)), C.kon(c, 1),
+        C.choose(c, C.inv(c, tick_ok), C.kon(c, 2), C.choose(c, C.band(c, iv, W.w_gt(c, W.w_sum(c, bi), C.kon(c, 0))), C.kon(c, 3), C.kon(c, 0))))
+    let error_r = C.choose(c, W.w_gt(c, shape_r, C.kon(c, 0)), C.kon(c, 1),
+        C.choose(c, C.inv(c, tick_ok), C.kon(c, 2), C.choose(c, C.band(c, rv, W.w_gt(c, W.w_sum(c, br), C.kon(c, 0))), C.kon(c, 3), C.kon(c, 0))))
+    let output = [C.band(c, iv, C.eqk(c, error_i, 0)), C.band(c, rv, C.eqk(c, error_r, 0)), error_i, error_r]
+    return Validator { c: c, inputs: input, outputs: output }
+}
+
+fn export(net: Validator, directory: str) { C.export_graph(net.c, net.inputs, net.outputs, [32, 24], directory) }

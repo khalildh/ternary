@@ -1,0 +1,399 @@
+# ABI2 source-isolated native skills. Semantic choices are compiled circuits;
+# the host iterates immutable descriptors and dispatches bounded FS byte spans.
+# The caller advances its LM once per original token, outside this module.
+import skill_runtime as S
+import skill_fs_frontend as F
+import skill_fs_bytes as B
+import skill_retirement_runtime as Ret
+
+type Session = { engines: list[S.Engine], fronts: list[F.Frontend], fs: B.Session,
+    common_fs: B.Session, router: S.Engine, commit: S.Engine, composition: S.Engine,
+    route_input: tensor[int64, 1], commit_input: tensor[int64, 1], fields: tensor[int64, 1],
+    control: tensor[int64, 1], event: tensor[int64, 1], source_routes: tensor[int64, 1],
+    current_owner: tensor[int64, 1], current_actor_enable: tensor[int64, 1],
+    resolved_operation: tensor[int64, 1], component_caps: tensor[int64, 1],
+    widths: list[int], copies: list[int], cap_ids: list[int], controller_components: list[int],
+    flags: list[tensor[int64, 1]], aborts: list[tensor[int64, 1]],
+    inputs: list[tensor[int64, 1]], results: list[tensor[int64, 1]],
+    vocabulary: int, caps: int, components: int, fs_index: int, retirement: Option[Ret.Context] }
+
+fn integers(path: str) -> list[int] {
+    let a = load_tensor(path, "int64", 1)
+    let values: list[int] = []
+    for i in 0..len(a) { push(values, a[i]) }
+    return values
+}
+
+fn load(dir: str) -> Session {
+    let cfg = integers(dir + "/config.npy")
+    assert(len(cfg) == 6 & cfg[0] == 2, "Session2 configuration version")
+    let V = cfg[1]
+    let components = cfg[3]
+    let caps = cfg[4]
+    let fs_index = cfg[5]
+    let fs = B.load(dir + "/canonical_fs")
+    let names = split(trim(read_file(dir + "/component_files.txt")), "\n")
+    let front_names = split(trim(read_file(dir + "/controller_files.txt")), "\n")
+    let widths = integers(dir + "/core_widths.npy")
+    let copies = integers(dir + "/copy_outputs.npy")
+    let controller_components = integers(dir + "/controller_components.npy")
+    let cap_ids = load_tensor(dir + "/component_caps.npy", "int64", 1)
+    assert(len(names) == components & len(widths) == components & len(copies) == components,
+        "Session2 component descriptors")
+    assert(len(front_names) == caps & len(controller_components) == caps & len(cap_ids) == components,
+        "Session2 controller descriptors")
+    let engines: list[S.Engine] = []
+    let fronts: list[F.Frontend] = []
+    let flags: list[tensor[int64, 1]] = []
+    let aborts: list[tensor[int64, 1]] = []
+    let inputs: list[tensor[int64, 1]] = []
+    let results: list[tensor[int64, 1]] = []
+    for i in 0..components {
+        let e = fs.fs
+        if i != fs_index { e = S.load(dir + "/" + names[i]) }
+        assert(e.inputs == 2 & widths[i] <= len(e.output), "Session2 controlled component shape")
+        push(engines, e)
+        push(flags, zeros("int64", [1]))
+        push(inputs, zeros("int64", [2]))
+    }
+    for cap in 0..caps {
+        let f = fs.front
+        if cap != fs.front.cap { f = F.load(dir + "/" + front_names[cap], cap, controller_components[cap]) }
+        push(fronts, f)
+        push(aborts, zeros("int64", [1]))
+        push(results, zeros("int64", [3]))
+    }
+    let comp = S.load(dir + "/composition.npy")
+    let router = S.load(dir + "/router/route.npy")
+    let commit = S.load(dir + "/commit.npy")
+    assert(len(comp.output) == V + 3 + components & router.inputs == 8 + 3 * caps + components,
+        "Session2 composed control/router interface")
+    assert(commit.inputs == 21 & len(commit.output) == 18, "Session2 commit interface")
+    let ri = zeros("int64", [router.inputs])
+    ri[0] = -1
+    ri[2] = -1
+    ri[3] = -1
+    ri[4] = -1
+    return Session { engines: engines, fronts: fronts, fs: fs,
+        common_fs: B.common_view(fs, S.load(dir + "/common_span.npy")), router: router, commit: commit,
+        composition: comp, route_input: ri, commit_input: zeros("int64", [21]),
+        fields: zeros("int64", [comp.inputs]), control: zeros("int64", [V + 2 + components]),
+        event: tensor([-1,-1,-1,-1,0,0,-1,0,-1,-1,-1,1], "int64"),
+        source_routes: zeros("int64", [components]) + 1, current_owner: tensor([-1], "int64"),
+        current_actor_enable: tensor([1], "int64"), resolved_operation: tensor([-1], "int64"),
+        component_caps: cap_ids, widths: widths, copies: copies, cap_ids: integers(dir + "/component_caps.npy"), controller_components: controller_components,
+        flags: flags, aborts: aborts, inputs: inputs, results: results,
+        vocabulary: V, caps: caps, components: components, fs_index: fs_index,retirement: None }
+}
+
+# Explicit opt-in profile attachment. Legacy load/entry behavior keeps None.
+# Immutable component/codec tensors are retained; only fresh control engines/
+# private extension tensors are installed. Actor wrappers must also attach the
+# matching checked global call binder before admitting model tokens.
+fn with_retirement(s: Session,extension: str) -> Session {
+    assert(match s.retirement { None => true,Some(r) => false },"retirement profile already attached")
+    assert(s.route_input[0] == -1 & s.route_input[1] == 0,"retirement attachment needs a fresh session")
+    for engine in s.engines { assert(engine.clock[0] == 0,"cannot change a live skill profile") }
+    let r = Ret.load(extension,s.caps,s.components,s.vocabulary,len(s.route_input),len(s.fields))
+    let router = S.load(extension+"/route.npy")
+    let composition = S.load(extension+"/composition.npy")
+    assert(r.config[5] == len(s.router.output) & r.config[7] == len(s.composition.output),"retirement output source map")
+    assert(router.inputs == len(s.route_input)+s.caps & len(router.output) == len(s.router.output)+5+s.caps,
+        "retirement router extension shape")
+    assert(composition.inputs == len(s.fields)+s.caps & len(composition.output) == len(s.composition.output),
+        "retirement composition extension shape")
+    let route_input = zeros("int64",[router.inputs])
+    let fields = zeros("int64",[composition.inputs])
+    gpu_batch_begin()
+    launch(Ret.copy_to,(len(s.route_input)+32)/64,s.route_input,route_input,len(s.route_input),0)
+    launch(Ret.copy_to,(len(s.fields)+32)/64,s.fields,fields,len(s.fields),0)
+    gpu_batch_end()
+    return Session { router: router,composition: composition,route_input: route_input,fields: fields,
+        retirement: Some(r),..s }
+}
+fn load_retired(dir: str,extension: str) -> Session { return with_retirement(load(dir),extension) }
+
+# Caller-owned batch, between completed token/span transactions. Requests and
+# safe-retirement witnesses are device tensors; this never clocks a tool/LM.
+fn queue_retire(s: Session,requested: tensor[int64,1]) {
+    let r = match s.retirement { Some(r) => r,None => panic("retirement requires an explicit profile") }
+    for cap in 0..s.caps { launch(Ret.capture_front,1,s.fronts[cap].active,r.front_active,cap) }
+    Ret.queue(r,requested,s.route_input,s.control,s.event,s.source_routes)
+    for cap in 0..s.caps { launch(Ret.apply_front,1,r.front_active,s.fronts[cap].active,cap) }
+    Ret.queue_router(r,s.route_input)
+    Ret.queue_composition(r,s.fields)
+}
+
+# All immutable circuit/codec tensors are shared. Mutable histories, per-tool
+# frontends, UTF8 partials, field counters and one-shot events remain private.
+fn new_context(parent: Session) -> Session {
+    let fs = B.new_context(parent.fs)
+    let engines: list[S.Engine] = []
+    let fronts: list[F.Frontend] = []
+    let flags: list[tensor[int64, 1]] = []
+    let aborts: list[tensor[int64, 1]] = []
+    let inputs: list[tensor[int64, 1]] = []
+    let results: list[tensor[int64, 1]] = []
+    for i in 0..parent.components {
+        let e = fs.fs
+        if i != parent.fs_index { e = S.new_context(parent.engines[i]) }
+        push(engines, e)
+        push(flags, zeros("int64", [1]))
+        push(inputs, zeros("int64", [2]))
+    }
+    for cap in 0..parent.caps {
+        let f = fs.front
+        if cap != fs.front.cap { f = F.new_context(parent.fronts[cap]) }
+        push(fronts, f)
+        push(aborts, zeros("int64", [1]))
+        push(results, zeros("int64", [3]))
+    }
+    let ri = zeros("int64", [parent.router.inputs])
+    ri[0] = -1
+    ri[2] = -1
+    ri[3] = -1
+    ri[4] = -1
+    let retirement = match parent.retirement { Some(r) => Some(Ret.new_context(r)),None => None }
+    return Session { engines: engines, fronts: fronts, fs: fs,
+        common_fs: B.common_view(fs, S.new_context(parent.common_fs.span)),
+        router: S.new_context(parent.router), commit: S.new_context(parent.commit), composition: S.new_context(parent.composition),
+        route_input: ri, commit_input: zeros("int64", [21]), fields: zeros("int64", [len(parent.fields)]),
+        control: zeros("int64", [len(parent.control)]), event: tensor([-1,-1,-1,-1,0,0,-1,0,-1,-1,-1,1], "int64"),
+        source_routes: zeros("int64", [parent.components]) + 1, current_owner: tensor([-1], "int64"),
+        current_actor_enable: tensor([1], "int64"), resolved_operation: tensor([-1], "int64"),
+        component_caps: parent.component_caps, widths: parent.widths, copies: parent.copies, cap_ids: parent.cap_ids,
+        controller_components: parent.controller_components, flags: flags, aborts: aborts, inputs: inputs, results: results,
+        vocabulary: parent.vocabulary, caps: parent.caps, components: parent.components, fs_index: parent.fs_index,retirement: retirement }
+}
+
+gpu kernel route_begin(input: buf[int64], token: buf[int64], role: buf[int64], outer: buf[int64],
+                       routes: buf[int64], caps: uint32, components: uint32) group 1 {
+    input[5] = token[0]
+    input[6] = role[0]
+    input[7] = outer[0]
+    for cap in uint32(0)..caps {
+        input[8 + cap] = 0
+        input[8 + caps + cap] = -1
+        input[8 + 2 * caps + cap] = 2147483647
+    }
+    for i in uint32(0)..components { input[8 + 3 * caps + i] = routes[i] }
+}
+gpu kernel history_left(input: buf[int64], clock: buf[int64], cap_ids: buf[int64],
+                        component: uint32, capacity: int64, caps: uint32) group 1 {
+    let index = 8 + 2 * caps + uint32(cap_ids[component])
+    input[index] = min(input[index], capacity - clock[0])
+}
+gpu kernel expose_current(route: buf[int64], owner: buf[int64], actor: buf[int64], caps: uint32) group 1 {
+    owner[0] = route[2 * caps]
+    actor[0] = route[2 * caps + 2]
+}
+
+# Queue into a caller-owned GPU batch. The actor call ledger reads router.output
+# request[0:N]/op_hint[N:2N] BEFORE granting or dispatching anything.
+fn queue_preview(s: Session, token: tensor[int64, 1], role: tensor[int64, 1], outer: tensor[int64, 1]) -> tensor[int64, 1] {
+    assert(len(token) == 1 & len(role) == 1 & len(outer) == 1, "Session2 token/source/outer shape")
+    launch(route_begin, 1, s.route_input, token, role, outer, s.source_routes, s.caps, s.components)
+    match s.retirement { Some(r) => Ret.queue_router(r,s.route_input),None => () }
+    for i in 0..s.components {
+        launch(history_left, 1, s.route_input, s.engines[i].clock, s.component_caps, i, s.engines[i].capacity, s.caps)
+    }
+    B.queue_graph(s.router, s.route_input)
+    launch(expose_current, 1, s.router.output, s.current_owner, s.current_actor_enable, s.caps)
+    return s.router.output
+}
+
+gpu kernel route_grant(input: buf[int64], grant: buf[int64], tickets: buf[int64], caps: uint32) group 1 {
+    for cap in uint32(0)..caps {
+        input[8 + cap] = grant[cap]
+        input[8 + caps + cap] = tickets[cap]
+    }
+}
+gpu kernel front_descriptor(route: buf[int64], active: buf[int64], abort: buf[int64], caps: uint32,
+                            components: uint32, cap: uint32) group 1 {
+    active[0] = route[2 * caps + 4 + cap]
+    abort[0] = route[3 * caps + 4 + 2 * components + cap]
+}
+gpu kernel component_descriptor(route: buf[int64], raw: buf[int64], front: buf[int64], permission: buf[int64],
+                                input: buf[int64], enabled: buf[int64], cap_ids: buf[int64],
+                                caps: uint32, component: uint32) group 1 {
+    input[0] = raw[5]
+    # Protocol readers may observe forced returns without owning their output.
+    # Their control features retain meaning only on an explicitly allowed route.
+    input[1] = 1
+    let own = route[2 * caps + 4 + uint32(cap_ids[component])]
+    if own != 0 { input[1] = permission[3] }
+    enabled[0] = route[3 * caps + 4 + component]
+    if own != 0 { enabled[0] = enabled[0] * permission[2] }
+}
+
+# The grants and tickets are produced by the compiled actor/native ledger.
+# Re-running the router with them makes an accepted opener visible to exactly
+# its owning protocol before any component consumes this token.
+fn queue_prepare(s: Session, grant: tensor[int64, 1], tickets: tensor[int64, 1]) {
+    assert(len(grant) == s.caps & len(tickets) == s.caps, "Session2 grant/ticket shape")
+    launch(route_grant, 1, s.route_input, grant, tickets, s.caps)
+    match s.retirement { Some(r) => Ret.queue_router(r,s.route_input),None => () }
+    B.queue_graph(s.router, s.route_input)
+    launch(expose_current, 1, s.router.output, s.current_owner, s.current_actor_enable, s.caps)
+    for cap in 0..s.caps {
+        let f = s.fronts[cap]
+        launch(front_descriptor, 1, s.router.output, f.active, s.aborts[cap], s.caps, s.components, cap)
+    }
+    # The raw token/role copies below avoid constructing host scalars from model
+    # or controller buffers. F.queue_current would overwrite these same cells.
+    for cap in 0..s.caps {
+        let f = s.fronts[cap]
+        launch(front_current, 1, s.route_input, f.input)
+        if cap == s.fs.front.cap { B.queue_prepare(s.fs, grant, tickets) } else {
+            F.queue_permissions_checked(f, grant, tickets, s.aborts[cap])
+        }
+    }
+    for i in 0..s.components {
+        let cap = s.cap_ids[i]
+        launch(component_descriptor, 1, s.router.output, s.route_input, s.fronts[cap].input,
+            s.fronts[cap].graph.output, s.inputs[i], s.flags[i], s.component_caps, s.caps, i)
+    }
+}
+
+gpu kernel front_current(raw: buf[int64], input: buf[int64]) group 1 {
+    input[3] = raw[5]
+    input[4] = raw[6]
+    input[5] = 0
+    input[6] = -1
+    input[7] = 0
+    input[10] = 0
+}
+gpu kernel core_fields(out: buf[int64], fs: buf[int64], route: buf[int64], fields: buf[int64],
+                       offset: uint32, width: uint32, caps: uint32, components: uint32,
+                       component: uint32, is_fs: uint32) group 64 {
+    let j = global_id()
+    if j >= width { return }
+    fields[offset + j] = 0
+    if route[3 * caps + 4 + components + component] != 0 {
+        fields[offset + j] = out[j]
+        if is_fs != 0 { fields[offset + j] = fs[j] }
+    }
+}
+gpu kernel local_result(ctrl: buf[int64], output: buf[int64], result: buf[int64], V: uint32,
+                        components: uint32, copy_offset: int64) group 1 {
+    result[0] = ctrl[0]
+    result[1] = ctrl[V + 2 + components]
+    result[2] = 0
+    if copy_offset >= 0 { result[2] = output[copy_offset] }
+}
+gpu kernel commit_setup(input: buf[int64], route_input: buf[int64], route: buf[int64], ctrl: buf[int64],
+                        caps: uint32, V: uint32, components: uint32) group 1 {
+    for j in uint32(0)..5 { input[j] = route_input[j] }
+    input[5] = route[2 * caps + 3]
+    input[6] = route[2 * caps + 1]
+    for j in uint32(0)..12 {
+        input[7 + j] = -1
+        if j >= 4 & j <= 5 { input[7 + j] = 0 }
+        if j == 7 { input[7 + j] = 0 }
+        if j == 11 { input[7 + j] = 1 }
+    }
+    input[19] = ctrl[0]
+    input[20] = ctrl[V + 2 + components]
+}
+gpu kernel selected_event(input: buf[int64], event: buf[int64], front_input: buf[int64],
+                          resolved: buf[int64], cap: int64) group 1 {
+    if input[6] == cap {
+        for j in uint32(0)..12 { input[7 + j] = event[j] }
+        resolved[0] = front_input[0]
+    }
+}
+gpu kernel feedback(out: buf[int64], state: buf[int64], event: buf[int64], ctrl: buf[int64],
+                    stable: buf[int64], routes: buf[int64], V: uint32, components: uint32) group 64 {
+    let j = global_id()
+    if j < 5 { state[j] = out[j] }
+    if j < 12 { event[j] = out[5 + j] }
+    if out[17] != 0 {
+        if j < V + 2 + components { stable[j] = ctrl[j] }
+        if j < components { routes[j] = ctrl[V + 2 + j] }
+    }
+}
+
+# Call after the queue_prepare batch has ended. Only the FS module reads bounded
+# compiled replay lengths; no owner/token/permission branch is made on the host.
+fn finish_outputs(s: Session) -> tensor[int64, 1] {
+    # The router's weights still select all readers. This opt-in executor reads
+    # only its compiled enable bits after prepare/FS execution has completed.
+    # Snapshot before opening the next GPU batch so reads cannot split it.
+    let active: list[int] = []
+    let skip_idle = env("TERN_NATIVE_SKIP_IDLE") == "1"
+    if skip_idle {
+        for i in 0..s.components { push(active, s.flags[i][0]) }
+    }
+    gpu_batch_begin()
+    let offset = 0
+    for i in 0..s.components {
+        let e = s.engines[i]
+        if i != s.fs_index {
+            if skip_idle && active[i] == 0 { S.queue_disabled(e) } else { S.queue_enabled(e, s.inputs[i], s.flags[i]) }
+        }
+        let fsflag = 0
+        if i == s.fs_index { fsflag = 1 }
+        launch(core_fields, (s.widths[i] + 32) / 64, e.output, s.fs.stable, s.router.output, s.fields,
+            offset, s.widths[i], s.caps, s.components, i, fsflag)
+        offset = offset + s.widths[i]
+    }
+    let core_width = match s.retirement { Some(r) => r.composition_inputs,None => len(s.fields) }
+    assert(offset == core_width,"Session2 composition core map")
+    match s.retirement { Some(r) => Ret.queue_composition(r,s.fields),None => () }
+    B.queue_graph(s.composition, s.fields)
+    for cap in 0..s.caps {
+        if cap != s.fs.front.cap {
+            let i = s.controller_components[cap]
+            launch(local_result, 1, s.composition.output, s.engines[i].output, s.results[cap],
+                s.vocabulary, s.components, s.copies[i])
+            F.queue_result_commit(s.fronts[cap], s.results[cap])
+        }
+    }
+    launch(commit_setup, 1, s.commit_input, s.route_input, s.router.output, s.composition.output,
+        s.caps, s.vocabulary, s.components)
+    for cap in 0..s.caps {
+        launch(selected_event, 1, s.commit_input, s.fronts[cap].event, s.fronts[cap].input,
+            s.resolved_operation, cap)
+    }
+    B.queue_graph(s.commit, s.commit_input)
+    launch(feedback, (len(s.control) + 32) / 64, s.commit.output, s.route_input, s.event,
+        s.composition.output, s.control, s.source_routes, s.vocabulary, s.components)
+    gpu_batch_end()
+    return s.control
+}
+
+fn execute(s: Session) -> tensor[int64, 1] {
+    B.execute(s.fs)
+    return finish_outputs(s)
+}
+
+# One common STRING is an atomic bounded operation under an already validated
+# actor/epoch/cap/op/ticket witness. The source arena cannot mutate during replay.
+# Global role5 routing is checked before the private byte selector is prepared.
+# No model or actor parser token is advanced by this internal operation.
+fn queue_common_span(s: Session, byte_values: tensor[int64, 1], ir: tensor[int64, 1],
+                     grant: tensor[int64, 1], tickets: tensor[int64, 1], outer: tensor[int64, 1]) {
+    let dummy = tensor([0], "int64")
+    let role = tensor([5], "int64")
+    queue_preview(s, dummy, role, outer)
+    launch(route_grant, 1, s.route_input, grant, tickets, s.caps)
+    match s.retirement { Some(r) => Ret.queue_router(r,s.route_input),None => () }
+    B.queue_graph(s.router, s.route_input)
+    launch(expose_current, 1, s.router.output, s.current_owner, s.current_actor_enable, s.caps)
+    for cap in 0..s.caps {
+        let f = s.fronts[cap]
+        launch(front_descriptor, 1, s.router.output, f.active, s.aborts[cap], s.caps, s.components, cap)
+        launch(front_current, 1, s.route_input, f.input)
+    }
+    B.queue_common_span_enabled(s.common_fs, byte_values, ir, grant, tickets, s.fs.front.active)
+    for i in 0..s.components {
+        let cap = s.cap_ids[i]
+        launch(component_descriptor, 1, s.router.output, s.route_input, s.fronts[cap].input,
+            s.fronts[cap].graph.output, s.inputs[i], s.flags[i], s.component_caps, s.caps, i)
+    }
+}
+
+fn execute_common_span(s: Session, byte_values: tensor[int64, 1]) -> tensor[int64, 1] {
+    B.execute_common_span(s.common_fs, byte_values)
+    return finish_outputs(s)
+}

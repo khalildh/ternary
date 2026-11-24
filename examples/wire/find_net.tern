@@ -1,0 +1,485 @@
+# The find tool compiled into exact ternary-weight layers beside the integer hybrid (docs/tfs_find.md): a keyword
+# search over the latest compact page of fetch v3 (docs/tfs_fetch_compact.md). The model writes 1..4 keyword tokens and
+# the net forces the first N = 4 hits in order, each a link entry (<|fl_j|>, the link token, its label) or a passage
+# entry (<|fp_j|>, the hit's line around it), then <|find_done|>; or <|find_none|> / <|find_err|>:
+#
+#   <|find|> K1 .. Km <|find_end|>  ->  <|fl_1|> <|ln_k|> LABEL <|fp_2|> PASSAGE .. <|find_done|>
+#                                   ->  <|find_none|>        no hit, or no current compact page
+#                                   ->  <|find_err|>         m not 1..4, a find token in the keyword, no <|find|>
+#
+# The meaning is tfs/find.py Spec (and MaskSpec for the mask part); the token embedding (which ids are text, stops,
+# link markers, the quoting groups' tokens) is built there from the toolset, so this file needs only the find block's
+# first id, the vocabulary and the number of quoting groups.
+#
+# Hard attention can neither count along the context nor find "the first match after x". The occurrence index of a
+# match is computed where the match is, while the compact block is forced (the same trick as the compact block's
+# rank, here bounded by N): at every text position q and for every keyword length m,
+#   prev_m(q)  = the latest valid position before q with the same (folded) m tokens ending there: one index head
+#                whose keys at j hold the m tokens ending at j - 1 (so j <= q means strictly before q), gated by their
+#                validity (all m in the page's text), and a BOS key just below a full match (no match: BOS);
+#   occ_m(q)   = how many of prev_m(q), prev_m(prev_m(q)), .. (N steps, abs heads) are on q's page (after its
+#                <|pc_text|>), so occ is exact for 0 .. N - 1;
+# and at find time, hit j of the keyword = the latest key with that m-gram and occ = j (one index head per m, the
+# keyword's codes and j's one-hot in the query). Entries are positional from their marker token (state in the token:
+# <|fl_j|> / <|fp_j|> carry j and the entry's kind): at offset i the copy of the source at src + i, until a stop.
+#
+# Quoting: a find token copied by another tool (a file read back, an answer copied, an echo) is not the model's; the
+# net is silent on a <|find_end|> or entry marker inside a quoting group's open span (the echo's rule).
+#
+#     uv run python -m tern examples/wire/find_net.tern LO V G PART [OUT_DIR]
+import wire
+import toolnet
+from wire import w_lin, w_reglu
+from toolnet import tok_feat, pos_feat, latest, abs_head, head, kr, eqb, geb, leb, andb, gate_by
+
+let N = 4             # hits
+let MK = 4            # keyword tokens at most
+let A = 12            # label tokens at most
+let W = 40            # passage tokens at most
+let WB = 16           # a passage starts at most WB tokens before its hit's last token
+let K = 32            # link numbers
+let MW = 68719476736  # 2^36: one code bit of a match (a mismatch costs 2 MW > every recency difference + GAP)
+let RG = 2097152      # the recency per position (toolnet's)
+
+fn flags(nb: int, G: int) -> list[str] {
+    let out: list[str] = []
+    for b in 0..nb { push(out, format("FC{}", b)) }
+    for f in ["ISPC", "PCT", "PCE", "HEND", "BND", "DLM", "STOP", "ISLN", "LNV", "FOLLOW", "FIND", "FEND", "FMARK", "ANYF",
+        "ISENT", "FHJ", "ISFL"] { push(out, f) }
+    for j in 1..N + 1 { push(out, format("FL{}", j)) }
+    for j in 0..N {
+        push(out, format("OCCA{}", j))
+        push(out, format("OCCB{}", j))
+    }
+    for k in 0..G {
+        for f in ["O", "C", "X"] { push(out, format("{}{}", f, k)) }
+    }
+    return out
+}
+
+# base-32 digits of 0 <= x < 32768 and the sum of their squares (terms); echo_net.tern's
+fn digits(c: wire.Circuit, x: int) -> (int, int, int, list[(int, int)]) {
+    let au: list[(int, int)] = []
+    let rs: list[(int, int)] = [(x, 1)]
+    for m in 1..32 {
+        push(au, (kr(c, 1, [(x, 1)], 1 - 1024 * m), 1))
+        push(au, (kr(c, 1, [(x, 1)], -1024 * m), -1))
+        push(rs, (kr(c, 1024, [(x, 1)], 1 - 1024 * m), -1))
+        push(rs, (kr(c, 1024, [(x, 1)], -1024 * m), 1))
+    }
+    let a = w_lin(c, au, 0)
+    let r = w_lin(c, rs, 0)
+    let bu: list[(int, int)] = []
+    let cs: list[(int, int)] = [(r, 1)]
+    for m in 1..32 {
+        push(bu, (kr(c, 1, [(r, 1)], 1 - 32 * m), 1))
+        push(bu, (kr(c, 1, [(r, 1)], -32 * m), -1))
+        push(cs, (kr(c, 32, [(r, 1)], 1 - 32 * m), -1))
+        push(cs, (kr(c, 32, [(r, 1)], -32 * m), 1))
+    }
+    let b = w_lin(c, bu, 0)
+    let cc = w_lin(c, cs, 0)
+    let sq: list[(int, int)] = []
+    for d in [a, b, cc] { push(sq, (w_reglu(c, [(d, 1)], 0, [(d, 1)], 0), 1)) }   # d relu(d) = d^2 (d >= 0)
+    return (a, b, cc, sq)
+}
+
+fn sub(c: wire.Circuit, x: int, y: int) -> int { return w_lin(c, [(x, 1), (y, -1)], 0) }
+fn gt(c: wire.Circuit, x: int, y: int) -> int { return geb(c, sub(c, x, y), 1) }        # [x > y]
+fn orb(c: wire.Circuit, xs: list[int]) -> int {
+    let ts: list[(int, int)] = []
+    for x in xs { push(ts, (x, 1)) }
+    return geb(c, w_lin(c, ts, 0), 1)
+}
+# a 0/1 bit picks x (1) or y (0): y + (x - y) relu(bit)
+fn pick(c: wire.Circuit, bit: int, x: int, y: int) -> int {
+    return w_lin(c, [(y, 1), (gate_by(c, sub(c, x, y), bit), 1)], 0)
+}
+
+# an m-gram head's query: the folded codes of the m tokens ending at q (MW per bit), recency, BOS just below a full match
+fn mgram_q(cd: list[list[int]], nb: int, m: int) -> list[list[(int, int)]] {
+    let qf: list[list[(int, int)]] = []
+    for s in 0..m {
+        for b in 0..nb { push(qf, [(cd[s][b], MW)]) }
+    }
+    push(qf, [(toolnet.one(), RG)])
+    push(qf, [(toolnet.one(), MW * (nb * m - 1))])
+    return qf
+}
+# its keys at j: the m tokens ending at j - 1 (strictly before the query), gated by `gate` (0: the key scores only its
+# recency, below BOS)
+fn mgram_k(c: wire.Circuit, g: toolnet.G, cd: list[list[int]], nb: int, m: int, gate: int) -> list[list[(int, int)]] {
+    let kf: list[list[(int, int)]] = []
+    for s in 0..m {
+        for b in 0..nb { push(kf, [(gate_by(c, cd[s + 1][b], gate), 1)]) }
+    }
+    push(kf, [(pos_feat(g, "pos"), 1)])
+    push(kf, [(pos_feat(g, "bos"), 1)])
+    return kf
+}
+
+type Text = { cd: list[list[int]], it: list[int], af: list[int], gk: list[list[int]], oh: list[list[int]],
+    kv: list[int] }
+
+# the per-position text machinery: the codes of the tokens at q - s, the validity of the m-grams, prev / occ
+fn text_part(g: toolnet.G, nb: int, pct: int, bl: list[int], ls: int) -> Text {
+    let c = g.c
+    let pos = pos_feat(g, "pos")
+    let lpc = latest(g, "last_pc", tok_feat(g, "ISPC"), [tok_feat(g, "PCT")])
+    let intext = andb(c, [lpc[0]], [tok_feat(g, "PCT")])
+    let fc: list[int] = []
+    for b in 0..nb { push(fc, tok_feat(g, format("FC{}", b))) }
+    let cd: list[list[int]] = [fc]
+    let it: list[int] = [intext]
+    let af: list[int] = [tok_feat(g, "ANYF")]
+    for s in 1..MK + 1 {
+        let (a, b, cc, ss) = toolnet.off_digits(g, -s)
+        let v: list[int] = []
+        for w in fc { push(v, w) }
+        push(v, intext)
+        push(v, tok_feat(g, "ANYF"))
+        let r = abs_head(g, format("tok_m{}", s), a, b, cc, [(ss, 1)], v)
+        push(cd, r[0..nb])
+        push(it, r[nb])
+        push(af, r[nb + 1])
+    }
+    # boundary info at q (a hit ending at q): the latest boundary, a link hit, its number; a passage's start (after
+    # the latest stop, after the latest delimiter at q - WB: a word's start, and at most W - 8 back)
+    let linkhit = andb(c, [bl[1], leb(c, sub(c, pos, bl[0]), A)], [])
+    let dl = latest(g, "delim", tok_feat(g, "DLM"), [pos])[0]
+    let (wa, wb, wc, wss) = toolnet.off_digits(g, -WB)
+    let wsb = abs_head(g, "delim_wb", wa, wb, wc, [(wss, 1)], [dl])[0]
+    let st0 = w_lin(c, [(ls, 1)], 1)
+    let st1 = w_lin(c, [(st0, 1), (kr(c, 1, [(wsb, 1), (st0, -1)], 1), 1)], 0)                 # max(ls + 1, wsb + 1)
+    let st2 = w_lin(c, [(pos, 1)], 8 - W)
+    let start = w_lin(c, [(st1, 1), (kr(c, 1, [(st2, 1), (st1, -1)], 0), 1)], 0)              # max(.., q - (W - 8))
+    let kv = [pos, bl[0], linkhit, bl[2], start]
+    let gk: list[list[int]] = []        # per m: the m-gram ending at q, gated by first (the lookups' keys)
+    let oh: list[list[int]] = []        # per m: the one-hot of occ (0 .. N - 1), gated by first
+    let (pa, pb, pc, pss) = toolnet.off_digits(g, -1)
+    # prev_m: the latest valid earlier position with the same m-gram; first_m: the m-gram ending at q is valid and has
+    # no earlier occurrence in q's segment (prev_m < the latest boundary)
+    let firsts: list[int] = []
+    for m in 1..MK + 1 {
+        let vq = andb(c, it[0..m], [])                      # the m-gram ending at q is in the text
+        let vk = andb(c, it[1..m + 1], [])                  # the m-gram ending at q - 1 (the prev head's keys)
+        let pv = head(g, format("prev{}", m), mgram_q(cd, nb, m), mgram_k(c, g, cd, nb, m, vk), [pos], [])
+        let P0 = w_lin(c, [(pv[0], 1)], -1)
+        push(firsts, andb(c, [vq, gt(c, bl[0], P0)], []))
+    }
+    let fk = abs_head(g, "first_m1", pa, pb, pc, [(pss, 1)], firsts)       # first_m at q - 1
+    # prevhit_m: the latest earlier first occurrence of the m-gram; occ_m: how many of the N latest are on q's page
+    for m in 1..MK + 1 {
+        let ph = head(g, format("prevhit{}", m), mgram_q(cd, nb, m), mgram_k(c, g, cd, nb, m, fk[m - 1]),
+            [pos, pa, pb, pc, pss], [])
+        let P: list[int] = [w_lin(c, [(ph[0], 1)], -1)]
+        let Pd: list[list[int]] = [[ph[1], ph[2], ph[3], ph[4]]]
+        let own = [P[0], ph[1], ph[2], ph[3], ph[4]]
+        for i in 1..N {
+            let d = Pd[i - 1]
+            let r = abs_head(g, format("chain{}_{}", m, i), d[0], d[1], d[2], [(d[3], 1)], own)
+            push(P, r[0])
+            push(Pd, [r[1], r[2], r[3], r[4]])
+        }
+        let vt: list[(int, int)] = []
+        for i in 0..N { push(vt, (gt(c, P[i], pct), 1)) }
+        let occ = w_lin(c, vt, 0)
+        let fm = firsts[m - 1]
+        let o: list[int] = []
+        for j in 0..N { push(o, andb(c, [fm, eqb(c, occ, j)], [])) }
+        let gq: list[int] = []
+        for s in 0..m {
+            for b in 0..nb { push(gq, gate_by(c, cd[s][b], fm)) }
+        }
+        push(gk, gq)
+        push(oh, o)
+        if m == 1 {
+            toolnet.name(g, "occ1", occ)
+            toolnet.name(g, "prevhit1", P[0])
+            toolnet.name(g, "first1", fm)
+        }
+    }
+    toolnet.name(g, "intext", intext)
+    return Text { cd: cd, it: it, af: af, gk: gk, oh: oh, kv: kv }
+}
+
+# hit j (one-hot target in the token: OCCA / OCCB) of the keyword: per m an index head; picked by m
+fn lookup(g: toolnet.G, nb: int, nm: str, tx: Text, kw: list[int], mo: list[int], occ: str) -> list[int] {
+    let c = g.c
+    let pos = pos_feat(g, "pos")
+    let out: list[list[(int, int)]] = []
+    for _ in 0..len(tx.kv) { push(out, []) }
+    for m in 1..MK + 1 {
+        let qf: list[list[(int, int)]] = []
+        let kf: list[list[(int, int)]] = []
+        for s in 0..m {
+            for b in 0..nb {
+                push(qf, [(kw[s * nb + b], MW)])
+                push(kf, [(tx.gk[m - 1][s * nb + b], 1)])
+            }
+        }
+        for j in 0..N {
+            push(qf, [(tok_feat(g, format("{}{}", occ, j)), 2 * MW)])
+            push(kf, [(tx.oh[m - 1][j], 1)])
+        }
+        push(qf, [(toolnet.one(), RG)])
+        push(kf, [(pos, 1)])
+        push(qf, [(toolnet.one(), MW * (nb * m + 1))])         # BOS: just below a full match with the right j
+        push(kf, [(pos_feat(g, "bos"), 1)])
+        let r = head(g, format("{}{}", nm, m), qf, kf, tx.kv, [])
+        for x in 0..len(r) { push(out[x], (gate_by(c, r[x], mo[m - 1]), 1)) }
+    }
+    let res: list[int] = []
+    for x in out { push(res, w_lin(c, x, 0)) }
+    return res
+}
+
+fn build(lo: int, V: int, G: int) -> toolnet.Built {
+    let nb = toolnet.bitlen_of(V - 1)
+    let g = toolnet.new_graph(nb, flags(nb, G), [-1, -2, -3, -4, -WB, 1])
+    let c = g.c
+    let pos = pos_feat(g, "pos")
+    let pct = latest(g, "pct", tok_feat(g, "PCT"), [pos])[0]
+    let pce = latest(g, "pce", tok_feat(g, "PCE"), [pos])[0]
+    let hh = latest(g, "hend", tok_feat(g, "HEND"), [pos])[0]
+    let bl = latest(g, "bound", tok_feat(g, "BND"), [pos, tok_feat(g, "ISLN"), tok_feat(g, "LNV")])
+    let ls = latest(g, "stop", tok_feat(g, "STOP"), [pos])[0]
+    let tx = text_part(g, nb, pct, bl, ls)
+
+    # quoting: inside a quoting group's open span (its latest open after its latest close and break)
+    let ins: list[int] = []
+    for k in 0..G {
+        let lo_k = latest(g, format("q_open{}", k), tok_feat(g, format("O{}", k)), [pos])[0]
+        let lc_k = latest(g, format("q_close{}", k), tok_feat(g, format("C{}", k)), [pos])[0]
+        let lx_k = latest(g, format("q_break{}", k), tok_feat(g, format("X{}", k)), [pos])[0]
+        push(ins, andb(c, [gt(c, lo_k, lc_k), gt(c, lo_k, lx_k)], []))
+    }
+    let inside = w_lin(c, [], 0)
+    if G > 0 { inside = orb(c, ins) }
+
+    # the call (meaningful at <|find_end|>): its <|find|>, m, no find token inside, the current compact page
+    let fh = latest(g, "find", tok_feat(g, "FIND"), [pos, tok_feat(g, "FIND")])
+    let m = w_lin(c, [(pos, 1), (fh[0], -1)], -1)
+    let bad: list[(int, int)] = []
+    for s in 0..MK { push(bad, (andb(c, [tx.af[s + 1], geb(c, m, s + 1)], []), 1)) }
+    let okc = andb(c, [fh[1], geb(c, m, 1), leb(c, m, MK)], [geb(c, w_lin(c, bad, 0), 1)])
+    let page = andb(c, [gt(c, pce, pct), gt(c, pce, hh)], [])
+    let isfe = tok_feat(g, "FEND")
+    let vce = andb(c, [isfe, okc, page], [inside])
+    let fev: list[int] = [vce]
+    for mm in 1..MK + 1 { push(fev, andb(c, [okc, eqb(c, m, mm)], [])) }
+    for s in 0..MK {
+        for b in 0..nb { push(fev, tx.cd[s + 1][b]) }                 # keyword token s from the end: e - 1 - s
+    }
+    let fe = latest(g, "fend", isfe, fev)
+    let vce_r = fe[0]
+    let mo = fe[1..MK + 1]
+    let kw = fe[MK + 1..len(fe)]
+
+    # hits: a = the entry of this marker (occ J - 1), b = the next one (occ J; at <|find_end|>: the first)
+    let ha = lookup(g, nb, "hit_a", tx, kw, mo, "OCCA")
+    let hb = lookup(g, nb, "hit_b", tx, kw, mo, "OCCB")
+    let ex_a = gt(c, ha[0], pct)
+    let ex_b = gt(c, hb[0], pct)
+    let lk_b = hb[2]
+
+    # <|find_end|>: the first entry's marker, none or err
+    let c_err = andb(c, [isfe], [inside, okc])
+    let pe = andb(c, [page, ex_b], [])
+    let c_none = andb(c, [isfe, okc], [inside, pe])
+    let c_fl1 = andb(c, [isfe, okc, page, ex_b, lk_b], [inside])
+    let c_fp1 = andb(c, [isfe, okc, page, ex_b], [inside, lk_b])
+
+    # an entry marker: its source, end of hit, cap, kind, next
+    let isfl = tok_feat(g, "ISFL")
+    let q_a = ha[0]
+    let src = pick(c, isfl, ha[1], ha[4])
+    let hend = pick(c, isfl, ha[1], q_a)
+    let cap = w_lin(c, [(isfl, A + 1 - W)], W)
+    let eok = andb(c, [tok_feat(g, "ISENT"), vce_r, ex_a], [inside])
+    let nfl = andb(c, [ex_b, lk_b], [])
+    let nfp = andb(c, [ex_b], [lk_b])
+    let mh = latest(g, "mark", tok_feat(g, "FMARK"), [pos, eok, src, hend, cap, isfl, nfl, nfp, tok_feat(g, "FHJ")])
+    let i = sub(c, pos, mh[0])
+    let x = w_lin(c, [(mh[2], 1), (i, 1)], 0)
+    let (xa, xb, xc, xsq) = digits(c, x)
+    let cp: list[int] = []
+    for b in 0..nb { push(cp, tok_feat(g, format("code{}", b))) }
+    push(cp, tok_feat(g, "STOP"))
+    push(cp, tok_feat(g, "BND"))
+    let rd = abs_head(g, "src", xa, xb, xc, xsq, cp)
+    let isfl_m = mh[5]
+    let stopsel = w_lin(c, [(andb(c, [isfl_m, rd[nb + 1]], []), 1), (andb(c, [rd[nb]], [isfl_m]), 1)], 0)
+    let past = gt(c, x, mh[3])
+    let dc = sub(c, i, mh[4])
+    let ge_cap = geb(c, dc, 0)
+    let le_cap = leb(c, dc, 0)
+    let endc = orb(c, [ge_cap, andb(c, [past, stopsel], [])])
+    let eok_m = mh[1]
+    let c_copy = andb(c, [eok_m], [endc])
+    let c_done = andb(c, [eok_m, endc, le_cap], [mh[6], mh[7]])
+    let nxt: list[(int, int, int)] = []            # (case, kind 1 = fl / 0 = fp, j of the next entry)
+    for j in 1..N {
+        let isj = eqb(c, mh[8], j)
+        push(nxt, (andb(c, [eok_m, endc, le_cap, mh[6], isj], []), 1, j + 1))
+        push(nxt, (andb(c, [eok_m, endc, le_cap, mh[7], isj], []), 0, j + 1))
+    }
+
+    let ot: list[list[(int, int)]] = []
+    for b in 0..nb { push(ot, [(gate_by(c, rd[b], c_copy), 1)]) }
+    toolnet.emit(ot, c_fl1, lo + 2)
+    toolnet.emit(ot, c_fp1, lo + 2 + N)
+    toolnet.emit(ot, c_none, lo + 3 + 2 * N)
+    toolnet.emit(ot, c_err, lo + 4 + 2 * N)
+    toolnet.emit(ot, c_done, lo + 2 + 2 * N)
+    let ft: list[(int, int)] = [(c_copy, 1), (c_done, 1), (c_fl1, 1), (c_fp1, 1), (c_none, 1), (c_err, 1)]
+    for nx in nxt {
+        let id = lo + 1 + nx.2
+        if nx.1 == 0 { id = lo + 1 + N + nx.2 }
+        toolnet.emit(ot, nx.0, id)
+        push(ft, (nx.0, 1))
+    }
+    let fire = w_lin(c, ft, 0)
+    let out: list[int] = []
+    for b in 0..nb { push(out, w_lin(c, ot[b], 0)) }
+    let notfire = kr(c, nb, [(fire, -1)], 1)
+    for nmw in [("inside", inside), ("okc", okc), ("page", page), ("vce", vce), ("hit_a", q_a), ("hit_b", hb[0]),
+        ("ex_a", ex_a), ("ex_b", ex_b), ("src", src), ("hend", hend), ("eok", eok), ("i", i), ("endc", endc),
+        ("c_copy", c_copy), ("c_done", c_done), ("fire", fire), ("eok_m", eok_m)] { toolnet.name(g, nmw.0, nmw.1) }
+    return toolnet.built(g, "find", nb, lo, 13, out, fire, notfire)
+}
+
+type MOut = { bt: toolnet.Built, deny: list[int], active: int }
+
+# The mask part: right after <|follow|>, following a find on the current page (its <|find_end|> after the latest
+# <|h_hend|>) with link entries (an <|fl_j|> after that <|find_end|> followed by a link token), every link but the
+# found ones is denied. Class 0 (every other token) never.
+fn build_mask(lo: int, V: int, G: int) -> MOut {
+    let nb = toolnet.bitlen_of(V - 1)
+    let g = toolnet.new_graph(nb, flags(nb, G), [1])
+    let c = g.c
+    let pos = pos_feat(g, "pos")
+    let fe = latest(g, "fend", tok_feat(g, "FEND"), [pos])[0]
+    let hh = latest(g, "hend", tok_feat(g, "HEND"), [pos])[0]
+    let (pa, pb, pc, pss) = toolnet.off_digits(g, 1)
+    let vj: list[int] = []
+    let lj: list[int] = []
+    for j in 1..N + 1 {
+        let f = latest(g, format("fl{}", j), tok_feat(g, format("FL{}", j)), [pos, pa, pb, pc, pss])
+        let r = abs_head(g, format("fl{}_next", j), f[1], f[2], f[3], [(f[4], 1)], [tok_feat(g, "ISLN"),
+            tok_feat(g, "LNV")])
+        push(vj, andb(c, [gt(c, f[0], fe), r[0]], []))
+        push(lj, r[1])
+    }
+    let restrict = andb(c, [tok_feat(g, "FOLLOW"), gt(c, fe, hh), orb(c, vj)], [])
+    let deny: list[int] = [w_lin(c, [], 0)]
+    for k in 1..K + 1 {
+        let fs: list[int] = []
+        for j in 0..N { push(fs, andb(c, [vj[j], eqb(c, lj[j], k)], [])) }
+        push(deny, andb(c, [restrict], [orb(c, fs)]))
+    }
+    toolnet.name(g, "restrict", restrict)
+    let fire = w_lin(c, [], 0)
+    let out: list[int] = []
+    for b in 0..nb { push(out, w_lin(c, [], 0)) }
+    let notfire = kr(c, nb, [(fire, -1)], 1)
+    return MOut { bt: toolnet.built(g, "find_mask", nb, lo, 0, out, fire, notfire), deny: deny, active: restrict }
+}
+
+# ---- why the net is silent outside a find's answer (proved when this file loads) -----------------------------------
+# Every case bit is andb(pos, neg) = relu(sum pos - sum neg - n + 1) over 0/1 bits with a phase bit among pos: the
+# token is <|find_end|> (c_err, c_none, c_fl1, c_fp1), or eok of the latest find marker (c_copy, c_done, the next
+# markers), which is an AND with ISENT of that marker (an entry marker <|fl_j|> / <|fp_j|>). Where the token is not
+# <|find_end|> and the latest find marker is not a live entry marker of a valid find, every case bit is 0 (`and_off`)
+# and the copied code bits are x relu(0) = 0 (`gated`): code and fire are exactly 0, notfire = nb (`not_fired`). Past an
+# entry's cap (i > cap): [i - cap >= 0] = 1 is in endc, so c_copy = 0, and [i - cap <= 0] = 0 silences done and next
+# (`past_cap`). At most one case fires (`one_case`: copy needs not endc, the end cases need endc and split on the next
+# entry's existence and kind and on j; the <|find_end|> cases split on okc, page and ex, lk).
+# The mask part never fires; its deny bits are ANDs with restrict, an AND with [the token is <|follow|>].
+fn relu(x) {
+    if x > 0 { return x }
+    return 0
+}
+fn eq_ref(d, v) {
+    if d == v { return 1 }
+    return 0
+}
+fn le1(x) {
+    if x <= 1 { return 1 }
+    return 0
+}
+theorem and_off(s, z, n) {
+    requires 1 <= n & n <= 100
+    requires 0 <= s & s <= n - 1
+    requires 0 <= z & z <= 100
+    ensures relu(s - z - n + 1) == 0
+}
+theorem eq_bit(d, v) {
+    requires -1000000 <= d & d <= 1000000
+    requires -1000000 <= v & v <= 1000000
+    ensures relu(d - v + 1) - relu(d - v) + relu(v - d + 1) - relu(v - d) - 1 == eq_ref(d, v)
+}
+theorem gated(x, g) {
+    requires -1000000 <= x & x <= 1000000
+    requires g == 0
+    ensures x * relu(g) == 0
+}
+theorem not_fired(nb) {
+    requires 1 <= nb & nb <= 64
+    ensures nb * relu(0 - 0 + 1) == nb
+}
+# leb(d, 0) = relu(0 - d + 1) - relu(0 - d) is 0 for d >= 1 (past the cap)
+theorem past_cap(d) {
+    requires 1 <= d & d <= 1000000
+    ensures relu(0 - d + 1) - relu(0 - d) == 0
+}
+# copy = AND(e; not x), done = AND(e, x, l; not a, not b), next fl = AND(e, x, l, a), next fp = AND(e, x, l, b), with
+# a + b <= 1 (the next entry is a link or a passage): at most one
+theorem one_case(e, x, l, a, b) {
+    requires 0 <= e & e <= 1
+    requires 0 <= x & x <= 1
+    requires 0 <= l & l <= 1
+    requires 0 <= a & a <= 1
+    requires 0 <= b & b <= 1 - a
+    ensures le1(relu(e - x) + relu(e + x + l - a - b - 2) + relu(e + x + l + a - 3) + relu(e + x + l + b - 3)) == 1
+}
+# at <|find_end|>: err = AND(f; not ok), none = AND(f, ok; not pe), fl = AND(f, ok, pe, lk), fp = AND(f, ok, pe; not lk)
+theorem one_case_end(f, ok, pe, lk) {
+    requires 0 <= f & f <= 1
+    requires 0 <= ok & ok <= 1
+    requires 0 <= pe & pe <= 1
+    requires 0 <= lk & lk <= 1
+    ensures le1(relu(f - ok) + relu(f + ok - pe - 1) + relu(f + ok + pe + lk - 3) + relu(f + ok + pe - lk - 2)) == 1
+}
+
+let argv = args()
+let lo0 = 612
+let vv = 640
+let gg = 1
+let part = "force"
+if len(argv) > 3 {
+    lo0 = unwrap(try_parse_int(argv[0]))
+    vv = unwrap(try_parse_int(argv[1]))
+    gg = unwrap(try_parse_int(argv[2]))
+    part = argv[3]
+}
+assert(part == "force" | part == "mask", "find_net: PART is force or mask")
+if part == "force" {
+    let bt = build(lo0, vv, gg)
+    print(toolnet.summary(bt), format("({} quoting groups)", gg))
+    if len(argv) > 4 {
+        toolnet.export(bt, argv[4])
+        print("exported to", argv[4])
+    }
+} else {
+    let mo = build_mask(lo0, vv, gg)
+    print(toolnet.summary(mo.bt))
+    if len(argv) > 4 {
+        toolnet.export(mo.bt, argv[4])
+        let mw: list[int] = []
+        for w in mo.deny { push(mw, w) }
+        push(mw, mo.active)
+        save_ints(argv[4] + "/mask_w.npy", mw)
+        print("exported to", argv[4])
+    }
+}

@@ -1,0 +1,86 @@
+# Common plan -> Session2 micro-operations, entirely in compiled trit weights.
+# Inputs plan12, control[force,id], consumed-event12, live-binding6
+# [grant,ticket,cap,op,actor,epoch], latched-terminal-ticket, outer-enable,
+# actual offered-grant/offered-ticket from the private Session2 replay witness.
+# Output kind,token,role,outer,space,offset,len,adapter-event,status,error,cap,ticket,
+# then one-hot grants[caps] and exact tickets[caps] for actual native replay.
+# kind 0 quiet/1 TOKEN/2 SPAN/4 completion/5 error. No model token is appended.
+import wire as W
+import actor_control as C
+
+type Dispatch = { c: W.Circuit, inputs: list[int], outputs: list[int] }
+fn build(actors: int,caps: int,max_ticket: int,arena: int,vocabulary: int,allowed: list[int]) -> Dispatch {
+    assert(actors > 0 & caps > 0 & max_ticket > 0 & arena > 0 & vocabulary > 0 & len(allowed) > 0,"common dispatch bounds")
+    let c = W.w_new()
+    let x: list[int] = []
+    for i in 0..36 { push(x,W.w_input(c)) }
+    let zero = C.kon(c,0)
+    let one = C.kon(c,1)
+    let kind = x[0]
+    let active = C.band(c,W.w_ge(c,kind,one),W.w_le(c,kind,C.kon(c,4)))
+    let enabled = C.eqk(c,x[33],1)
+    let permitted = zero
+    for cap in allowed {
+        assert(cap >= 0 & cap < caps,"allowed common capability")
+        permitted = C.bor(c,permitted,C.eqk(c,x[5],cap))
+    }
+    let exact = C.band(c,C.eqk(c,x[26],1),C.band(c,permitted,
+        C.band(c,W.w_ge(c,x[7],one),W.w_le(c,x[7],C.kon(c,max_ticket)))))
+    for pair in [(7,27),(5,28),(6,29),(8,30),(9,31)] { exact = C.band(c,exact,W.w_eq(c,x[pair.0],x[pair.1])) }
+    exact = C.band(c,exact,C.band(c,C.eqk(c,x[34],1),W.w_eq(c,x[35],x[7])))
+    exact = C.band(c,exact,C.band(c,W.w_ge(c,x[8],zero),W.w_lt(c,x[8],C.kon(c,actors))))
+    exact = C.band(c,exact,C.band(c,W.w_ge(c,x[9],one),W.w_le(c,x[9],C.kon(c,4294967295))))
+    exact = C.band(c,exact,C.band(c,W.w_ge(c,x[6],zero),W.w_le(c,x[6],C.kon(c,255))))
+    let forced = C.eqk(c,x[12],1)
+    let no_force = C.eqk(c,x[12],0)
+    let is_token = C.eqk(c,kind,1)
+    let is_span = C.eqk(c,kind,2)
+    let waiting = C.eqk(c,kind,3)
+    let complete = C.eqk(c,kind,4)
+    let token = C.choose(c,waiting,x[13],x[1])
+    let token_valid = C.band(c,W.w_ge(c,token,zero),W.w_lt(c,token,C.kon(c,vocabulary)))
+    let span_valid = C.band(c,C.eqk(c,x[5],0),C.band(c,C.eqk(c,x[2],4),
+        C.band(c,W.w_ge(c,x[3],zero),C.band(c,W.w_le(c,x[3],C.kon(c,arena)),
+        C.band(c,W.w_ge(c,x[4],zero),C.band(c,W.w_le(c,x[4],C.kon(c,arena)),
+        W.w_le(c,W.w_add(c,x[3],x[4]),C.kon(c,arena))))))))
+    # The event was captured AFTER an actual shared Session2 operation, together
+    # with its immutable ticket. Old events from the same cap cannot finish a
+    # new ticket. A next-forced terminal is insufficient: force must be zero.
+    let terminal = C.band(c,W.w_eq(c,x[32],x[7]),C.band(c,W.w_eq(c,x[17],x[5]),
+        C.band(c,W.w_ge(c,x[18],one),W.w_le(c,x[18],C.kon(c,3)))))
+    let terminal_ready = C.band(c,no_force,terminal)
+    let finished = C.band(c,terminal_ready,C.bor(c,waiting,
+        C.band(c,C.bor(c,is_token,is_span),W.w_ge(c,x[18],C.kon(c,2)))))
+    let finish_valid = C.band(c,terminal_ready,W.w_eq(c,x[18],x[11]))
+    let error = zero
+    error = C.choose(c,C.bor(c,W.w_lt(c,kind,zero),W.w_gt(c,kind,C.kon(c,5))),C.kon(c,4),error)
+    error = C.choose(c,C.band(c,active,C.inv(c,exact)),C.kon(c,3),error)
+    error = C.choose(c,C.band(c,active,C.inv(c,C.bor(c,forced,no_force))),C.kon(c,7),error)
+    error = C.choose(c,C.band(c,C.bor(c,is_token,C.band(c,waiting,forced)),C.inv(c,token_valid)),C.kon(c,8),error)
+    error = C.choose(c,C.band(c,is_span,C.inv(c,span_valid)),C.kon(c,2),error)
+    error = C.choose(c,C.band(c,C.bor(c,is_token,is_span),C.band(c,forced,C.inv(c,finished))),C.kon(c,9),error)
+    error = C.choose(c,C.band(c,C.bor(c,is_token,is_span),C.band(c,terminal_ready,C.eqk(c,x[18],1))),C.kon(c,10),error)
+    error = C.choose(c,C.band(c,complete,C.inv(c,finish_valid)),C.kon(c,6),error)
+    let plan_error = C.eqk(c,kind,5)
+    let explicit_error = C.choose(c,C.band(c,W.w_ge(c,x[10],one),W.w_le(c,x[10],C.kon(c,255))),x[10],C.kon(c,4))
+    error = C.choose(c,plan_error,explicit_error,error)
+    let ok = C.band(c,enabled,C.eqk(c,error,0))
+    let send = C.band(c,ok,C.band(c,C.inv(c,finished),C.bor(c,is_token,C.band(c,waiting,forced))))
+    let span = C.band(c,ok,C.band(c,C.inv(c,finished),is_span))
+    let done = C.band(c,ok,C.bor(c,finished,complete))
+    let output_kind = C.choose(c,send,one,C.choose(c,span,C.kon(c,2),zero))
+    output_kind = C.choose(c,done,C.kon(c,4),output_kind)
+    output_kind = C.choose(c,C.band(c,enabled,W.w_gt(c,error,zero)),C.kon(c,5),output_kind)
+    let output_role = C.choose(c,C.band(c,waiting,forced),one,C.kon(c,5))
+    let event = C.choose(c,C.bor(c,send,span),C.kon(c,1),C.kon(c,5))
+    event = C.choose(c,C.band(c,waiting,forced),C.kon(c,5),event)
+    event = C.choose(c,C.band(c,ok,finished),C.kon(c,2),event)
+    let status = C.choose(c,finished,x[18],C.choose(c,complete,x[11],zero))
+    let replay = C.bor(c,send,span)
+    let output = [output_kind,token,output_role,replay,x[2],x[3],x[4],event,
+        C.choose(c,done,status,zero),C.choose(c,enabled,error,zero),x[5],x[7]]
+    for cap in 0..caps { push(output,C.band(c,replay,C.eqk(c,x[5],cap))) }
+    for cap in 0..caps { push(output,C.choose(c,C.band(c,replay,C.eqk(c,x[5],cap)),x[7],C.kon(c,-1))) }
+    return Dispatch { c: c,inputs: x,outputs: output }
+}
+fn export(net: Dispatch,directory: str) { C.export_graph(net.c,net.inputs,net.outputs,[],directory) }

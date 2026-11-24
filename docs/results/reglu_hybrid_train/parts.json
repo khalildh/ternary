@@ -1,0 +1,399 @@
+{
+ "embed": [
+  {
+   "size": "(3, 4, 5)",
+   "gates": 5778,
+   "bad": 0,
+   "kinds": {
+    "affine": 1359,
+    "relu": 2232,
+    "constant_product": 2040,
+    "product": 147,
+    "total": 5778,
+    "edges": 20416,
+    "wires": 5893
+   }
+  },
+  {
+   "size": "(4, 4, 8)",
+   "gates": 9192,
+   "bad": 0,
+   "kinds": {
+    "affine": 2152,
+    "relu": 3536,
+    "constant_product": 3200,
+    "product": 304,
+    "total": 9192,
+    "edges": 32416,
+    "wires": 9342
+   }
+  },
+  {
+   "size": "(3, 8, 5)",
+   "gates": 11454,
+   "bad": 0,
+   "kinds": {
+    "affine": 2679,
+    "relu": 4416,
+    "constant_product": 4080,
+    "product": 279,
+    "total": 11454,
+    "edges": 40532,
+    "wires": 11621
+   }
+  }
+ ],
+ "norm": [
+  {
+   "size": "(3, 4)",
+   "gates": 37572,
+   "bad": 0,
+   "kinds": {
+    "affine": 9382,
+    "relu": 14600,
+    "constant_product": 10746,
+    "product": 2844,
+    "total": 37572,
+    "edges": 127277,
+    "wires": 37940
+   }
+  },
+  {
+   "size": "(4, 4)",
+   "gates": 50089,
+   "bad": 0,
+   "kinds": {
+    "affine": 12505,
+    "relu": 19464,
+    "constant_product": 14328,
+    "product": 3792,
+    "total": 50089,
+    "edges": 169685,
+    "wires": 50465
+   }
+  },
+  {
+   "size": "(3, 8)",
+   "gates": 61283,
+   "bad": 0,
+   "kinds": {
+    "affine": 14929,
+    "relu": 24094,
+    "constant_product": 17460,
+    "product": 4800,
+    "total": 61283,
+    "edges": 211011,
+    "wires": 61679
+   }
+  }
+ ],
+ "attn": [
+  {
+   "size": "(3, 4, 2)",
+   "gates": 51513,
+   "bad": 0,
+   "kinds": {
+    "affine": 11853,
+    "relu": 19868,
+    "constant_product": 18496,
+    "product": 1296,
+    "total": 51513,
+    "edges": 179101,
+    "wires": 51784
+   }
+  },
+  {
+   "size": "(4, 4, 2)",
+   "gates": 74531,
+   "bad": 0,
+   "kinds": {
+    "affine": 17111,
+    "relu": 28688,
+    "constant_product": 26708,
+    "product": 2024,
+    "total": 74531,
+    "edges": 258429,
+    "wires": 74813
+   }
+  },
+  {
+   "size": "(3, 8, 2)",
+   "gates": 85949,
+   "bad": 0,
+   "kinds": {
+    "affine": 20097,
+    "relu": 32828,
+    "constant_product": 30504,
+    "product": 2520,
+    "total": 85949,
+    "edges": 299993,
+    "wires": 86403
+   }
+  }
+ ],
+ "lin": [
+  {
+   "size": "(3, 4, 4)",
+   "gates": 53351,
+   "bad": 0,
+   "kinds": {
+    "affine": 13912,
+    "relu": 19527,
+    "constant_product": 15267,
+    "product": 4645,
+    "total": 53351,
+    "edges": 175066,
+    "wires": 53917
+   }
+  },
+  {
+   "size": "(4, 4, 4)",
+   "gates": 66742,
+   "bad": 0,
+   "kinds": {
+    "affine": 17449,
+    "relu": 24372,
+    "constant_product": 19017,
+    "product": 5904,
+    "total": 66742,
+    "edges": 218887,
+    "wires": 67320
+   }
+  },
+  {
+   "size": "(3, 8, 4)",
+   "gates": 97406,
+   "bad": 0,
+   "kinds": {
+    "affine": 25456,
+    "relu": 35591,
+    "constant_product": 27850,
+    "product": 8509,
+    "total": 97406,
+    "edges": 319984,
+    "wires": 98026
+   }
+  }
+ ],
+ "ffn": [
+  {
+   "size": "(3, 4, 2)",
+   "gates": 135506,
+   "bad": 0,
+   "kinds": {
+    "affine": 34749,
+    "relu": 50084,
+    "constant_product": 39240,
+    "product": 11433,
+    "total": 135506,
+    "edges": 447567,
+    "wires": 136354
+   }
+  },
+  {
+   "size": "(4, 4, 2)",
+   "gates": 172403,
+   "bad": 0,
+   "kinds": {
+    "affine": 44249,
+    "relu": 63660,
+    "constant_product": 49802,
+    "product": 14692,
+    "total": 172403,
+    "edges": 569453,
+    "wires": 173229
+   }
+  },
+  {
+   "size": "(3, 4, 3)",
+   "gates": 178028,
+   "bad": 0,
+   "kinds": {
+    "affine": 45251,
+    "relu": 65992,
+    "constant_product": 51075,
+    "product": 15710,
+    "total": 178028,
+    "edges": 592169,
+    "wires": 178916
+   }
+  }
+ ],
+ "head": [
+  {
+   "size": "(3, 4, 5)",
+   "gates": 70824,
+   "bad": 0,
+   "kinds": {
+    "affine": 18225,
+    "relu": 25779,
+    "constant_product": 20875,
+    "product": 5945,
+    "total": 70824,
+    "edges": 230946,
+    "wires": 71356
+   }
+  },
+  {
+   "size": "(4, 4, 5)",
+   "gates": 89974,
+   "bad": 0,
+   "kinds": {
+    "affine": 23198,
+    "relu": 32688,
+    "constant_product": 26480,
+    "product": 7608,
+    "total": 89974,
+    "edges": 293129,
+    "wires": 90512
+   }
+  },
+  {
+   "size": "(3, 4, 8)",
+   "gates": 109086,
+   "bad": 0,
+   "kinds": {
+    "affine": 28086,
+    "relu": 39693,
+    "constant_product": 32143,
+    "product": 9164,
+    "total": 109086,
+    "edges": 355806,
+    "wires": 109616
+   }
+  }
+ ],
+ "clip": [
+  {
+   "size": "([(5, 4), (12, 4), (4, 4), (4, 4), (4, 4), (12,)],)",
+   "gates": 11658,
+   "bad": 0,
+   "kinds": {
+    "affine": 2594,
+    "relu": 4523,
+    "constant_product": 4109,
+    "product": 432,
+    "total": 11658,
+    "edges": 40716,
+    "wires": 11844
+   }
+  },
+  {
+   "size": "([(5, 4), (4, 4), (8,)],)",
+   "gates": 4313,
+   "bad": 0,
+   "kinds": {
+    "affine": 977,
+    "relu": 1659,
+    "constant_product": 1498,
+    "product": 179,
+    "total": 4313,
+    "edges": 15000,
+    "wires": 4414
+   }
+  },
+  {
+   "size": "([(3, 3), (4,)],)",
+   "gates": 1609,
+   "bad": 0,
+   "kinds": {
+    "affine": 381,
+    "relu": 605,
+    "constant_product": 538,
+    "product": 85,
+    "total": 1609,
+    "edges": 5535,
+    "wires": 1678
+   }
+  }
+ ],
+ "srm": [
+  {
+   "size": [
+    1,
+    4
+   ],
+   "matrix": false,
+   "gates": 14305,
+   "bad": 0,
+   "steps": 32,
+   "renorm": null
+  },
+  {
+   "size": [
+    1,
+    12
+   ],
+   "matrix": false,
+   "gates": 31345,
+   "bad": 0,
+   "steps": 32,
+   "renorm": null
+  },
+  {
+   "size": [
+    4,
+    4
+   ],
+   "matrix": true,
+   "gates": 55223,
+   "bad": 0,
+   "steps": 32,
+   "renorm": [
+    6,
+    2
+   ]
+  },
+  {
+   "size": [
+    5,
+    4
+   ],
+   "matrix": true,
+   "gates": 68707,
+   "bad": 0,
+   "steps": 32,
+   "renorm": [
+    9,
+    2
+   ]
+  },
+  {
+   "size": [
+    12,
+    4
+   ],
+   "matrix": true,
+   "gates": 163095,
+   "bad": 0,
+   "steps": 32,
+   "renorm": [
+    11,
+    2
+   ]
+  }
+ ],
+ "schedule": [
+  {
+   "steps": 20,
+   "warmup": 3,
+   "gates": 812,
+   "bad": 0,
+   "checked": 51
+  },
+  {
+   "steps": 1000,
+   "warmup": 100,
+   "gates": 787,
+   "bad": 0,
+   "checked": 1031
+  },
+  {
+   "steps": 7,
+   "warmup": 1,
+   "gates": 735,
+   "bad": 0,
+   "checked": 38
+  }
+ ]
+}

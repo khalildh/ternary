@@ -1,0 +1,53 @@
+# Bounded calc/sort typed descriptors. Runtime semantics stay in circuit weights.
+# State25 active,phase,cursor,op,ticket,actor,epoch,cap,a,b,c,reserved14.
+import wire as W
+import actor_control as C
+import actor_common_admit as G
+import actor_provider_context as P
+type Adapter = { c:W.Circuit,inputs:list[int],outputs:list[int],size:int }
+fn build(keys:list[int],ops:list[int]) -> Adapter {
+    assert(len(keys)==4 & len(ops)==4,"v2 typed field symbols")
+    let c=W.w_new();let x=G.inputs(c,83);let z=C.kon(c,0);let one=C.kon(c,1)
+    let values=[z,z,z];let present=[z,z,z];let symbol=C.kon(c,-1);let has_op=z
+    for j in 0..8 {
+        let at=34+6*j;let exists=W.w_gt(c,x[33],C.kon(c,j))
+        for k in 0..3 {
+            let key=keys[k]
+            if k==2 { key=keys[3] }
+            let found=P.all(c,[exists,C.eqk(c,x[at],key),C.eqk(c,x[at+1],1)])
+            values[k]=C.choose(c,found,x[at+2],values[k]);present[k]=C.bor(c,present[k],found)
+        }
+        let found=P.all(c,[exists,C.eqk(c,x[at],keys[2]),C.eqk(c,x[at+1],2)])
+        symbol=C.choose(c,found,x[at+5],symbol);has_op=C.bor(c,has_op,found)
+    }
+    let calc=C.eqk(c,x[27],1);let sort=C.eqk(c,x[27],5)
+    let op=C.kon(c,-1)
+    for i in 0..4 { op=C.choose(c,C.eqk(c,symbol,ops[i]),C.kon(c,i),op) }
+    op=C.choose(c,sort,z,op)
+    let calc_ok=P.all(c,[calc,present[0],present[1],has_op,C.bor(c,C.eqk(c,op,0),C.eqk(c,op,2))])
+    let sort_ok=P.all(c,[sort,present[0],present[1],present[2],C.eqk(c,x[28],0)])
+    let schema=P.all(c,[C.eqk(c,x[26],1),C.eqk(c,x[33],3),C.bor(c,calc_ok,sort_ok)])
+    let ranges=one
+    for i in 0..3 {
+        let bound=C.choose(c,sort,C.kon(c,999),C.kon(c,31))
+        let valid=C.band(c,W.w_ge(c,values[i],z),W.w_le(c,values[i],bound))
+        if i==2 { valid=C.bor(c,calc,valid) }
+        ranges=C.band(c,ranges,valid)
+    }
+    let preview=C.eqk(c,x[25],4)
+    let scope=P.all(c,[C.eqk(c,x[31],1),W.w_ge(c,x[32],one),W.w_eq(c,x[28],op),W.w_ge(c,x[29],z),C.eqk(c,x[30],1)])
+    let start=P.all(c,[C.eqk(c,x[25],0),C.eqk(c,x[0],0),schema,ranges,scope])
+    let error=C.choose(c,schema,C.choose(c,ranges,z,C.kon(c,124)),C.kon(c,121))
+    error=C.choose(c,C.band(c,C.inv(c,preview),C.inv(c,start)),C.kon(c,129),error)
+    let out:list[int]=[]
+    let state=[one,z,z,op,x[32],x[29],x[30],x[27],values[0],values[1],values[2]]
+    for i in 0..25 {
+        let value=z
+        if i<len(state) { value=state[i] }
+        push(out,C.choose(c,start,value,x[i]))
+    }
+    let kind=C.choose(c,W.w_gt(c,error,z),C.kon(c,5),C.choose(c,preview,z,one))
+    for v in [kind,z,z,z,z,x[27],op,x[32],x[29],x[30],error,z] { push(out,v) }
+    return Adapter {c:c,inputs:x,outputs:out,size:25}
+}
+fn export(a:Adapter,path:str) { C.export_graph(a.c,a.inputs,a.outputs,[a.size],path) }

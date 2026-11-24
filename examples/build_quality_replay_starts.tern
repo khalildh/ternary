@@ -1,0 +1,28 @@
+# PLAN.tsv SHA OUTPUT.npy N. Exact N+1 spans; long docs never cross boundaries.
+# Plan row [source_start,source_end,window_recipe] with 0=packed, 1=long doc.
+import ordinary_k0_format as F
+let a=args()
+assert(len(a)==4 & -file_exists(a[2]),"REPLAY_PLAN SHA FRESH_STARTS N")
+let n=parse_int(a[3]); assert(n>1 & n<=8192,"quality replay starts size")
+assert(F.bounded_hash(a[0])==a[1],"quality replay starts plan pin")
+let starts: list[int]=[]
+let previous=0
+for line in split(read_file(a[0]),"\n") {
+    if line=="" { continue }
+    let f=split(line,"\t")
+    assert(len(f)==3,"quality replay start row")
+    let lo=parse_int(f[0]); let hi=parse_int(f[1]); let mode=parse_int(f[2])
+    assert(lo>=previous & hi-lo>=n+1,"quality replay start bounds")
+    previous=hi
+    if mode==0 {
+        assert(hi-lo==n+1,"quality replay packed length")
+        push(starts,lo)
+    } else {
+        assert(mode==1,"quality replay start recipe")
+        let at=lo; let last=-1
+        while at+n<hi { push(starts,at); last=at; at=at+n }
+        if last!=hi-n-1 { push(starts,hi-n-1) }
+    }
+}
+assert(len(starts)>0,"quality replay empty starts")
+save_tensor(a[2],tensor(starts,"int64"))

@@ -1,0 +1,23 @@
+# Fixed fixture endpoint mapping after the original DNS circuit selects IPv4.
+# No socket/URL parsing, arbitrary handle selection, or network authority.
+import wire as W
+import actor_control as C
+import skill_provider_capture as P
+type Graph={ c:W.Circuit,inputs:list[int],outputs:list[int] }
+fn build() -> Graph {
+    let c=W.w_new()
+    # ready kind, actor, epoch, ticket, address-valid, IPv4[4]
+    let x:list[int]=[]
+    for i in 0..9 { push(x,W.w_input(c)) }
+    let scope=P.all(c,[W.w_ge(c,x[1],C.kon(c,0)),W.w_lt(c,x[1],C.kon(c,2)),
+        C.eqk(c,x[2],1),W.w_ge(c,x[3],C.kon(c,1))])
+    let dns=C.band(c,scope,C.eqk(c,x[0],1))
+    let http=P.all(c,[scope,C.eqk(c,x[0],2),C.eqk(c,x[4],1),
+        C.eqk(c,x[5],93),C.eqk(c,x[6],184),C.eqk(c,x[7],216),C.eqk(c,x[8],34)])
+    let valid=C.bor(c,dns,http)
+    let peer=W.w_add(c,W.w_scale(c,x[1],2),C.choose(c,http,C.kon(c,2),C.kon(c,1)))
+    let target=W.w_add(c,W.w_scale(c,x[1],10),C.choose(c,http,C.kon(c,12),C.kon(c,11)))
+    return Graph { c:c,inputs:x,outputs:[valid,C.choose(c,valid,peer,C.kon(c,-1)),
+        C.choose(c,valid,target,C.kon(c,-1))] }
+}
+fn export(g:Graph,path:str) { C.export_graph(g.c,g.inputs,g.outputs,[],path) }

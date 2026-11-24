@@ -1,0 +1,129 @@
+# Actual integer full-model attention-graft experiment. No Python runtime router.
+# STEP SKILLS CASES_DIR ROUTER.npy OUT_DIR LIMIT
+import hybrid_int_model as H
+import hybrid_int_decode as D
+import attention_graft as G
+import skill_session as Skills
+from hybrid_int_decode import Dec
+from attention_graft import Graft
+from skill_session import Session
+extern { fn setenv(name: str, value: str, overwrite: int32) -> int32 }
+setenv("TERN_DEVICE", "gpu", 1)
+H.forward_only()
+let a = args()
+assert(len(a) == 6, "STEP SKILLS CASES ROUTER OUT LIMIT")
+let cfg = D.load_cfg(a[0])
+let P = D.load_params(cfg, a[0])
+D.load_window(cfg, a[0])
+let rg = D.load_rope_glob(a[0])
+H.set_rope_glob(rg[0], rg[1])
+let ri = 1
+let ql = 0
+let ry = tensor([0, 0], "int64")
+for dir in [a[0] + "/..", a[0]] {
+    if file_exists(dir + "/ropeint.npy") { ri = load_tensor(dir + "/ropeint.npy", "int64", 1)[0] }
+    if file_exists(dir + "/qlevels.npy") { ql = load_tensor(dir + "/qlevels.npy", "int64", 1)[0] }
+    if file_exists(dir + "/rope.npy") { ry = load_tensor(dir + "/rope.npy", "int64", 1) }
+}
+H.set_rope_int(ri)
+let cy = cfg
+if ry[0] > 0 { cy = D.with_bt(cfg, cfg.B, ry[0]) }
+let prompt = load_tensor(a[2] + "/prompt.npy", "int64", 1)
+let memories = load_tensor(a[2] + "/memory.npy", "int64", 3)
+let starts = load_tensor(a[2] + "/starts.npy", "int64", 1)
+let keys = load_tensor(a[2] + "/keys.npy", "int64", 2)
+let count = min(len(starts), parse_int(a[5]))
+let rows = shape(memories)[1]
+let hops = 4
+let cut = 6
+assert(cfg.NL > cut & cfg.NG > 0, "full transformer intermediate layer required")
+let parent = D.new_opts(cy, P, 1, len(prompt) + 1, true, [ry[1], ql, 32, 0, -1, 0, ri, 15])
+D.load_padding(parent, a[0])
+D.set_lazy(parent, true)
+let modes = [-1, 0, 1, 2, 3, 4]
+let decoders: list[Dec] = []
+let grafts: list[Graft] = []
+let sessions: list[Session] = []
+let components = join(split(trim(read_file(a[1] + "/components.txt")), "\n"), ",")
+let skills = Skills.load(a[1], components)
+assert(skills.vocabulary == cfg.V, "all-skill composition vocabulary")
+for mode in modes {
+    let decoder = D.new_actor(parent)
+    D.set_lazy(decoder, true)
+    push(decoders, decoder)
+    let alpha = 65536
+    if mode == 4 { alpha = 0 }
+    push(grafts, G.make(a[3], keys, rows, hops, cut, cfg.D, alpha))
+    push(sessions, Skills.new_context(skills))
+}
+let metrics = zeros("int64", [count, len(modes), 6])
+let attention = zeros("int64", [count, len(modes), hops, rows])
+let addresses = zeros("int64", [count, len(modes), hops])
+let values = zeros("int64", [count, len(modes), hops])
+let before = zeros("int32", [count, len(modes), cfg.D])
+let after = zeros("int32", [count, len(modes), cfg.D])
+let next = zeros("int32", [count, len(modes), cfg.D])
+let qkv = zeros("int32", [count, len(modes), 3 * cfg.D])
+let downstream_attention = zeros("int32", [count, len(modes), cfg.D])
+let final = zeros("int32", [count, len(modes), cfg.D])
+let norm = zeros("int32", [count, len(modes), H.cdiv(cfg.D, 4)])
+let scale = zeros("int64", [count, len(modes)])
+let on = tensor([1], "int64")
+for task in 0..count {
+    for m in 0..len(modes) {
+        let decoder = decoders[m]
+        let graft = grafts[m]
+        let session = sessions[m]
+        decoder.pos[0] = 0
+        for e in session.engines { assign(e.clock, zeros("int64", [2])) }
+        assign(session.composition.clock, zeros("int64", [2]))
+        assign(session.routes, zeros("int64", [len(session.routes)]) + 1)
+        assign(graft.memory, contiguous(memories[task]))
+        assign(graft.state, tensor([0, starts[task], 0, 0, 1], "int64"))
+        let t0 = clock_ns()
+        for p in 0..len(prompt) {
+            let token = contiguous(prompt[p..p + 1])
+            if p + 1 < len(prompt) | modes[m] == -1 { D.step(decoder, token)
+            } else { G.step(decoder, token, graft, modes[m]) }
+            # This supplied user task is opaque to tool parsers, as in actor v2.
+            # Bootstrap each available skill on BOS; no model tool call occurs.
+            if p == 0 { Skills.step(session, token, on) }
+        }
+        let ctrl = contiguous(session.composition.output)
+        if modes[m] == 1 { launch(force_read, 1, graft.read, ctrl) }
+        let prediction = D.skill_sample(decoder, ctrl)
+        let predicted = prediction[0]  # synchronization: measured end-to-end GPU work
+        let elapsed = clock_ns() - t0
+        metrics[task][m] = tensor([predicted, graft.read[1], elapsed, decoder.pos[0], ctrl[0], ctrl[1]], "int64")
+        attention[task][m] = graft.scores
+        addresses[task][m] = graft.addresses
+        values[task][m] = graft.values
+        before[task][m] = graft.before[0]
+        after[task][m] = graft.after[0]
+        next[task][m] = graft.next[0]
+        qkv[task][m] = graft.qkv[0]
+        downstream_attention[task][m] = graft.attention[0]
+        final[task][m] = decoder.X.X[cfg.NL][0]
+        norm[task][m] = decoder.QW[0]
+        scale[task][m] = decoder.QA[0]
+    }
+    print(format("completed held-out memory case {} / {}", task + 1, count))
+}
+save_tensor(a[4] + "/metrics.npy", metrics)
+save_tensor(a[4] + "/attention.npy", attention)
+save_tensor(a[4] + "/addresses.npy", addresses)
+save_tensor(a[4] + "/values.npy", values)
+save_tensor(a[4] + "/before.npy", before)
+save_tensor(a[4] + "/after.npy", after)
+save_tensor(a[4] + "/next.npy", next)
+save_tensor(a[4] + "/qkv.npy", qkv)
+save_tensor(a[4] + "/downstream_attention.npy", downstream_attention)
+save_tensor(a[4] + "/final.npy", final)
+save_tensor(a[4] + "/norm.npy", norm)
+save_tensor(a[4] + "/scale.npy", scale)
+print(format("full model dedicated attention graft D={} layers={} all-components={} promptsteps={}", cfg.D, cfg.NL, len(skills.engines), len(prompt)))
+
+gpu kernel force_read(read: buf[int64], ctrl: buf[int64]) group 1 {
+    ctrl[0] = 1
+    ctrl[1] = read[1]
+}

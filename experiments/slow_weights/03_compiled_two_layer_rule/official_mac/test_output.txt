@@ -1,0 +1,23 @@
+test_batched_predict_equals_single_call (test_multilayer.T.test_batched_predict_equals_single_call) ... ok
+test_lr0_identity_and_readonly_hash (test_multilayer.T.test_lr0_identity_and_readonly_hash) ... ok
+test_readout_one_step (test_multilayer.T.test_readout_one_step) ... ok
+test_source_audit (test_multilayer.T.test_source_audit) ... <mac_run_root>/compiled_multilayer/validate.py:14: ResourceWarning: unclosed file <_io.TextIOWrapper name='evaluator.py' mode='r' encoding='UTF-8'>
+  tree = ast.parse(open(f).read())
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<mac_run_root>/compiled_multilayer/validate.py:14: ResourceWarning: unclosed file <_io.TextIOWrapper name='runtime.py' mode='r' encoding='UTF-8'>
+  tree = ast.parse(open(f).read())
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<mac_run_root>/compiled_multilayer/validate.py:14: ResourceWarning: unclosed file <_io.TextIOWrapper name='experiment.py' mode='r' encoding='UTF-8'>
+  tree = ast.parse(open(f).read())
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<mac_run_root>/compiled_multilayer/validate.py:19: ResourceWarning: unclosed file <_io.TextIOWrapper name='evaluator.py' mode='r' encoding='UTF-8'>
+  fn = [n for n in ast.parse(open("evaluator.py").read()).body if isinstance(n, ast.FunctionDef) and n.name == "run"][0]
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+ok
+test_twolayer_matches_finite_differences (test_multilayer.T.test_twolayer_matches_finite_differences) ... ok
+test_twolayer_one_step_both_layers (test_multilayer.T.test_twolayer_one_step_both_layers) ... ok
+
+----------------------------------------------------------------------
+Ran 6 tests in 0.025s
+
+OK

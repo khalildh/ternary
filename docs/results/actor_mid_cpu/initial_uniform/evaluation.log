@@ -1,0 +1,38 @@
+Structural checks passed
+leaf: {'inline': {'total': 72, 'correct': 0, 'exact_execution': 0}, 'token': {'total': 72, 'correct': 67, 'exact_execution': 67}}
+delegate: {'inline': {'total': 72, 'correct': 0, 'exact_execution': 0}, 'token': {'total': 72, 'correct': 67, 'exact_execution': 67}}
+nested: {'inline': {'total': 72, 'correct': 0, 'exact_execution': 0}, 'token': {'total': 72, 'correct': 67, 'exact_execution': 67}}
+deep: {'inline': {'total': 72, 'correct': 72, 'exact_execution': 72}, 'token': {'total': 72, 'correct': 72, 'exact_execution': 72}}
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-actors-midlayer-skills/tfs/actor_mid_eval.py", line 120, in <module>
+    a=p.parse_args();score(a.step,a.data,a.out)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-actors-midlayer-skills/tfs/actor_mid_eval.py", line 44, in score
+    c,seconds=run(case,mode)
+              ^^^^^^^^^^^^^^
+  File "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-actors-midlayer-skills/tfs/actor_mid_eval.py", line 33, in run
+    start=time.perf_counter();c.run(D.prompt(case),limit=160)
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-actors-midlayer-skills/tfs/region.py", line 167, in run
+    self.append(int(np.argmax(self.logits)) if forced is None else forced)
+  File "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-actors-midlayer-skills/tfs/actor_mid.py", line 74, in append
+    result=super().append(token)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-actors-midlayer-skills/tfs/region.py", line 133, in append
+    self.logits = self.base.step([token])[0]
+                  ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-actors-midlayer-skills/tern/intref_hybrid_decode.py", line 236, in step
+    return self.forward_rows(np.asarray(tok, I64).reshape(1, self.R))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-actors-midlayer-skills/tern/intref_hybrid_decode.py", line 318, in forward_rows
+    e = np.where(mask, R.iexp(np.where(mask, S - mx, 0)), 0)
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-actors-midlayer-skills/tern/intref.py", line 198, in iexp
+    return np.where(z > 40, 0, rshr(y, np.minimum(z, 40)))
+                               ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-actors-midlayer-skills/tern/intref.py", line 92, in rshr
+    half = np.where(s > 0, np.left_shift(I64(1), np.maximum(s - 1, 0)), 0)
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+KeyboardInterrupt

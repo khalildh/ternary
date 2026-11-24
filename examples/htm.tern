@@ -6,8 +6,10 @@
 # (htm/check_tern.py). Synapses: a trit (+1 connected, 0 not, -1 inhibitory) and a small
 # accumulator; a trit steps one notch when its accumulator reaches +-tau.
 #
-# Arguments: values.npy out_dir [sp_mode tm_mode seed columns k cells]
+# Arguments: values.npy out_dir [sp_mode tm_mode seed columns k cells [emeans B shift]]
 #   uv run python -m tern examples/htm.tern data/check/htm/values.npy data/check/htm ternary ternary 0
+# `emeans B shift`: the pooler learns by the e-means rule instead (htm/core.py, learn="emeans", in
+# integers): every B steps S <- S - S/2^shift + s/2^shift, N likewise (docs/htm.md, "e-means").
 # Writes out_dir/tern_raw.npy, tern_lik.npy (one score per value) and the final synapses.
 
 let argv = args()
@@ -23,7 +25,11 @@ let seed = parse_int(arg(4, "0"))
 let C = parse_int(arg(5, "1024"))      # columns
 let K = parse_int(arg(6, "20"))        # winning columns per step
 let CPC = parse_int(arg(7, "8"))       # cells per column
-if (sp_mode != "int" & sp_mode != "ternary") | (tm_mode != "int" & tm_mode != "ternary") {
+let sp_rule = arg(8, "hebb")
+let EB = parse_int(arg(9, "1"))        # e-means: batch (steps per update)
+let ESHIFT = parse_int(arg(10, "1"))   # e-means: alpha = 2^-ESHIFT
+if (sp_rule != "hebb" & sp_rule != "emeans") | (sp_mode != "int" & sp_mode != "ternary") |
+   (tm_mode != "int" & tm_mode != "ternary") {
     panic("modes: int or ternary (the float HTM is Python only)")
 }
 
@@ -67,6 +73,48 @@ fn sp_learn(i: int, x64: tensor[int64, 1]) {
     assign(SACC[i], cast(where(up + down, 0, clamp(a, 0 - SP_TAU, SP_TAU)), "int8"))
 }
 
+# e-means: column i's centroid is ES[i] / EN[i] (how often each input bit is on when i wins), in units
+# of 2^-28; connected where 2 S >= N, inhibitory (ternary) where 8 S < N. Every EB steps every
+# column's S and N decay by 2^-ESHIFT and take in the batch's win counts BCNT and input sums BSUM.
+let EONE = 268435456                    # 2^28
+let emeans = sp_rule == "emeans"
+let pot64 = cast(pot, "int64")
+let EN = zeros("int64", [C])
+let ES = zeros("int64", [C, N_IN])
+let BCNT = zeros("int64", [C])
+let BSUM = zeros("int64", [C, N_IN])
+let sp_t = 0
+fn emeans_trits() {
+    let n = reshape(EN, [C, 1])
+    let on = cast(ge(ES * 2, n), "int64")
+    if sp_mode == "ternary" {
+        assign(SW, cast((on - cast(lt(ES * 8, n), "int64")) * pot64, "trit"))
+    } else {
+        assign(SW, cast(on * pot64, "trit"))
+    }
+}
+if emeans {
+    let n0 = fdiv(EB * K * 2 * EONE + C, 2 * C)         # one batch's balanced share of wins
+    assign(EN, n0)
+    let q = 39321 - floordiv(floordiv(rand32([C, N_IN], seed, 2), 65536), 5)   # 0.6 - 0.2 r, Q16
+    assign(ES, pot64 * floordiv(q * n0, 65536))
+    emeans_trits()
+}
+fn sp_learn_emeans(win: list[int], x64: tensor[int64, 1]) {
+    for i in win {
+        BCNT[i] = BCNT[i] + 1
+        assign(BSUM[i], BSUM[i] + pot64[i] * x64)
+    }
+    sp_t = sp_t + 1
+    if fmod(sp_t, EB) == 0 {
+        assign(ES, ES - rshr(ES, ESHIFT) + rshr(BSUM * EONE, ESHIFT))
+        assign(EN, EN - rshr(EN, ESHIFT) + rshr(BCNT * EONE, ESHIFT))
+        emeans_trits()
+        assign(BCNT, 0)
+        assign(BSUM, 0)
+    }
+}
+
 fn sp_step(x: tensor[int8, 1]) -> list[int] {
     let score = (SW @ x) * TWO32 + prio
     let win = []
@@ -76,7 +124,11 @@ fn sp_step(x: tensor[int8, 1]) -> list[int] {
         score[i] = 0 - INT_MAX
     }
     let x64 = cast(x, "int64")
-    for i in win { sp_learn(i, x64) }
+    if emeans {
+        sp_learn_emeans(win, x64)
+    } else {
+        for i in win { sp_learn(i, x64) }
+    }
     sort(win)
     return win
 }

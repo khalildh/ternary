@@ -1,0 +1,6 @@
+out/
+__pycache__/
+*.npz
+/time.txt
+/*_output.txt
+data_raw/

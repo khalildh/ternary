@@ -1,0 +1,20 @@
+# CPU-interpreter audit of the production wrapper's complete deny-mask copy.
+# Run only with TERN_NO_GPU=1; a compiled explicit launch requires Metal.
+import skill_bind_session as Bind
+let a=args()
+let native=load_tensor(a[0],"int64",1)
+let cfg=load_tensor(a[1],"int64",1)
+let after=zeros("int64",[len(native)])
+let adapter=tensor([0,-1,-1,-1,-1,0,0,0,0,0,-1,-1,-1,-1,0,0,0,0,0,1,1],"int64")
+let state=zeros("int64",[7])
+let binder=zeros("int64",[cfg[2]+2])
+let event=zeros("int64",[12])
+let source_event=zeros("int64",[12])
+for phase in [0,1] {
+    adapter[0]=phase
+    gpu_batch_begin()
+    launch(Bind.finish,(len(native)+63)/64,adapter,state,binder,native,after,source_event,event,
+           cfg[2],cfg[1],cfg[3],cfg[4],len(native))
+    gpu_batch_end()
+    save_tensor(a[2]+"_"+str(phase)+".npy",after)
+}

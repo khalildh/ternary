@@ -1,0 +1,24 @@
+# Complete original EOT-framed validation documents only; no windows or labels.
+import tokfile
+import sha256 as H
+
+let a=args()
+assert(len(a)==2 & -file_exists(a[1]),"VALID_U32 FRESH_HASHES")
+let size=tokfile.count_with(a[0],4)
+assert(size>0 & size<=4194304 & file_size(a[0])%4==0,"quality validation source bounds")
+let at=0; let lo=0; let hashes: list[str]=[]
+while at<size {
+    let n=min(131072,size-at)
+    let ids=tokfile.load_with(a[0],at,n,4)
+    for i in 0..n {
+        assert(ids[i]>=0 & ids[i]<177147,"quality validation vocabulary")
+        if ids[i]!=0 { continue }
+        let end=at+i+1
+        assert(end-lo<=size,"quality validation document bound")
+        if end-lo>1 { push(hashes,H.hex_bytes(read_bytes_at(a[0],4*lo,4*(end-lo)))) }
+        lo=end
+    }
+    at=at+n
+}
+assert(lo==size & len(hashes)>0,"quality validation has no complete inventory")
+write_file(a[1],join(hashes,"\n")+"\n")

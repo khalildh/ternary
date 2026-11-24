@@ -1,0 +1,25 @@
+{
+  "command": [
+    "/Volumes/PRO-G40/Code/ternary/.venv/bin/python",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-joint-native-binding-adapter/scripts/qualify_native_training_archive.py",
+    "docs/verification/native_step32_qualification_request_20261108.json",
+    "3ae638d612f98588e29d409135da0130fbe5735c9c0c619343484e6ef640e9d3",
+    "8ca768358926935ea85d2bd019c0e8b90e0c8da7e0be50fb6fb160fc52d70163",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-joint-native-binding-adapter/build/native_training_archive/step32_qualification_v1/case21.npy",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-joint-native-binding-adapter/build/native_training_archive/step32_qualification_v1/execution.json",
+    "--execute"
+  ],
+  "lease": "Root authorized sequential qualification after host and compile PASS; GPU60s6GiB case21 budget64, no retry",
+  "seconds": 60,
+  "group_rss_limit_kib": 6291456,
+  "minimum_free_percent": 25,
+  "environment": {
+    "TERN_THREADS": "1",
+    "TERN_GC_MAX_MB": "256",
+    "TERN_GC_GROWTH": "2",
+    "TERN_NO_GPU": "0",
+    "TERN_DEVICE": "gpu",
+    "TERN_GPU_LOG": "1",
+    "TERN_METAL_LOG": "1"
+  }
+}

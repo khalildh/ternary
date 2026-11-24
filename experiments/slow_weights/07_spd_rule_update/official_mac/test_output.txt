@@ -1,0 +1,16 @@
+test_audit (test_spd.T.test_audit) ... <mac_run_root>/spd_rule_update/validate.py:13: ResourceWarning: unclosed file <_io.TextIOWrapper name='circuit.py' mode='r' encoding='UTF-8'>
+  tree = ast.parse(open("circuit.py").read())
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<mac_run_root>/spd_rule_update/validate.py:17: ResourceWarning: unclosed file <_io.TextIOWrapper name='experiment.py' mode='r' encoding='UTF-8'>
+  et = ast.parse(open("experiment.py").read())
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+ok
+test_protect_reject_reload (test_spd.T.test_protect_reject_reload) ... ok
+test_spd_and_probe (test_spd.T.test_spd_and_probe) ... ok
+test_tied_one_step (test_spd.T.test_tied_one_step) ... ok
+test_writes_change_rule_causally (test_spd.T.test_writes_change_rule_causally) ... ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 0.069s
+
+OK

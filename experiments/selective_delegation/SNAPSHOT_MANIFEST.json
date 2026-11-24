@@ -1,0 +1,357 @@
+{
+  "files": [
+    {
+      "path": ".gitignore",
+      "bytes": 68,
+      "sha256": "335c8d83ae17bcbeb85e2b36cde7a33fd8efed523c793bb0a3e2a427c7f4e483"
+    },
+    {
+      "path": "README.md",
+      "bytes": 3584,
+      "sha256": "e70e5ce43ce5d784b7d821f510374fec228acd86ee8f4b0707250267a35b4ec0"
+    },
+    {
+      "path": "executor.py",
+      "bytes": 1263,
+      "sha256": "c8d4eb7a009456f97d499b3be797273672e5485fed511afe4619f68e686a2480"
+    },
+    {
+      "path": "manifests.json",
+      "bytes": 9966,
+      "sha256": "3e0ef196bb4d3492fbe657bd8901c95f53fbad18db182c0074f40509546421ba"
+    },
+    {
+      "path": "paraphrase/lang.py",
+      "bytes": 3396,
+      "sha256": "d45933eab5f0a6f773393816bfe06ce9d399b8a92208e81cb4e6e416c444c1dc"
+    },
+    {
+      "path": "registry_circuit.py",
+      "bytes": 1780,
+      "sha256": "57954e45bd2d7223583ffd7ac66c86fd2bc797a9830c885eb8d32b7f9b750f4f"
+    },
+    {
+      "path": "registry_v2.npz",
+      "bytes": 50438,
+      "sha256": "3e50d0bd81e84fb535f327ec7f474b9a86daec9ec3bc7a2c6a46076da25127fe"
+    },
+    {
+      "path": "requirements.txt",
+      "bytes": 175,
+      "sha256": "9a0b490d14146d628aa06d71e7d936181780c4dbd2633cecc706fa1502c87d28"
+    },
+    {
+      "path": "selective_delegation/RESULTS.md",
+      "bytes": 927,
+      "sha256": "769312bde88d7fbc87c6bb03f128289e5620dd3f4a19728656da6f1af6dc2237"
+    },
+    {
+      "path": "selective_delegation/SUMMARY.txt",
+      "bytes": 13602,
+      "sha256": "bc5fee5312f37933ba3afb59b78742dd03dc68586738b3851a4f26c274e67abe"
+    },
+    {
+      "path": "selective_delegation/common.py",
+      "bytes": 1250,
+      "sha256": "854e06f833d9ed8791ab2a614e853f62aaeaee9541a529d9b1cf023b2b5db498"
+    },
+    {
+      "path": "selective_delegation/competence_stageA_s0.json",
+      "bytes": 209,
+      "sha256": "e4fbdfb313b362ff063967d5bff1ef18453f3c1840d5010e2812f15c4d883d97"
+    },
+    {
+      "path": "selective_delegation/competence_stageA_s1.json",
+      "bytes": 205,
+      "sha256": "e97d63c2396177b21b20ba7d672be5098d8772849040cf261840d9042b4f0a00"
+    },
+    {
+      "path": "selective_delegation/core.py",
+      "bytes": 11786,
+      "sha256": "6b6f631cebdd159b80fc687b87c611b1cfaac07b3cd6214e20ca560de76b11f2",
+      "packaging_note": "Removed extra blank line at EOF; no semantic changes."
+    },
+    {
+      "path": "selective_delegation/driver.py",
+      "bytes": 1280,
+      "sha256": "62adeb5c3dc1ab66ac86bd7050b16bdc8d872fa552a78723e00d3a9a6c35c3a7"
+    },
+    {
+      "path": "selective_delegation/ftinfo_noask_s0.json",
+      "bytes": 303,
+      "sha256": "8367ae3855eb8ffac1ff982b5b971489ae887c59d326b0369959133111a862c3"
+    },
+    {
+      "path": "selective_delegation/ftinfo_noask_s1.json",
+      "bytes": 305,
+      "sha256": "f8a55a52214620dd006e2c1d8d5b51b51c283fc3846ea519ebb12793cc6e9338"
+    },
+    {
+      "path": "selective_delegation/ftinfo_selective_s0.json",
+      "bytes": 305,
+      "sha256": "c5b097f4d884de27fd299d1f161b32ea6ced7a9eb638c3737bd8795afef25fb7"
+    },
+    {
+      "path": "selective_delegation/ftinfo_selective_s1.json",
+      "bytes": 301,
+      "sha256": "acb0e09a0f44b0b8b56ffb0f285598257845b850e9799f17e2712504768aa4a3"
+    },
+    {
+      "path": "selective_delegation/gen.py",
+      "bytes": 6426,
+      "sha256": "1122626741007d1a9611efbebdfce1b34d458b7449d26023e62607bac6eb55d9"
+    },
+    {
+      "path": "selective_delegation/res_noask_s0.json",
+      "bytes": 5392,
+      "sha256": "0ff7617145d16047ab2dde49ca380a74742fa1d770da9243de1ec88c697dcc2e"
+    },
+    {
+      "path": "selective_delegation/res_noask_s1.json",
+      "bytes": 5344,
+      "sha256": "5db4bf0ebf0c9c58c25ad3595d2950db1600097c9041a6f64cf30c385ca8a0d7"
+    },
+    {
+      "path": "selective_delegation/res_selective_s0.json",
+      "bytes": 5455,
+      "sha256": "4c8f88dc7dd161ba7cbdc4311053bb66f2945d4b10208a02aa3be052b22f5465"
+    },
+    {
+      "path": "selective_delegation/res_selective_s1.json",
+      "bytes": 5387,
+      "sha256": "14b86c05a9c2a281dc7d0240b4757270641b46fb68784bbac21f2fe5271cbe65"
+    },
+    {
+      "path": "selective_delegation/res_stageA_mixed_s0.json",
+      "bytes": 5455,
+      "sha256": "4c8f88dc7dd161ba7cbdc4311053bb66f2945d4b10208a02aa3be052b22f5465"
+    },
+    {
+      "path": "selective_delegation/res_stageA_mixed_s1.json",
+      "bytes": 5387,
+      "sha256": "14b86c05a9c2a281dc7d0240b4757270641b46fb68784bbac21f2fe5271cbe65"
+    },
+    {
+      "path": "selective_delegation/sd.py",
+      "bytes": 6865,
+      "sha256": "c312c485f28c5b49918632614e1390804d74ddfb1376ac2256b2bd797a7bd11a"
+    },
+    {
+      "path": "selective_delegation/summarize.py",
+      "bytes": 875,
+      "sha256": "719555b8c0a2af79ae9c6a5dd9bf753da7b12d5ea9a7bf3c1f48ef513458ff72"
+    },
+    {
+      "path": "selective_delegation/test_sd.py",
+      "bytes": 891,
+      "sha256": "fab149379faabf11b5e00e4198e59d0132c0929e5f5e034420a0ed692499c8f1"
+    },
+    {
+      "path": "selective_delegation/trees_noask_s0.json",
+      "bytes": 121507,
+      "sha256": "c83b01e1394a179b3aa3d5d436d0c753f18475c101b3bf6d77f65af1640b6a58"
+    },
+    {
+      "path": "selective_delegation/trees_noask_s1.json",
+      "bytes": 131330,
+      "sha256": "b180017bd74a6bf296270e4acb2ca6c4815063b4d95795f9a6fb1fed9b88d025"
+    },
+    {
+      "path": "selective_delegation/trees_selective_s0.json",
+      "bytes": 155225,
+      "sha256": "38e59377c19eed96f93c30d0ee72c0d3f314190d02cbe88f5d1e63beae76cec3"
+    },
+    {
+      "path": "selective_delegation/trees_selective_s1.json",
+      "bytes": 165300,
+      "sha256": "9c81c4bd007f77aaad7cffa5229e54da4e0b32384da2fe34ed781cc239e6c9d4"
+    },
+    {
+      "path": "selective_delegation/trees_stageA_mixed_s0.json",
+      "bytes": 155225,
+      "sha256": "38e59377c19eed96f93c30d0ee72c0d3f314190d02cbe88f5d1e63beae76cec3"
+    },
+    {
+      "path": "selective_delegation/trees_stageA_mixed_s1.json",
+      "bytes": 165300,
+      "sha256": "9c81c4bd007f77aaad7cffa5229e54da4e0b32384da2fe34ed781cc239e6c9d4"
+    },
+    {
+      "path": "validate_snapshot.py",
+      "bytes": 1370,
+      "sha256": "73a7b97ee2a69eaad14645678061280240bcde4ba55fb788bf7180130852dd8c"
+    }
+  ],
+  "provenance": [
+    {
+      "path": "registry_circuit.py",
+      "source": "grok-tool-registry-experiment-20261106/registry_circuit.py",
+      "source_sha256": "57954e45bd2d7223583ffd7ac66c86fd2bc797a9830c885eb8d32b7f9b750f4f"
+    },
+    {
+      "path": "executor.py",
+      "source": "grok-tool-registry-experiment-20261106/executor.py",
+      "source_sha256": "c8d4eb7a009456f97d499b3be797273672e5485fed511afe4619f68e686a2480"
+    },
+    {
+      "path": "manifests.json",
+      "source": "grok-tool-registry-experiment-20261106/manifests.json",
+      "source_sha256": "3e0ef196bb4d3492fbe657bd8901c95f53fbad18db182c0074f40509546421ba"
+    },
+    {
+      "path": "registry_v2.npz",
+      "source": "grok-tool-registry-experiment-20261106/registry_v2.npz",
+      "source_sha256": "3e50d0bd81e84fb535f327ec7f474b9a86daec9ec3bc7a2c6a46076da25127fe"
+    },
+    {
+      "path": "paraphrase/lang.py",
+      "source": "grok-tool-registry-experiment-20261106/paraphrase/lang.py",
+      "source_sha256": "d45933eab5f0a6f773393816bfe06ce9d399b8a92208e81cb4e6e416c444c1dc"
+    },
+    {
+      "path": "selective_delegation/res_stageA_mixed_s0.json",
+      "source": "grok-tool-registry-experiment-20261106/selective_delegation/res_stageA_mixed_s0.json",
+      "source_sha256": "4c8f88dc7dd161ba7cbdc4311053bb66f2945d4b10208a02aa3be052b22f5465"
+    },
+    {
+      "path": "selective_delegation/res_stageA_mixed_s1.json",
+      "source": "grok-tool-registry-experiment-20261106/selective_delegation/res_stageA_mixed_s1.json",
+      "source_sha256": "14b86c05a9c2a281dc7d0240b4757270641b46fb68784bbac21f2fe5271cbe65"
+    },
+    {
+      "path": "selective_delegation/trees_selective_s0.json",
+      "source": "grok-tool-registry-experiment-20261106/selective_delegation/trees_selective_s0.json",
+      "source_sha256": "38e59377c19eed96f93c30d0ee72c0d3f314190d02cbe88f5d1e63beae76cec3"
+    },
+    {
+      "path": "selective_delegation/test_sd.py",
+      "source": "grok-tool-registry-experiment-20261106/selective_delegation/test_sd.py",
+      "source_sha256": "fab149379faabf11b5e00e4198e59d0132c0929e5f5e034420a0ed692499c8f1"
+    },
+    {
+      "path": "selective_delegation/res_selective_s1.json",
+      "source": "grok-tool-registry-experiment-20261106/selective_delegation/res_selective_s1.json",
+      "source_sha256": "14b86c05a9c2a281dc7d0240b4757270641b46fb68784bbac21f2fe5271cbe65"
+    },
+    {
+      "path": "selective_delegation/common.py",
+      "source": "grok-tool-registry-experiment-20261106/selective_delegation/common.py",
+      "source_sha256": "854e06f833d9ed8791ab2a614e853f62aaeaee9541a529d9b1cf023b2b5db498"
+    },
+    {
+      "path": "selective_delegation/core.py",
+      "source": "grok-tool-registry-experiment-20261106/selective_delegation/core.py",
+      "source_sha256": "57279a34a22dc8798473cbd3eb34d1d16dcb07baf2e1250a7ab275e3261ecfd6"
+    },
+    {
+      "path": "selective_delegation/competence_stageA_s1.json",
+      "source": "grok-tool-registry-experiment-20261106/selective_delegation/competence_stageA_s1.json",
+      "source_sha256": "e97d63c2396177b21b20ba7d672be5098d8772849040cf261840d9042b4f0a00"
+    },
+    {
+      "path": "selective_delegation/SUMMARY.txt",
+      "source": "grok-tool-registry-experiment-20261106/selective_delegation/SUMMARY.txt",
+      "source_sha256": "bc5fee5312f37933ba3afb59b78742dd03dc68586738b3851a4f26c274e67abe"
+    },
+    {
+      "path": "selective_delegation/res_noask_s1.json",
+      "source": "grok-tool-registry-experiment-20261106/selective_delegation/res_noask_s1.json",
+      "source_sha256": "5db4bf0ebf0c9c58c25ad3595d2950db1600097c9041a6f64cf30c385ca8a0d7"
+    },
+    {
+      "path": "selective_delegation/trees_stageA_mixed_s1.json",
+      "source": "grok-tool-registry-experiment-20261106/selective_delegation/trees_stageA_mixed_s1.json",
+      "source_sha256": "9c81c4bd007f77aaad7cffa5229e54da4e0b32384da2fe34ed781cc239e6c9d4"
+    },
+    {
+      "path": "selective_delegation/res_noask_s0.json",
+      "source": "grok-tool-registry-experiment-20261106/selective_delegation/res_noask_s0.json",
+      "source_sha256": "0ff7617145d16047ab2dde49ca380a74742fa1d770da9243de1ec88c697dcc2e"
+    },
+    {
+      "path": "selective_delegation/trees_selective_s1.json",
+      "source": "grok-tool-registry-experiment-20261106/selective_delegation/trees_selective_s1.json",
+      "source_sha256": "9c81c4bd007f77aaad7cffa5229e54da4e0b32384da2fe34ed781cc239e6c9d4"
+    },
+    {
+      "path": "selective_delegation/res_selective_s0.json",
+      "source": "grok-tool-registry-experiment-20261106/selective_delegation/res_selective_s0.json",
+      "source_sha256": "4c8f88dc7dd161ba7cbdc4311053bb66f2945d4b10208a02aa3be052b22f5465"
+    },
+    {
+      "path": "selective_delegation/trees_noask_s0.json",
+      "source": "grok-tool-registry-experiment-20261106/selective_delegation/trees_noask_s0.json",
+      "source_sha256": "c83b01e1394a179b3aa3d5d436d0c753f18475c101b3bf6d77f65af1640b6a58"
+    },
+    {
+      "path": "selective_delegation/trees_stageA_mixed_s0.json",
+      "source": "grok-tool-registry-experiment-20261106/selective_delegation/trees_stageA_mixed_s0.json",
+      "source_sha256": "38e59377c19eed96f93c30d0ee72c0d3f314190d02cbe88f5d1e63beae76cec3"
+    },
+    {
+      "path": "selective_delegation/trees_noask_s1.json",
+      "source": "grok-tool-registry-experiment-20261106/selective_delegation/trees_noask_s1.json",
+      "source_sha256": "b180017bd74a6bf296270e4acb2ca6c4815063b4d95795f9a6fb1fed9b88d025"
+    },
+    {
+      "path": "selective_delegation/driver.py",
+      "source": "grok-tool-registry-experiment-20261106/selective_delegation/driver.py",
+      "source_sha256": "32db5dd5cf79bfdce4ffad5a097a6f1d1a9583cd6e429bdf8739dd4221357c4c"
+    },
+    {
+      "path": "selective_delegation/sd.py",
+      "source": "grok-tool-registry-experiment-20261106/selective_delegation/sd.py",
+      "source_sha256": "c312c485f28c5b49918632614e1390804d74ddfb1376ac2256b2bd797a7bd11a"
+    },
+    {
+      "path": "selective_delegation/competence_stageA_s0.json",
+      "source": "grok-tool-registry-experiment-20261106/selective_delegation/competence_stageA_s0.json",
+      "source_sha256": "e4fbdfb313b362ff063967d5bff1ef18453f3c1840d5010e2812f15c4d883d97"
+    },
+    {
+      "path": "selective_delegation/RESULTS.md",
+      "source": "grok-tool-registry-experiment-20261106/selective_delegation/RESULTS.md",
+      "source_sha256": "769312bde88d7fbc87c6bb03f128289e5620dd3f4a19728656da6f1af6dc2237"
+    },
+    {
+      "path": "selective_delegation/ftinfo_noask_s0.json",
+      "source": "grok-tool-registry-experiment-20261106/selective_delegation/ftinfo_noask_s0.json",
+      "source_sha256": "8367ae3855eb8ffac1ff982b5b971489ae887c59d326b0369959133111a862c3"
+    },
+    {
+      "path": "selective_delegation/gen.py",
+      "source": "grok-tool-registry-experiment-20261106/selective_delegation/gen.py",
+      "source_sha256": "1122626741007d1a9611efbebdfce1b34d458b7449d26023e62607bac6eb55d9"
+    },
+    {
+      "path": "selective_delegation/summarize.py",
+      "source": "grok-tool-registry-experiment-20261106/selective_delegation/summarize.py",
+      "source_sha256": "719555b8c0a2af79ae9c6a5dd9bf753da7b12d5ea9a7bf3c1f48ef513458ff72"
+    },
+    {
+      "path": "selective_delegation/ftinfo_selective_s0.json",
+      "source": "grok-tool-registry-experiment-20261106/selective_delegation/ftinfo_selective_s0.json",
+      "source_sha256": "c5b097f4d884de27fd299d1f161b32ea6ced7a9eb638c3737bd8795afef25fb7"
+    },
+    {
+      "path": "selective_delegation/ftinfo_noask_s1.json",
+      "source": "grok-tool-registry-experiment-20261106/selective_delegation/ftinfo_noask_s1.json",
+      "source_sha256": "f8a55a52214620dd006e2c1d8d5b51b51c283fc3846ea519ebb12793cc6e9338"
+    },
+    {
+      "path": "selective_delegation/ftinfo_selective_s1.json",
+      "source": "grok-tool-registry-experiment-20261106/selective_delegation/ftinfo_selective_s1.json",
+      "source_sha256": "acb0e09a0f44b0b8b56ffb0f285598257845b850e9799f17e2712504768aa4a3"
+    }
+  ],
+  "portability_changes": [
+    "driver.py uses sys.executable instead of a Homebrew-only Python path; scheduling semantics unchanged. README recommends sequential commands instead."
+  ],
+  "exclusions": [
+    "checkpoints",
+    "generated splits",
+    "runtime logs",
+    "candidate dumps over 250KB"
+  ],
+  "source_scope": "approved standalone home directories only"
+}

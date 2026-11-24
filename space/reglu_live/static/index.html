@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ReGLU Live</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  --bg: #f6f6f3; --panel: #ffffff; --ink: #1c1c1a; --muted: #6d6d67; --line: #e1e0da; --accent: #3048d0; --soft: #eceffc;
+  --learned: #3767e8; --model: #c98411; --compiled: #1f9a62; --skill: #b8661a; --skillbg: #fff1df;
+  --neg: #c2413a; --pos: #2f62d8; --zero: #ecebe6; --cur: #ffcc33;
+  --d0: #3048d0; --d1: #138a73; --d2: #8a3fb0;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --bg: #121211; --panel: #1b1b19; --ink: #ebeae4; --muted: #96958e; --line: #2f2f2b;
+    --accent: #8c9bff; --soft: #222744; --learned: #6d93ff; --model: #f0b24a; --compiled: #45cc8c; --skill: #f0a860;
+    --skillbg: #3a2a14; --neg: #ff7a70; --pos: #74a0ff; --zero: #262624; --cur: #ffd54a;
+    --d0: #8c9bff; --d1: #5fd0b8; --d2: #d39bf0; color-scheme: dark; }
+}
+:root[data-theme="dark"] { --bg: #121211; --panel: #1b1b19; --ink: #ebeae4; --muted: #96958e; --line: #2f2f2b;
+  --accent: #8c9bff; --soft: #222744; --learned: #6d93ff; --model: #f0b24a; --compiled: #45cc8c; --skill: #f0a860;
+  --skillbg: #3a2a14; --neg: #ff7a70; --pos: #74a0ff; --zero: #262624; --cur: #ffd54a;
+  --d0: #8c9bff; --d1: #5fd0b8; --d2: #d39bf0; color-scheme: dark; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 13.5px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+header { position: sticky; top: 0; z-index: 5; background: var(--bg); border-bottom: 1px solid var(--line); padding: 8px 16px; }
+h1 { font-size: 15px; margin: 0 12px 0 0; font-weight: 700; }
+h2 { font-size: 12.5px; margin: 0 0 6px; font-weight: 650; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.bar { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.bar label { display: flex; gap: 4px; align-items: center; color: var(--muted); font-size: 12.5px; }
+select, input { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 3px 5px; }
+input[type=number] { width: 48px; }
+.btn { font: inherit; color: inherit; border: 1px solid var(--line); background: var(--panel); border-radius: 7px; padding: 4px 10px; cursor: pointer; }
+.btn:hover:not(:disabled) { border-color: var(--muted); }
+.btn { text-decoration: none; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn:disabled { opacity: .45; cursor: default; }
+#status { font-size: 12px; color: var(--muted); margin-top: 4px; }
+#clock { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; }
+.hidden { display: none !important; }
+main { padding: 10px 16px 40px; display: grid; gap: 10px; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
+@media (max-width: 1100px) { main { grid-template-columns: minmax(0, 1fr); } }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 9px; padding: 9px 11px; min-width: 0; }
+.span2 { grid-column: 1 / -1; }
+.note { color: var(--muted); font-size: 12px; margin: 0 0 6px; }
+.legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 11.5px; color: var(--muted); }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; vertical-align: -1px; margin-right: 4px; }
+.k-learned { --k: var(--learned); } .k-model { --k: var(--model); } .k-compiled { --k: var(--compiled); }
+/* the model diagram */
+#diagram { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+.col { border: 1px solid var(--line); border-radius: 8px; padding: 5px; display: flex; flex-direction: column; gap: 3px; min-width: 0; transition: border-color .15s; }
+.col.now { border-color: var(--cur); box-shadow: 0 0 0 2px color-mix(in srgb, var(--cur) 45%, transparent); }
+.col.stale { opacity: .55; }
+.col.skillcol { background: color-mix(in srgb, var(--skillbg) 60%, transparent); }
+.colhead { font-weight: 650; font-size: 12px; display: flex; justify-content: space-between; gap: 4px; }
+.colhead small { color: var(--muted); font-weight: 400; }
+.box { position: relative; font-size: 11px; line-height: 1.2; padding: 3px 5px; border-radius: 5px; border-left: 3px solid var(--k);
+  /* kept: solid in the group's hue over the kept fraction; discarded by a selector: hatched, desaturated, over the rest */
+  --kd: color-mix(in srgb, var(--k) 40%, #8f8f8a);
+  background: linear-gradient(to right, color-mix(in srgb, var(--k) calc(var(--ka, 0) * 100%), var(--panel)) 0 var(--kept, 0%), transparent var(--kept, 0%)),
+    repeating-linear-gradient(135deg, color-mix(in srgb, var(--kd) calc(var(--da, 0) * 100%), var(--panel)) 0 3px, var(--panel) 3px 6px);
+  color: var(--ink); cursor: default;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-height: 18px; }
+.onlykept .box { --da: 0 !important; }
+.sw.hatch { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--learned) 40%, #8f8f8a) 0 2px, transparent 2px 4px); border: 1px solid var(--line); }
+.box .n { float: right; font-family: ui-monospace, Menlo, monospace; font-size: 10px; opacity: .8; margin-left: 4px; }
+.box.sel { outline: 2px solid var(--accent); }
+.heads { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; }
+.heads canvas { width: 100%; height: 22px; border-radius: 3px; background: var(--zero); display: block; }
+.heads div { font-size: 9.5px; color: var(--muted); text-align: center; }
+/* value strips */
+.strip { display: grid; grid-template-columns: 92px minmax(0, 1fr) 70px; gap: 6px; align-items: center; margin: 2px 0; }
+.strip .lab { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.strip canvas { width: 100%; height: 14px; display: block; border-radius: 2px; background: var(--zero); image-rendering: pixelated; cursor: crosshair; }
+.strip .rng { font-size: 10px; color: var(--muted); text-align: right; font-family: ui-monospace, Menlo, monospace; white-space: nowrap; overflow: hidden; }
+.strip.old { opacity: .5; }
+#readout { font-family: ui-monospace, Menlo, monospace; font-size: 12px; min-height: 18px; padding: 3px 6px; background: var(--soft); border-radius: 5px; margin: 4px 0 2px; white-space: pre-wrap; word-break: break-all; }
+#attn canvas { width: 100%; display: block; image-rendering: pixelated; cursor: crosshair; border-radius: 3px; background: var(--zero); }
+.banks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; }
+.banks canvas { width: 100%; height: 34px; display: block; image-rendering: pixelated; background: var(--zero); border-radius: 3px; cursor: crosshair; }
+.banks div { font-size: 11px; color: var(--muted); }
+table { border-collapse: collapse; width: 100%; }
+td, th { padding: 1px 5px; text-align: left; font-size: 12px; border-bottom: 1px dotted var(--line); }
+th { color: var(--muted); font-weight: 500; }
+td.num { text-align: right; font-family: ui-monospace, Menlo, monospace; }
+tr.chg td { background: color-mix(in srgb, var(--cur) 25%, transparent); }
+.logit { display: grid; grid-template-columns: 60px minmax(0, 1fr) 110px; gap: 6px; align-items: center; font-size: 12px; }
+.logit .b { height: 9px; background: var(--learned); border-radius: 2px; }
+.logit.top .b { background: var(--cur); }
+.cols2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+/* the token stream */
+.region { border-left: 3px solid var(--d0); padding: 2px 0 2px 8px; margin: 4px 0; }
+.region.d1 { border-color: var(--d1); margin-left: 12px; } .region.d2 { border-color: var(--d2); margin-left: 24px; }
+.rhead { font-size: 11px; color: var(--muted); }
+.toks { display: flex; flex-wrap: wrap; gap: 3px; }
+.tok { font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; padding: 0 4px; border-radius: 4px; border: 1px solid var(--line); background: var(--panel); }
+.tok.prompt { background: var(--soft); } .tok.forced { border-style: dashed; color: var(--muted); }
+.tok.model { border-color: var(--accent); } .tok.skill { background: var(--skillbg); border-color: var(--skill); color: var(--skill); }
+.tok.now { outline: 2px solid var(--cur); }
+.firing { font-size: 11px; color: var(--skill); background: var(--skillbg); border: 1px solid var(--skill); border-radius: 4px; padding: 0 5px; }
+/* code paths */
+#paths { max-height: 290px; overflow-y: auto; }
+.path { display: grid; grid-template-columns: 44px minmax(0, 1fr) 76px; gap: 6px; padding: 2px 0; border-bottom: 1px dotted var(--line); font-size: 12px; align-items: baseline; }
+.path a { color: var(--accent); text-decoration: none; font-family: ui-monospace, Menlo, monospace; }
+.path code { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+.path .who { font-size: 11px; color: var(--muted); }
+.path .k { border-left: 3px solid var(--k); padding-left: 5px; }
+.decision { padding: 5px 8px; border-radius: 6px; background: var(--soft); margin-bottom: 6px; font-size: 12.5px; }
+.decision b { font-family: ui-monospace, Menlo, monospace; }
+/* provenance groups and the timeline */
+#groups { max-height: 420px; overflow-y: auto; }
+.grp { display: grid; grid-template-columns: 150px minmax(0, 1fr) 150px; gap: 6px; align-items: center; font-size: 11.5px; padding: 1px 0; cursor: pointer; }
+.grp:hover { background: var(--soft); }
+.grp .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-left: 3px solid var(--k); padding-left: 5px; }
+.grp .bars { position: relative; height: 10px; background: var(--zero); border-radius: 2px; overflow: hidden; }
+.grp .bars i { position: absolute; left: 0; top: 0; bottom: 0; }
+.grp .bars i.kp { background: var(--k); }
+.grp .bars i.dc { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--k) 40%, #8f8f8a) 0 3px, transparent 3px 6px); }
+.onlykept .grp .bars i.dc { display: none; }
+.grp .bars i.ch { bottom: auto; height: 2px; background: var(--ink); opacity: .7; }
+.grp .bars i.nz { top: auto; height: 2px; background: var(--ink); opacity: .35; }
+.grp .num { font-family: ui-monospace, Menlo, monospace; font-size: 10.5px; color: var(--muted); text-align: right; white-space: nowrap; }
+#timelineWrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 5px; }
+#timeline { display: block; image-rendering: pixelated; }
+.check { font-size: 12px; }
+.ok { color: var(--compiled); } .bad { color: var(--neg); }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <h1>ReGLU live</h1>
+    <label>task <select id="kind">
+      <option value="leaf">leaf: a + b</option><option value="delegate">one child</option><option value="nested">child → grandchild</option>
+      <option value="siblings">two siblings</option><option value="chain">dependent call</option><option value="deep">depth-limit refusal</option></select></label>
+    <label>a <input id="a" type="number" min="0" max="30" value="4"></label>
+    <label>b <input id="b" type="number" min="0" max="30" value="9"></label>
+    <label id="lc">c <input id="c" type="number" min="0" max="30" value="5"></label>
+    <label id="ld">d <input id="d" type="number" min="0" max="30" value="6"></label>
+    <label>book <select id="book"><option value="0">A</option><option value="1">B</option><option value="2">number</option></select></label>
+    <label>skill <select id="mode"><option value="inline">inline (between blocks 2 and 3)</option><option value="token">token (forced)</option></select></label>
+    <label>Δ <input id="delta" type="number" value="0" min="-30" max="30" title="counterfactual: added to actor 1's skill result inside the circuit"></label>
+    <button class="btn" id="reset" type="button" disabled title="load the task into the state (tick 0)">Load task</button>
+    <button class="btn" id="step" type="button" disabled title="one microtick (key: .)">Step</button>
+    <button class="btn" id="steptok" type="button" disabled title="to the next finish (key: ,)">Step token</button>
+    <button class="btn primary" id="play" type="button" disabled title="key: space">Play</button>
+    <label>speed <input id="speed" type="range" min="1" max="60" value="10" style="width:90px"><span id="speedv" class="mono">10/s</span></label>
+    <button class="btn" id="end" type="button" disabled title="as fast as the executor goes">Run to end</button>
+    <label title="which gates' results the selectors keep, per microtick (one reverse sweep over the gates in the executor; about doubles a microtick's time)"><input type="checkbox" id="keptOn" checked> kept analysis</label>
+    <span id="clock"></span>
+    <a class="btn" id="otherView" href="3d.html" title="the same controls and worker frames, as a 3D model">3D view</a>
+  </div>
+  <div id="status">Starting…</div>
+</header>
+<main>
+  <section class="card span2">
+    <h2>The model, one microtick at a time</h2>
+    <p class="note">Six microticks per token: <b>begin</b> (the compiled clock chooses the token: a prompt token, a controller copy, the
+      skill's result or the argmax of the logits; the token is written to memory and embedded), <b>blocks 1–4</b> (one transformer block per
+      microtick), <b>finish</b> (final norm, logits, commit). <b>Every gate runs every microtick.</b> There is one block: its gates run on
+      every tick, and the phase selects which layer's weights and K/V bank it acts as; selectors (multiplexers, the cache's write enables)
+      decide which results are kept. Each box is a group of gates from one source op, split into
+      <span class="sw" style="background:var(--learned)"></span><b>ran, result kept</b> (it can reach the next state this tick; the
+      shade is how many of them changed) and <span class="sw hatch"></span><b>ran, discarded by a selector</b> (hatched); hues
+      <span class="sw" style="background:var(--learned)"></span>learned · <span class="sw" style="background:var(--model)"></span>model arithmetic ·
+      <span class="sw" style="background:var(--compiled)"></span>compiled. Hover for counts, click for the source lines.
+      <label style="display:inline-flex;gap:4px;align-items:center"><input type="checkbox" id="onlyKept"> show only kept</label></p>
+    <div id="diagram"></div>
+  </section>
+  <section class="card">
+    <h2>Token stream and actor regions</h2>
+    <div id="stream"></div>
+    <div class="legend" style="margin-top:6px"><span><span class="tok prompt">BOS</span> prompt</span><span><span class="tok forced">n5</span> controller copy</span>
+      <span><span class="tok model">n5</span> model's argmax</span><span><span class="tok skill">n5</span> skill token</span><span><span class="firing">+ = 5</span> skill fired</span>
+      <span><span class="tok now">·</span> current position</span></div>
+    <div id="answer" style="margin-top:6px"></div>
+  </section>
+  <section class="card">
+    <h2>Code paths this microtick</h2>
+    <div id="decision"></div>
+    <div class="bar" style="margin-bottom:4px"><label><input type="checkbox" id="onlyCompiled" checked> compiled only</label>
+      <span class="note" style="margin:0">source lines of <code>tfs/recurrent_actor.py</code> whose gates changed, by gates changed</span></div>
+    <div id="paths"></div>
+  </section>
+  <section class="card">
+    <h2>Residual stream and activations (exact wire values)</h2>
+    <div id="readout">hover a cell for its exact value</div>
+    <div id="strips"></div>
+  </section>
+  <section class="card">
+    <h2>Attention: 4 heads over positions</h2>
+    <p class="note">The last block's integer softmax (Q15: 32768 = 1), read from the probabilities' wires; the bottom row is the
+      region mask (the actor's own positions). Exact 0 is blank, exact 1 is yellow.</p>
+    <div id="attn"><canvas id="attnc" width="160" height="5"></canvas></div>
+    <div class="cols2" style="margin-top:8px">
+      <div><h2>Top logits</h2><div id="logits"></div></div>
+      <div><h2>Compiled skill</h2><div id="skill"></div><h2 style="margin-top:8px">Controller registers</h2><div id="regs"></div></div>
+    </div>
+  </section>
+  <section class="card">
+    <h2>K/V cache: 4 banks × 160 slots</h2>
+    <p class="note">One bank per block. Rows: the 4 heads' K scales, then V scales (read from the cache state); the slot written this
+      microtick is marked.</p>
+    <div class="banks" id="banks"></div>
+  </section>
+  <section class="card">
+    <h2>Provenance groups this microtick</h2>
+    <p class="note">Per source-op group (81): the gates <b>kept</b> for the next state (solid) and <b>discarded by a selector</b> (hatched),
+      changed (thin top line), nonzero (thin bottom line). Counted in the executor during the step; kept is reachability from the next
+      state through factors that are not zero this tick (docs/reglu_live_viewer.md).</p>
+    <div id="groups"></div>
+  </section>
+  <section class="card span2">
+    <h2>Timeline: gates changed per group per microtick</h2>
+    <div id="timelineWrap"><canvas id="timeline" width="10" height="10"></canvas></div>
+    <div class="legend" style="margin-top:4px" id="tlLegend"></div>
+  </section>
+  <section class="card span2 check" id="about"></section>
+</main>
+<script type="module" src="./app.js"></script>
+</body>
+</html>

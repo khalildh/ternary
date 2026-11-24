@@ -1,0 +1,16 @@
+# Offline actual projector proof; no network, actor wake or model invocation.
+import skill_provider_tape as Tape
+import skill_runtime as S
+let a=args()
+let payload=load_tensor(a[0],"int8",1)
+let projector=S.load(a[1])
+let low=parse_int(a[3])
+let high=parse_int(a[4])
+let base=parse_int(a[5])
+let row=zeros("int64",[3+high-low])
+let output=zeros("int64",[len(payload)+2,len(projector.output)])
+for slot in 0..len(output) {
+    launch(Tape.stage_window,1,payload,row,len(payload),slot,low,high,base,300,256)
+    assign(output[slot],S.step_enabled(projector,row,tensor([1],"int64")))
+}
+save_tensor(a[2],output)

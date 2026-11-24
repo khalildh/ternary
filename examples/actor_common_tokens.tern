@@ -1,0 +1,70 @@
+# Token-native common ingress. Raw ByteLevel pieces stay bytes, including split
+# UTF8 scalars; JSON/schema decisions remain the existing strict trit circuits.
+import actor_common as C
+import skill_runtime as S
+
+type Tokens = { parser: C.Common, graph: S.Engine, input: tensor[int64,1], spans: tensor[int64,1],
+    bytes: tensor[int64,1], dimensions: tensor[int64,1], raw_count: tensor[int64,1], byte: tensor[int64,1], max_piece: int }
+fn load(parser: C.Common,codec: str,selector: str) -> Tokens {
+    let spans = load_tensor(codec+"/token_piece_offsets.npy","int64",2)
+    let bytes = load_tensor(codec+"/token_piece_bytes.npy","int64",1)
+    let dimensions = tensor([len(spans),len(bytes)],"int64")
+    let graph = S.load(selector)
+    assert(graph.inputs == 6 & len(graph.output) == 4,"common token selector shape")
+    let largest = tmax(transpose(spans,[1,0])[1])
+    return Tokens { parser: parser,graph: graph,input: zeros("int64",[6]),spans: reshape(spans,[2*len(spans)]),
+        bytes: bytes,dimensions: dimensions,raw_count: zeros("int64",[1]),byte: zeros("int64",[1]),max_piece: largest }
+}
+fn new_context(parent: Tokens,parser: C.Common) -> Tokens {
+    assert(parser.size == parent.parser.size & parser.capacity == parent.parser.capacity,"common private parser profile")
+    return Tokens { parser: parser,graph: S.new_context(parent.graph),input: zeros("int64",[6]),
+        spans: parent.spans,bytes: parent.bytes,dimensions: parent.dimensions,raw_count: zeros("int64",[1]),
+        byte: zeros("int64",[1]),max_piece: parent.max_piece }
+}
+gpu kernel lookup(input: buf[int64],spans: buf[int64],dimensions: buf[int64],count: buf[int64],
+                  token: buf[int64],outer: buf[int64]) group 1 {
+    input[0] = count[0]
+    input[1] = -1
+    input[2] = 0
+    input[3] = 0
+    input[4] = 0
+    input[5] = outer[0]
+    if token[0] >= 0 & token[0] < dimensions[0] {
+        input[1] = token[0]
+        input[2] = spans[2*token[0]]
+        input[3] = spans[2*token[0]+1]
+        input[4] = 1
+    }
+}
+gpu kernel copy_count(output: buf[int64],count: buf[int64]) group 1 { count[0] = output[0] }
+gpu kernel piece_byte(output: buf[int64],bytes: buf[int64],byte: buf[int64],cursor: int64,n: int64) group 1 {
+    byte[0] = -1
+    let offset = output[2]+cursor
+    if output[3] == 0 & offset >= 0 & offset < n { byte[0] = bytes[offset] }
+}
+fn reset(s: Tokens) {
+    C.reset(s.parser)
+    assign(s.raw_count,zeros("int64",[1]))
+}
+fn feed(s: Tokens,token: tensor[int64,1],outer: tensor[int64,1]) {
+    assert(len(token) == 1 & len(outer) == 1,"common token ingress shape")
+    gpu_batch_begin()
+    launch(lookup,1,s.input,s.spans,s.dimensions,s.raw_count,token,outer)
+    launch(S.begin_position,1,s.graph.clock,0)
+    S.execute(s.graph,0,s.input)
+    launch(copy_count,1,s.graph.output,s.raw_count)
+    gpu_batch_end()
+    # Only a bounded compiled replay length crosses the device/host boundary.
+    let count = s.graph.output[1]
+    assert(count >= 0 & count <= s.max_piece,"common token replay count")
+    let eof = tensor([0],"int64")
+    for cursor in 0..count {
+        gpu_batch_begin()
+        launch(piece_byte,1,s.graph.output,s.bytes,s.byte,cursor,len(s.bytes))
+        gpu_batch_end()
+        let parsed = C.step(s.parser,s.byte,eof)
+    }
+}
+fn finish(s: Tokens) -> tensor[int64,1] {
+    return C.step(s.parser,tensor([0],"int64"),tensor([1],"int64"))
+}

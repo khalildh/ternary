@@ -1,0 +1,81 @@
+# BASE PREPARED_BYTE_DATA OUT DOCUMENTS MAX_SYMBOLS GPU
+# Original M5c teacher-forced likelihood on exactly the H-Net document windows.
+# No tool frames are counted as language bytes, no changed tokenizer denominator.
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+import train_files as Files
+let a = args()
+assert(len(a) == 6 || len(a) == 7, "tryte baseline: BASE DATA OUT DOCUMENTS MAX_SYMBOLS GPU [OFFSET]")
+let offset = 0
+if len(a) == 7 { offset = parse_int(a[6]) }
+let count = parse_int(a[3])
+let maximum = parse_int(a[4])
+let gpu = a[5] == "1"
+assert(count > 0 & count <= 1024 & maximum >= 8 & maximum <= 2048, "tryte baseline: document/window budget")
+assert(-gpu || env("TERN_DEVICE") == "gpu", "baseline GPU needs explicit TERN_DEVICE=gpu")
+assert(Files.make_dir(a[2]) == 0, "tryte baseline needs fresh output directory")
+let ids = load_tensor(a[1] + "/legacy_ids.npy", "int32", 1)
+let mask = load_tensor(a[1] + "/legacy_mask.npy", "int8", 1)
+let docs = load_tensor(a[1] + "/documents.npy", "int64", 2)
+let offsets = load_tensor(a[1] + "/legacy_offsets.npy", "int64", 1)
+let byte_flags = load_tensor(a[1] + "/byte_flags.npy", "int8", 1)
+let controls = load_tensor(a[1] + "/controls.npy", "int8", 1)
+assert(offset >= 0 & offset + count <= len(docs), "tryte baseline: cannot repeat held-out documents")
+let base = Dec.load_cfg(a[0])
+assert(len(controls) == base.V, "tryte baseline: data vocabulary differs")
+HM.forward_only()
+HM.use_gathered()
+let parameters = Dec.load_params_frozen(base, a[0])
+Dec.load_window(base, a[0])
+let rg = Dec.load_rope_glob(a[0])
+for dir in [a[0] + "/..", a[0]] {
+    if file_exists(dir + "/qlevels.npy") { HM.set_qlevels(load_tensor(dir + "/qlevels.npy", "int64", 1)[0]) }
+    if file_exists(dir + "/ropeint.npy") { HM.set_rope_int(load_tensor(dir + "/ropeint.npy", "int64", 1)[0]) }
+    if file_exists(dir + "/rope.npy") {
+        let r = load_tensor(dir + "/rope.npy", "int64", 1)
+        if r[0] > 0 { HM.set_yarn(r[0], r[1]) }
+    }
+    if file_exists(dir + "/codegate.npy") { HM.set_codegate_rec(load_tensor(dir + "/codegate.npy", "int64", 1)) }
+}
+let result = zeros("float64", [count, 8])
+for d in 0..count {
+    let doc = docs[offset + d]
+    let old_start = doc[0]
+    let old_end = doc[1]
+    while offsets[old_end] - doc[2] > maximum + 1 { old_end = old_end - 1 }
+    let n = old_end - old_start - 1
+    assert(n > 0, "tryte baseline: empty window")
+    let input = cast(ids[old_start..old_end - 1], "int64")
+    let target = where(eq(mask[old_start + 1..old_end], 1), cast(ids[old_start + 1..old_end], "int64"), -1)
+    let start = clock_ns()
+    let c = Dec.with_bt(base, 1, n)
+    let X = HM.ctx(c, gpu)
+    if gpu { HM.gpu_sync(X, parameters) }
+    HM.inference_only(X)
+    if gpu { gpu_batch_begin() }
+    HM.forward(X, parameters, input, target)
+    if gpu { gpu_batch_end() }
+    let byte_nll = 0.0
+    let control_nll = 0.0
+    let bytes = 0
+    for j in 0..n {
+        if target[j] < 0 { continue }
+        let loss = float(X.LOSS[j]) / 65536.0
+        let id = target[j]
+        if controls[id] != 0 { control_nll = control_nll + loss } else {
+            byte_nll = byte_nll + loss
+            let at = old_start + j + 1
+            let nbytes = 0
+            for k in offsets[at]..offsets[at + 1] { nbytes = nbytes + byte_flags[k] }
+            assert(nbytes > 0, "tryte baseline BPB requires byte-mode corpus")
+            bytes = bytes + nbytes
+        }
+    }
+    let duration = float(clock_ns() - start) / 1000000000.0
+    assign(result[d], tensor([float(d), float(old_start), float(old_end), float(n),
+        float(bytes), byte_nll, control_nll, duration], "float64"))
+    print(format("baseline doc={} old_start={} old_end={} tokens={} bytes={} byte_nll={} control_nll={} seconds={}",
+        d, old_start, old_end, n, bytes, byte_nll, control_nll, duration))
+}
+save_tensor(a[2] + "/documents.npy", result)
+write_file(a[2] + "/configuration.txt", join(a, "\n") + "\n")

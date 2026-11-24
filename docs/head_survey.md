@@ -72,7 +72,9 @@ The rules, each choosing one key per query:
 - `sink`: position 0.
 - `prev`: q - 1.
 - `self`: q.
-- `offset-k`: q - k, for the best k in 2..`max_offset`, measured on queries q >= k.
+- `offset-k`: q - k, for the k in 2..`max_offset` whose position is the argmax on the most queries, measured on
+  queries q >= k. (Choosing the k with the best share instead let a k near T win on its one or two queries: a sink
+  head came out as `offset-63` with fidelity 1 on 64-token windows, docs/tfs_lens.md.)
 - `same`: the most recent earlier occurrence of the query's token.
 - `induction`: the position after `same`'s position.
 - `set`: the most recent key at or before q whose token is in the head's token set (a delimiter head).

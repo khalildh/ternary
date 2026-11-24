@@ -1,0 +1,125 @@
+# Exact token-stream dictionary skill. All keys and definitions are compiled
+# into trit ReGLU connections; host code supplies only the token stream.
+# dictionary_tool_net.tern LO V KEY_TOKEN_IDS.tsv OUTPUT_DIR
+import wire as W
+import toolnet as T
+from toolnet import tok_feat, pos_feat, latest, abs_head, eqb, andb, kr
+let a = args()
+assert(len(a) == 4, "dictionary_tool_net LO V TOKEN_ENTRIES.tsv OUT")
+let lo = parse_int(a[0])
+let V = parse_int(a[1])
+fn ids(s: str) -> list[int] {
+    let out: list[int] = []
+    for x in split(s, ",") { push(out, parse_int(x)) }
+    return out
+}
+let entries: list[(list[int], list[int])] = []
+let bodies: list[list[int]] = []
+let body_ids: list[int] = []
+let body_seen: map[str, int] = map_new()
+let M = 0
+for line in split(read_file(a[2]), "\n") {
+    if len(line) > 0 {
+        let fields = split(line, "\t")
+        let key = ids(fields[0])
+        let body = ids(fields[1])
+        push(entries, (key, body))
+        let bid = match map_get(body_seen, fields[1]) {
+            Some(i) => i
+            None => {
+                let i = len(bodies)
+                map_set(body_seen, fields[1], i)
+                push(bodies, body)
+                i
+            }
+        }
+        push(body_ids, bid)
+        M = max(M, len(key))
+    }
+}
+assert(M > 0 & M <= 8 & len(entries) > 0, "dictionary: key length outside 1..8 tokens")
+let nb = T.bitlen_of(V - 1)
+let offs: list[int] = []
+for i in 1..M + 1 { push(offs, -i) }
+let g = T.new_graph(nb, ["MARK", "CALL", "EQ"], offs)
+let c = g.c
+let pos = pos_feat(g, "pos")
+let am = latest(g, "last_mark", tok_feat(g, "MARK"), [tok_feat(g, "EQ")])[0]
+let call = latest(g, "last_call", tok_feat(g, "CALL"), [tok_feat(g, "CALL"), pos])
+let distance = W.w_lin(c, [(pos, 1), (call[1], -1)], 0)
+let code: list[int] = []
+for b in 0..nb { push(code, tok_feat(g, format("code{}", b))) }
+let slots: list[list[int]] = []
+for i in 0..M {
+    let (x, y, z, ss) = T.off_digits(g, -(i + 1))
+    push(slots, abs_head(g, format("key{}", i), x, y, z, [(ss, 1)], code))
+}
+let grouped: list[list[(int, int)]] = []
+for _ in bodies { push(grouped, []) }
+let cached: map[int, int] = map_new()
+for e in 0..len(entries) {
+    let entry = entries[e]
+    let key = entry.0
+    let yes = [call[0], eqb(c, distance, len(key) + 1)]
+    for i in 0..len(key) {
+        let token = key[len(key) - 1 - i]
+        let ck = i * V + token
+        let same = match map_get(cached, ck) {
+            Some(w) => w
+            None => {
+                let terms: list[(int, int)] = []
+                let x = token
+                for b in 0..nb {
+                    let sign = -1
+                    if x % 2 != 0 { sign = 1 }
+                    push(terms, (slots[i][b], sign))
+                    x = (x - abs(x % 2)) / 2
+                }
+                let w = eqb(c, W.w_lin(c, terms, 0), nb)
+                map_set(cached, ck, w)
+                w
+            }
+        }
+        push(yes, same)
+    }
+    push(grouped[body_ids[e]], (andb(c, yes, []), 1))
+}
+# Aliases share one match wire and one definition ROM. Exact distinct keys
+# cannot both match, so the sum remains a bit for well-formed dictionaries.
+let matches: list[int] = []
+for terms in grouped { push(matches, W.w_lin(c, terms, 0)) }
+let carry = latest(g, "answer", tok_feat(g, "EQ"), concat([pos], matches))
+let offset = W.w_lin(c, [(pos, 1), (carry[0], -1)], 0)
+let ot: list[list[(int, int)]] = []
+for b in 0..nb { push(ot, []) }
+let fire_terms: list[(int, int)] = []
+let notfound: list[int] = []
+let pos_cache: map[int, int] = map_new()
+for i in 0..len(bodies) {
+    let text = bodies[i]
+    push(notfound, carry[i + 1])
+    for j in 0..len(text) + 1 {
+        let at = match map_get(pos_cache, j) {
+            Some(w) => w
+            None => {
+                let w = eqb(c, offset, j)
+                map_set(pos_cache, j, w)
+                w
+            }
+        }
+        let cs = andb(c, [am, carry[i + 1], at], [])
+        let token = lo + 2
+        if j < len(text) { token = text[j] }
+        T.emit(ot, cs, token)
+        push(fire_terms, (cs, 1))
+    }
+}
+let missing = andb(c, [am, eqb(c, offset, 0)], notfound)
+T.emit(ot, missing, lo + 3)
+push(fire_terms, (missing, 1))
+let fire = W.w_lin(c, fire_terms, 0)
+let out: list[int] = []
+for b in 0..nb { push(out, W.w_lin(c, ot[b], 0)) }
+let built = T.built(g, "dictionary", nb, lo, 4, out, fire, kr(c, nb, [(fire, -1)], 1))
+print(T.summary(built))
+T.export(built, a[3])
