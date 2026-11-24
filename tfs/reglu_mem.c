@@ -84,7 +84,7 @@ int reglu_mem_tick(void *p, int64_t *regs, int64_t *mem, int64_t skip, int64_t *
         const int64_t *q = c->pi + k * IP_N;
         int64_t n = q[IP_FB] - q[IP_FA];
         const int64_t *fw = c->fw + q[IP_FA];
-        if (q[IP_KIND] == 0) { v[fw[0]] = regs[q[IP_REG]]; continue; }
+        if (q[IP_KIND] == 0) { for (int64_t j = 0; j < n; ++j) v[fw[j]] = regs[q[IP_REG] + j]; continue; }
         const int64_t *ben = c->benign + q[IP_BENIGN];
         const int64_t *src = ben;
         if (unit_on(c, regs, q[IP_UNIT])) {
@@ -149,7 +149,8 @@ int reglu_mem_tick(void *p, int64_t *regs, int64_t *mem, int64_t skip, int64_t *
     memcpy(c->next, regs, (size_t)c->nregs * sizeof(int64_t));
     for (int64_t k = 0; k < c->npo; ++k) {
         const int64_t *q = c->po + k * OP_N;
-        if (q[OP_KIND] == 0) c->next[q[OP_REG]] = v[c->yw[q[OP_YA]]];
+        if (q[OP_KIND] == 0)
+            for (int64_t j = 0; j < q[OP_YB] - q[OP_YA]; ++j) c->next[q[OP_REG] + j] = v[c->yw[q[OP_YA] + j]];
     }
     int64_t total = 0;
     for (int64_t k = 0; k < F_N; ++k) total += faults[k];

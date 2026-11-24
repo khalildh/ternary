@@ -26,6 +26,7 @@ from .flat_reglu import Network
 from .reglu_block_ops import IV, Lo, cat, stack
 from .reglu_hybrid import E_MAX, G_MAX
 from . import reglu_mem_layout as ML
+from . import reglu_agent as AG
 
 I32M = (1 << 31) - 1
 M32 = (1 << 32) - 1
@@ -310,6 +311,11 @@ def tick_fn(sh, B_out=None):
     tb = np.asarray(sh.table)
     W8B = (-127, 127)
     info = B_out if B_out is not None else {}
+    lay0 = ML.Layout(sh)
+    agent_src = None
+    if getattr(sh, 'answer', False):
+        assert sh.latent == AG.D.CUT, 'answering: the latent shift is the skill\'s, after block CUT'
+        agent_src = AG.sources()
 
     def fn(L, port):
         out = {}
@@ -325,8 +331,9 @@ def tick_fn(sh, B_out=None):
         dom = R_('dom', 0, 1 << 40)
         en = {u: R_('en.' + u, 0, 1) for u in UNITS}
         Fl, Fpos = R_('F.l', 0, NL - 1), R_('F.pos', 0, T - 1)
-        R_('F.i', 0, N - 1)                  # (an address only)
-        Hi = R_('H.i', 0, N - 1)
+        Nall = N + lay0.NA                   # (with the answer rows)
+        R_('F.i', 0, Nall - 1)               # (an address only)
+        Hi = R_('H.i', 0, Nall - 1)
         Bl, Bpos, Bi = R_('B.l', 0, NL - 1), R_('B.pos', 0, T - 1), R_('B.i', 0, N - 1)
         Di, Dl = R_('DW.i', 0, N - 1), R_('DW.l', 0, NL - 1)
         R_('U.sweep', 0, 1)
@@ -339,9 +346,16 @@ def tick_fn(sh, B_out=None):
                 R_(f'U.{kind}{s}.g', 0, sum(mats[n][0] for n in tens) - 1)
         gtid = R_('U.g.tid', 0, len(gains) - 1)
         R_('U.g.ok', 0, 1)
-        mode, traj = R_('mode', 0, 1), R_('traj', ML.CAND, ML.NV - 1)
+        ANS = bool(getattr(sh, 'answer', False))
+        mode, traj = R_('mode', 0, 2 if ANS else 1), R_('traj', ML.CAND, ML.NV - 1)
         R_('tpar', 0, 1)
         R_('tparw', 0, 1)
+        R_('wver', 0, ML.NV - 1)
+        if ANS:
+            dmode, aver = R_('dmode', 0, 2), R_('aver', 0, 1)
+            for k_ in ('F.ans', 'H.train', 'H.ans', 'A.shiftw'):
+                R_(k_, 0, 1)
+            R_('A.i', 0, N + lay0.NA - 1)
         viol = {}
 
         def unit(name):
@@ -359,20 +373,53 @@ def tick_fn(sh, B_out=None):
         rkey = {n: L.key(sh.seed + ((1000 + HY.rule_index(c, n)) << 32), t1) for n in list(mats) + gains}
         # the mode: training ticks advance tau; an idle tick holds it at 0; the judge's request (a protected region the
         # program only reads) takes effect at a step boundary
-        mode_req = port('S.mode_req', (1,), 0, 1).reshape(())
-        last = L.band(L.eq(tau, sh.ticks - 1), mode)
-        tau1 = L.fact(L.mul(L.mul(L.addk(tau, 1), L.bnot(last)), mode), 0, sh.ticks - 1)
-        mode1 = L.select(L.eq(tau1, 0), mode_req, mode)
+        mode_req = port('S.mode_req', (1,), 0, 2 if ANS else 1).reshape(())
+        tr = L.eq(mode, 1) if ANS else mode
+        last = L.band(L.eq(tau, sh.ticks - 1), tr)
+        tau1 = L.fact(L.mul(L.mul(L.addk(tau, 1), L.bnot(last)), tr), 0, sh.ticks - 1)
+        if ANS:     # the agent answers: its state machine (tfs/reglu_agent.py), holding while it does not
+            an = L.eq(mode, 2)
+            alog = port('S.alog', (V,), -I32M, I32M)
+            anext, ainfo = AG.agent_part(L, R_, port, agent_src, alog, dmode, an, NL, D)
+            out.update({'reg.' + k_: v for k_, v in anext.items()})
+            ph1 = anext['a.phase']
+            boundary = L.lin((L.eq(mode, 0), 1), (L.band(tr, L.eq(tau1, 0)), 1), (L.band(an, L.eq(ph1, 0)), 1))
+        else:
+            boundary = L.eq(tau1, 0)
+        mode1 = L.select(boundary, mode_req, mode)
         t_1 = L.add(t, last)
         nxt = decode_gates(L, sh, tau1)
+        tr1 = L.eq(mode1, 1) if ANS else mode1
         for u in UNITS:
-            nxt['en.' + u] = L.mul(nxt['en.' + u], mode1)
+            nxt['en.' + u] = L.mul(nxt['en.' + u], tr1)
         tp = L.udiv_c(t_1, 2)[1]
-        nxt.update(mode=mode1, traj=traj, tpar=tp, tparw=L.bnot(tp))
+        nxt.update(mode=mode1, traj=traj, tpar=tp, tparw=L.bnot(tp), wver=traj)
+        if ANS:     # the next tick's answer tasks: F on a block phase, H on finish, at the actor's owner-block row
+            an1 = L.eq(mode1, 2)
+            ansF = L.band(an1, L.ge(ph1, 1), L.bnot(L.ge(ph1, NL + 1)))
+            ansH = L.band(an1, L.eq(ph1, NL + 1))
+            own, loc = anext['a.ctx_owner'], anext['a.ctx_local']
+            beyond = L.band(L.lin((ansF, 1), (ansH, 1)), L.lin((L.ge(own, lay0.owners), 1), (L.ge(loc, lay0.owner_slots), 1)))
+            L.viol.append(beyond.reshape(-1))     # (an actor past its owner block: a fault, never another's keys)
+            oc, lc_ = L.mink(own, lay0.owners - 1), L.mink(loc, lay0.owner_slots - 1)
+            ai = L.fact(L.lin((L.mulc(oc, T), 1), (lc_, 1), (L.const(N), 1)), N, N + lay0.NA - 1)
+            nxt['F.l'] = L.select(ansF, L.fact(L.addk(L.mink(L.maxk(ph1, 1), NL), -1), 0, NL - 1), nxt['F.l'])
+            nxt['F.pos'] = L.select(ansF, L.fact(lc_, 0, T - 1), nxt['F.pos'])
+            nxt['F.i'] = L.select(ansF, ai, nxt['F.i'])
+            nxt['H.i'] = L.select(ansH, ai, nxt['H.i'])
+            nxt['H.train'] = nxt['en.H']
+            nxt['en.F'] = L.lin((nxt['en.F'], 1), (ansF, 1))
+            nxt['en.H'] = L.lin((nxt['en.H'], 1), (ansH, 1))
+            first = L.band(an1, L.eq(anext['a.at'], 0), L.eq(ph1, 0))
+            aver1 = L.select(first, port('S.ptr', (1,), 0, 1).reshape(()), aver)
+            nxt.update({'F.ans': ansF, 'H.ans': ansH, 'A.i': ai, 'A.shiftw': L.band(an1, L.eq(ph1, 1)),
+                        'aver': aver1, 'dmode': dmode, 'wver': L.select(an1, aver1, traj)})
+            out['A.shift'] = ainfo['delta']
+            out['reg.a_stopped'] = L.mul(ainfo['stopped'], an)       # (the phase machine's stop: for the host)
         out['reg.t'], out['reg.tau'] = t_1, tau1
         for k_, v in nxt.items():
             out['reg.' + k_] = v
-        lay = ML.Layout(sh)
+        lay = lay0
 
         def affine(spec, regs):
             terms = [(regs[r], c_) for c_, r in spec['terms'] if regs[r].hi != 0 or regs[r].lo != 0]
@@ -404,7 +451,10 @@ def tick_fn(sh, B_out=None):
         l0 = loh[0]
         lat = loh[sh.latent] if sh.latent is not None else L.zeros(())
         x = port('F.x', (D,), -I32M, I32M)
-        toh = stack(onehot_list(L, port('F.tok', (), 0, V - 1), V))       # (the token's row by its one-hot: no
+        ftok = port('F.tok', (), 0, V - 1)
+        if ANS:     # (answering: the token the agent chose at begin, latched in its registers)
+            ftok = L.select(reg['F.ans'], reg['a.ctx_token'], ftok)
+        toh = stack(onehot_list(L, ftok, V))       # (the token's row by its one-hot: no
         E8 = pick_row(L, port('F.E8', (V, D), *W8B), toh)                  # data-dependent address)
         eE = pick_row(L, port('F.eE', (V, 1), 1, E_MAX), toh).reshape(())
         x0 = L.clip(L.rshr_c(L.mul(E8, bc(eE, (D,))), 16), -I32M, I32M)
@@ -464,6 +514,8 @@ def tick_fn(sh, B_out=None):
         pmE, nmE = port('H.pm', (V,), 0, uE.hi), port('H.nm', (V,), uE.lo, 0)
         gab = pow2_above(N * max(-dgf.lo, dgf.hi))
         gacc = port('H.gacc', (D,), -gab, gab)
+        if ANS:
+            out['H.logits'] = logits.reshape(V)
         out.update({'H.dx': dxh.reshape(D), 'H.fq': hf['q'].reshape(D), 'H.uE': uE, 'H.pm': L.maximum(pmE, uE),
                     'H.nm': L.minimum(nmE, uE), 'H.gacc': L.add(gacc, dgf)})
         info['uE'] = (uE.lo, uE.hi)

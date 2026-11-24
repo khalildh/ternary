@@ -38,10 +38,15 @@ class Layout:
             raise NotImplementedError('only mode switches at step boundaries are built')
         self.owner_slots, self.owners, self.mode_switch = owner_slots, owners, mode_switch
         self.sh = sh
+        self.answer = bool(getattr(sh, 'answer', False))
+        if self.answer and owner_slots > sh.T:
+            raise NotImplementedError('owner blocks wider than the training window')
         V, D, NL, H, F, T, N = sh.V, sh.D, sh.NL, sh.H, sh.F, sh.T, sh.N
         F2 = F * F
         DH = sh.DH
         self.F2 = F2
+        self.NA = owners * T if self.answer else 0      # the answer rows: owner o's local position j at N + o T + j
+        Nt = N + self.NA
         mats = {n: r for n, r, _ in sh.mats}
         self.wide = [n for n, _, _ in sh.mats if not n.endswith('.C')]
         self.ctens = [n for n, _, _ in sh.mats if n.endswith('.C')]
@@ -68,16 +73,16 @@ class Layout:
                  **{'r2lo/w': (NV, RW), 'r2hi/w': (NV, RW), 'r2lo/c': (NV, RC), 'r2hi/c': (NV, RC),
                     'r2lo/g': (NV, NG), 'r2hi/g': (NV, NG)}, c=(NV, self.NT, 2))
         self.versioned = set(R)
-        R.update(x=(N, NL + 1, D), K=(NL, N, D), Vv=(NL, N, D), fq=(N, D), uE=(N, V), dxh=(N, D), dxb=(N, D),
+        R.update(x=(Nt, NL + 1, D), K=(NL, Nt, D), Vv=(NL, Nt, D), fq=(N, D), uE=(N, V), dxh=(N, D), dxb=(N, D),
                  aK=(NL, T, D), aV=(NL, T, D), uq=(N, NL, 3 * D), uo=(N, NL, D), ux=(N, NL, 2 * F), uc=(N, NL, D),
                  dE=(V, D), Gw=(RW, D), Gc=(RC, F2), kw=(RW,), Mw=(RW,), kc=(RC,), Mc=(RC,), gacc=(NG, D),
                  S2w=(len(self.wide), self.nsl, 3), S2c=(len(self.ctens), self.nsl, 3), S2g=(NG, 1, 3),
-                 tok=(N,), tgt=(N,), shift=(N, D), rope=(T, DH // 2, 2), judge=(4,))
+                 tok=(Nt,), tgt=(Nt,), shift=(Nt, D), rope=(T, DH // 2, 2), judge=(4,), alog=(V,))
         R['pm/E'] = R['nm/E'] = (V,)
         for s in SITES:
             R['pm/' + s] = R['nm/' + s] = (NL * self.ROWS[s],)
         for k, wd in self.tape_w.items():
-            R[k] = (N, NL, wd)
+            R[k] = (Nt, NL, wd)
         self.regions = R
         self.rom = {'rope'}
         self.judge = {'judge'}            # [mode request, reserved...]: the judge's configuration
@@ -111,41 +116,43 @@ class Layout:
         def W(port, region, terms=(), const=0, en=()):
             wr[port] = dict(region=region, terms=list(terms), const=int(const), en=list(en))
         tv = lambda r: [(self._vs(r), 'traj')]  # noqa: E731
+        wv = lambda r: [(self._vs(r), 'wver')]  # noqa: E731   (the forward's weights: traj, or the pinned live one)
+        Nt = N + self.NA
         # ---------------- F
         R('F.x', 'x', [((NL + 1) * D, 'F.i'), (D, 'F.l')])
-        R('F.E8', 'W8w', tv('W8w'))
-        R('F.eE', 'ew', tv('ew'))
+        R('F.E8', 'W8w', wv('W8w'))
+        R('F.eE', 'ew', wv('ew'))
         R('F.tok', 'tok', [(1, 'F.i')])
-        R('F.ga', 'Pg', tv('Pg') + [(2 * D, 'F.l')])
-        R('F.gm', 'Pg', tv('Pg') + [(2 * D, 'F.l')], D)
+        R('F.ga', 'Pg', wv('Pg') + [(2 * D, 'F.l')])
+        R('F.gm', 'Pg', wv('Pg') + [(2 * D, 'F.l')], D)
         for p in ('F', 'B'):
             for s in ('qkv', 'o', 'xy'):
-                R(f'{p}.W{s}', 'W8w', tv('W8w') + [(LS * D, f'{p}.l')], (V + self.OFF[s]) * D)
-                R(f'{p}.e{s}', 'ew', tv('ew') + [(LS, f'{p}.l')], V + self.OFF[s])
-            R(f'{p}.WC', 'W8c', tv('W8c') + [(D * F2, f'{p}.l')])
-            R(f'{p}.eC', 'ec', tv('ec') + [(D, f'{p}.l')])
+                R(f'{p}.W{s}', 'W8w', wv('W8w') + [(LS * D, f'{p}.l')], (V + self.OFF[s]) * D)
+                R(f'{p}.e{s}', 'ew', wv('ew') + [(LS, f'{p}.l')], V + self.OFF[s])
+            R(f'{p}.WC', 'W8c', wv('W8c') + [(D * F2, f'{p}.l')])
+            R(f'{p}.eC', 'ec', wv('ec') + [(D, f'{p}.l')])
             R(f'{p}.cs', 'rope', [(DH, f'{p}.pos')])
             for k, rg in (('K', 'K'), ('V', 'Vv')):
-                R(f'{p}.{k}', rg, [(N * D, f'{p}.l'), (D, f'{p}.i'), (-D, f'{p}.pos')])
+                R(f'{p}.{k}', rg, [(Nt * D, f'{p}.l'), (D, f'{p}.i'), (-D, f'{p}.pos')])
         R('F.shift', 'shift', [(D, 'F.i')])
         en = [('reg', 'en.F')]
         W('F.x0', 'x', [((NL + 1) * D, 'F.i')], 0, en + [('eq', 'F.l', 0)])
         W('F.x', 'x', [((NL + 1) * D, 'F.i'), (D, 'F.l')], D, en)
         for k, wd in self.tape_w.items():
             W('F.' + k, k, [(NL * wd, 'F.i'), (wd, 'F.l')], 0, en)
-        W('F.K', 'K', [(N * D, 'F.l'), (D, 'F.i')], 0, en)
-        W('F.V', 'Vv', [(N * D, 'F.l'), (D, 'F.i')], 0, en)
+        W('F.K', 'K', [(Nt * D, 'F.l'), (D, 'F.i')], 0, en)
+        W('F.V', 'Vv', [(Nt * D, 'F.l'), (D, 'F.i')], 0, en)
         # ---------------- H
         R('H.x', 'x', [((NL + 1) * D, 'H.i')], NL * D)
-        R('H.gf', 'Pg', tv('Pg'), (NG - 1) * D)
-        R('H.E8', 'W8w', tv('W8w'))
-        R('H.eE', 'ew', tv('ew'))
+        R('H.gf', 'Pg', wv('Pg'), (NG - 1) * D)
+        R('H.E8', 'W8w', wv('W8w'))
+        R('H.eE', 'ew', wv('ew'))
         R('H.tgt', 'tgt', [(1, 'H.i')])
         h0 = ('eq', 'H.i', 0)
         R('H.pm', 'pm/E', zp=h0)
         R('H.nm', 'nm/E', zp=h0)
         R('H.gacc', 'gacc', (), (NG - 1) * D, zp=h0)
-        en = [('reg', 'en.H')]
+        en = [('reg', 'en.H')] + ([('reg', 'H.train')] if self.answer else [])
         W('H.dx', 'dxh', [(D, 'H.i')], 0, en)
         W('H.fq', 'fq', [(D, 'H.i')], 0, en)
         W('H.uE', 'uE', [(V, 'H.i')], 0, en)
@@ -160,8 +167,8 @@ class Layout:
         R('B.x', 'x', [((NL + 1) * D, 'B.i'), (D, 'B.l')])
         R('B.dxh', 'dxh', [(D, 'B.i')])
         R('B.dxb', 'dxb', [(D, 'B.i')])
-        R('B.ga', 'Pg', tv('Pg') + [(2 * D, 'B.l')])
-        R('B.gm', 'Pg', tv('Pg') + [(2 * D, 'B.l')], D)
+        R('B.ga', 'Pg', wv('Pg') + [(2 * D, 'B.l')])
+        R('B.gm', 'Pg', wv('Pg') + [(2 * D, 'B.l')], D)
         R('B.aK', 'aK', [(T * D, 'B.l')], zp=('eq', 'B.pos', T - 1))
         R('B.aV', 'aV', [(T * D, 'B.l')], zp=('eq', 'B.pos', T - 1))
         R('B.gga', 'gacc', [(2 * D, 'B.l')], zp=first)
@@ -253,8 +260,13 @@ class Layout:
             R(f'U.S2.{n}', 'S2c', (), self.ctens.index(n) * self.nsl * 3)
         for n in self.gains:
             R(f'U.S2.{n}', 'S2g', (), self.gains.index(n) * 3)
-        # ---------------- S: the judge's mode request (read only)
+        # ---------------- S: the judge's mode request and live pointer (read only); the agent's logits
         R('S.mode_req', 'judge')
+        if self.answer:
+            R('S.ptr', 'judge', (), 1)
+            R('S.alog', 'alog')
+            W('H.logits', 'alog', (), 0, [('reg', 'en.H'), ('reg', 'H.ans')])
+            W('A.shift', 'shift', [(D, 'A.i')], 0, [('reg', 'A.shiftw')])
 
     # ------------------------------------------------------------ the reference memory on this layout
     def ref_region(self, M, r, traj=CAND, out=None):
@@ -313,12 +325,16 @@ class Layout:
                 a[i] = M['S2/' + n]
         elif r == 'rope':
             a[:] = sh.table
-        elif r == 'judge':
+        elif r in ('judge', 'alog'):
             pass
-        elif r in self.tape_w:
-            a[:] = np.asarray(M[r]).reshape(a.shape)
+        elif r in ('K', 'Vv'):
+            a[:, :sh.N] = M[r]
         else:
-            a[:] = np.asarray(M[r]).reshape(a.shape)
+            src = np.asarray(M[r])
+            if src.size == a.size:
+                a[...] = src.reshape(a.shape)
+            else:                   # the training rows (the answer rows follow them)
+                a[:sh.N] = src.reshape((sh.N,) + a.shape[1:])
         return a
 
 

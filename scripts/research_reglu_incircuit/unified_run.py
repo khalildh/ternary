@@ -1,0 +1,74 @@
+"""The unified program at the agent's shape (docs/reglu_incircuit_learn.md, "Answer mode"): replays against the shipped
+agent, and the combined run (answer, train a step of the candidate, the judge adopts it, answer again).
+
+    uv run python scripts/research_reglu_incircuit/unified_run.py replay --cases recorded --modes inline,token,zero
+    uv run python scripts/research_reglu_incircuit/unified_run.py replay --cases inrange,sealed --modes inline,token
+    uv run python scripts/research_reglu_incircuit/unified_run.py combined
+    (--ckpt DIR: step_06000 by default, from the reglu-selfimprove worktree; --out FILE: JSON lines)
+
+Every replayed conversation runs in lockstep with the shipped program of its delivery mode at every microtick
+(tfs/reglu_unified.py's definition of the same); a mismatch stops the run.
+
+Python: it drives the executor, the shipped executor and the Python specs.
+"""
+import argparse
+import json
+import time
+from pathlib import Path
+
+
+from tfs import reglu_unified as U
+
+
+def emit(f, row):
+    print(json.dumps(row), flush=True)
+    if f:
+        f.write(json.dumps(row) + '\n')
+        f.flush()
+
+
+def replay(a, u, f):
+    sets = {'recorded': U.recorded, 'inrange': U.inrange, 'sealed': U.sealed}
+    summary = {}
+    for name in a.cases.split(','):
+        for mode in a.modes.split(','):
+            sp = U.shipped(mode)
+            ok = n = ticks = toks = 0
+            secs = 0.0
+            for case in sets[name]():
+                r = u.lockstep(case, mode, sp, skip=not a.no_skip)
+                r['set'] = name
+                emit(f, r)
+                ok += r['ok']
+                n += 1
+                ticks += r['microticks']
+                toks += r['tokens']
+                secs += r['unified_s']
+            summary[f'{name}/{mode}'] = dict(conversations=n, ok=ok, microticks=ticks, tokens=toks,
+                                              unified_s=round(secs, 1), ms_per_token=round(1000 * secs / max(toks, 1), 2))
+            emit(f, dict(summary={f'{name}/{mode}': summary[f'{name}/{mode}']}))
+    emit(f, dict(summary=summary, all_lockstep_equal=True))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('cmd', choices=['replay', 'combined'])
+    ap.add_argument('--cases', default='recorded')
+    ap.add_argument('--modes', default='inline,token')
+    ap.add_argument('--ckpt', default=str(U.SELFIMPROVE / 'build/reglu_selfimprove/agent_step06000'))
+    ap.add_argument('--no-skip', action='store_true')
+    ap.add_argument('--out')
+    a = ap.parse_args()
+    t0 = time.time()
+    u = U.Unified(Path(a.ckpt))
+    f = open(a.out, 'a') if a.out else None
+    emit(f, dict(gates=u.circ.gates, build_s=round(time.time() - t0, 1)))
+    if a.cmd == 'replay':
+        replay(a, u, f)
+    else:
+        from tfs import reglu_unified_combined as C
+        C.run(u, emit=lambda r: emit(f, r))
+
+
+if __name__ == '__main__':
+    main()

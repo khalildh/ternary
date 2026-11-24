@@ -96,16 +96,22 @@ class MemExec:
         self.circ = circ if circ is not None else TK.tick_circuit(sh)
         c, lay = self.circ, self.lay
         p = c.net.program
-        # registers: the program's register inputs and outputs
-        names = [n[4:] for n in c.in_layout if n.startswith('reg.')]
-        names += [n[4:] for n in c.out_layout if n.startswith('reg.') and n[4:] not in names]
-        self.reg_names = names
-        self.ri = {n: i for i, n in enumerate(names)}
-        lo, hi, chk = np.zeros(len(names), np.int64), np.zeros(len(names), np.int64), np.zeros(len(names), np.int64)
+        # registers: the program's register inputs and outputs (a vector register takes consecutive slots)
+        size = {}
+        for lay_ in (c.in_layout, c.out_layout):
+            for n, (a, b, *_r) in lay_.items():
+                if n.startswith('reg.'):
+                    assert size.setdefault(n[4:], b - a) == b - a, n
+        self.reg_names, self.ri, self.rsize, at = list(size), {}, size, 0
+        for n in self.reg_names:
+            self.ri[n] = at
+            at += size[n]
+        nregs = at
+        lo, hi, chk = np.zeros(nregs, np.int64), np.zeros(nregs, np.int64), np.zeros(nregs, np.int64)
         for n, (a, b, s, l_, h_) in c.in_layout.items():
             if n.startswith('reg.'):
                 i = self.ri[n[4:]]
-                lo[i], hi[i], chk[i] = l_, h_, 1
+                lo[i:i + b - a], hi[i:i + b - a], chk[i:i + b - a] = l_, h_, 1
         # regions: a region's write range is the hull of the domains of the ports that read it
         self.rnames = list(lay.regions)
         rix = {r: i for i, r in enumerate(self.rnames)}
@@ -172,16 +178,30 @@ class MemExec:
         self._arr = [a64(p[k]) for k in ('initial', 'fw', 'ow', 'lp', 'li', 'lc', 'gp', 'gi', 'gc', 'yw')]
         self._arr += [a64(lo), a64(hi), a64(chk), a64(pi), a64(po), a64(rg), a64(prot or [[-1, 0, 0]]),
                       a64(un or [[0, 0, 0, 0, 0]]), a64(ex or [0]), a64(benign or [0])]
-        dims = a64([len(p['initial']), len(p['fw']), len(p['ow']), len(p['yw']), len(names), len(pi), len(po),
+        dims = a64([len(p['initial']), len(p['fw']), len(p['ow']), len(p['yw']), nregs, len(pi), len(po),
                     len(rg), len(prot), len(un), self.ri['dom']])
         arrp = (I64P * len(self._arr))(*[ptr(x) for x in self._arr])
         self._ctx = lib().reglu_mem_new(ptr(dims), arrp)
         if not self._ctx:
             raise MemoryError('reglu_mem_new')
-        self.regs = np.zeros(len(names), np.int64)
-        self.set_regs(traj=traj, mode=0, tau=0)
+        self.regs = np.zeros(nregs, np.int64)
+        self.set_regs(traj=traj, mode=0, tau=0, wver=traj)
+        if 'a.intervention_target' in self.ri:          # (compile_graph's initial state)
+            self.set_regs(**{'a.intervention_target': 1})
+        self.prime()
         self.faults = np.zeros(len(FAULTS), np.int64)
         self.ny = len(p['yw'])
+
+    def prime(self):
+        """the address, zero-page and write-address registers for the current task registers (the Python twin of what
+        the previous tick's S unit computes; for a state the host wrote, e.g. the first tick)."""
+        regs = {n: self.reg(n) for n in self.reg_names if self.rsize[n] == 1}
+        for n, spec in self.lay.reads.items():
+            self.set_regs(**{'addr.' + n: ML.addr_of(spec, regs)})
+            if spec['zp'] is not None:
+                self.set_regs(**{'zp.' + n: int(ML.cond_of(spec['zp'], regs))})
+        for n, spec in self.lay.writes.items():
+            self.set_regs(**{'waddr.' + n: ML.addr_of(spec, regs)})
 
     def __del__(self):
         if getattr(self, '_ctx', None):
@@ -191,10 +211,11 @@ class MemExec:
     # ------------------------------------------------------------ state
     def set_regs(self, **kw):
         for k, v in kw.items():
-            self.regs[self.ri[k]] = v
+            self.regs[self.ri[k]:self.ri[k] + self.rsize[k]] = v
 
     def reg(self, k):
-        return int(self.regs[self.ri[k]])
+        v = self.regs[self.ri[k]:self.ri[k] + self.rsize[k]]
+        return int(v[0]) if self.rsize[k] == 1 else v.copy()
 
     def region(self, r):
         """a writable view of region r."""
@@ -219,9 +240,19 @@ class MemExec:
         f = np.zeros(len(FAULTS), np.int64)
         rc = lib().reglu_mem_tick(self._ctx, ptr(self.regs), ptr(self.mem), int(bool(skip)), ptr(f))
         if rc:
-            raise ArithmeticError(f'reglu_mem tick error {rc}')
+            more = f': registers outside their domains {self.reg_misses()}' if rc == 10 else ''
+            raise ArithmeticError(f'reglu_mem tick error {rc}{more}')
         self.faults += f
         return dict(zip(FAULTS, f.tolist()))
+
+    def reg_misses(self):
+        lo, hi, chk = self._arr[10], self._arr[11], self._arr[12]
+        bad = np.flatnonzero(chk.astype(bool) & ((self.regs < lo) | (self.regs > hi)))
+        name = {}
+        for n in self.reg_names:
+            for k in range(self.rsize[n]):
+                name[self.ri[n] + k] = n if self.rsize[n] == 1 else f'{n}[{k}]'
+        return [(name[i], int(self.regs[i]), int(lo[i]), int(hi[i])) for i in bad]
 
     def outputs(self):
         y = np.zeros(self.ny, np.int64)
@@ -270,3 +301,24 @@ def regions_of_ref_key(lay, key):
     if k == 'S2':
         return ['S2' + kind]
     raise KeyError(key)
+
+
+def domain_misses(ex):
+    """the enabled memory ports whose block (at this tick's address registers) has a cell outside the port's domain
+    (a diagnosis of a domain fault: the executor only counts them)."""
+    out = []
+    units = {u: i for i, u in enumerate(SKIPPABLE)}
+    for n, (a, b, s, lo, hi) in ex.circ.in_layout.items():
+        if n.startswith('reg.'):
+            continue
+        u = n.split('.')[0]
+        if u in units and not ex.reg('en.' + u):
+            continue
+        spec = ex.lay.reads[n]
+        if spec['zp'] is not None and ex.reg('zp.' + n):
+            continue
+        off = ex.reg('addr.' + n)
+        blk = ex.region(spec['region']).reshape(-1)[off:off + b - a]
+        if len(blk) == b - a and ((blk < lo) | (blk > hi)).any():
+            out.append((n, off, int(blk.min()), int(blk.max()), lo, hi))
+    return out
