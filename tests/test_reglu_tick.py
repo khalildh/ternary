@@ -121,10 +121,10 @@ def test_triadic_ffn_at_F8():
     assert bad == 0
 
 
-def executor(shape, latent, kw=2, kc=1):
+def executor(shape, latent, kw=2, kc=1, threads=1):
     from tfs import reglu_mem as RM
     sh, tr, M = setup(shape, latent, kw, kc)
-    ex = RM.MemExec(sh)
+    ex = RM.MemExec(sh, threads=threads, min_width=8)
     ex.load_ref(M)
     return sh, tr, M, ex
 
@@ -183,11 +183,13 @@ def at_tick(ex, sh, M, unit, cond=lambda k: True):
     raise AssertionError('no such tick')
 
 
-def test_executor_faults():
+@pytest.mark.parametrize('threads', [1, 4])
+def test_executor_faults(threads):
     """faults count into dom and never wrap: a read or write outside its region, a write into a protected range (a live
-    version), a written value outside its region's range, overlapping writes; a register outside its domain stops."""
+    version), a written value outside its region's range, overlapping writes; a register outside its domain stops.
+    The same at four threads."""
     shape = (5, 8, 2, 2, 2, 4, 2, 3)
-    sh, tr, M, ex = executor(shape, 0)
+    sh, tr, M, ex = executor(shape, 0, threads=threads)
     at_tick(ex, sh, M, 'F', lambda k: k['l'] == 0)
     snap = ex.mem.copy(), ex.regs.copy()
 
@@ -222,7 +224,7 @@ def test_executor_faults():
     with pytest.raises(ArithmeticError):
         ex.tick()
     # a rule write aimed at a live version (0): refused, the live copy unchanged
-    sh, tr, M, ex = executor(shape, 0)
+    sh, tr, M, ex = executor(shape, 0, threads=threads)
     at_tick(ex, sh, M, 'U', lambda k: k['sweep'] == 1)
     live = ex.region('Pw')[0].copy()
     ex.set_regs(**{'waddr.U.w0.P': ex.reg('waddr.U.w0.P') - ML_size(ex, 'Pw') * 2})
@@ -400,9 +402,9 @@ def test_threads_faults_and_overflow():
     from tfs import reglu_mem as RM
     shape = (5, 8, 2, 2, 2, 4, 2, 3)
     res = []
-    for th in (1, 4):
+    for th, mw in ((1, 8), (4, 8), (4, 1)):
         sh, tr, M, ex1 = executor(shape, 0)
-        ex = RM.MemExec(sh, circ=ex1.circ, threads=th, min_width=8)
+        ex = RM.MemExec(sh, circ=ex1.circ, threads=th, min_width=mw, min_chunk=mw)
         ex.load_ref(M)
         at_tick(ex, sh, M, 'F', lambda k: k['l'] == 0)
         snap = ex.mem.copy(), ex.regs.copy()
@@ -423,6 +425,7 @@ def test_threads_faults_and_overflow():
             ex.tick()
         out.append((str(e.value), ex.err_op()))
         res.append(out)
-    for a, b in zip(res[0][:3], res[1][:3]):
-        assert a[0] == b[0] and a[1] == b[1] and np.array_equal(a[2], b[2])
-    assert res[0][3] == res[1][3] and res[0][3][1] >= 0, res
+    for r in res[1:]:
+        for a, b in zip(res[0][:3], r[:3]):
+            assert a[0] == b[0] and a[1] == b[1] and np.array_equal(a[2], b[2])
+        assert r[3] == res[0][3] and res[0][3][1] >= 0, res
