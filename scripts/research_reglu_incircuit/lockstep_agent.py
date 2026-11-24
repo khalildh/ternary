@@ -33,9 +33,11 @@ def main():
     ap.add_argument('--ckpt')
     ap.add_argument('--steps', type=int, default=1)
     ap.add_argument('--seed', type=int, default=10)
+    ap.add_argument('--unified', action='store_true', help='the unified program (answer mode compiled in, idle)')
     a = ap.parse_args()
     cfg = H.Cfg(85, 128, 4, 4, 8, 4, 16, 40)
     sh = TR.Shape(cfg, latent=1, kw=4, steps=6200, warmup=20, lr=4294967, seed=a.seed)
+    sh.answer = a.unified
     if a.ckpt:
         tr = RA.load(cfg, Path(a.ckpt), sh)
     else:
@@ -56,7 +58,7 @@ def main():
         ex.load_ref(M)
         assert not any(ex.start(skip).values())
     rng = np.random.default_rng(1000 + a.seed)
-    out = dict(gates=circ.gates, build_s=round(build, 1), ckpt=bool(a.ckpt), steps=[])
+    out = dict(gates=circ.gates, build_s=round(build, 1), ckpt=bool(a.ckpt), unified=a.unified, steps=[])
     for _ in range(a.steps):
         tok, tgt = rng.integers(0, 85, cfg.N), rng.integers(0, 85, cfg.N)
         tgt[rng.random(cfg.N) < 0.5] = H.IGNORE
