@@ -1,0 +1,290 @@
+# lower: compile integer tern functions into wire circuits (docs/looped_wire.md).
+#
+# The source is ordinary tern, parsed by tparse (the tern parser written in tern), so the functions a circuit is
+# built from are the ones the interpreter runs and the prover proves theorems about. The subset:
+#   - parameters and values are ints; comparisons and && || & | give 0 / 1 (false / true);
+#   - let, assignment, if / else if / else, return; calls of the file's other functions (inlined);
+#   - int literals, true / false, unary -, + - *, == != < <= > >=.
+# No loops, lists or records: a step rule is straight-line code with branches. Every branch is computed and
+# merged with a select (w_select: off + (on - off) relu(cond)), as the hardware of a circuit must; a return
+# becomes a (done, value) pair merged the same way. Constants fold, so branches on known values cost nothing.
+#
+#     import lower
+#     let pr = lower.lw_parse(read_file("rule.tern"), "rule.tern")
+#     let c = wire.w_new()
+#     let out = lower.lw_call(c, pr, "step", [wire.w_input(c), wire.w_input(c)])
+import wire
+import tparse
+import sexpr
+from sexpr import SX, SNode, SList, SInt, SBool, SStr, SNil
+from wire import Circuit
+
+type Prog = { names: list[str], fns: list[SX], file: str }
+
+# The functions of a source file (theorems and other statements are ignored here: the file's own import or run
+# proves its theorems).
+fn lw_parse(src: str, file: str) -> Prog {
+    let r = tparse.parse(src, file)
+    let stmts = match r {
+        Ok(a) => sexpr.items(a)
+        Err((msg, l, col)) => _fail(format("{}:{}:{}: {}", file, l, col, msg))
+    }
+    let names: list[str] = []
+    let fns: list[SX] = []
+    for s in stmts {
+        if sexpr.kind(s) == "Func" {
+            push(names, sexpr.str_of(sexpr.field(s, 0)))
+            push(fns, s)
+        }
+    }
+    return Prog { names: names, fns: fns, file: file }
+}
+
+fn _fail(msg: str) -> list[SX] {
+    panic("lower: " + msg)
+    return []
+}
+
+fn _die(msg: str) -> int {
+    panic("lower: " + msg)
+    return 0
+}
+
+fn _func(pr: Prog, name: str) -> SX {
+    for i in 0..len(pr.names) {
+        if pr.names[i] == name { return pr.fns[i] }
+    }
+    panic(format("lower: no function {} in {}", name, pr.file))
+    return SNil
+}
+
+fn _at(x: SX) -> str { return format("{}:{}:{}", "", sexpr.line(x), sexpr.col(x)) }
+
+# ---- values: wires, with constants folded --------------------------------------------------------
+
+fn _is_const(c: Circuit, w: int) -> logic { return c.kind[w] == 1 }
+fn _cv(c: Circuit, w: int) -> int { return c.cval[w] }
+fn _k(c: Circuit, v: int) -> int { return wire.w_const(c, v) }
+
+fn _add(c: Circuit, a: int, b: int) -> int {
+    if _is_const(c, a) && _is_const(c, b) { return _k(c, _cv(c, a) + _cv(c, b)) }
+    if _is_const(c, a) && _cv(c, a) == 0 { return b }
+    if _is_const(c, b) && _cv(c, b) == 0 { return a }
+    return wire.w_add(c, a, b)
+}
+
+fn _neg(c: Circuit, a: int) -> int {
+    if _is_const(c, a) { return _k(c, -_cv(c, a)) }
+    return wire.w_neg(c, a)
+}
+
+fn _sub(c: Circuit, a: int, b: int) -> int {
+    if _is_const(c, a) && _is_const(c, b) { return _k(c, _cv(c, a) - _cv(c, b)) }
+    if _is_const(c, b) && _cv(c, b) == 0 { return a }
+    return wire.w_sub(c, a, b)
+}
+
+fn _mul(c: Circuit, a: int, b: int) -> int {
+    if _is_const(c, a) && _is_const(c, b) { return _k(c, _cv(c, a) * _cv(c, b)) }
+    if _is_const(c, a) { return _scale(c, b, _cv(c, a)) }
+    if _is_const(c, b) { return _scale(c, a, _cv(c, b)) }
+    return wire.w_mul(c, a, b)
+}
+
+fn _scale(c: Circuit, a: int, k: int) -> int {
+    if k == 0 { return _k(c, 0) }
+    if k == 1 { return a }
+    return wire.w_scale(c, a, k)
+}
+
+# comparisons: op "==" "!=" "<" "<=" ">" ">="
+fn _cmp(c: Circuit, op: str, a: int, b: int) -> int {
+    if _is_const(c, a) && _is_const(c, b) {
+        let x = _cv(c, a)
+        let y = _cv(c, b)
+        let t = false
+        if op == "==" { t = x == y }
+        if op == "!=" { t = x != y }
+        if op == "<" { t = x < y }
+        if op == "<=" { t = x <= y }
+        if op == ">" { t = x > y }
+        if op == ">=" { t = x >= y }
+        if t { return _k(c, 1) }
+        return _k(c, 0)
+    }
+    if op == "==" { return wire.w_eq(c, a, b) }
+    if op == "!=" { return _sub(c, _k(c, 1), wire.w_eq(c, a, b)) }
+    if op == "<" { return wire.w_lt(c, a, b) }
+    if op == "<=" { return wire.w_le(c, a, b) }
+    if op == ">" { return wire.w_gt(c, a, b) }
+    return wire.w_ge(c, a, b)
+}
+
+# logic on 0 / 1 wires: and = min, or = max
+fn _and(c: Circuit, a: int, b: int) -> int {
+    if _is_const(c, a) {
+        if _cv(c, a) == 0 { return a }
+        return b
+    }
+    if _is_const(c, b) {
+        if _cv(c, b) == 0 { return b }
+        return a
+    }
+    if a == b { return a }
+    return wire.w_min(c, a, b)
+}
+
+fn _or(c: Circuit, a: int, b: int) -> int {
+    if _is_const(c, a) {
+        if _cv(c, a) != 0 { return a }
+        return b
+    }
+    if _is_const(c, b) {
+        if _cv(c, b) != 0 { return b }
+        return a
+    }
+    if a == b { return a }
+    return wire.w_max(c, a, b)
+}
+
+# cond (0 / 1) ? on : off
+fn _sel(c: Circuit, cond: int, on: int, off: int) -> int {
+    if on == off { return on }
+    if _is_const(c, cond) {
+        if _cv(c, cond) != 0 { return on }
+        return off
+    }
+    if _is_const(c, on) && _is_const(c, off) && _cv(c, on) == 1 && _cv(c, off) == 0 { return cond }
+    return wire.w_select(c, cond, on, off)
+}
+
+# ---- statements --------------------------------------------------------------------------------
+
+# The state of a path: the variables, whether it returned (a 0 / 1 wire) and what.
+type St = { env: map[str, int], done: int, ret: int }
+
+fn _copy(m: map[str, int]) -> map[str, int] {
+    let o: map[str, int] = map_new()
+    for (k, v) in map_items(m) { map_set(o, k, v) }
+    return o
+}
+
+fn _returned(c: Circuit, st: St) -> logic { return _is_const(c, st.done) && _cv(c, st.done) == 1 }
+
+fn _block(c: Circuit, pr: Prog, b: SX, st: St, depth: int) -> St {
+    let s = st
+    for x in sexpr.items(sexpr.field(b, 0)) {
+        if _returned(c, s) { return s }
+        s = _stmt(c, pr, x, s, depth)
+    }
+    return s
+}
+
+fn _stmt(c: Circuit, pr: Prog, x: SX, st: St, depth: int) -> St {
+    let k = sexpr.kind(x)
+    if k == "Let" | k == "Assign" {
+        let name = sexpr.str_of(sexpr.field(x, 0))
+        if k == "Assign" && map_has(st.env, name) == false { _die(format("{}: assignment to unknown {}", _at(x), name)) }
+        map_set(st.env, name, _expr(c, pr, sexpr.field(x, 1), st.env, depth))
+        return st
+    }
+    if k == "Return" {
+        let v = _expr(c, pr, sexpr.field(x, 0), st.env, depth)
+        return St { env: st.env, done: _k(c, 1), ret: _sel(c, st.done, st.ret, v) }
+    }
+    if k == "If" {
+        let cond = _expr(c, pr, sexpr.field(x, 0), st.env, depth)
+        let els = sexpr.field(x, 2)
+        if _is_const(c, cond) {
+            if _cv(c, cond) != 0 { return _scoped(c, pr, sexpr.field(x, 1), st, depth) }
+            return _scoped(c, pr, els, st, depth)
+        }
+        let a = _scoped(c, pr, sexpr.field(x, 1), St { env: _copy(st.env), done: st.done, ret: st.ret }, depth)
+        let b = _scoped(c, pr, els, St { env: _copy(st.env), done: st.done, ret: st.ret }, depth)
+        let env: map[str, int] = map_new()
+        for (name, w) in map_items(st.env) {
+            map_set(env, name, _sel(c, cond, map_get_or(a.env, name, w), map_get_or(b.env, name, w)))
+        }
+        return St { env: env, done: _sel(c, cond, a.done, b.done), ret: _sel(c, cond, a.ret, b.ret) }
+    }
+    _die(format("{}: {} is not in the subset lower compiles (let, assignment, if, return)", _at(x), k))
+    return st
+}
+
+# A branch: a Block, an If (else if), or nil (no else). Its lets stay inside it: only the variables of the
+# enclosing scope come back out (the caller merges by the outer names).
+fn _scoped(c: Circuit, pr: Prog, b: SX, st: St, depth: int) -> St {
+    let k = sexpr.kind(b)
+    if k == "" { return st }
+    if k == "If" { return _stmt(c, pr, b, st, depth) }
+    let outer = map_keys(st.env)
+    let r = _block(c, pr, b, St { env: _copy(st.env), done: st.done, ret: st.ret }, depth)
+    let env: map[str, int] = map_new()
+    for name in outer { map_set(env, name, map_get_or(r.env, name, 0)) }
+    return St { env: env, done: r.done, ret: r.ret }
+}
+
+# ---- expressions -------------------------------------------------------------------------------
+
+fn _expr(c: Circuit, pr: Prog, x: SX, env: map[str, int], depth: int) -> int {
+    let k = sexpr.kind(x)
+    if k == "Literal" {
+        return match sexpr.field(x, 0) {
+            SInt(n) => _k(c, n)
+            SBool(b) => _bool(c, b)
+            _ => _die(format("{}: only int and logic literals", _at(x)))
+        }
+    }
+    if k == "Name" {
+        let name = sexpr.str_of(sexpr.field(x, 0))
+        return match map_get(env, name) {
+            Some(w) => w
+            None => _die(format("{}: unknown name {}", _at(x), name))
+        }
+    }
+    if k == "Unary" {
+        let op = sexpr.str_of(sexpr.field(x, 0))
+        if op != "-" { _die(format("{}: unary {} is not supported", _at(x), op)) }
+        return _neg(c, _expr(c, pr, sexpr.field(x, 1), env, depth))
+    }
+    if k == "Binary" {
+        let op = sexpr.str_of(sexpr.field(x, 0))
+        let a = _expr(c, pr, sexpr.field(x, 1), env, depth)
+        let b = _expr(c, pr, sexpr.field(x, 2), env, depth)
+        if op == "+" { return _add(c, a, b) }
+        if op == "-" { return _sub(c, a, b) }
+        if op == "*" { return _mul(c, a, b) }
+        if op == "&&" | op == "&" { return _and(c, a, b) }
+        if op == "||" | op == "|" { return _or(c, a, b) }
+        if op == "==" | op == "!=" | op == "<" | op == "<=" | op == ">" | op == ">=" { return _cmp(c, op, a, b) }
+        return _die(format("{}: operator {} is not supported", _at(x), op))
+    }
+    if k == "Call" {
+        let callee = sexpr.field(x, 0)
+        if sexpr.kind(callee) != "Name" { _die(format("{}: only calls of named functions", _at(x))) }
+        let args: list[int] = []
+        for a in sexpr.items(sexpr.field(x, 1)) { push(args, _expr(c, pr, a, env, depth)) }
+        return _call(c, pr, sexpr.str_of(sexpr.field(callee, 0)), args, depth + 1)
+    }
+    return _die(format("{}: {} is not supported", _at(x), k))
+}
+
+fn _bool(c: Circuit, b: logic) -> int {
+    if b { return _k(c, 1) }
+    return _k(c, 0)
+}
+
+fn _call(c: Circuit, pr: Prog, name: str, args: list[int], depth: int) -> int {
+    if depth > 64 { _die(format("{}: calls nested too deep (recursion is not supported)", name)) }
+    let f = _func(pr, name)
+    let params = sexpr.items(sexpr.field(f, 1))
+    if len(params) != len(args) { _die(format("{} takes {} arguments, got {}", name, len(params), len(args))) }
+    let env: map[str, int] = map_new()
+    for i in 0..len(params) { map_set(env, sexpr.str_of(params[i]), args[i]) }
+    let st = _block(c, pr, sexpr.field(f, 2), St { env: env, done: _k(c, 0), ret: _k(c, 0) }, depth)
+    if _returned(c, st) == false { _die(format("{} can end without a return", name)) }
+    return st.ret
+}
+
+# The wire of name(args...) built into c.
+fn lw_call(c: Circuit, pr: Prog, name: str, args: list[int]) -> int { return _call(c, pr, name, args, 0) }

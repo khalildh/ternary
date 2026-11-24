@@ -1,0 +1,131 @@
+# Tests of lower.tern (tern source -> wire circuits), looped.tern and the maze block (docs/looped_wire.md).
+#     uv run python -m tern.test examples/wire/test_looped.tern            (from the repository root)
+import wire
+import lower
+import looped
+import maze_block
+from maze_block import Maze, Res
+
+let SRC = "fn g(x) {
+    return x + 1
+}
+fn f(a, b) {
+    let y = 2 * a - b
+    if a == 1 | b != 2 {
+        return g(y)
+    } else if a < 3 {
+        y = 0
+    }
+    return y * b
+}
+fn h(a, b) {
+    if a > 0 && b > 0 || a == b {
+        return 1
+    }
+    let z = -a
+    if z >= 0 {
+        z = z * 3 - 1
+    }
+    return z
+}
+"
+
+fn f(a, b) {
+    let y = 2 * a - b
+    if a == 1 | b != 2 {
+        return y + 1
+    } else if a < 3 {
+        y = 0
+    }
+    return y * b
+}
+
+fn h(a, b) {
+    if a > 0 && b > 0 || a == b {
+        return 1
+    }
+    let z = -a
+    if z >= 0 {
+        z = z * 3 - 1
+    }
+    return z
+}
+
+fn test_lower_matches_the_interpreter() {
+    let pr = lower.lw_parse(SRC, "src")
+    let c = wire.w_new()
+    let a = wire.w_input(c)
+    let b = wire.w_input(c)
+    let of = lower.lw_call(c, pr, "f", [a, b])
+    let oh = lower.lw_call(c, pr, "h", [a, b])
+    let net = wire.w_compile(c)
+    for x in -6..7 {
+        for y in -6..7 {
+            let v = wire.w_ref(c, [x, y])
+            assert_eq(v[of], f(x, y))
+            assert_eq(v[oh], h(x, y))
+            let r = wire.w_run(net, [x, y])
+            assert_eq(r[of], f(x, y))
+            assert_eq(r[oh], h(x, y))
+        }
+    }
+}
+
+fn test_lower_folds_constants() {
+    let pr = lower.lw_parse(SRC, "src")
+    let c = wire.w_new()
+    let n0 = len(c.kind)
+    let o = lower.lw_call(c, pr, "f", [wire.w_const(c, 1), wire.w_const(c, 5)])
+    assert_eq(c.kind[o], 1)
+    assert_eq(c.cval[o], f(1, 5))
+    let ops = 0
+    for k in c.kind {
+        if k == 2 { ops = ops + 1 }
+    }
+    assert_eq(ops, 0)
+}
+
+fn small(rows: list[str]) -> Maze {
+    let q = join(rows, "")
+    let side = len(rows)
+    let cells: list[int] = []
+    let s = 0
+    let g = 0
+    for i in 0..len(q) {
+        let w = 0
+        if q[i] == 35 { w = 1 }
+        if q[i] == 83 { s = i }
+        if q[i] == 71 { g = i }
+        push(cells, w)
+    }
+    return Maze { q: q, a: "", side: side, L: maze_block.bfs(cells, side, s)[g] }
+}
+
+fn run(ms: list[Maze]) -> Res {
+    let bt = maze_block.build(read_file(maze_block.RULE))
+    let res = Res { solved: [0], exact: [0], passes_done: [], passes_fixed: [] }
+    maze_block.run_batch(bt, ms, res, false)
+    return res
+}
+
+fn test_small_mazes() {
+    let m1 = small(["S  # ", " # # ", " #   ", " ### ", "   #G"])
+    let m2 = small(["S    ", "#### ", "     ", " ####", "    G"])
+    let res = run([m1, m2])
+    assert_eq(res.solved[0], 2)
+    # the path is complete 2 L passes or so after the start, and the block then stops changing
+    assert(res.passes_done[1] <= 2 * m2.L + 2, "m2 takes about 2 L passes")
+    assert(res.passes_fixed[0] >= res.passes_done[0] - 1, "fixed after the path")
+}
+
+fn test_generated_mazes() {
+    let res = run(maze_block.gen_mazes(9, 3, 5))
+    assert_eq(res.solved[0], 3)
+}
+
+fn test_heads_are_static_and_the_block_has_trit_weights() {
+    let bt = maze_block.build(read_file(maze_block.RULE))
+    assert(looped.lb_static_heads(bt.b), "static heads")
+    let (nl, ops, nz, nb, at) = looped.lb_stats(bt.b)
+    assert(nl > 0 && ops > 0 && nz > 0 && at == 52, "stats")
+}

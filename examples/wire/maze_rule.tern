@@ -1,0 +1,171 @@
+# The maze step rule (docs/looped_wire.md): one pass of a shortest-path search, per cell, in plain tern.
+# examples/wire/maze_loop.tern compiles these functions into the looped block's feed-forward layers (lower.tern),
+# and its attention heads give each cell its neighbours' fields. The theorems below are proved when this file is
+# parsed (by its import too): a file with a false theorem does not load.
+#
+# A cell's fields:
+#   kind  0 open, 1 wall, 2 start, 3 goal                           (from the embedding, never changes)
+#   d     0 not visited yet, else 1 + (distance to the goal mod 3)  (the goal starts at 1: distance 0)
+#   p     the pointer: 0 none, 1 down, 2 left, 3 right, 4 up        (the neighbour one step closer to the goal)
+#   path  1 on the answer path
+# Neighbour reads, in the order down, left, right, up: their d (dd dl dr du), and for the path whether that
+# neighbour is on the path and points back at this cell (link).
+#
+# A pass: an unvisited open cell next to a visited one takes its distance + 1 (mod 3) and points at the first
+# visited neighbour. All of its visited neighbours were visited in the same earlier pass (a neighbour visited
+# sooner would have reached it sooner), so each is one step closer to the goal. The start joins the path once
+# visited; a cell joins it when a neighbour on the path points at it. The path grows from the start along the
+# pointers and reaches the goal: a shortest path.
+#
+#     uv run python -m tern examples/wire/maze_rule.tern        # proves the theorems, then a small self-check
+
+# distance + 1, mod 3, on the codes 1..3
+fn next_d(x) {
+    if x == 3 {
+        return 1
+    }
+    return x + 1
+}
+
+fn step_d(kind, d, dd, dl, dr, du) {
+    if kind == 1 {
+        return 0
+    }
+    if d != 0 {
+        return d
+    }
+    if dd != 0 {
+        return next_d(dd)
+    }
+    if dl != 0 {
+        return next_d(dl)
+    }
+    if dr != 0 {
+        return next_d(dr)
+    }
+    if du != 0 {
+        return next_d(du)
+    }
+    return 0
+}
+
+fn step_p(kind, d, p, dd, dl, dr, du) {
+    if kind == 1 {
+        return 0
+    }
+    if d != 0 {
+        return p
+    }
+    if dd != 0 {
+        return 1
+    }
+    if dl != 0 {
+        return 2
+    }
+    if dr != 0 {
+        return 3
+    }
+    if du != 0 {
+        return 4
+    }
+    return 0
+}
+
+# 1 when a neighbour is on the path and its pointer is back, the direction from it to this cell
+fn link(npath, np, back) {
+    if npath == 1 && np == back {
+        return 1
+    }
+    return 0
+}
+
+fn step_path(kind, d, path, ld, ll, lr, lu) {
+    if kind == 1 {
+        return 0
+    }
+    if path == 1 {
+        return 1
+    }
+    if kind == 2 && d != 0 {
+        return 1
+    }
+    if ld == 1 || ll == 1 || lr == 1 || lu == 1 {
+        return 1
+    }
+    return 0
+}
+
+fn nz(x) {
+    if x != 0 {
+        return 1
+    }
+    return 0
+}
+
+fn in03(x) {
+    if x >= 0 && x <= 3 {
+        return 1
+    }
+    return 0
+}
+
+fn in04(x) {
+    if x >= 0 && x <= 4 {
+        return 1
+    }
+    return 0
+}
+
+# Walls stay empty.
+theorem wall_d(d, dd, dl, dr, du) {
+    ensures step_d(1, d, dd, dl, dr, du) == 0
+}
+theorem wall_p(d, p, dd, dl, dr, du) {
+    ensures step_p(1, d, p, dd, dl, dr, du) == 0
+}
+theorem wall_path(d, path, ld, ll, lr, lu) {
+    ensures step_path(1, d, path, ld, ll, lr, lu) == 0
+}
+
+# Once a cell is visited, its distance and pointer never change again.
+theorem visited_d(kind, d, dd, dl, dr, du) {
+    requires kind != 1 & d >= 1 & d <= 3
+    ensures step_d(kind, d, dd, dl, dr, du) == d
+}
+theorem visited_p(kind, d, p, dd, dl, dr, du) {
+    requires kind != 1 & d >= 1 & d <= 3
+    ensures step_p(kind, d, p, dd, dl, dr, du) == p
+}
+
+# An unvisited cell gets its distance and its pointer in the same pass, or neither.
+theorem together(kind, dd, dl, dr, du) {
+    requires kind != 1 & dd >= 0 & dd <= 3 & dl >= 0 & dl <= 3 & dr >= 0 & dr <= 3 & du >= 0 & du <= 3
+    ensures nz(step_d(kind, 0, dd, dl, dr, du)) == nz(step_p(kind, 0, 0, dd, dl, dr, du))
+}
+
+# Once on the path, always on the path.
+theorem path_kept(kind, d, ld, ll, lr, lu) {
+    requires kind != 1
+    ensures step_path(kind, d, 1, ld, ll, lr, lu) == 1
+}
+
+# The fields stay in their ranges.
+theorem range_d(kind, d, dd, dl, dr, du) {
+    requires d >= 0 & d <= 3 & dd >= 0 & dd <= 3 & dl >= 0 & dl <= 3 & dr >= 0 & dr <= 3 & du >= 0 & du <= 3
+    ensures in03(step_d(kind, d, dd, dl, dr, du)) == 1
+}
+theorem range_p(kind, d, p, dd, dl, dr, du) {
+    requires p >= 0 & p <= 4
+    ensures in04(step_p(kind, d, p, dd, dl, dr, du)) == 1
+}
+
+# A small self-check of the rule alone (the looped block runs it on mazes: maze_loop.tern).
+fn _self_check() {
+    assert(step_d(0, 0, 0, 2, 0, 0) == 3, "takes the distance of a visited neighbour + 1")
+    assert(step_p(0, 0, 0, 0, 2, 3, 0) == 2, "points at the first visited neighbour")
+    assert(step_path(2, 1, 0, 0, 0, 0, 0) == 1, "the visited start is on the path")
+    assert(link(1, 4, 4) == 1 & link(1, 3, 4) == 0, "link")
+    print("maze_rule: theorems proved, self-check ok")
+}
+
+_self_check()

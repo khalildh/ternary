@@ -1,0 +1,48 @@
+# Maze-Hard with a looped trit-weight transformer compiled from tern source (docs/looped_wire.md; the block:
+# maze_block.tern, the rule: maze_rule.tern).
+#
+#     uv run python -m tern.compiler examples/wire/maze_loop.tern
+#     ./examples/wire/maze_loop verify                       # the compiled FFN == the rule, on every input
+#     ./examples/wire/maze_loop run TEST.csv [N] [BATCH]     # Maze-Hard (sapientinc/maze-30x30-hard-1k test.csv)
+#     ./examples/wire/maze_loop gen SIDE [N] [BATCH]         # N generated SIDE x SIDE mazes (gen_mazes)
+import maze_block
+from maze_block import Maze, Res, build, verify, read_mazes, gen_mazes, run_batch, stats_line, med, max_list, RULE
+
+fn main() {
+    let a = args()
+    let bt = build(read_file(RULE))
+    print(stats_line(bt))
+    if len(a) == 0 || a[0] == "verify" {
+        verify(bt)
+        return ()
+    }
+    if a[0] == "run" || a[0] == "gen" {
+        let n = 1000
+        let batch = 16
+        if len(a) > 2 { n = parse_int(a[2]) }
+        if len(a) > 3 { batch = parse_int(a[3]) }
+        let ms: list[Maze] = []
+        if a[0] == "run" {
+            ms = read_mazes(a[1], n)
+        } else {
+            ms = gen_mazes(parse_int(a[1]), n, 1)
+        }
+        let res = Res { solved: [0], exact: [0], passes_done: [], passes_fixed: [] }
+        let t0 = clock_ns()
+        let i = 0
+        while i < len(ms) {
+            let j = min(i + batch, len(ms))
+            run_batch(bt, ms[i..j], res, true)
+            i = j
+            print(format("{} / {} mazes: {} solved ({} exactly the dataset's path), {} s", i, len(ms), res.solved[0],
+                         res.exact[0], (clock_ns() - t0) / 1000000000))
+        }
+        print(format("solved {} / {} (any shortest path), {} the dataset's own path", res.solved[0], len(ms), res.exact[0]))
+        print(format("passes to the complete path: median {}, max {}; to the fixed point: median {}, max {}",
+                     med(res.passes_done), max_list(res.passes_done), med(res.passes_fixed), max_list(res.passes_fixed)))
+        return ()
+    }
+    panic("usage: maze_loop [verify | run TEST.csv [N] [BATCH] | gen SIDE [N] [BATCH]]")
+}
+
+main()
