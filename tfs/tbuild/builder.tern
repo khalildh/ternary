@@ -359,3 +359,16 @@ fn finish(inp, outp, dir) {
 }
 
 reset()
+
+# (debugging) the raw gate store before dead-code elimination: dir/raw_{gout,gptr,gnl,ew}.npy
+fn dump_raw(dir) {
+    save_ints(dir + "/raw_gout.npy", gout[0..ngate])
+    save_ints(dir + "/raw_gptr.npy", gptr[0..ngate + 1])
+    save_ints(dir + "/raw_gnl.npy", gnl[0..ngate])
+    save_ints(dir + "/raw_ew.npy", ew[0..nedge])
+    let cw = ints_zeros(nw)
+    for w in 0..nw {
+        cw[w] = wk[w]
+    }
+    save_ints(dir + "/raw_wk.npy", cw)
+}

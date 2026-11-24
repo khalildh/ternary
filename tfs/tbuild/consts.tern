@@ -1,0 +1,66 @@
+# The integer references' constants the lowering uses (tern/intref.py, intref_hybrid.py, intref_trainstep.py,
+# intref_update.py, intref_params.py, tfs/reglu_hybrid.py); tests/test_tbuild.py checks each against its Python value.
+
+let I32M = 2147483647
+let F_G = 16
+let NORM_BITS = 24
+let EPS2 = 42950
+let RSQ_FRAC = 7
+let F_A = 24
+let EXP0 = 1073682383
+let SCHED_SPAN = 58982
+let SCHED_MIN = 6554
+let BETA_SHIFT = 7
+let PR_ONE = 65536
+let EPS_CODE = 4295
+let W_BITS = 22
+let F_GW = 20
+let F_GG = 24
+let CLIP_F = 8
+let QMAX16 = 32512
+let QKV_MAX = 1048575
+let P_MAX = 16777215
+let CTR_STRIDE = 256
+let WD_DIV = 10
+let E_MAX = 536870911
+let G_MAX = 1048576
+let LIMB = 36
+let COS_TABLE = [65536, 65497, 65378, 65181, 64906, 64554, 64125, 63621, 63042, 62390, 61667, 60874, 60014, 59088, 58098,
+    57047, 55938, 54774, 53556, 52288, 50973, 49614, 48215, 46778, 45308, 43807, 42280, 40730, 39161, 37576, 35980, 34376,
+    32768, 31160, 29556, 27960, 26375, 24806, 23256, 21729, 20228, 18758, 17321, 15922, 14563, 13248, 11980, 10762, 9598,
+    8489, 7438, 6448, 5522, 4662, 3869, 3146, 2494, 1915, 1411, 982, 630, 355, 158, 39, 0]
+
+# floor(a / b) for b > 0 (tern's / rounds to nearest)
+fn fdiv(a, b) {
+    let q = a / b
+    if q * b > a { return q - 1 }
+    return q
+}
+
+fn isqrt_int(x) {
+    if x < 2 { return x }
+    let r = int(sqrt(float(x)))
+    while r * r > x {
+        r = r - 1
+    }
+    while (r + 1) * (r + 1) <= x {
+        r = r + 1
+    }
+    return r
+}
+
+# intref_hybrid.isq: isqrt(2^30 // dh)
+fn isq(dh) {
+    return isqrt_int(fdiv(bit_shl(1, 30), dh))
+}
+
+# intref_hybrid.sqd: isqrt(D << 28)
+fn sqd(D) {
+    return isqrt_int(bit_shl(D, 28))
+}
+
+# reglu_block_parts.r_min: min(isqrt(EPS2 << 14), isqrt(((1 << 46) // n) << 14))
+fn r_min(n) {
+    let q = fdiv(bit_shl(1, 46), n)
+    return min(isqrt_int(bit_shl(EPS2, 14)), isqrt_int(bit_shl(q, 14)))
+}

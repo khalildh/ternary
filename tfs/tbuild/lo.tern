@@ -103,7 +103,7 @@ fn is0(x) {
     return x.lo == Z && x.hi == Z
 }
 
-fn _prod(a, b) {
+fn prod_bounds(a, b) {
     let p1 = a.lo * b.lo
     let p2 = a.lo * b.hi
     let p3 = a.hi * b.lo
@@ -204,7 +204,7 @@ fn mulc(x, c) {
 }
 
 fn mul(a, b) {
-    let (lo, hi) = _prod(a, b)
+    let (lo, hi) = prod_bounds(a, b)
     if is0(a) || is0(b) { return zeros(bshape2(a, b)) }
     let w = a.w
     if b.lo >= Z {
@@ -432,6 +432,26 @@ fn maxax(x, axis) {
         }
     }
     return take(v, -1, 0)
+}
+
+# (..., m, k) @ (k, n)
+fn matmul(a, b) {
+    let sa = a.w.s
+    let r = len(sa)
+    let s3 = copy_ints(sa)
+    push(s3, 1)
+    let bw = b.w
+    if r == 2 { bw = nd.reshape(b.w, [1, b.w.s[0], b.w.s[1]]) }
+    let p = mul(IV { w: nd.reshape(a.w, s3), lo: a.lo, hi: a.hi }, IV { w: bw, lo: b.lo, hi: b.hi })
+    return sumax(p, -2)
+}
+
+fn copy_ints(l) {
+    let o = []
+    for x in l {
+        push(o, x)
+    }
+    return o
 }
 
 # ------------------------------------------------------------ division and shifts
