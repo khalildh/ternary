@@ -1,0 +1,5 @@
+# compiled tern builds land next to their source
+*
+!*.tern
+!*.py
+!.gitignore

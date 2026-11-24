@@ -1,0 +1,335 @@
+# Arrays of wire ids with numpy's shapes, for the builder (tfs/flat_reglu.py's numpy arrays): contiguous, C order,
+# immutable once built (every op returns a new array; reshape shares the data). The builder's gate order is the C
+# order of the broadcast terms, so these ops are numpy's: broadcast, reshape, transpose, moveaxis, strided slices,
+# take, concatenate, stack.
+
+type W = { d: ints, s: list[int] }
+
+fn size(s) {
+    let n = 1
+    for k in s {
+        n = n * k
+    }
+    return n
+}
+
+fn mk(d, s) {
+    if len(d) != size(s) { panic(format("array of {} for shape {}", len(d), s)) }
+    return W { d: d, s: s }
+}
+
+fn scalar(v) {
+    let d = ints_zeros(1)
+    d[0] = v
+    return W { d: d, s: [] }
+}
+
+fn full(s, v) {
+    let n = size(s)
+    let d = ints_zeros(n)
+    for i in 0..n {
+        d[i] = v
+    }
+    return W { d: d, s: s }
+}
+
+fn of_list(l) {
+    let d = ints_zeros(len(l))
+    for i in 0..len(l) {
+        d[i] = l[i]
+    }
+    return W { d: d, s: [len(l)] }
+}
+
+fn arange(lo, n) {
+    let d = ints_zeros(n)
+    for i in 0..n {
+        d[i] = lo + i
+    }
+    return W { d: d, s: [n] }
+}
+
+fn ndim(a) {
+    return len(a.s)
+}
+
+fn nel(a) {
+    return len(a.d)
+}
+
+fn copy_list(l) {
+    let o = []
+    for x in l {
+        push(o, x)
+    }
+    return o
+}
+
+fn ax(a, axis) {
+    if axis < 0 { return axis + len(a.s) }
+    return axis
+}
+
+fn strides(s) {
+    let r = len(s)
+    let st = []
+    for i in 0..r {
+        push(st, 0)
+    }
+    let m = 1
+    let i = r - 1
+    while i >= 0 {
+        st[i] = m
+        m = m * s[i]
+        i = i - 1
+    }
+    return st
+}
+
+# out[i] = d[base + sum_k idx_k st_k] over shape's C order
+fn gather(d, base, shape, st) {
+    let n = size(shape)
+    let out = ints_zeros(n)
+    let r = len(shape)
+    if n == 0 { return out }
+    if r == 0 {
+        out[0] = d[base]
+        return out
+    }
+    let idx = ints_zeros(r)
+    let off = base
+    let last = r - 1
+    let ln = shape[last]
+    let ls = st[last]
+    let i = 0
+    while i < n {
+        let o = off
+        for j in 0..ln {
+            out[i] = d[o]
+            o = o + ls
+            i = i + 1
+        }
+        let k = last - 1
+        while k >= 0 {
+            idx[k] = idx[k] + 1
+            off = off + st[k]
+            if idx[k] < shape[k] { break }
+            off = off - st[k] * shape[k]
+            idx[k] = 0
+            k = k - 1
+        }
+    }
+    return out
+}
+
+fn reshape(a, s) {
+    let n = len(a.d)
+    let o = copy_list(s)
+    let neg = -1
+    let m = 1
+    for i in 0..len(o) {
+        if o[i] == -1 {
+            neg = i
+        } else {
+            m = m * o[i]
+        }
+    }
+    if neg >= 0 {
+        if m == 0 { panic("reshape: -1 with a zero dimension") }
+        o[neg] = n / m
+    }
+    if size(o) != n { panic(format("cannot reshape {} into {}", a.s, s)) }
+    return W { d: a.d, s: o }
+}
+
+fn flat(a) {
+    return W { d: a.d, s: [len(a.d)] }
+}
+
+fn bshape(s1, s2) {
+    let r = max(len(s1), len(s2))
+    let o = []
+    for i in 0..r {
+        let j1 = i - (r - len(s1))
+        let j2 = i - (r - len(s2))
+        let x = 1
+        let y = 1
+        if j1 >= 0 { x = s1[j1] }
+        if j2 >= 0 { y = s2[j2] }
+        if x == y || y == 1 {
+            push(o, x)
+        } else {
+            if x == 1 {
+                push(o, y)
+            } else {
+                panic(format("shapes {} and {} don't broadcast", s1, s2))
+            }
+        }
+    }
+    return o
+}
+
+fn same(s1, s2) {
+    if len(s1) != len(s2) { return false }
+    for i in 0..len(s1) {
+        if s1[i] != s2[i] { return false }
+    }
+    return true
+}
+
+# broadcast_to(a, s).copy()
+fn bc(a, s) {
+    if same(a.s, s) { return a }
+    let r = len(s)
+    let ra = len(a.s)
+    if ra > r { panic(format("cannot broadcast {} to {}", a.s, s)) }
+    let sa = strides(a.s)
+    let st = []
+    for i in 0..r {
+        let j = i - (r - ra)
+        if j < 0 {
+            push(st, 0)
+        } else {
+            if a.s[j] == s[i] {
+                push(st, sa[j])
+            } else {
+                if a.s[j] != 1 { panic(format("cannot broadcast {} to {}", a.s, s)) }
+                push(st, 0)
+            }
+        }
+    }
+    return W { d: gather(a.d, 0, s, st), s: copy_list(s) }
+}
+
+fn transpose(a, perm) {
+    let sa = strides(a.s)
+    let s = []
+    let st = []
+    for p in perm {
+        push(s, a.s[p])
+        push(st, sa[p])
+    }
+    return W { d: gather(a.d, 0, s, st), s: s }
+}
+
+fn tr(a) {
+    let perm = []
+    let i = len(a.s) - 1
+    while i >= 0 {
+        push(perm, i)
+        i = i - 1
+    }
+    return transpose(a, perm)
+}
+
+fn moveaxis(a, src, dst) {
+    let r = len(a.s)
+    let s0 = ax(a, src)
+    let d0 = dst
+    if d0 < 0 { d0 = d0 + r }
+    let rest = []
+    for i in 0..r {
+        if i != s0 { push(rest, i) }
+    }
+    let perm = []
+    let j = 0
+    for i in 0..r {
+        if i == d0 {
+            push(perm, s0)
+        } else {
+            push(perm, rest[j])
+            j = j + 1
+        }
+    }
+    return transpose(a, perm)
+}
+
+# numpy's slice indices for a positive step (start / stop already in 0..n)
+fn sl(a, axis, start, stop, step) {
+    let k = ax(a, axis)
+    let n = a.s[k]
+    let lo = min(max(start, 0), n)
+    let hi = min(max(stop, lo), n)
+    let cnt2 = 0
+    let i = lo
+    while i < hi {
+        cnt2 = cnt2 + 1
+        i = i + step
+    }
+    let sa = strides(a.s)
+    let s = copy_list(a.s)
+    s[k] = cnt2
+    let st = copy_list(sa)
+    st[k] = sa[k] * step
+    return W { d: gather(a.d, lo * sa[k], s, st), s: s }
+}
+
+# a[..., i, ...] on axis (drops it)
+fn take(a, axis, i) {
+    let k = ax(a, axis)
+    let x = sl(a, k, i, i + 1, 1)
+    let s = []
+    for j in 0..len(a.s) {
+        if j != k { push(s, a.s[j]) }
+    }
+    return W { d: x.d, s: s }
+}
+
+fn cat(xs, axis) {
+    let a0 = xs[0]
+    let k = ax(a0, axis)
+    let s = copy_list(a0.s)
+    let tot = 0
+    for x in xs {
+        tot = tot + x.s[k]
+    }
+    s[k] = tot
+    let outer = 1
+    for j in 0..k {
+        outer = outer * s[j]
+    }
+    let inner = 1
+    let k1 = k + 1
+    for j in k1..len(s) {
+        inner = inner * s[j]
+    }
+    let d = ints_zeros(size(s))
+    let p = 0
+    for o in 0..outer {
+        for x in xs {
+            let blk = x.s[k] * inner
+            let b0 = o * blk
+            for e in 0..blk {
+                d[p] = x.d[b0 + e]
+                p = p + 1
+            }
+        }
+    }
+    return W { d: d, s: s }
+}
+
+fn stack(xs, axis) {
+    let r = len(xs[0].s) + 1
+    let k = axis
+    if k < 0 { k = k + r }
+    let ys = []
+    for x in xs {
+        let s = []
+        for j in 0..len(x.s) {
+            if j == k { push(s, 1) }
+            push(s, x.s[j])
+        }
+        if k == len(x.s) { push(s, 1) }
+        push(ys, W { d: x.d, s: s })
+    }
+    return cat(ys, k)
+}
+
+# the columns (each flat, length prod(shape)) of terms broadcast to one shape
+fn bshape_all(ws) {
+    let s = ws[0].s
+    for w in ws {
+        s = bshape(s, w.s)
+    }
+    return s
+}
