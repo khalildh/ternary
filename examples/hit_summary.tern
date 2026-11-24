@@ -4,7 +4,8 @@
 #   uv run python -m tern examples/hit_summary.tern dir=runs/hit/main seeds=3 [last=2]
 #
 # dir holds one directory m<mode>_s<seed> per run with its log.txt. Values are the logs' (x1000, except tokblocks
-# and the palette distance); `last` averages each seed's last evaluations (val loss, mse) to damp the noise of a
+# and the palette distance); text runs (text=1) give bits per byte and masked-byte accuracy instead of the loss, mse
+# and palette distance; `last` averages each seed's last evaluations (val loss, mse) to damp the noise of a
 # single evaluation.
 
 let DIR = "runs/hit/main"
@@ -30,10 +31,29 @@ fn field(words: list[str], key) -> int {
     panic(format("hit_summary: no {} in a line", key))
 }
 
+# the value after the n-th `key`
+fn fieldn(words: list[str], key, n) -> int {
+    let seen = 0
+    for i in 0..len(words) - 1 {
+        if words[i] == key {
+            seen = seen + 1
+            if seen == n { return parse_int(words[i + 1]) }
+        }
+    }
+    panic(format("hit_summary: no {} {} in a line", n, key))
+}
+
 let NAMES = ["no grouping (JiT-like)", "learned grouping (HiT)", "grid grouping"]
 let COLS = ["val loss", "mse", "palette", "groups", "purity", "tokblocks"]
+let TEXT = false
+for ln in split(read_file(format("{}/m0_s1/log.txt", DIR)), "\n") {
+    if len(split(ln, " bpb ")) > 1 { TEXT = true }
+}
+if TEXT { COLS = ["bpb", "val acc", "groups", "purity", "tokblocks"] }
 print("| mode | " + join(COLS, " | ") + " |")
-print("|---|---|---|---|---|---|---|")
+let sep = "|---|"
+for c in COLS { sep = sep + "---|" }
+print(sep)
 for mode in [0, 1, 2] {
     let per: list[list[int]] = []
     for s in 1..SEEDS + 1 {
@@ -45,6 +65,18 @@ for mode in [0, 1, 2] {
             let w = split(ln, " ")
             if len(w) > 0 && w[0] == "step" { push(steps, w) }
             if len(w) > 2 && w[0] == "sample:" { pal = parse_int(w[len(w) - 1]) }
+        }
+        if TEXT {
+            if len(steps) < LAST || len(split(read_file(path), "sample random T2:")) < 2 { panic(format("hit_summary: {} is not finished", path)) }
+            let bp = 0
+            let ac = 0
+            for k in len(steps) - LAST..len(steps) {
+                bp = bp + field(steps[k], "bpb")
+                ac = ac + fieldn(steps[k], "acc", 2)            # "train acc X val acc Y"
+            }
+            let lt = steps[len(steps) - 1]
+            push(per, [fdiv(bp, LAST), fdiv(ac, LAST), field(lt, "groups"), field(lt, "purity"), field(lt, "tokblocks")])
+            continue
         }
         if len(steps) < LAST || pal < 0 { panic(format("hit_summary: {} is not finished", path)) }
         let ms = 0
