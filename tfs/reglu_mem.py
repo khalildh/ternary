@@ -23,7 +23,7 @@ from . import reglu_mem_layout as ML
 from . import reglu_tick as TK
 
 FAULTS = ('read_oob', 'write_oob', 'protected', 'range', 'overlap', 'domain')
-SKIPPABLE = ('F', 'H', 'B', 'DW', 'U')
+SKIPPABLE = ('F', 'H', 'B', 'DW', 'U', 'Z')
 I64P = ctypes.POINTER(ctypes.c_int64)
 
 

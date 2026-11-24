@@ -55,9 +55,17 @@ def load_trainer(step, sh):
     return tr
 
 
-def shape(seed=10, steps=6200, warmup=20, lr=4294967):
-    sh = TR.Shape(HY.Cfg(*CFG), latent=1, kw=4, steps=steps, warmup=warmup, lr=lr, seed=seed)
+def shape(seed=10, steps=6200, warmup=20, lr=4294967, z=False):
+    """the unified program's shape; z: with the Z units, the self-improve run's schedule (200 steps from step 6000,
+    warmup 20) and its tables' sizes."""
+    if z:
+        steps, warmup = 200, 20
+    sh = TR.Shape(HY.Cfg(*CFG), latent=1, kw=4, steps=steps, warmup=warmup, lr=lr, seed=seed, t0=6000 if z else 0)
     sh.answer = True
+    if z:
+        from . import reglu_zunit as ZS
+        sh.zunit = True
+        sh.zdims = (len(ZS.repair_table()[1]), len(np.load(ZS.AGENT_DATA / 'train.tokens.npy')))
     return sh
 
 
@@ -72,6 +80,12 @@ class Unified:
         for v in ML.LIVE:
             self.copy_version(ML.CAND, v)
         self.ex.region('judge')[1] = 0
+        if getattr(self.sh, 'zunit', False):       # the Z units' ROMs and the fuzz stream (host writes, protected)
+            from . import reglu_zunit as ZS
+            self.ex.region('zentry')[...] = ZS.repair_table()[1]
+            for r, v in zip(('zctok', 'zctgt', 'zcsi'), ZS.corpus_roms()):
+                self.ex.region(r)[...] = v
+            self.ex.region('judge')[2] = self.sh.seed + 131
         self.spec = {n: (shp, lo, hi) for n, shp, lo, hi in state_spec(160, D.V, self.sh.NL)}
 
     # ------------------------------------------------------------ the judge's (the host's) writes
