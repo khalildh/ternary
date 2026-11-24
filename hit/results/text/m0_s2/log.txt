@@ -1,0 +1,74 @@
+hit_int: mode 0 D 32 H 4 F 64 NE 1 NM 2 ND 1 N 64 PD 12 r 2 B 32 NT 16 seed 2
+step 1000: train acc 393 val acc 392 bpb 3602 groups 1000 purity 1000 tokblocks 264
+step 2000: train acc 431 val acc 401 bpb 3480 groups 1000 purity 1000 tokblocks 264
+step 3000: train acc 439 val acc 405 bpb 3398 groups 1000 purity 1000 tokblocks 264
+step 4000: train acc 445 val acc 409 bpb 3374 groups 1000 purity 1000 tokblocks 264
+levels: 336 409 368 413 383 379 407 457 522 410 401 479 487 403 541 535
+sample confident T0:
+|    s                           |
+|      t   f                o    |
+|        r-    {)            -   |
+|                    )           |
+| n  ie  _ i  _ s  ( 0)  r  tr   |
+|        e = n =   r( :   w      |
+|     e_ r ==t=   D{ Lc*  t    > |
+|    l t b =  t SH n             |
+|f   la  <c==r       {  1        |
+|}       le= }   h   }    o  e   |
+|    l t l r   r6   , i  +    3  |
+|    l   Pf    =r 3^   > b       |
+|    l t me=   =l o  b          (|
+|    iet l  =     e  r           |
+|    l t    j j=    2     e      |
+|    w   #  =K   s t Rp=  ,o 3 r |
+sample confident T2:
+|    }                           |
+|    }                           |
+|    }                           |
+|    }                           |
+|                                |
+|    }                           |
+|    }                           |
+|    }                           |
+|    }                           |
+|    }                           |
+|    }                           |
+|    }                           |
+|    }                           |
+|    }                           |
+|    }                           |
+|    }                           |
+sample random T0:
+| n  wg =s(e)rt  ro  i+ Ce"4f8h 6|
+|     ee blg_l  flmtir[{0 = n 0u[|
+|    letcpc=eg  .. (dmi  ) yo,  s|
+|    f t s0 =a  =>dv)mqh [_re. r-|
+|    letKoI[  n ,7  "=i)         |
+|    zotip  hecs  b umm8 d       |
+|      R loonTaRl ,r g = gFo[ )ia|
+|    l t teTogah0   rhf.   )     |
+|       ives=bs' t,kni  2    rsr |
+|    le uuO  rtl.  n(            |
+|    r   GrnhpPn(  y8"i {        |
+|    l  ete =pr.Iw4l ret,rl  )l  |
+|     e  r t s +atvn id[b=s yr   |
+|      r l2  rt  ,p{   es*c      |
+|     e    .sp  t1( e :1_e s(    |
+|    v   abvunne d [t(oo"(irs i  |
+sample random T2:
+|                                |
+|            l                   |
+|            }                   |
+|            }                   |
+|                                |
+|            }                   |
+|        }                       |
+|        }                       |
+|    }                           |
+|    }   }                       |
+|        }                       |
+|        }                       |
+|                                |
+|                  t             |
+|                                |
+|                                |

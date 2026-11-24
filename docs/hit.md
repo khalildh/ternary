@@ -211,8 +211,11 @@ weights in Q16, rshr(rshr(P, 8)·e, 16). The activations stay as they were (int8
 | the same, D 64 F 128 | 0.468 | 0.248 | 183 |
 | the same, 16000 steps, `sched=1` (warmup 5 %, cosine to 0.1) | **0.328** | **0.206** | 53 |
 | the same, B 64 | 0.337 | 0.217 | **26** |
+| the B 32 run continued to 40000 steps (schedule restarted, warmup 0) | 0.326 | 0.207 | 34 |
 
-The 16000-step runs (`hit/results/wq/long64*`, checkpointed every 1000 steps with `ckpt=`) were still improving at
+Continuing the B 32 run from its 16000-step checkpoint on a new 40000-step schedule (`hit/results/wq/ext40k`) bought
+almost nothing: the restart near the peak lr cost about 6000 steps (val 0.392 at 20000) and the rest only got back to
+0.326; the samples are still regions and blobs. More steps of this model won't make shapes. The 16000-step runs (`hit/results/wq/long64*`, checkpointed every 1000 steps with `ckpt=`) were still improving at
 the end of the schedule; at B 64 most samples are one background with one or two blobs, the closest to the data so
 far, but the blobs are irregular, not the classes' shapes. Per level at 16000 steps the nearly clean end (levels
 12–15) is 0.04–0.21. At 4000 steps (D 64) it was 0.16–0.60 instead of 1.0–1.2, still above the per-pixel
@@ -248,6 +251,46 @@ becomes one or a few large groups and each object (cross, triangle, square, disc
 segmentation labels. Not grouping at all is still best on loss (0.534), as expected on 16×16 images where the
 middle blocks at full resolution cost little; the paper's claim is about compute at a fixed quality, which this scale
 can't test. Three seeds, one size.
+
+## Bytes as a 2-D grid (`text=1`)
+
+The same model on text: the lines of a file as a grid of 8 lines x 32 bytes (lines cut and padded with newlines), a
+token = 4 bytes of a line, so the 8x8 token layout, the 2-D positions and ALiBi are the images'. Each byte goes in as
+its 6 balanced trits of (byte - 128) plus a mask trit (no embedding table; docs/byte_level.md found the trit code as
+good as a table) and comes out of a 256-way softmax; the objective is the masked discrete diffusion of `disc=1`. The
+reported `bpb` is the discrete diffusion bound in bits per byte: per validation example the masked bytes'
+cross-entropy x N / (masked tokens), summed over a batch whose levels are spread evenly (bytes within a token are
+predicted independently, so it is a loose upper bound). Purity is measured against byte classes (whitespace and
+control, word bytes, symbols; chance for two tokens of a window: 0.754).
+
+Corpus: `examples/*.tern` concatenated (68 k lines of tern), training windows from the first 90 % of the lines,
+validation from the rest. Reference points on the same validation grid: byte frequencies 4.33 bits per byte; xz over
+the whole validation text 1.54 (far more context than 8 lines). 23 % of the grid is newline padding and 22 % spaces.
+
+D 32, `wq=1 alibi=262144 posfix=1 sched=1 B=32`, 4000 steps, three seeds (`hit/results/text`, values x1000, the
+mean of the last two evaluations):
+
+| mode | bits per byte | masked-byte acc | groups | purity | tokblocks |
+|---|---|---|---|---|---|
+| no grouping | **3389** (3423, 3386, 3360) | **411** | 1000 | 1000 | 264 |
+| learned grouping (HiT) | **3461** (3523, 3427, 3434) | 403 | 485 | 819 | 197 |
+| grid grouping (neighbour pairs) | **3392** (3454, 3355, 3369) | 407 | 500 | 858 | 200 |
+
+On text the image result does not repeat. Pairing horizontal neighbours costs nothing (3.392 vs 3.389 bits per byte
+at 76 % of the token work), so text has tokens to spare, but the learned grouping is 0.07 bits per byte behind both
+and its purity (0.79–0.84) stays below the grid's. What the groups follow is 2-D, though: in the group maps
+(`groups 0:` in the logs, a letter per token under the text) the leading indentation of every line is one group and
+the trailing padding of many lines another, columns across lines, while word tokens mostly stay alone. The samples
+have the corpus's layout (indented lines, `let`, `=`, braces) but not its words, as expected of a model this size at
+4000 steps. One corpus, one size; what might make learned grouping pay on text: a token of 1 byte (finer groups
+can form words), longer runs, or code-aware purity labels (indent blocks, brackets) instead of byte classes.
+
+## Looping (`loop=R`)
+
+The NM middle blocks run R times with shared weights, on the groups in the grouping modes (each pass about half a
+full-resolution block), carrying the residual stream; the backward goes through every pass and the shared weights'
+gradients sum. `loop=1` is the model above exactly. The comparison (images, learned grouping, the grouping rerun's
+recipe; loop 2, loop 3, and 4 distinct middle blocks at loop 2's compute) is in `runs/hit/loop`; results to come.
 
 ## Next steps
 

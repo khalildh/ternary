@@ -1,0 +1,109 @@
+hit_int: mode 1 D 32 H 4 F 64 NE 1 NM 2 ND 1 N 64 PD 12 r 2 B 32 NT 16 seed 2
+calibrate: tau 947942
+step 1000: train acc 390 val acc 381 bpb 3643 groups 514 purity 845 tokblocks 201
+step 2000: train acc 426 val acc 395 bpb 3509 groups 494 purity 836 tokblocks 199
+step 3000: train acc 435 val acc 404 bpb 3447 groups 459 purity 826 tokblocks 194
+step 4000: train acc 441 val acc 407 bpb 3407 groups 490 purity 838 tokblocks 198
+levels: 335 411 368 415 377 373 408 446 522 405 399 491 469 399 533 554
+groups 0:
+|    let begin = docs[i][____    |
+|aaaaaaaabbbbccccddddeeeeffffgggg|
+|    ____stop____egin + 1        |
+|aaaaaaaahhhhiiiijjjjkkkkgggggggg|
+|    ________op <____________&& m|
+|aaaaaaaallllmmmmeeeeffffffffnnnn|
+|    asse____top < docs[i][1] & s|
+|aaaaooooppppqqqqrrrrssssggggtttt|
+|____maximum_____pt = max____imum|
+|aaaauuuuvvvvwwwwxxxxeeeeffffffff|
+|}                       ____    |
+|aaaaaaaayyyyzzzzaaaabbbbffffgggg|
+|let capacity = maximum_prompt + |
+|aaaaccccddddeeeeffffeeeegggghhhh|
+|write_file(a____+ "/________paci|
+|aaaaiiiijjjjkkkkllllffffffffmmmm|
+groups 1:
+|    }                   ____    |
+|aaaaaaaabbbbbbbbccccddddeeeeeeee|
+|    ________rmat("{}____eran____|
+|aaaaaaaaffffbbbbggggeeeehhhheeee|
+|________                        |
+|aaaaiiiijjjjkkkkllllmmmmeeeeeeee|
+|        ____                    |
+|aaaaaaaannnnooooppppqqqqeeeeeeee|
+|let corp____________rpus", "")  |
+|aaaarrrrssssttttuuuueeeevvvveeee|
+|if corpus != "" {               |
+|aaaajjjjwwwwxxxxbbbbyyyyeeeeeeee|
+|    let c = D.lo____orpu________|
+|aaaaaaaazzzzaaaabbbbcccceeeeeeee|
+|    save_all(c, ________(c), par|
+|aaaajjjjddddeeeeeeeeeeeeeeeeeeee|
+sample confident T0:
+|  t l t r = e ia =     .d    .  |
+|    Pet a1= = 4 r          B l  |
+|    le  r[==e  i  M   {    n a- |
+|}   lat s =(ss )7.AA  tn  | u   |
+|  u e t e{uT   t                |
+|   oLst i "s<sT   n   & 0t  x   |
+|    let r =are  {{ ,     x  t   |
+|    }             lh            |
+|    le  ra=f>ni  .  0u  d)    u |
+|   slee]j _{ =:o   d| +   0p o  |
+|#   sesfL i ) [i  {  u     p ( ]|
+|    Pe           ]l      e      |
+|    }   l [nv[  t   { {         |
+|    }   r                       |
+|    }  h   =                 m  |
+|    p   }     ,    d         e  |
+sample confident T2:
+|                                |
+|                                |
+|                                |
+|                                |
+|                                |
+|                                |
+|                                |
+|                                |
+|                                |
+|                                |
+|                                |
+|                                |
+|                                |
+|                                |
+|                                |
+|                                |
+sample random T0:
+|    re  r A nt  ro (e3 := ,D,e /|
+|     ei Pff l  eghsdo5{+ : m -tT|
+|    pften[==f  ,4 1emi  ( xp4  s|
+|    ict s, =b  E3au"nsk ]crf1 s2|
+|#   idiooCc13n  4   @i+ *    ]  |
+|f i wnter  ecKs  b tmn>&O   0  a|
+|      t=ioim=]Ei  p c 1 a0l1 (k]|
+|    p r t[=neOf,   rii=   { hi-(|
+|     etrvgodbs( t0nol  aa  =tttc|
+|   gre ut_= rtoa  m(th_      )  |
+|    t n )slln g   z    u        |
+|    r[ ttb ips1ew+i rdt(nc   i  |
+|    le  s u t Smtvm le_das(wta-l|
+|l   letln) bst  (o{   cs [    e |
+|    lf C  =sr  t0( c :2a[ o   .+|
+|    }   aevtlle a 1t(nn  4gf i  |
+sample random T2:
+|                                |
+|                                |
+|     e      }                   |
+|                                |
+|                                |
+|                                |
+|                                |
+|    }   }                       |
+|                                |
+|    }       }                   |
+|                                |
+|                                |
+|                                |
+|        }                       |
+|                                |
+|        }                       |

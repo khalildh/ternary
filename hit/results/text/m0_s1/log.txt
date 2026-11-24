@@ -1,0 +1,74 @@
+hit_int: mode 0 D 32 H 4 F 64 NE 1 NM 2 ND 1 N 64 PD 12 r 2 B 32 NT 16 seed 1
+step 1000: train acc 399 val acc 388 bpb 3687 groups 1000 purity 1000 tokblocks 264
+step 2000: train acc 432 val acc 402 bpb 3516 groups 1000 purity 1000 tokblocks 264
+step 3000: train acc 443 val acc 411 bpb 3443 groups 1000 purity 1000 tokblocks 264
+step 4000: train acc 450 val acc 416 bpb 3403 groups 1000 purity 1000 tokblocks 264
+levels: 332 384 373 440 411 433 457 477 427 488 402 496 357 471 482 414
+sample confident T0:
+|    let c =  =X*rr]( i)x(g )s i |
+|    l   na=   (= i     (d)      |
+|    ler eo=ch es3tsrris(et   6  |
+|f   let Pb =p .  sX yrsStr1s]u  |
+|    l t . .=  T 1, +pt & p" 4"  |
+|   etft tl=0de  t=/ )        he |
+|    let pea d ini pr ([,  l     |
+|  r l t ln    t.c s  P[ r d    o|
+|f     uf-  q _-d nl  iD  ", r   |
+|#p   e)x  s=          " /-t i h |
+|    sl  e    g   tl  ,{   ,p  e |
+|l r d_   s(iv1  ,) " ; e 0>     |
+|  t brt E( e]  6 a,{ s   s      |
+| fr mh  s  o {[ dl 4 ur3_    d  |
+|f   ao  i=n r=c.3I              |
+|    }e           0        "     |
+sample confident T2:
+|    }                           |
+|    }                           |
+|                                |
+|                                |
+|                                |
+|                                |
+|                                |
+|                                |
+|    }                           |
+|    }                           |
+|    }                           |
+|    }                           |
+|                                |
+|                                |
+|                                |
+|                                |
+sample random T0:
+|wet cv-stlk enfeip .lt-e z  v at|
+|# M sOs i(ilimi.jTpe=iaf "stp s[|
+|f  mrtac(m (bl.=o"]=rit(=h,     |
+|f   Y Udhd(6   sletd3iH0h&"r,h a|
+|#   l (bet_xoor(fsi( tm vtant,r,|
+|    lec foid d.aRc={a()=-4mpuf L|
+|f   l evusou efbomr]stastcs,s_ry|
+|   mitft_no_ .sa(ng onn a6 d(p k|
+|lnotffr_f llrl h,oe nL n`iThrr1d|
+|#   gcqlsr f "csd :2 )lv((t,,l ,|
+|  oakfd smtetetiantito caf nnds)|
+|#  oic ett adz (s-af)  ro  i.(i |
+|f  ieeFVti( ya(6e  tiae K       |
+|    -         {                 |
+|# t b-it sL d/ (a,t eYnkT u i0  |
+|#    e iml ,   ctcei)tm  ,un2-vq|
+sample random T2:
+|                                |
+|                                |
+|                                |
+|        le                      |
+|        le                      |
+|        let                     |
+|        let                     |
+|        l =                     |
+|                                |
+|        }                       |
+|            }                   |
+|             e                  |
+|                                |
+|}   }                           |
+|                                |
+|                                |
