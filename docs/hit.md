@@ -227,10 +227,32 @@ model stops at about the accuracy of nearest-neighbour fill.
 Candidates not yet tried: a fixed local mixing layer (a convolution) beside attention; masking whole objects in
 training; larger objects or fewer colours (simpler data); a classifier-free class signal at sampling.
 
+### Grouping again, on the hybrid's weights
+
+The comparison of "Results", rerun with `wq=1 pred=1 alibi=262144 posfix=1 sched=1 B=32`, D 32, 4000 steps, three
+seeds (`hit/results/grp2`; `examples/hit_summary.tern dir=runs/hit/grp2 seeds=3`; values ×1000, val loss and mse the
+mean of the last two evaluations):
+
+| mode | val loss | mse | palette | groups | purity | tokblocks |
+|---|---|---|---|---|---|---|
+| no grouping (JiT-like) | **534** (508, 549, 547) | **265** (253, 274, 269) | **212** (197, 220, 220) | 1000 | 1000 | 264 |
+| learned grouping (HiT) | **564** (555, 574, 564) | **267** (262, 271, 268) | **261** (260, 238, 287) | **449** (440, 462, 445) | **904** (900, 909, 905) | **193** |
+| grid grouping | **613** (588, 628, 625) | **283** (276, 288, 287) | **356** (336, 363, 369) | 500 | 918 | 200 |
+
+With the precise weights the result turns around. Learned grouping now beats the fixed 2×1 grid on every seed (val
+loss 0.555–0.574 against 0.588–0.628, mse and sample palette distance likewise), while keeping fewer groups (0.45 of
+the tokens against 0.50) and so fewer token-blocks. Its groups are no longer at chance: purity 0.90–0.91 (random
+pairs 0.80, trits 0.81–0.83), close to the grid's 0.92 whose pairs are neighbours by construction. The group maps
+(`hit/results/grp2/m1_s*/groups.png`, third column) show the paper's emergent behaviour at toy scale: the background
+becomes one or a few large groups and each object (cross, triangle, square, disc) its own, outlines visible, with no
+segmentation labels. Not grouping at all is still best on loss (0.534), as expected on 16×16 images where the
+middle blocks at full resolution cost little; the paper's claim is about compute at a fixed quality, which this scale
+can't test. Three seeds, one size.
+
 ## Next steps
 
-- A base denoiser that generates objects (above, "Where it stands"), then the learned vs grid grouping comparison
-  again on it.
+- A base denoiser that generates objects (above, "Where it stands"), and grouping at a size where the middle
+  blocks' compute matters (larger images, compute-matched runs against no grouping).
 - Two grouping stages, as in the paper, and a check that the affinity can see the image: group on features with
   less of the position table (the encoder output is dominated by it at D 32).
 - The clustering is the cost: N − 1 sequential merges. Nearest-neighbour chains, or merging several mutually best
