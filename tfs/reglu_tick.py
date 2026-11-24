@@ -27,6 +27,8 @@ from .reglu_block_ops import IV, Lo, cat, stack
 from .reglu_hybrid import E_MAX, G_MAX
 from . import reglu_mem_layout as ML
 from . import reglu_agent as AG
+from . import reglu_zunit as ZS
+from ternary.paths import ROOT
 
 I32M = (1 << 31) - 1
 M32 = (1 << 32) - 1
@@ -312,6 +314,9 @@ def tick_fn(sh, B_out=None):
     W8B = (-127, 127)
     info = B_out if B_out is not None else {}
     lay0 = ML.Layout(sh)
+    zsrc = None
+    if getattr(sh, 'zunit', False):
+        zsrc = {part: ZS.build(part, ROOT / 'build' / 'zunit') for part in ('S', 'U')}
     agent_src = None
     if getattr(sh, 'answer', False):
         assert sh.latent == AG.D.CUT, 'answering: the latent shift is the skill\'s, after block CUT'
@@ -329,7 +334,9 @@ def tick_fn(sh, B_out=None):
         t = R_('t', 0, 1 << 20)
         tau = R_('tau', 0, sh.ticks - 1)
         dom = R_('dom', 0, 1 << 40)
-        en = {u: R_('en.' + u, 0, 1) for u in UNITS}
+        ZU = bool(getattr(sh, 'zunit', False))
+        units = UNITS + (('Z',) if ZU else ())
+        en = {u: R_('en.' + u, 0, 1) for u in units}
         Fl, Fpos = R_('F.l', 0, NL - 1), R_('F.pos', 0, T - 1)
         Nall = N + lay0.NA                   # (with the answer rows)
         R_('F.i', 0, Nall - 1)               # (an address only)
@@ -347,7 +354,13 @@ def tick_fn(sh, B_out=None):
         gtid = R_('U.g.tid', 0, len(gains) - 1)
         R_('U.g.ok', 0, 1)
         ANS = bool(getattr(sh, 'answer', False))
-        mode, traj = R_('mode', 0, 2 if ANS else 1), R_('traj', ML.CAND, ML.NV - 1)
+        MMAX = 3 if ZU else 2 if ANS else 1          # (the modes: idle, train, answer, fill the buffer)
+        mode, traj = R_('mode', 0, MMAX), R_('traj', ML.CAND, ML.NV - 1)
+        if ZU:
+            zrow, zpos = R_('zrow', 0, 15), R_('zpos', 0, T - 1)
+            R_('zctr', 0, 1 << 21)
+            R_('zhalf', 0, 1)
+            R_('bufoff', 0, 1)
         R_('tpar', 0, 1)
         R_('tparw', 0, 1)
         R_('wver', 0, ML.NV - 1)
@@ -365,7 +378,7 @@ def tick_fn(sh, B_out=None):
         # ---------------- S: schedule, keys, decode of tau + 1 (the clip factor is computed in U's stage)
         unit('S')
         t1 = L.addk(t, 1)
-        sc = P.sched(L, t, sh.steps, sh.warmup)
+        sc = P.sched(L, L.assume(L.addk(t, -sh.t0), 0, 1 << 20) if getattr(sh, 't0', 0) else t, sh.steps, sh.warmup)
         lr = P.scaled(L, sh.lr, sc)
         lrwd = L.udiv_c(lr, HY.WD_DIV)[0]
         c0 = L.mulc(t1, HY.CTR_STRIDE)
@@ -373,27 +386,52 @@ def tick_fn(sh, B_out=None):
         rkey = {n: L.key(sh.seed + ((1000 + HY.rule_index(c, n)) << 32), t1) for n in list(mats) + gains}
         # the mode: training ticks advance tau; an idle tick holds it at 0; the judge's request (a protected region the
         # program only reads) takes effect at a step boundary
-        mode_req = port('S.mode_req', (1,), 0, 2 if ANS else 1).reshape(())
-        tr = L.eq(mode, 1) if ANS else mode
+        mode_req = port('S.mode_req', (1,), 0, MMAX).reshape(())
+        tr = L.eq(mode, 1) if MMAX > 1 else mode
         last = L.band(L.eq(tau, sh.ticks - 1), tr)
         tau1 = L.fact(L.mul(L.mul(L.addk(tau, 1), L.bnot(last)), tr), 0, sh.ticks - 1)
+        if ZU:      # the fill mode: tau runs over the batch's 640 cells only (the first batch of a run)
+            fill = L.eq(mode, 3)
+            NC = 16 * T
+            lastf = L.band(L.eq(tau, NC - 1), fill)
+            tau1 = L.fact(L.lin((tau1, 1), (L.mul(L.mul(L.addk(L.mink(tau, NC - 1), 1), L.bnot(lastf)), fill), 1)),
+                          0, sh.ticks - 1)
         if ANS:     # the agent answers: its state machine (tfs/reglu_agent.py), holding while it does not
             an = L.eq(mode, 2)
             alog = port('S.alog', (V,), -I32M, I32M)
             anext, ainfo = AG.agent_part(L, R_, port, agent_src, alog, dmode, an, NL, D)
             out.update({'reg.' + k_: v for k_, v in anext.items()})
             ph1 = anext['a.phase']
-            boundary = L.lin((L.eq(mode, 0), 1), (L.band(tr, L.eq(tau1, 0)), 1), (L.band(an, L.eq(ph1, 0)), 1))
+            bterms = [(L.eq(mode, 0), 1), (L.band(tr, L.eq(tau1, 0)), 1), (L.band(an, L.eq(ph1, 0)), 1)]
+            if ZU:
+                bterms.append((L.band(fill, L.eq(tau1, 0)), 1))
+            boundary = L.lin(*bterms)
         else:
             boundary = L.eq(tau1, 0)
         mode1 = L.select(boundary, mode_req, mode)
         t_1 = L.add(t, last)
         nxt = decode_gates(L, sh, tau1)
-        tr1 = L.eq(mode1, 1) if ANS else mode1
+        tr1 = L.eq(mode1, 1) if MMAX > 1 else mode1
         for u in UNITS:
             nxt['en.' + u] = L.mul(nxt['en.' + u], tr1)
         tp = L.udiv_c(t_1, 2)[1]
         nxt.update(mode=mode1, traj=traj, tpar=tp, tparw=L.bnot(tp), wver=traj)
+        if ZU:      # the Z unit's next cell: during a step's weight-gradient sweep, the next step's batch (its draws
+            # for run step t - t0 + 1, into the other half); in fill mode, this step's (into this half)
+            fill1 = L.eq(mode1, 3)
+            dT = L.relu(L.addk(tau1, -sh.FB))
+            zT = L.band(tr1, L.ge(tau1, sh.FB), L.bnot(L.ge(tau1, sh.FB + 16 * T)))
+            zF = L.band(fill1, L.bnot(L.ge(tau1, 16 * T)))
+            d = L.fact(L.mink(L.select(fill1, tau1, dT), 16 * T - 1), 0, 16 * T - 1)
+            zr, zp = L.udiv_c(d, T)
+            rel = L.assume(L.addk(t_1, 1 - sh.t0), 1, 1 << 20)
+            nxt.update({'en.Z': L.lin((zT, 1), (zF, 1)), 'zrow': L.fact(zr, 0, 15), 'zpos': zp,
+                        'zctr': L.select(fill1, rel, L.addk(rel, 1)), 'zhalf': L.select(fill1, tp, L.bnot(tp)),
+                        'bufoff': tp})
+            zs = ZS.splice(L, *zsrc['S'], dict(zrow=nxt['zrow'], zpos=nxt['zpos'], zctr=nxt['zctr'],
+                                               zF=port('S.zF', (1,), 0, (1 << 32) - 1).reshape(())))
+            for k_, v in zs.items():
+                out['reg.' + k_] = v
         if ANS:     # the next tick's answer tasks: F on a block phase, H on finish, at the actor's owner-block row
             an1 = L.eq(mode1, 2)
             ansF = L.band(an1, L.ge(ph1, 1), L.bnot(L.ge(ph1, NL + 1)))
@@ -414,6 +452,8 @@ def tick_fn(sh, B_out=None):
             aver1 = L.select(first, port('S.ptr', (1,), 0, 1).reshape(()), aver)
             nxt.update({'F.ans': ansF, 'H.ans': ansH, 'A.i': ai, 'A.shiftw': L.band(an1, L.eq(ph1, 1)),
                         'aver': aver1, 'dmode': dmode, 'wver': L.select(an1, aver1, traj)})
+            if ZU:
+                nxt['bufoff'] = L.select(an1, L.const(np.ones((), np.int64)), tp)
             out['A.shift'] = ainfo['delta']
             out['reg.a_stopped'] = L.mul(ainfo['stopped'], an)       # (the phase machine's stop: for the host)
         out['reg.t'], out['reg.tau'] = t_1, tau1
@@ -433,6 +473,8 @@ def tick_fn(sh, B_out=None):
             v = regs[cd[1]]
             return {'eq': lambda: L.eq(v, cd[2]), 'lt': lambda: L.bnot(L.ge(v, cd[2])), 'ge': lambda: L.ge(v, cd[2])}[cd[0]]()
         for name, spec in lay.reads.items():
+            if spec.get('computed'):
+                continue
             out['reg.addr.' + name] = affine(spec, nxt)
             if spec['zp'] is not None:
                 out['reg.zp.' + name] = cond(spec['zp'], nxt)
@@ -646,9 +688,18 @@ def tick_fn(sh, B_out=None):
         out.update({pre + 'P': L.assume(Pn, -G_MAX, G_MAX), pre + 'm': mn, pre + 'r2lo': o['r2lo'],   # (the gains'
                     pre + 'r2hi': o['r2hi'], pre + 'c': o['c']})
 
+        if ZU:      # ---------------- Z: the labeler and the copy, one buffer cell (tfs/tbuild/z.tern)
+            unit('Z')
+            zo = ZS.splice(L, *zsrc['U'], {'zrow': zrow, 'zpos': zpos, 'Z.entry': port('Z.entry', (5,), 0, 30),
+                                           'Z.ctok': port('Z.ctok', (), 0, V - 1),
+                                           'Z.ctgt': port('Z.ctgt', (), -1, V - 1), 'Z.csi': port('Z.csi', (), 0, 31)})
+            if 'dom' in zo:
+                L.viol.append(zo.pop('dom').reshape(-1))
+            out.update(zo)
+
         # ---------------- dom: each unit's violations count only while the unit is enabled
         L.stage('dom')
-        order = ['S', 'F', 'H', 'B', 'DW', 'U']
+        order = ['S', 'F', 'H', 'B', 'DW', 'U'] + (['Z'] if ZU else [])
         ends = [viol[u] for u in order[1:]] + [len(L.viol)]
         total = dom
         for u, a, b in zip(order, [viol[u] for u in order], ends):

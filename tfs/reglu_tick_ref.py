@@ -40,8 +40,10 @@ class Shape:
     """The step's schedule for a Cfg: latent = the layer after which the shift rows are added (None: none);
     kw / kc: the rule's wide-row (width D) and C-row (width F^2) slots per tick (one gain slot)."""
 
-    def __init__(self, cfg, latent=None, kw=2, kc=1, steps=20, warmup=3, lr=HY.LR, seed=1):
-        self.cfg, self.latent, self.kw, self.kc = cfg, latent, kw, kc
+    def __init__(self, cfg, latent=None, kw=2, kc=1, steps=20, warmup=3, lr=HY.LR, seed=1, t0=0):
+        """t0: the schedule counts the run's steps from the state's step t0 (the self-improve driver's rate,
+        lr sched(t - t0, steps, warmup)); 0: the Trainer's own, sched(t - 1)."""
+        self.cfg, self.latent, self.kw, self.kc, self.t0 = cfg, latent, kw, kc, t0
         self.steps, self.warmup, self.lr, self.seed = steps, warmup, lr, seed
         self.V, self.D, self.NL, self.H, self.F, self.T, self.B = cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.T, cfg.B
         self.N, self.DH, self.D0 = cfg.N, cfg.DH, cfg.D0
@@ -503,7 +505,7 @@ def unit_U(sh, M, k, W, t1, lr, lrwd):
 def tick(sh, M, tau):
     """one tick: every unit with a task reads the memory as it is, then all writes land."""
     t1 = M['t'] + 1
-    lr = (sh.lr * sched(t1 - 1, sh.steps, sh.warmup)) >> 16
+    lr = (sh.lr * sched(t1 - 1 - sh.t0, sh.steps, sh.warmup)) >> 16
     W = Writes()
     tasks = decode(sh, tau)
     if 'F' in tasks:
@@ -537,7 +539,15 @@ def trainer_step(sh, tr, tok, tgt, shift):
     lat = None if sh.latent is None else {sh.latent: np.asarray(shift, I64)}
     f = tr.forward(np.asarray(tok, I64), np.asarray(tgt, I64), latent=lat)
     G = tr.backward(f, np.asarray(tok, I64), t)
-    return tr.update(G, t)
+    if not sh.t0:
+        return tr.update(G, t)
+    rate = (sh.lr * sched(t - 1 - sh.t0, sh.steps, sh.warmup)) >> 16      # (the driver's explicit rate: the Trainer's
+    saved = tr.lr, tr.steps, tr.warmup                                     # schedule set to 1 for this step, as
+    tr.lr, tr.steps, tr.warmup = rate, t, t                                # tfs/reglu_selfimprove_ref.step)
+    try:
+        return tr.update(G, t)
+    finally:
+        tr.lr, tr.steps, tr.warmup = saved
 
 
 def differ(sh, M, tr):

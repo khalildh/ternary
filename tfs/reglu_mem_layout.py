@@ -39,6 +39,8 @@ class Layout:
         self.owner_slots, self.owners, self.mode_switch = owner_slots, owners, mode_switch
         self.sh = sh
         self.answer = bool(getattr(sh, 'answer', False))
+        self.zunit = bool(getattr(sh, 'zunit', False))      # the Z units: the buffer in two halves, written in-circuit
+        self.zdims = getattr(sh, 'zdims', None)              # (repair table rows, corpus rows): the Z ROMs' sizes
         if self.answer and owner_slots > sh.T:
             raise NotImplementedError('owner blocks wider than the training window')
         V, D, NL, H, F, T, N = sh.V, sh.D, sh.NL, sh.H, sh.F, sh.T, sh.N
@@ -47,6 +49,7 @@ class Layout:
         self.F2 = F2
         self.NA = owners * T if self.answer else 0      # the answer rows: owner o's local position j at N + o T + j
         Nt = N + self.NA
+        Nb = Nt + (N if self.zunit else 0)               # the buffer's rows: two halves of N, then the answer rows
         mats = {n: r for n, r, _ in sh.mats}
         self.wide = [n for n, _, _ in sh.mats if not n.endswith('.C')]
         self.ctens = [n for n, _, _ in sh.mats if n.endswith('.C')]
@@ -77,14 +80,17 @@ class Layout:
                  aK=(NL, T, D), aV=(NL, T, D), uq=(N, NL, 3 * D), uo=(N, NL, D), ux=(N, NL, 2 * F), uc=(N, NL, D),
                  dE=(V, D), Gw=(RW, D), Gc=(RC, F2), kw=(RW,), Mw=(RW,), kc=(RC,), Mc=(RC,), gacc=(NG, D),
                  S2w=(len(self.wide), self.nsl, 3), S2c=(len(self.ctens), self.nsl, 3), S2g=(NG, 1, 3),
-                 tok=(Nt,), tgt=(Nt,), shift=(Nt, D), rope=(T, DH // 2, 2), judge=(4,), alog=(V,))
+                 tok=(Nb,), tgt=(Nb,), shift=(Nb, D), rope=(T, DH // 2, 2), judge=(4,), alog=(V,))
         R['pm/E'] = R['nm/E'] = (V,)
         for s in SITES:
             R['pm/' + s] = R['nm/' + s] = (NL * self.ROWS[s],)
         for k, wd in self.tape_w.items():
             R[k] = (Nt, NL, wd)
         self.regions = R
-        self.rom = {'rope'}
+        if self.zunit:          # the Z units' ROMs: the TRAIN repair table, the agent's corpus (tokens, targets, shift index)
+            nt, nr = self.zdims
+            R.update(zentry=(nt, 5), zctok=(nr, T), zctgt=(nr, T), zcsi=(nr, T))
+        self.rom = {'rope'} | ({'zentry', 'zctok', 'zctgt', 'zcsi'} if self.zunit else set())
         self.judge = {'judge'}            # [mode request, reserved...]: the judge's configuration
         self.reads, self.writes = {}, {}
         self._bind()
@@ -122,7 +128,8 @@ class Layout:
         R('F.x', 'x', [((NL + 1) * D, 'F.i'), (D, 'F.l')])
         R('F.E8', 'W8w', wv('W8w'))
         R('F.eE', 'ew', wv('ew'))
-        R('F.tok', 'tok', [(1, 'F.i')])
+        bo = [(N, 'bufoff')] if self.zunit else []       # (the buffer half; the answer rows follow both halves)
+        R('F.tok', 'tok', [(1, 'F.i')] + bo)
         R('F.ga', 'Pg', wv('Pg') + [(2 * D, 'F.l')])
         R('F.gm', 'Pg', wv('Pg') + [(2 * D, 'F.l')], D)
         for p in ('F', 'B'):
@@ -134,7 +141,7 @@ class Layout:
             R(f'{p}.cs', 'rope', [(DH, f'{p}.pos')])
             for k, rg in (('K', 'K'), ('V', 'Vv')):
                 R(f'{p}.{k}', rg, [(Nt * D, f'{p}.l'), (D, f'{p}.i'), (-D, f'{p}.pos')])
-        R('F.shift', 'shift', [(D, 'F.i')])
+        R('F.shift', 'shift', [(D, 'F.i')] + [(c * D, r) for c, r in bo])
         en = [('reg', 'en.F')]
         W('F.x0', 'x', [((NL + 1) * D, 'F.i')], 0, en + [('eq', 'F.l', 0)])
         W('F.x', 'x', [((NL + 1) * D, 'F.i'), (D, 'F.l')], D, en)
@@ -147,7 +154,7 @@ class Layout:
         R('H.gf', 'Pg', wv('Pg'), (NG - 1) * D)
         R('H.E8', 'W8w', wv('W8w'))
         R('H.eE', 'ew', wv('ew'))
-        R('H.tgt', 'tgt', [(1, 'H.i')])
+        R('H.tgt', 'tgt', [(1, 'H.i')] + bo)
         h0 = ('eq', 'H.i', 0)
         R('H.pm', 'pm/E', zp=h0)
         R('H.nm', 'nm/E', zp=h0)
@@ -177,7 +184,7 @@ class Layout:
             R(f'B.pm{s}', 'pm/' + s, [(self.ROWS[s], 'B.l')], zp=first)
             R(f'B.nm{s}', 'nm/' + s, [(self.ROWS[s], 'B.l')], zp=first)
         R('B.dE', 'dE', zp=first)
-        R('B.tok', 'tok', [(1, 'B.i')])
+        R('B.tok', 'tok', [(1, 'B.i')] + bo)
         en = [('reg', 'en.B')]
         W('B.dx', 'dxb', [(D, 'B.i')], 0, en)
         W('B.aK', 'aK', [(T * D, 'B.l')], 0, en)
@@ -266,7 +273,17 @@ class Layout:
             R('S.ptr', 'judge', (), 1)
             R('S.alog', 'alog')
             W('H.logits', 'alog', (), 0, [('reg', 'en.H'), ('reg', 'H.ans')])
-            W('A.shift', 'shift', [(D, 'A.i')], 0, [('reg', 'A.shiftw')])
+            W('A.shift', 'shift', [(D, 'A.i')], N * D if self.zunit else 0, [('reg', 'A.shiftw')])
+        if self.zunit:          # the Z units: the generator's addresses come from its circuit (computed), the writes
+            for p, rg in (('Z.entry', 'zentry'), ('Z.ctok', 'zctok'), ('Z.ctgt', 'zctgt'), ('Z.csi', 'zcsi')):
+                R(p, rg)
+                rd[p]['computed'] = True
+            R('S.zF', 'judge', (), 2)
+            cell = [(N, 'zhalf'), (T, 'zrow'), (1, 'zpos')]
+            en = [('reg', 'en.Z')]
+            W('Z.tok', 'tok', cell, 0, en)
+            W('Z.tgt', 'tgt', cell, 0, en)
+            W('Z.shift', 'shift', [(c * D, r) for c, r in cell], 0, en)
 
     # ------------------------------------------------------------ the reference memory on this layout
     def ref_region(self, M, r, traj=CAND, out=None):
@@ -325,7 +342,7 @@ class Layout:
                 a[i] = M['S2/' + n]
         elif r == 'rope':
             a[:] = sh.table
-        elif r in ('judge', 'alog'):
+        elif r in ('judge', 'alog', 'zentry', 'zctok', 'zctgt', 'zcsi'):
             pass
         elif r in ('K', 'Vv'):
             a[:, :sh.N] = M[r]

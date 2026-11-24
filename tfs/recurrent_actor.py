@@ -17,10 +17,14 @@ from .compiled_clock import Ports, SIGNALS
 from .tensor_recurrence import Graph
 
 
-def compile_graph(cfg,params,actors,skill,clock,phase_directory,mode='inline',toy_only=True):
+def compile_graph(cfg,params,actors,skill,clock,phase_directory,mode='inline',toy_only=True,weights_as_state=False):
     """toy_only=False lifts the d128 / L4 / V85 shape check, for measuring how the circuit grows
     (scripts/research_reglu_scaling/, docs/reglu_scaling.md): the actor rules still name the toy's token ids, so a
-    graph of another shape is a sizing artifact, not a trained or tested system."""
+    graph of another shape is a sizing artifact, not a trained or tested system.
+    weights_as_state=True: every learned value the forward reads (the blocks' int8 matrices, row scales and gains
+    stacked per layer, E's int8 rows and scales, its embedded table, the final gain) is a recurrent state port that
+    each tick passes through unchanged, not a constant (docs/reglu_selfimprove.md): one graph for every weight
+    version, new weights are a state write. The default keeps the shipped graph."""
     if mode not in ('inline','token','zero'):raise ValueError('mode')
     if toy_only and (cfg.NL!=4 or cfg.V!=D.V or cfg.D!=D.WIDTH):raise ValueError('bounded four-block actor toy only')
     if skill.projection.shape[1]!=cfg.D:raise ValueError('skill projection width differs from the model')
@@ -102,14 +106,17 @@ def compile_graph(cfg,params,actors,skill,clock,phase_directory,mode='inline',to
     # and exact position tables. It is absent from the exported graph/runtime.
     reference=HD.Decoder(cfg,params,tmax=N)
     if reference.gate or reference.gtab is not None:raise ValueError('special head gates/RoPE not supported')
-    def selected(items):
+    def learned(name,value):
+        if not weights_as_state:return c(value)
+        x=g.state('w_'+name,np.asarray(value,np.int64));g.outputs['w_'+name]=x;return x
+    def selected(items,name):
         shape=items[0].shape
-        return reshape(op('matmul',ph['layer'],c(np.stack(items).reshape(L,-1))),*shape)
-    weight={k:selected([reference.W8[f'{i}.{k}'] for i in range(L)]) for k in ('qkv','o','xy','C')}
-    scale={k:selected([reference.e[f'{i}.{k}'] for i in range(L)]) for k in weight}
-    gain={k:selected([reference.g[f'{i}.{k}'] for i in range(L)]) for k in ('ga','gm')}
-    E=c(reference.W8['E']);Ee=c(reference.e['E'])
-    embedded=op('matmul',ph['embedding'],c(H.embed(reference.W8['E'],reference.e['E'],np.arange(V))))
+        return reshape(op('matmul',ph['layer'],learned(name,np.stack(items).reshape(L,-1))),*shape)
+    weight={k:selected([reference.W8[f'{i}.{k}'] for i in range(L)],k) for k in ('qkv','o','xy','C')}
+    scale={k:selected([reference.e[f'{i}.{k}'] for i in range(L)],k+'.e') for k in weight}
+    gain={k:selected([reference.g[f'{i}.{k}'] for i in range(L)],k) for k in ('ga','gm')}
+    E=learned('E',reference.W8['E']);Ee=learned('E.e',reference.e['E'])
+    embedded=op('matmul',ph['embedding'],learned('E.table',H.embed(reference.W8['E'],reference.e['E'],np.arange(V))))
     x=state('x',(1,W));xlast=state('xlast',(1,W));tlast=state('tlast')
     h=op('norm',x,gain['ga'],d0=cfg.D0)
     qkv=op('linear',op('tuple_item',h,index=0),op('tuple_item',h,index=1),weight['qkv'],scale['qkv'],s2=20,limit=H.QKV_MAX)
@@ -156,7 +163,7 @@ def compile_graph(cfg,params,actors,skill,clock,phase_directory,mode='inline',to
     block=op('cube',op('tuple_item',pair,index=0),op('tuple_item',pair,index=1),weight['C'],scale['C'],xm,d0=cfg.D0)
     if mode!='token':block=clip(op('add',block,op('mul',take(ph['block'],D.CUT),reshape(delta,1,W))))
     g.outputs['x']=mux(mux(x,reshape(embedded,1,W),begin),block,block_enable)
-    final=op('norm',x,c(reference.g['gf']),d0=cfg.D0)
+    final=op('norm',x,learned('gf',reference.g['gf']),d0=cfg.D0)
     logits=reshape(op('linear',op('tuple_item',final,index=0),op('tuple_item',final,index=1),E,Ee,s2=16,limit=H.I32MAX),V)
     g.outputs['logits']=mux(s['logits'],logits,finish)
     pending=pack(delivered['valid'],delivered['token']) if mode=='token' else c(np.zeros(2,np.int64))

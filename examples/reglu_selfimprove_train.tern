@@ -1,0 +1,125 @@
+# Plain fine-tuning of the recurrent ReGLU actor agent outside the circuit (docs/reglu_selfimprove.md): the paper's
+# d128 / L4 checkpoint resumed with its whole optimizer state (masters, momenta, rule states), trained by the same
+# native integer trainer step as examples/actor_mid_train.tern (hybrid_int_train's step, the skill shifts through the
+# latent hook after block 2), on a mix of the agent's original rows and the out-of-range repair's TRAIN rows
+# (tfs/reglu_selfimprove_spec.py build_rows). The step counter continues from the checkpoint's (6000), so the error
+# quantizers' and the rule's PRNG streams continue too. The learning rate: a fresh cosine over STEPS with a 10%
+# warmup at peak lr= (Q32; the agent's own 12884902 = 0.003).
+#
+#   reglu-selfimprove-train AGENT_DATA OOD_DATA FROM OUT STEPS [seed=0] [lr=12884902] [ood_slots=4] [leaf_slots=2]
+#                           [every=0] (every=K: a checkpoint every K steps) [dump=DIR] (the batches, for the reference)
+#                           [start=0 stop=STEPS] (run schedule steps start..stop-1 only, FROM being the state after
+#                           step start: chunks of one run continue it exactly) [fuzz=seed+131] (the fuzzer's stream)
+#                           [buffer=DIR] (the repair slots' rows from the loop's buffer, written by the labeler, instead
+#                           of OOD_DATA's table; DIR/draws.npy must equal this run's draws)
+#
+# Fuzzer v1: step s's 8 draws are rand32([8], fuzz, s + 1) = lowbias32((j + prng_key(fuzz, s + 1)) mod 2^32), j = 0..7
+# (tfs/reglu_selfimprove_loop.py fuzz_draws); a slot's index is its draw mod its table's size.
+import hybrid_int_model as HM
+import hybrid_int_train as HT
+import train_files as Files
+
+let a=args()
+assert(len(a)>=6 && a[0]=="reglu-selfimprove-train", "reglu-selfimprove-train AGENT_DATA OOD_DATA FROM OUT STEPS [opts]")
+assert(env("TERN_DEVICE")=="cpu", "this experiment requires TERN_DEVICE=cpu")
+let data=a[1]; let ood=a[2]; let src=a[3]; let out=a[4]; let steps=parse_int(a[5])
+let seed=parse_int(HT.opt("seed","0"))
+let lr=parse_int(HT.opt("lr","12884902"))
+let ood_slots=parse_int(HT.opt("ood_slots","4"))
+let leaf_slots=parse_int(HT.opt("leaf_slots","2"))
+let every=parse_int(HT.opt("every","0"))
+let t0=parse_int(HT.opt("t0","6000"))
+let dump=HT.opt("dump","")    # dump=DIR: every step's batch (tokens, targets, shifts) and rate, for the reference
+let start=parse_int(HT.opt("start","0"))
+let stop=parse_int(HT.opt("stop",a[5]))
+let fuzz=parse_int(HT.opt("fuzz",format("{}",seed+131)))
+let buffer=HT.opt("buffer","")
+assert(0<=start & start<stop & stop<=steps, "0 <= start < stop <= STEPS")
+assert(steps>0 & -file_exists(out), "positive steps and fresh output required")
+assert(ood_slots>=0 & leaf_slots>=0 & ood_slots+leaf_slots<=8, "ood_slots + leaf_slots <= 8")
+Files.make_dir(out)
+if dump!="" { Files.make_dir(dump) }
+let c=HM.cfg_of(tensor([85,128,4,4,8,4,16,40],"int64"))
+HM.set_rope_int(1)
+let P=HT.load_params(c,src,seed,true)
+let X=HM.with_gain_wd(HM.ctx(c,false),0)
+let Bw=HM.bwd_bufs(X)
+save_tensor(out+"/cfg.npy",HM.cfg_vec(c))
+let tokens=load_tensor(data+"/train.tokens.npy","int64",2)
+let targets=load_tensor(data+"/train.targets.npy","int64",2)
+let shifts=load_tensor(data+"/train.shifts.npy","int32",3)
+let otokens=load_tensor(ood+"/train.tokens.npy","int64",2)
+let otargets=load_tensor(ood+"/train.targets.npy","int64",2)
+let oshifts=load_tensor(ood+"/train.shifts.npy","int32",3)
+let pairs=HM.fdiv(shape(tokens)[0],2)
+let opairs=HM.fdiv(shape(otokens)[0],2)
+let leaves=to_ints(load_tensor(data+"/leaf.pairs.npy","int64",1))
+# the loop's buffer: per step of start..stop-1, the repair slots' rows (ood_slots pairs, inline then token), in order
+let btok=tensor([0],"int64"); let btgt=tensor([0],"int64"); let bsh=tensor([0],"int32"); let bdraws=tensor([0],"int64")
+if buffer!="" {
+    btok=reshape(load_tensor(buffer+"/tokens.npy","int64",3),[-1])
+    btgt=reshape(load_tensor(buffer+"/targets.npy","int64",3),[-1])
+    bsh=reshape(load_tensor(buffer+"/shifts.npy","int32",4),[-1])
+    bdraws=reshape(load_tensor(buffer+"/draws.npy","int64",2),[-1])
+    assert(len(to_ints(bdraws))==8*(stop-start), "the buffer covers steps start..stop-1")
+}
+let rowlen=c.T
+let started=clock_ns()
+let supervised=0
+for step in start..stop {
+    # slots 0..leaf_slots-1: the agent's leaf pairs; the next ood_slots: repair rows; the rest: the agent's corpus
+    let draws=to_ints(rand32([8],fuzz,step+1))
+    if buffer!="" {
+        let bd=to_ints(bdraws)
+        for j in 0..8 { assert(bd[8*(step-start)+j]==draws[j], "the buffer was written for other draws") }
+    }
+    let rows: list[int]=[]
+    let orows: list[int]=[]
+    for j in 0..len(draws) {
+        let draw=draws[j]
+        if j<leaf_slots {
+            let q=leaves[draw-len(leaves)*HM.fdiv(draw,len(leaves))]
+            push(rows,2*q); push(rows,2*q+1)
+        } else if j<leaf_slots+ood_slots {
+            let q=draw-opairs*HM.fdiv(draw,opairs)
+            push(orows,2*q); push(orows,2*q+1)
+        } else {
+            let q=draw-pairs*HM.fdiv(draw,pairs)
+            push(rows,2*q); push(rows,2*q+1)
+        }
+    }
+    let tk=reshape(take(tokens,tensor(rows,"int64")),[-1])
+    let tg=reshape(take(targets,tensor(rows,"int64")),[-1])
+    let sh=reshape(take(shifts,tensor(rows,"int64")),[-1,c.D])
+    if len(orows)>0 {
+        if buffer!="" {
+            let n=2*ood_slots*rowlen; let o=(step-start)*n
+            tk=tconcat(btok[o..o+n],tk,0)
+            tg=tconcat(btgt[o..o+n],tg,0)
+            sh=tconcat(reshape(bsh[o*c.D..(o+n)*c.D],[-1,c.D]),sh,0)
+        } else {
+            tk=tconcat(reshape(take(otokens,tensor(orows,"int64")),[-1]),tk,0)
+            tg=tconcat(reshape(take(otargets,tensor(orows,"int64")),[-1]),tg,0)
+            sh=tconcat(reshape(take(oshifts,tensor(orows,"int64")),[-1,c.D]),sh,0)
+        }
+    }
+    HM.set_latent(X,1,sh)
+    let rate=HM.fdiv(lr*HM.sched(step,steps,max(1,HM.fdiv(steps,10))),65536)
+    if dump!="" {
+        let p=dump+"/b"+HT.pad5(step)
+        save_tensor(p+".tok.npy",tk); save_tensor(p+".tgt.npy",tg); save_tensor(p+".sh.npy",sh)
+        save_tensor(p+".rate.npy",tensor([rate],"int64"))
+    }
+    let r=HT.step(X,P,Bw,tk,tg,t0+step+1,seed,rate)
+    let count=tsum(cast(ge(tg,0),"int64"))
+    supervised=supervised+count
+    if (step+1)-50*HM.fdiv(step+1,50)==0 | step+1==stop {
+        print(format("step {} loss {} supervised {} seconds {} cpu",
+            step+1,float(r[0])/65536.0/float(count),supervised,float(clock_ns()-started)/1000000000.0))
+    }
+    if every>0 {   # (& does not short-circuit)
+        if step+1<stop & (step+1)-every*HM.fdiv(step+1,every)==0 { HT.save_state(c,X,P,out+"/step_"+HT.pad5(t0+step+1)) }
+    }
+}
+HT.save_state(c,X,P,out+"/step_"+HT.pad5(t0+stop))
+print("saved",out,"cpu")

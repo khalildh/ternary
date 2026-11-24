@@ -486,6 +486,60 @@ so these are measurements, not benchmarks.
 A token costs about 11× less with skipping, because an answer microtick runs one unit: F or H, plus the always-on S
 unit.
 
+## The Z units: the loop's own data, in tern, in the circuit
+
+Status: **built and exact.** The unified program now writes its own training batches: the task generator, the
+labeler and the training buffer, as the self-improve loop's pre-registration specifies (Fuzzer v1, the labeler,
+amendment 2). Started from the agent's `step_06000`, it reproduces the native loop's run: the same batches and the same
+state hashes.
+
+**Written in tern** (`tfs/tbuild/z.tern`), on the tern ReGLU builder (`tfs/tbuild/`: builder, lo, ops). This is route
+(b) rather than a toolnet wire net, because the builder's gates carry intervals. The generator and the labeler are
+sound by construction: no output needs an assume, except the imported skill's, held to its domain as in the agent.
+They also use the training tick's own operations (lowbias32, constant divisions, one-hot picks), so the eventual all-tern
+build includes them as they are. The tern program builds two sub-circuits, and `tfs/reglu_zunit.py` splices each tern
+program gate for gate into the Python build, with the intervals the tern build proved. Python is only the harness and
+the reference: the data bundle, the ROMs, the splice, and the self-improve loop's batch (its fuzzer, labeler and
+driver assembly).
+
+- **The generator** runs in the always-on S unit and computes the next buffer cell's addresses. For the cell's slot
+  j it draws lowbias32((j + prng_key(F, ctr)) mod 2³²). The fuzz seed F is a wire read from the judge's protected
+  region, so the replicate streams are data, not programs. The draw then selects one of:
+  - a repair slot's entry: the draw mod the size of the TRAIN repair table;
+  - a leaf slot's corpus row: the agent's leaf pairs, a constant list;
+  - a corpus slot's row: the draw mod the number of corpus pairs.
+- **The labeler** is unit Z, and writes one buffer cell per tick. For a repair row it writes the actor-local
+  conversation of the entry (kind, a, b, book, depth) in the row's mode:
+  - **Templates:** the teacher's templates, as tables over (template, position) for this position and the next, with
+    symbols for a, b, the book, the skill's token and the answer. A chain that would delegate at depth 2 answers
+    UNKNOWN.
+  - **Answer:** from the compiled skill net (imported gate for gate) run on the leaf's visible question.
+  - **Label:** from the codebook table.
+  - **Inline shift:** the skill's one-hot through the frozen projection, at the PUBLISH position.
+
+  Leaf and corpus rows are copied from the agent's corpus ROM, with their shift stored as a projection index.
+- **The buffer** has two halves. During step k's weight-gradient sweep (640 of its ticks), Z writes step k + 1's 16
+  rows into the other half; step k + 1 trains on them. A fill mode writes a run's first batch.
+- **SEALED is never representable.** The generator can only address entries of the repair-table ROM. That ROM is
+  built from the TRAIN tasks, and every entry is checked to be a TRAIN pair when it is loaded. SEALED and DEV pairs
+  are not in memory, so no draw, address or register value can produce one. The ROMs and the judge's region are
+  protected: no program write port can change them.
+- **Opt-in.** `Shape.zunit` and `Shape.t0` turn this on; t0 makes the schedule count from the run's first step, the
+  driver's rate. Without them every program is unchanged, and the tern builder's hash tests still pass.
+
+| check | result |
+|---|---|
+| the two Z circuits alone, the first segment (50 steps) of seeds 10, 11, 12 | every batch equals the loop's (tokens, targets, shift rows of all 16 rows); every repair row's hash equals the loop's `examples.jsonl`; each segment's buffer hash equals its ledger's `buffer_examples_sha256` |
+| the unified program with Z, d128 | **7,992,703 gates** (Z: 5,658 + 10,873 before the splice) |
+| fill + one step from `step_06000`, seed 10 (`zunit_step.jsonl`) | the fill writes the loop's step-0 batch; on it, two executors (skipping on and off) are bit-identical at every tick and equal the reference tick; `dom` = 0, no fault; the step equals `Trainer.step`; the batch Z wrote during the step is the loop's step-1 batch; the candidate's state hash, in the native checkpoint format, is the ledger's step-1 hash; 227.0 s / 76.1 s |
+| the in-circuit loop, steps 1–5 of seed 10 (`zunit_trajectory.jsonl`) | every batch equals the loop's, and every step's state hash equals the self-improve ledger's: `daa3d670…`, `ecf68686…`, `ceb65bc6…`, `86fe69c6…`, `5e4bed3d…`; 66–86 s per step, skipping |
+
+So the in-circuit loop (generate, label, buffer, train, all in the one program) reproduces the native loop's first
+five steps bit for bit. `test_zunit_circuits_reproduce_the_loop` re-checks the circuits on two steps of two seeds.
+
+Not built: the judge's rounds in-circuit (the judge stays outside by design). Replicate streams are a change of F in
+the judge's region, but no replicate has been run.
+
 ## The unified program
 
 Status: the design below; **built**, see [Answer mode](#answer-mode-the-unified-program-built) above. Where the built
@@ -684,9 +738,9 @@ sweeps or only run between steps.
 3. **Addresses:** every port's address is computed by gates from the task registers. The token-dependent rows avoid
    a two-tick pipeline: they are taken through the token's one-hot.
 4. **Z** (fuzzer, labeler, buffer in gates): designed above, not lowered.
-5. **One function with inference:** built ([Answer mode](#answer-mode-the-unified-program-built)). Not built: the Z
-   units (task generator, labeler, buffer in gates), co-scheduling, and answer conversations in more than one owner set
-   at a time.
+5. **One function with inference:** built ([Answer mode](#answer-mode-the-unified-program-built)), with the Z units
+   ([above](#the-z-units-the-loops-own-data-in-tern-in-the-circuit)). Not built: co-scheduling, and answer
+   conversations in more than one owner set at a time.
 6. **Long runs.** The reference was compared over 2–3 steps at the agent's shape and the gate tick over 2 steps at tiny
    shapes. Long-run domains (gains |g| ≤ 16, row scales < 2²⁹, the declared sum ranges) are counted in `dom` but not
    yet exercised.

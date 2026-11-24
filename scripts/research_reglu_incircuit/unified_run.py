@@ -4,6 +4,8 @@ agent, and the combined run (answer, train a step of the candidate, the judge ad
     uv run python scripts/research_reglu_incircuit/unified_run.py replay --cases recorded --modes inline,token,zero
     uv run python scripts/research_reglu_incircuit/unified_run.py replay --cases inrange,sealed --modes inline,token
     uv run python scripts/research_reglu_incircuit/unified_run.py combined
+    uv run python scripts/research_reglu_incircuit/unified_run.py zstep [--seed 10]        # the Z units: fill + a step
+    uv run python scripts/research_reglu_incircuit/unified_run.py ztraj --steps 5          # the in-circuit loop
     (--ckpt DIR: step_06000 by default, from the reglu-selfimprove worktree; --out FILE: JSON lines)
 
 Every replayed conversation runs in lockstep with the shipped program of its delivery mode at every microtick
@@ -52,16 +54,25 @@ def replay(a, u, f):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('cmd', choices=['replay', 'combined'])
+    ap.add_argument('cmd', choices=['replay', 'combined', 'zstep', 'ztraj'])
+    ap.add_argument('--seed', type=int, default=10)
+    ap.add_argument('--steps', type=int, default=5)
     ap.add_argument('--cases', default='recorded')
     ap.add_argument('--modes', default='inline,token')
     ap.add_argument('--ckpt', default=str(U.SELFIMPROVE / 'build/reglu_selfimprove/agent_step06000'))
     ap.add_argument('--no-skip', action='store_true')
     ap.add_argument('--out')
     a = ap.parse_args()
+    f = open(a.out, 'a') if a.out else None
+    if a.cmd in ('zstep', 'ztraj'):
+        from tfs import reglu_unified_z as UZ
+        if a.cmd == 'zstep':
+            UZ.step0(Path(a.ckpt), lambda r: emit(f, r), seed=a.seed)
+        else:
+            UZ.trajectory(Path(a.ckpt), lambda r: emit(f, r), seed=a.seed, n=a.steps)
+        return
     t0 = time.time()
     u = U.Unified(Path(a.ckpt))
-    f = open(a.out, 'a') if a.out else None
     emit(f, dict(gates=u.circ.gates, build_s=round(time.time() - t0, 1)))
     if a.cmd == 'replay':
         replay(a, u, f)
