@@ -213,9 +213,9 @@ fn _form(ks: list[int], vs: list[str], c: int) -> str {
     let s = ""
     for i in 0..len(ks) { s = s + _term(ks[i], vs[i]) }
     if c != 0 || s == "" { s = s + format(" + {}", c) }
-    s = substr(s, 3, len(s))
-    if substr(s, 0, 1) == "-" { return s }
-    return s
+    # s starts with " + " or " - ": drop it, keeping a minus
+    if substr(s, 0, 3) == " - " { return "-" + substr(s, 3, len(s)) }
+    return substr(s, 3, len(s))
 }
 
 # the circuit as the body of a tern function with parameters ps
