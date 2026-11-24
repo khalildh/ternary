@@ -1103,6 +1103,62 @@ def probs(q, k, cfg):
     return qprobs(e, Ss, head_bits(cfg))
 
 
+# ------------------------------------------------------------------ depth attention (dattn=s)
+#
+# Depth-Attention (Hao et al. 2026, arXiv 2606.05014; the mechanism of Nanbeige's Depth-Hybrid-Attention): before
+# layer l attends over the sequence, its query attends along depth over the keys of the same token in layers
+# l - s, l - 2s, .. (>= 0) and its own, and mixes their values: v~_l = p_l v_l + sum_j p_j v~^_j, the sources' values
+# being their layers' depth-mixed, quantized values v~^_j (what the K / V cache holds), then v~^_l = kv_quant(v~_l)
+# replaces v^_l in the attention (and the cache): no parameters, the same cache. In integers: q, k before RoPE (Q12,
+# the clamped qkv slices: the same position in every layer, so no table enters), scores S_m = rshr((q . k_m) isq, 23)
+# as the attention's, Q15 probabilities over the M = 1 + len(sources) keys by the attention's iexp / qprobs
+# (dmix="uniform": p = round(2^15 / M) each, no scores), v~ = clamp(rshr(sum_m p_m V_m, 15)). The backward mirrors
+# attn_bwd's shifts with dO := dv~ (straight through the quantizer): dV_m = rshr(p_m dv~, 15), dP = rshr(dv~ . V_m, 12),
+# dS = rshr(p (dP - rshr(sum p dP, 15)), 15), dS' = rshr(dS isq, 15), dq = rshr(sum_m dS'_m k_m, 12), dk_m =
+# rshr(dS'_m q, 12). A source's dV and dk are added to its layer's (the backward runs the layers in reverse).
+def dattn_sources(l, s):
+    """The depth sources of layer l with stride s (0: none): l - s, l - 2s, .. >= 0, nearest first."""
+    return [] if s <= 0 else list(range(l - s, -1, -s))
+
+
+def depth_mix(q, k, v, srcs, cfg, mode="softmax"):
+    """v~ (N, D) and the depth probabilities p (M, N, H), M = 1 + len(srcs): q, k, v (N, D) layer l's pre-RoPE q,
+    k and raw v (Q12), srcs [(k_j, v~^_j)]."""
+    N, H, DH = q.shape[0], cfg.H, cfg.DH
+    M = 1 + len(srcs)
+    Ks = np.stack([k] + [a for a, _ in srcs]).reshape(M, N, H, DH)
+    Vs = np.stack([v] + [b for _, b in srcs]).reshape(M, N, H, DH)
+    if mode == "uniform":
+        p = np.full((M, N, H), ((1 << 15) + M // 2) // M, I64)
+    else:
+        d = (q.reshape(1, N, H, DH) * Ks).sum(axis=-1)
+        S = rshr(d * isq(DH), 23)
+        e = R.iexp(S - S.max(axis=0, keepdims=True))
+        p = qprobs(e, e.sum(axis=0, keepdims=True), PBITS)
+    vm = clampc(rshr((p[..., None] * Vs).sum(axis=0), 15), QKV_MAX)
+    return vm.reshape(N, -1), p
+
+
+def depth_mix_bwd(dvm, q, k, v, srcs, p, cfg, mode="softmax"):
+    """(dv, [dv~^_j], dq, dk, [dk_j]) from dv~ (N, D), depth_mix's inputs and p."""
+    N, H, DH = q.shape[0], cfg.H, cfg.DH
+    M = p.shape[0]
+    dh = dvm.reshape(1, N, H, DH)
+    dV = satc(rshr(p[..., None] * dh, 15)).reshape(M, N, -1)
+    if mode == "uniform":
+        z = np.zeros_like(q)
+        return dV[0], list(dV[1:]), z, z, [z] * (M - 1)
+    Ks = np.stack([k] + [a for a, _ in srcs]).reshape(M, N, H, DH)
+    Vs = np.stack([v] + [b for _, b in srcs]).reshape(M, N, H, DH)
+    dP = satc(rshr((dh * Vs).sum(axis=-1), 12))
+    rd = rshr((p * dP).sum(axis=0, keepdims=True), 15)
+    dS = rshr(p * (dP - rd), 15)
+    dS = rshr(dS * isq(DH), 15)
+    dq = satc(rshr((dS[..., None] * Ks).sum(axis=0), 12)).reshape(N, -1)
+    dK = satc(rshr(dS[..., None] * q.reshape(1, N, H, DH), 12)).reshape(M, N, -1)
+    return dV[0], list(dV[1:]), dq, dK[0], list(dK[1:])
+
+
 def attend(q, k, v, cfg):
     """O = rshr(sum_j p_j v^_j, 11 + N - 15) (N = 15: Q15 probabilities, the trained rshr 11; head_bits)."""
     p = probs(q, k, cfg)
@@ -2011,7 +2067,7 @@ class Trainer:
                  dmode="full", dblock=16, dlen=0, dbatch=0, qlevels=0, groups=None, teacher_flat=False,
                  elazy=0, lr_mult=None, window=None, ropeint=1, pbits=PBITS, rope_glob=ROPE_GLOB_DEFAULT,
                  codegate=None, lora=0, lora_sites=SITES, lora_par=None, codegate_ramp=None, rot=None, ttrit=0,
-                 teta=ETRIT_ETA, tgamma=ETRIT_GAMMA, tfrac=ETRIT_FRAC, tscale=0):
+                 teta=ETRIT_ETA, tgamma=ETRIT_GAMMA, tfrac=ETRIT_FRAC, tscale=0, dattn=0, dmix="softmax"):
         """gain_wd=1: weight decay on the RMSNorm gains as on the matrices (the rule before the gains were exempted;
         the trainer's gain_wd=1). attn="recompute": the forward keeps each attention row's m and Ss instead of its
         probabilities and the backward recomputes them by chunks of attn_chunk query rows (attn_bwd_recompute; the
@@ -2064,6 +2120,8 @@ class Trainer:
         site's bound), A (r, in) and B (out, r) int16 masters with row scales as every matrix; only the adapters train (the base's matrices and gains stay
         as they are, as freeze; the clipping norm is the adapters'); lr_mult["lora"] scales every adapter's lr (an
         adapter's own name wins)."""
+        assert dmix in ("softmax", "uniform")
+        self.dattn, self.dmix = dattn, dmix         # depth attention: stride s (0: off), the mixing rule (depth_mix)
         self.win = window_split(window, cfg.NL, cfg.H)
         # rot = (s_D, s_F): the online Hadamard rotations (inorm_rot, rot_in, rot_heads; the run's rot.npy), a Llama
         # block only (SwiGLU: s_F rotates h before W_down)
@@ -2277,6 +2335,7 @@ class Trainer:
             x = lin(F8, FA, self.W8("proj"), self.e("proj"), 16, I32MAX, res=x)
         tape = []
         rot = getattr(self, "rot", None)          # (rot: the online rotations, (s_D, s_F); None: none)
+        bank = {}                                   # depth attention: layer -> (pre-RoPE k, v~^)
         for l in range(cfg.NL):
             L = {"x": x}
             if rot is not None:
@@ -2296,7 +2355,17 @@ class Trainer:
                 q, k = rot_heads(q, cfg.H, cfg.DH), rot_heads(k, cfg.H, cfg.DH)
             q = q_quant(q, cfg, getattr(self, "qlevels", 0))
             k = kv_quant(k, cfg)
-            v = kv_quant(qkv[:, 2 * D:], cfg)
+            da = getattr(self, "dattn", 0)
+            srcs = dattn_sources(l, da)
+            if srcs:                                # depth attention: v~ over the sources' (k, v~^) (depth_mix)
+                L["dsrc"] = [(bank[js][0], bank[js][1]) for js in srcs]
+                L["dq"], L["dk"], L["dv"] = qkv[:, :D], qkv[:, D:2 * D], qkv[:, 2 * D:]
+                vm, L["dp"] = depth_mix(L["dq"], L["dk"], L["dv"], L["dsrc"], cfg, self.dmix)
+                v = kv_quant(vm, cfg) if getattr(self, "dquant", 1) else vm   # (dquant=0: unquantized, a diagnostic)
+            else:
+                v = kv_quant(qkv[:, 2 * D:], cfg)
+            if da:
+                bank[l] = (qkv[:, D:2 * D], v)
             L["q"], L["k"], L["v"] = q, k, v
             lc = self.lcfg(l)
             if getattr(self, "attn", "stored") == "recompute":
@@ -2398,6 +2467,7 @@ class Trainer:
             dx = satc(dx + f["dxin"])
         S = sqd(cfg.D0)
         rot = getattr(self, "rot", None)
+        dvt, dkt = {}, {}                           # depth attention: a source layer's dv~^, dk from later layers
         for l in reversed(range(cfg.NL)):
             L = f["layers"][l]
             if "latent_mask" in L:
@@ -2440,6 +2510,18 @@ class Trainer:
             if rot is not None:
                 dq, dk = rot_heads_bwd(dq, cfg.H, cfg.DH), rot_heads_bwd(dk, cfg.H, cfg.DH)
             dq, dk = rope_bwd(dq, cfg, self.ltab(l, True)), rope_bwd(dk, cfg, self.ltab(l))
+            if getattr(self, "dattn", 0):           # depth attention: the later layers' parts, then the mix's
+                if l in dvt:
+                    dv = satc(dv + dvt.pop(l))
+                if l in dkt:
+                    dk = satc(dk + dkt.pop(l))
+                if "dp" in L:
+                    dv, dvs, dqd, dkd, dks = depth_mix_bwd(dv, L["dq"], L["dk"], L["dv"], L["dsrc"], L["dp"], cfg,
+                                                           self.dmix)
+                    dq, dk = satc(dq + dqd), satc(dk + dkd)
+                    for js, a, b in zip(dattn_sources(l, self.dattn), dvs, dks):
+                        dvt[js] = satc(dvt.get(js, 0) + a)
+                        dkt[js] = satc(dkt.get(js, 0) + b)
             dqkv = gqa_reduce(np.concatenate([dq, dk, dv], axis=-1), cfg)
             dha = lin_dx(dqkv, self.e(f"{l}.qkv"), self.W8(f"{l}.qkv"), se, ctr(j, 0))
             if self.has_lora(l, "qkv"):
