@@ -22,6 +22,7 @@ from ternary.paths import ROOT
 from . import reglu_mem_layout as ML
 from . import reglu_tick as TK
 
+MAX_THREADS = 4          # the executor's threads (the machine is shared)
 FAULTS = ('read_oob', 'write_oob', 'protected', 'range', 'overlap', 'domain')
 SKIPPABLE = ('F', 'H', 'B', 'DW', 'U', 'Z')
 I64P = ctypes.POINTER(ctypes.c_int64)
@@ -46,6 +47,10 @@ def lib():
     L.reglu_mem_tick.argtypes = [ctypes.c_void_p, I64P, I64P, ctypes.c_int64, I64P]
     L.reglu_mem_tick.restype = ctypes.c_int
     L.reglu_mem_outputs.argtypes = [ctypes.c_void_p, I64P]
+    L.reglu_mem_err_op.argtypes = [ctypes.c_void_p]
+    L.reglu_mem_err_op.restype = ctypes.c_int64
+    L.reglu_mem_levels.argtypes = [ctypes.c_void_p, I64P, I64P, ctypes.c_int64]
+    L.reglu_mem_levels.restype = ctypes.c_int64
     return L
 
 
@@ -91,7 +96,9 @@ def unit_ranges(circ):
 
 
 class MemExec:
-    def __init__(self, sh, circ=None, traj=ML.CAND):
+    def __init__(self, sh, circ=None, traj=ML.CAND, threads=1, min_width=2048):
+        """threads: the executor's threads (capped at MAX_THREADS; 1: the single-threaded executor); min_width: the
+        narrowest dependency level split across them."""
         self.sh, self.lay = sh, ML.Layout(sh)
         self.circ = circ if circ is not None else TK.tick_circuit(sh)
         c, lay = self.circ, self.lay
@@ -179,7 +186,9 @@ class MemExec:
         self._arr += [a64(lo), a64(hi), a64(chk), a64(pi), a64(po), a64(rg), a64(prot or [[-1, 0, 0]]),
                       a64(un or [[0, 0, 0, 0, 0]]), a64(ex or [0]), a64(benign or [0])]
         dims = a64([len(p['initial']), len(p['fw']), len(p['ow']), len(p['yw']), nregs, len(pi), len(po),
-                    len(rg), len(prot), len(un), self.ri['dom']])
+                    len(rg), len(prot), len(un), self.ri['dom'], min(max(int(threads), 1), MAX_THREADS),
+                    int(min_width)])
+        self.threads = min(max(int(threads), 1), MAX_THREADS)
         arrp = (I64P * len(self._arr))(*[ptr(x) for x in self._arr])
         self._ctx = lib().reglu_mem_new(ptr(dims), arrp)
         if not self._ctx:
@@ -241,6 +250,8 @@ class MemExec:
         rc = lib().reglu_mem_tick(self._ctx, ptr(self.regs), ptr(self.mem), int(bool(skip)), ptr(f))
         if rc:
             more = f': registers outside their domains {self.reg_misses()}' if rc == 10 else ''
+            if rc in (1, 2, 3):
+                more = f': int64 overflow at op {self.err_op()}'
             raise ArithmeticError(f'reglu_mem tick error {rc}{more}')
         self.faults += f
         return dict(zip(FAULTS, f.tolist()))
@@ -253,6 +264,22 @@ class MemExec:
             for k in range(self.rsize[n]):
                 name[self.ri[n] + k] = n if self.rsize[n] == 1 else f'{n}[{k}]'
         return [(name[i], int(self.regs[i]), int(lo[i]), int(hi[i])) for i in bad]
+
+    def err_op(self):
+        """the op of the last tick's int64 overflow (the first in program order), -1 if none."""
+        return int(lib().reglu_mem_err_op(self._ctx))
+
+    def levels(self):
+        """the threaded schedule: per segment (first op, end op, levels, ops in levels at least min_width wide), and
+        every level's width (threads > 1 only)."""
+        nseg = 2 * len(self.units) + 2
+        seg = np.zeros(4 * nseg, np.int64)
+        width = np.zeros(len(self.circ.net.program['ow']) + 1, np.int64)
+        r = lib().reglu_mem_levels(self._ctx, ptr(seg), ptr(width), len(width))
+        if r < 0:
+            return None
+        ns, nl = divmod(int(r), 1000000)
+        return seg[:4 * ns].reshape(ns, 4), width[:nl]
 
     def outputs(self):
         y = np.zeros(self.ny, np.int64)

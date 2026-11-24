@@ -359,3 +359,69 @@ def test_zunit_circuits_reproduce_the_loop():
             for r in range(8):
                 assert example_sha(tok[r], tgt[r], sh[r].astype(np.int32)) == lines[k]['sha256']
                 k += 1
+
+
+def test_threads_bit_identical():
+    """the threaded executor (1, 2, 4 threads, levels down to 8 ops split), skipping on and off, is bit-identical to
+    the single-threaded one at every tick of a step: registers, the whole memory, dom and faults; and equals the
+    reference (tiny shape)."""
+    from tfs import reglu_mem as RM
+    sh, tr, M, ex = executor((5, 8, 2, 2, 2, 4, 2, 3), 0)
+    exs = []
+    for th in (1, 2, 4):
+        for skip in (False, True):
+            e = ex if (th, skip) == (1, False) else RM.MemExec(sh, circ=ex.circ, threads=th, min_width=8)
+            e.load_ref(M)
+            e.skip = skip
+            exs.append(e)
+    assert exs[2].levels() is not None and exs[2].levels()[0][:, 3].sum() > 0     # (wide levels are split)
+    run_lockstep(sh, tr, M, exs[:2], steps=1)          # (the reference, at one and four threads below too)
+    sh, tr, M, ex = executor((5, 8, 2, 2, 2, 4, 2, 3), 0)
+    for e in exs:
+        e.mem[...] = ex.mem
+        e.regs[...] = ex.regs
+    for e in exs:
+        assert not any(e.start(skip=e.skip).values())
+    (tok, tgt, shift), = batches(sh.cfg, 1, 1)
+    TR.load_batch(M, tok, tgt, shift)
+    for e in exs:
+        for r in ('tok', 'tgt', 'shift'):
+            e.region(r)[...] = M[r]
+    for tau in range(sh.ticks):
+        fs = [e.tick(skip=e.skip) for e in exs]
+        for e, f in zip(exs[1:], fs[1:]):
+            assert f == fs[0] and np.array_equal(e.regs, exs[0].regs) and np.array_equal(e.mem, exs[0].mem), tau
+
+
+def test_threads_faults_and_overflow():
+    """the fault tests' faults at four threads (the same counts), and an int64 overflow reported as the
+    single-threaded executor reports it: the same code and op, the first in program order (several overflow)."""
+    from tfs import reglu_mem as RM
+    shape = (5, 8, 2, 2, 2, 4, 2, 3)
+    res = []
+    for th in (1, 4):
+        sh, tr, M, ex1 = executor(shape, 0)
+        ex = RM.MemExec(sh, circ=ex1.circ, threads=th, min_width=8)
+        ex.load_ref(M)
+        at_tick(ex, sh, M, 'F', lambda k: k['l'] == 0)
+        snap = ex.mem.copy(), ex.regs.copy()
+        out = []
+        for regs in ({'addr.F.x': 10 ** 9}, {'waddr.F.x': ex.lay.size('x')}, {'waddr.F.x0': ex.reg('waddr.F.x')}):
+            ex.mem[...], ex.regs[...] = snap
+            ex.set_regs(**regs)
+            out.append((ex.tick(), ex.reg('dom'), ex.mem.copy()))
+        # overflow: weights far outside their domain make many gates overflow; the first in program order is reported
+        ex.mem[...], ex.regs[...] = snap
+        ex.region('Pw')[...] = 0
+        ex.region('W8w')[...] = 1 << 40
+        ex.set_range('W8w', -(1 << 50), 1 << 50)
+        prog = ex._arr[13].reshape(-1, 11)                 # (the read ports' domains: let the huge weights through)
+        prog[:, 9] = np.minimum(prog[:, 9], -(1 << 50))
+        prog[:, 10] = np.maximum(prog[:, 10], 1 << 50)
+        with pytest.raises(ArithmeticError) as e:
+            ex.tick()
+        out.append((str(e.value), ex.err_op()))
+        res.append(out)
+    for a, b in zip(res[0][:3], res[1][:3]):
+        assert a[0] == b[0] and a[1] == b[1] and np.array_equal(a[2], b[2])
+    assert res[0][3] == res[1][3] and res[0][3][1] >= 0, res
