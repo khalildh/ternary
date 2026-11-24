@@ -22,14 +22,15 @@ Code: `tfs/reglu_tick_ref.py` (the tensor reference: the schedule of ticks over 
 | | result | how known |
 |---|---|---|
 | the schedule of identical ticks reproduces `intref_hybrid.Trainer.step` | **exact**, every parameter and rule state after every step: the agent's shape from its checkpoint `step_06000` (t = 6001–6003, clipped, IGNORE targets, latent shift after block 2), the agent's shape from random weights (2 steps), 6 small shapes × 3 steps | measured (reference vs Trainer) |
-| the gate tick equals the reference tick | **every write and every next register at every tick**, `dom` = 0, at three tiny shapes (F 2 and 8, KVQ 1 and 4, latent on/off, NL 2–3, H 2–4, 2–3 rule slots); disabled units raise no violation on the benign page | measured |
+| the gate tick equals the reference tick | **every write and every next register at every tick**, `dom` = 0, at three tiny shapes (F 2 and 8, KVQ 1 and 4, latent on/off, NL 2–3, H 2–4, 2–3 rule slots); disabled units raise no violation on the benign page; **and at the agent's shape: all 6,381 ticks of one step from `step_06000`**, with the step's end state equal to the Trainer's | measured |
 | no trainer variant needed | the trainer's cross-token reductions (lin_dw's batch scale, the clipping norm, attention's dK/dV) become extra sweeps of the same tick | measured (above) |
-| gates per tick at d128 | **≈ 7.0 M** (S 0.07, F 0.80, H 0.56, B 1.95, DW 2.41, U 1.22) | **estimate** from 15 tiny shapes (D ≤ 32) |
+| gates per tick at d128 | **7,905,125** (S 0.07 M, F 0.86, H 0.57, B 1.95, DW 2.42, U 2.04); the fits' estimate was 7.0 M (U was 1.22 M) | measured (built: 13.7 s, 2.8 GB peak) |
 | ticks per training step | 6,381 (forward+backward 2,721, weight gradients 2,560, rule 1,100) | exact (schedule) |
-| gate evaluations per step | ≈ 45 G running every unit every tick; **≈ 15 G** if the executor skips disabled units | estimate |
-| one step at 2.5 × 10⁸ gates/s | ≈ 3.0 min, or ≈ 1.0 min with skipping | estimate |
+| gate evaluations per step | 50.4 G running every unit every tick; **16.4 G** if the executor skips disabled units | measured gates × schedule |
+| one step | **3.5 min** measured (6,381 C-executor ticks of 32.7 ms); ≈ 1.1 min with skipping (estimate) | measured / estimate |
 | memory | 7.76 M cells (950 k parameters and rule state; the rest tape, sums, buffer) | exact (layout) |
-| builder | the ≈ 7 M-gate tick fits the current Python builder (≈ 2.5–3.5 GB, estimate) | estimate |
+| builder | the 7.9 M-gate tick builds with the current Python builder in 14 s at 2.8 GB peak | measured |
+| intervals at d128 | the first d128 build refused (a one-hot pick bounded at T × a row: 2^65.3); fixed with the other site an interval-only pass found (`size_tick.py --dry`, 10 s); the pass is now clean | measured |
 | F = 8 FFN backward | **fixed**: built and exact. The F ≤ 4 programs are byte-identical to main's | measured |
 | one program for the agent and its training | designed ([The unified program](#the-unified-program)); the shared forward is **exact**: the agent's decode under its actor masks = `Trainer.forward` on actor-local windows = the training F unit on owner-addressed blocks, 1,167 rows of 26 recorded runs | measured (forward); design (rest) |
 | clipping norm at d128 | **found**: the batched lowering's `sq_shift` overflows past 2¹⁴ entries per tensor (the agent's qkv has 49,152). The tick's split form builds and is exact | measured |
@@ -249,8 +250,19 @@ This part is design only; none of it is lowered yet. A unit Z joins the tick (th
 - **The clipping norm at d128 (found here).** `reglu_hybrid_parts.sq_shift` forms Bm·2¹⁷ over a whole tensor, which
   passes the 2⁶² bound beyond 2¹⁴ entries: (384, 128) raises, (64, 128) builds. So the batched step's lowering could
   not build at the agent's shape either. The tick sums limbs per row and splits Bm (`s2_of`).
-- **Unknown at d128:** every other interval at N = 640 and T = 40, for example the softmax sum's assume (T 2³⁰) and the
-  sums declared as n × the term's bound. The d128 build is what finds them.
+- **Intervals at d128 (found and fixed).** The first d128 build refused in `pick_row`. Its one-hot pick of the dK sum
+  was bounded at T × a row (2^65.3), though a one-hot selects one row.
+  - `pick_row` and `select_oh` now give the sum one value's interval. `onehot_list`'s bits [x = j] have at most one
+    set for any x, by construction.
+  - `pick_row(checked=True)` serves bits that are not built that way: it takes the pick only where they sum to 1, else
+    0 plus a violation in `dom` (`test_pick_row`).
+  - An interval-only pass (`dry_run`, `size_tick.py --dry`) runs the tick's function with no gate forms kept. It
+    records every interval past the bound with its site, clamping it instead of raising. It takes 10 s at d128 and
+    found one more site: `shr_v` on u = dY a (2^61.3 for o's errors) built a 63-bit restoring division whose top trial
+    divisor passes 2^62.
+  - `shr_v` now takes its existing magnitude path whenever the trial divisors would not fit. That changes only
+    programs that raised before: main's hybrid and block steps and their parts keep their hashes.
+  - The pass is now clean (`test_d128_intervals`), and the build succeeded.
 
 ## 5. Sizing
 
@@ -278,36 +290,48 @@ Measured at 15 tiny shapes (`sizing_tiny.jsonl`; builds 13–21 s, 0.48–0.81 G
 | 5, 8, 2, 2, 8, 4, 2, 3 (2) | 719,900 | 38,081 | 45,197 | 35,498 | 173,621 | 168,913 | 258,590 |
 | 5, 16, 2, 4, 4, 4, 2, 5 (3) | 926,609 | 38,123 | 84,003 | 53,031 | 240,752 | 263,175 | 247,525 |
 
-The fits (in-sample max error ≤ 1.9%, leave-one-out ≤ 4.4%) and their extrapolation to the agent's shape with 4 wide
-slots are below. **This is an estimate**: D is extrapolated 4×, T 7× and N 100× beyond the fitted shapes, and N moves
-the declared sum ranges and so some decomposition widths.
+The fits (in-sample max error ≤ 1.9%, leave-one-out ≤ 4.4%) were extrapolated to the agent's shape with 4 wide slots
+before it was built (D 4×, T 7× and N 100× beyond the fitted shapes). The d128 tick was then built
+(`sizing_agent.jsonl`):
 
-| unit | per tick at d128 (estimate) | ticks enabled per step | evaluations per step |
-|---|---:|---:|---:|
-| S | 0.07 M | 6,381 | 0.45 G |
-| F | 0.80 M | 2,560 | 2.05 G |
-| H | 0.56 M | 640 | 0.36 G |
-| B | 1.95 M | 2,560 | 4.99 G |
-| DW | 2.41 M | 2,560 | 6.17 G |
-| U (4 + 1 + 1 slots) | 1.22 M | 1,100 | 1.34 G |
-| **tick** | **≈ 7.0 M** | 6,381 | **44.7 G every unit; 15.4 G skipping** |
+| unit | estimate | **measured at d128** | ticks enabled per step | evaluations per step |
+|---|---:|---:|---:|---:|
+| S | 0.07 M | 70,515 | 6,381 | 0.45 G |
+| F | 0.80 M | 857,257 | 2,560 | 2.19 G |
+| H | 0.56 M | 566,226 | 640 | 0.36 G |
+| B | 1.95 M | 1,952,471 | 2,560 | 5.00 G |
+| DW | 2.41 M | 2,417,083 | 2,560 | 6.19 G |
+| U (4 + 1 + 1 slots) | 1.22 M | **2,041,573** | 1,100 | 2.25 G |
+| **tick** | 7.0 M | **7,905,125** (+12.8%) | 6,381 | **50.4 G every unit; 16.4 G skipping** |
 
-The 15.4 G is close to the batched step's ≈ 14 G (reglu_selfimprove.md), as it should be: the tick does the same work
-in slices. Running every unit every tick costs 2.9× that. Two things would close the gap. An executor can skip a
+Every unit came within 7% of its estimate except U, which is 67% over: its rows' declared sums grow with N, and the fits
+had N ≤ 10. The build took 13.7 s and peaked at 2.8 GB. The program has 8.20 M wires and 25.5 M edges; it reads 291 k
+and writes 105 k port cells per tick. One C-executor tick on the benign page took 31.4 ms. The whole tick was then run
+in lockstep with the reference for one full step from `step_06000` (`lockstep_agent.py`, `lockstep_agent.json`), and
+**every one of the 6,381 ticks** matched: every write, every next register, `dom` = 0, and the step's end state equal
+to `Trainer.step`. The program ran 208.5 s of the step, 32.7 ms per tick. That lockstep build has 7,901,615 gates
+rather than 7,905,125, because its schedule and seed constants differ from the sizing run's defaults.
+
+The 16.4 G is close to the batched step's ≈ 14 G (reglu_selfimprove.md), as it should be: the tick does the same work
+in slices. Running every unit every tick costs 3.1× that. Two things would close the gap. An executor can skip a
 disabled unit, which leaves the program unchanged; the tests check that disabled units cannot change the state or
 `dom`. Alternatively, up to three trajectories (the judge's candidate and its two replicates, or the three seeds) could
 interleave their phases in one memory, so that every unit is busy; that would be a schedule change, not a program
 change.
 
-At the executor's measured 2.5 × 10⁸ gates/s, a step is ≈ 3.0 min, or ≈ 1.0 min with skipping. The pre-registered
-200-step trajectory would be ≈ 10 h, or ≈ 3.4 h with skipping. A seed with its replicates (≤ 600 steps) would be
-≈ 30 h, or ≈ 10 h (estimates).
+A step measured 3.5 min of executor time (2.4 × 10⁸ gates/s), or ≈ 1.1 min with skipping (an estimate). The
+pre-registered 200-step trajectory would be ≈ 11.6 h, or ≈ 3.8 h with skipping. A seed with its replicates (≤ 600 steps)
+would be ≈ 35 h, or ≈ 11 h.
 
-**The d128 sizing (to run after the self-improve seeds finish; one heavy job, ≈ 2.5–3.5 GB expected):**
+**The d128 sizing** (one heavy job; before building, `--dry` checks every interval at the shape in seconds):
 
 ```sh
 TERN_NO_GPU=1 TERN_THREADS=2 PYTHONPATH=. nice uv run python scripts/research_reglu_incircuit/size_tick.py \
+  85 128 4 4 8 4 16 40 --kw 4 --kc 1 --latent 1 --dry
+TERN_NO_GPU=1 TERN_THREADS=2 PYTHONPATH=. nice uv run python scripts/research_reglu_incircuit/size_tick.py \
   85 128 4 4 8 4 16 40 --kw 4 --kc 1 --latent 1 >> docs/results/reglu_incircuit/sizing_agent.jsonl
+TERN_NO_GPU=1 TERN_THREADS=2 PYTHONPATH=. nice uv run python scripts/research_reglu_incircuit/lockstep_agent.py \
+  --steps 1 --ckpt AGENT_STEP_06000_DIR
 ```
 
 ## The unified program
@@ -477,14 +501,14 @@ added.
 
 | part | per tick at d128 (estimate) |
 |---|---:|
-| training units S, F, H, B, DW, U (§5 of the tick; F and H's forward are shared with answer mode) | ≈ 7.0 M |
+| training units S, F, H, B, DW, U (§5 of the tick; F and H's forward are shared with answer mode) | 7.91 M (measured) |
 | the agent's control: decision and argmax over 85, controller, mask-free addressing, phase and mode decode, skill and result port, latches (toy provenance ≈ 25 k plus the argmax tournament) | ≈ 0.03–0.05 M |
 | Z: one fuzz draw (≈ 2 k), the table index (mod 1,152), template selection per position (≈ 1–2 k); the skill is shared with the agent's | ≈ 0.01 M |
 | versions, pins and mode registers (addresses only) | ≈ 0 |
-| **unified tick** | **≈ 7.1 M (estimate)**; ≈ 7.3 M with 80-slot owner blocks |
+| **unified tick** | **≈ 8.0 M (estimate)**; ≈ 8.2 M with 80-slot owner blocks |
 
-That is about 1.2 M more than the shipped agent (5,908,241), and the extra buys training. Per answered token, all six
-microticks running every unit come to ≈ 43 M gate evaluations (shipped: 35 M). An executor that skips disabled units
+That is about 2.1 M more than the shipped agent (5,908,241), and the extra buys training. Per answered token, all six
+microticks running every unit come to ≈ 48 M gate evaluations (shipped: 35 M). An executor that skips disabled units
 evaluates ≈ 4 M per token, because the attention is over 40 keys and there is no cache multiplexer (estimate).
 
 The d128 sizing command of §5 still applies: it measures the training units, which are ≈ 99% of the unified tick. The
@@ -499,8 +523,8 @@ sweeps or only run between steps.
 
 ## Open questions and what is not known
 
-1. **d128 numbers.** The tick's gates, build memory, executor time per tick and port cells per tick are estimates until
-   the command above runs. Intervals at N = 640 and T = 40 may still pass 2⁶² somewhere (see §4).
+1. **d128 numbers:** measured (§5). The tick at d128 has run in lockstep for one step only; the long-run domains are
+   open (item 6).
 2. **The executor.** A C executor with regions, gather and scatter by address registers, write enables, range checks
    on write and optional skipping is not written. The tests' gather is Python over the reference memory.
 3. **The address pipeline** for `tok`-dependent rows, and gates that compute every port's address from the task
