@@ -72,21 +72,33 @@ fn build(src: str) -> Built {
     push(ins, (ch, F_CH))
     push(ins, (any, F_ANY))
     push(ins, (done, F_DONE))
-    let d2 = lower.lw_call(c, pr, "step_d", [kind, d, nd[0], nd[1], nd[2], nd[3]])
-    let p2 = lower.lw_call(c, pr, "step_p", [kind, d, p, nd[0], nd[1], nd[2], nd[3]])
-    let links: list[int] = []
-    for h in 0..4 { push(links, lower.lw_call(c, pr, "link", [npa[h], np[h], wire.w_const(c, BACK[h])])) }
-    let path2 = lower.lw_call(c, pr, "step_path", [kind, d, path, links[0], links[1], links[2], links[3]])
-    let outs = [(wire.w_sub(c, d2, d), F_D), (wire.w_sub(c, p2, p), F_P), (wire.w_sub(c, path2, path), F_PATH)]
+    # the rule's functions as linear forms (lower.lw_call_form): the updates and the halt are composed without
+    # a wire between them, and each output is one wire
+    let F = lower.lw_form
+    let kf = F(c, kind)
+    let df = F(c, d)
+    let ndf: list[lower.Lin] = []
+    for h in 0..4 { push(ndf, F(c, nd[h])) }
+    let d2 = lower.lw_call_form(c, pr, "step_d", [kf, df, ndf[0], ndf[1], ndf[2], ndf[3]])
+    let p2 = lower.lw_call_form(c, pr, "step_p", [kf, df, F(c, p), ndf[0], ndf[1], ndf[2], ndf[3]])
+    let links: list[lower.Lin] = []
+    for h in 0..4 {
+        push(links, lower.lw_call_form(c, pr, "link", [F(c, npa[h]), F(c, np[h]), lower.lw_const(BACK[h])]))
+    }
+    let path2 = lower.lw_call_form(c, pr, "step_path", [kf, df, F(c, path), links[0], links[1], links[2], links[3]])
+    let dd = lower.lw_sub(d2, df)
+    let dp = lower.lw_sub(p2, F(c, p))
+    let dpa = lower.lw_sub(path2, F(c, path))
+    let outs = [(lower.lw_wire(c, dd), F_D), (lower.lw_wire(c, dp), F_P), (lower.lw_wire(c, dpa), F_PATH)]
     for h in 0..4 {
         for j in 0..3 { push(outs, (wire.w_neg(c, ins[4 + 3 * h + j].0), scr(h, j))) }
     }
     # the loop's halting: this cell's changed flag from its updates; the block's done flag from the halt head
-    let ch2 = lower.lw_call(c, pr, "changed", [outs[0].0, outs[1].0, outs[2].0])
-    let halt = lower.lw_call(c, pr, "halt", [any])
-    push(outs, (wire.w_sub(c, ch2, ch), F_CH))
+    let ch2 = lower.lw_call_form(c, pr, "changed", [dd, dp, dpa])
+    let halt = lower.lw_call_form(c, pr, "halt", [F(c, any)])
+    push(outs, (lower.lw_wire(c, lower.lw_sub(ch2, F(c, ch))), F_CH))
     push(outs, (wire.w_neg(c, any), F_ANY))
-    push(outs, (wire.w_sub(c, halt, done), F_DONE))
+    push(outs, (lower.lw_wire(c, lower.lw_sub(halt, F(c, done))), F_DONE))
     let heads: list[Head] = []
     for h in 0..4 {
         let wq = looped.lb_rows([[(F_R, 1), (F_ONE, DR[h])], [(F_C, 1), (F_ONE, DC[h])], [(F_ONE, 1)]], DM)

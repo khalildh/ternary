@@ -20,7 +20,7 @@ def tern_test(*flags):
     r = subprocess.run([sys.executable, "-m", "tern.test", *flags, str(WIRE / "test_looped.tern")],
                        capture_output=True, text=True, timeout=900, cwd=ROOT)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert "6 passed, 0 failed" in r.stdout, r.stdout
+    assert "7 passed, 0 failed" in r.stdout, r.stdout
 
 
 def test_looped_interpreted():

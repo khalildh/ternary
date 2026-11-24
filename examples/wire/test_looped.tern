@@ -128,6 +128,16 @@ fn test_lower_matches_the_interpreter() {
     }
 }
 
+fn test_lower_is_shallow() {
+    let pr = lower.lw_parse(read_file(maze_block.RULE), "rule")
+    let c = wire.w_new()
+    let ins: list[int] = []
+    for i in 0..6 { push(ins, wire.w_input(c)) }
+    let o = lower.lw_call(c, pr, "step_d", ins)
+    # a loop over four neighbours returning on the first match: one-hot, not four selects deep
+    assert(c.depth[o] <= 4, format("step_d is {} layers deep", c.depth[o]))
+}
+
 fn test_lower_folds_constants() {
     let pr = lower.lw_parse(SRC, "src")
     let c = wire.w_new()
@@ -185,4 +195,6 @@ fn test_heads_are_static_and_the_block_has_trit_weights() {
     assert(looped.lb_static_heads(bt.b), "static heads")
     let (nl, ops, nz, nb, at) = looped.lb_stats(bt.b)
     assert(nl > 0 && ops > 0 && nz > 0 && at == 54, "stats")
+    # shallow: linear forms, one-unit logic, returns as a one-hot choice (lower.tern); was 37 with select chains
+    assert(nl <= 9, format("the FFN is {} layers deep", nl))
 }
