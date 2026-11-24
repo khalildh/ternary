@@ -1,0 +1,407 @@
+# A search block that improves itself (docs/looped_wire.md): search_rule.tern compiled into one looped block that
+# finds minimum one-unit circuits, then run on its own pieces, whose minimum circuits replace them in its source,
+# until nothing shrinks.
+#
+#     uv run python -m tern.compiler examples/wire/search_block.tern
+#     ./examples/wire/search_block maze        # the block on maze_rule.tern's pieces (against minsearch.tern's)
+#     ./examples/wire/search_block self        # the block on itself, round after round, to a fixed point
+#
+# Tokens: one per (candidate, domain point); the batch is every (a0, a1, beta, c0, c1, gamma) (a1 = c1 = 0 for one
+# input), the points of the domain in order within a candidate. Fields:
+#   0 one  1 id  2 2 id  3 id^2                  (the candidate's number: what the group head's scores read)
+#   4 x0  5 x1  6 y                              (the point and the function's value there)
+#   7 a0  8 a1  9 beta  10 c0  11 c1  12 gamma   (the candidate's unit)
+#   13 s  14 t0  15 t1  16 b                     (the odometer: the rest of the candidate, the same for every token)
+#   17 ph  18 mis  19 hit  20 done               (search_rule.tern's state)
+#   21 gsum  22 asum                             (the heads' reads, cleared by the FFN)
+# Heads: the group head (scores -(id_q - id_k)^2 up to a constant of the query: exactly uniform over the
+# candidate's tokens) sums mis into gsum; the halt head (no query / key weights) sums hit over the batch into asum.
+import wire
+import lower
+import looped
+import search_rule
+import maze_rule
+from looped import Head, Block
+
+let F_ONE = 0
+let F_ID = 1
+let F_ID2 = 2
+let F_IDSQ = 3
+let F_X0 = 4
+let F_X1 = 5
+let F_Y = 6
+let F_A0 = 7
+let F_A1 = 8
+let F_BETA = 9
+let F_C0 = 10
+let F_C1 = 11
+let F_GAMMA = 12
+let F_S = 13
+let F_T0 = 14
+let F_T1 = 15
+let F_B = 16
+let F_PH = 17
+let F_MIS = 18
+let F_HIT = 19
+let F_DONE = 20
+let F_GSUM = 21
+let F_ASUM = 22
+let DM = 23
+let RULE = "examples/wire/search_rule.tern"   # (read from the repository root)
+
+type Built = { b: Block, nl: int, ops: int, nz: int, nb: int, at: int }
+
+fn build(src: str, group: int) -> Built {
+    let pr = lower.lw_parse(src, RULE)
+    let c = wire.w_new()
+    let names = ["ph", "mis", "hit", "done", "s", "t0", "t1", "b", "x0", "x1", "y", "a0", "a1", "beta", "c0", "c1",
+                 "gamma", "gsum", "asum"]
+    let fields = [F_PH, F_MIS, F_HIT, F_DONE, F_S, F_T0, F_T1, F_B, F_X0, F_X1, F_Y, F_A0, F_A1, F_BETA, F_C0, F_C1,
+                  F_GAMMA, F_GSUM, F_ASUM]
+    let ins: list[(int, int)] = []
+    let v: map[str, lower.Lin] = map_new()
+    for i in 0..len(names) {
+        let w = wire.w_input(c)
+        push(ins, (w, fields[i]))
+        map_set(v, names[i], lower.lw_form(c, w))
+    }
+    fn g(n: str) -> lower.Lin { return map_get_or(v, n, lower.lw_const(0)) }
+    fn call(f: str, args: list[lower.Lin]) -> lower.Lin { return lower.lw_call_form(c, pr, f, args) }
+    let l = call("lin2", [g("a0"), g("x0"), g("a1"), g("x1"), g("beta")])
+    let gt = call("lin2", [g("c0"), g("x0"), g("c1"), g("x1"), g("gamma")])
+    let lin = call("lin2", [g("t0"), g("x0"), g("t1"), g("x1"), g("b")])
+    let out = call("cand_out", [g("s"), l, gt, lin])
+    let mis2 = call("step_mis", [g("ph"), g("mis"), out, g("y")])
+    let hit2 = call("step_hit", [g("ph"), g("hit"), g("gsum")])
+    let cb = call("c_b", [g("ph"), g("done"), g("asum"), g("b")])
+    let ct1 = call("c_t", [cb, g("t1")])
+    let ct0 = call("c_t", [ct1, g("t0")])
+    let cend = call("c_s", [ct0, g("s")])
+    let b2 = call("step_b", [g("ph"), g("done"), g("asum"), g("b")])
+    let t12 = call("step_t", [cb, g("t1")])
+    let t02 = call("step_t", [ct1, g("t0")])
+    let s2 = call("step_s", [ct0, g("s")])
+    let done2 = call("step_done", [g("ph"), g("done"), g("asum"), cend])
+    let ph2 = call("step_ph", [g("ph"), g("done")])
+    let outs: list[(int, int)] = []
+    for (nw, n, f) in [(mis2, "mis", F_MIS), (hit2, "hit", F_HIT), (b2, "b", F_B), (t12, "t1", F_T1), (t02, "t0", F_T0),
+                       (s2, "s", F_S), (done2, "done", F_DONE), (ph2, "ph", F_PH)] {
+        push(outs, (lower.lw_wire(c, lower.lw_sub(nw, g(n))), f))
+    }
+    push(outs, (lower.lw_wire(c, lower.lw_neg(g("gsum"))), F_GSUM))
+    push(outs, (lower.lw_wire(c, lower.lw_neg(g("asum"))), F_ASUM))
+    let z = zeros("int64", [1, DM])
+    let heads = [
+        Head { wq: looped.lb_rows([[(F_ID, 1)], [(F_ONE, 1)]], DM), wk: looped.lb_rows([[(F_ID2, 1)], [(F_IDSQ, -1)]], DM),
+               wv: looped.lb_rows([[(F_MIS, 1)]], DM), wo: transpose(looped.lb_rows([[(F_GSUM, 1)]], DM)), mean: true,
+               group: group },
+        Head { wq: z, wk: z, wv: looped.lb_rows([[(F_HIT, 1)]], DM), wo: transpose(looped.lb_rows([[(F_ASUM, 1)]], DM)),
+               mean: true, group: 0 },
+    ]
+    let blk = Block { dm: DM, heads: heads, ffn: looped.lb_ffn(c, ins, outs) }
+    assert(looped.lb_static_heads(blk), "search: a head's scores read a field that a pass writes")
+    let (nl, ops, nz, nb, at) = looped.lb_stats(blk)
+    return Built { b: blk, nl: nl, ops: ops, nz: nz, nb: nb, at: at }
+}
+
+fn stats_line(bt: Built) -> str {
+    return format("{} heads ({} trits), FFN {} layers, {} operations, {} nonzero trits, {} biases; {} weights",
+                  len(bt.b.heads), bt.at, bt.nl, bt.ops, bt.nz, bt.nb, bt.at + bt.nz + bt.nb)
+}
+
+# ---- one search ----------------------------------------------------------------------------------
+
+# a function of n = 1 or 2 inputs on its domain
+type Target = { name: str, n: int, pts: list[list[int]], want: list[int] }
+
+# the found circuit (s = 0: no unit) and the passes it took; ok false: no circuit of the class
+type Hit = { ok: logic, a0: int, a1: int, beta: int, c0: int, c1: int, gamma: int, s: int, t0: int, t1: int, b: int,
+             passes: int }
+
+fn _units(n: int) -> list[list[int]] {
+    let out: list[list[int]] = []
+    let t1s = [0]
+    if n == 2 { t1s = [-1, 0, 1] }
+    for a0 in [-1, 0, 1] {
+        for a1 in t1s {
+            for beta in -4..5 {
+                for c0 in [-1, 0, 1] {
+                    for c1 in t1s {
+                        for gamma in -4..5 { push(out, [a0, a1, beta, c0, c1, gamma]) }
+                    }
+                }
+            }
+        }
+    }
+    return out
+}
+
+fn _trits_of(u: list[int]) -> int {
+    let n = 0
+    for x in u {
+        if x != 0 { n = n + 1 }
+    }
+    return n
+}
+
+fn search(src: str, tg: Target, verbose: logic) -> Hit {
+    let D = len(tg.pts)
+    let bt = build(src, D)
+    let us = _units(tg.n)
+    let C = len(us)
+    let N = C * D
+    let X = zeros("int64", [N, DM])
+    for i in 0..C {
+        let u = us[i]
+        for j in 0..D {
+            let t = i * D + j
+            X[t][F_ONE] = 1
+            X[t][F_ID] = i
+            X[t][F_ID2] = 2 * i
+            X[t][F_IDSQ] = i * i
+            X[t][F_X0] = tg.pts[j][0]
+            if tg.n == 2 { X[t][F_X1] = tg.pts[j][1] }
+            X[t][F_Y] = tg.want[j]
+            X[t][F_A0] = u[0]
+            X[t][F_A1] = u[1]
+            X[t][F_BETA] = u[2]
+            X[t][F_C0] = u[3]
+            X[t][F_C1] = u[4]
+            X[t][F_GAMMA] = u[5]
+            X[t][F_S] = 0
+            X[t][F_T0] = -1
+            X[t][F_T1] = -1
+            X[t][F_B] = -8
+        }
+    }
+    let idx: list[tensor[int64, 1]] = []
+    for h in bt.b.heads { push(idx, looped.lb_head_index(h, X)) }
+    let pass = 0
+    let cap = 3 * 3 * 3 * 3 * 17 + 10
+    while X[0][F_DONE] == 0 {
+        pass = pass + 1
+        assert(pass <= cap, "search: no end within the bound")
+        X = looped.lb_pass(bt.b, X, idx, N)
+    }
+    if X[0][F_DONE] == 2 {
+        return Hit { ok: false, a0: 0, a1: 0, beta: 0, c0: 0, c1: 0, gamma: 0, s: 0, t0: 0, t1: 0, b: 0, passes: pass }
+    }
+    # the hit with the fewest trits among this setting's hits (they share s, t0, t1, b)
+    let best = -1
+    for i in 0..C {
+        if X[i * D][F_HIT] == 1 {
+            if best < 0 || _trits_of(us[i]) < _trits_of(us[best]) { best = i }
+        }
+    }
+    let u = us[best]
+    let s = X[0][F_S]
+    if s == 0 { u = [0, 0, 0, 0, 0, 0] }
+    return Hit { ok: true, a0: u[0], a1: u[1], beta: u[2], c0: u[3], c1: u[4], gamma: u[5], s: s, t0: X[0][F_T0],
+                 t1: X[0][F_T1], b: X[0][F_B], passes: pass }
+}
+
+# ---- the hit as tern source, its size, and its check ---------------------------------------------
+
+fn _term(k: int, v: str) -> str {
+    if k == 0 { return "" }
+    if k == 1 { return " + " + v }
+    if k == -1 { return " - " + v }
+    return format(" + {} * {}", k, v)
+}
+
+fn _form(ks: list[int], vs: list[str], c: int) -> str {
+    let s = ""
+    for i in 0..len(ks) { s = s + _term(ks[i], vs[i]) }
+    if c != 0 || s == "" { s = s + format(" + {}", c) }
+    s = substr(s, 3, len(s) - 3)
+    if substr(s, 0, 1) == "-" { return s }
+    return s
+}
+
+# the circuit as the body of a tern function with parameters ps
+fn source(h: Hit, ps: list[str]) -> str {
+    let n = len(ps)
+    let vs = ps
+    let a = [h.a0]
+    let c = [h.c0]
+    let t = [h.t0]
+    if n == 2 {
+        a = [h.a0, h.a1]
+        c = [h.c0, h.c1]
+        t = [h.t0, h.t1]
+    }
+    let lin = _form(t, vs, h.b)
+    if h.s == 0 { return "    return " + lin + "\n" }
+    let unit = format("reglu({}, {})", _form(a, vs, h.beta), _form(c, vs, h.gamma))
+    let sg = ""
+    if h.s == -1 { sg = "-" }
+    if lin == "0" { return format("    return {}{}\n", sg, unit) }
+    return format("    return {}{} + {}\n", sg, unit, lin)
+}
+
+type Size = { units: int, layers: int, trits: int }
+
+# the lowered size of function fname in src, and whether it agrees with the target on every point
+fn piece(src: str, fname: str, tg: Target) -> (Size, logic) {
+    let pr = lower.lw_parse(src, RULE)
+    let c = wire.w_new()
+    let n0 = len(c.kind)
+    let xs: list[int] = []
+    let args: list[lower.Lin] = []
+    for i in 0..tg.n {
+        let w = wire.w_input(c)
+        push(xs, w)
+        push(args, lower.lw_form(c, w))
+    }
+    let out = lower.lw_call_form(c, pr, fname, args)
+    let units = 0
+    let trits = 0
+    for w in n0..len(c.kind) {
+        if c.kind[w] == 2 {
+            units = units + 1
+            trits = trits + len(c.left[w]) + len(c.gate[w])
+        }
+    }
+    let layers = 0
+    for (x, k) in lower.lw_terms(out) {
+        layers = max(layers, c.depth[x])
+        trits = trits + abs(k)
+    }
+    if lower.lw_k(out) != 0 { trits = trits + 1 }
+    let o = lower.lw_wire(c, out)
+    let ok = true
+    for j in 0..len(tg.pts) {
+        if wire.w_ref(c, tg.pts[j])[o] != tg.want[j] { ok = false }
+    }
+    return (Size { units: units, layers: layers, trits: trits }, ok)
+}
+
+fn size_str(z: Size) -> str { return format("{} units, {} layers, {} trits", z.units, z.layers, z.trits) }
+
+# src with function fname's body replaced
+fn replace_body(src: str, fname: str, body: str) -> str {
+    let i = find_str(src, "fn " + fname + "(")
+    assert(i >= 0, "search: no function " + fname)
+    let j = find_from(src, "{\n", i) + 2
+    let k = find_from(src, "\n}\n", j - 1) + 1
+    return substr(src, 0, j) + body + substr(src, k, len(src) - k)
+}
+
+fn find_str(s: str, p: str) -> int { return find_from(s, p, 0) }
+
+fn find_from(s: str, p: str, from: int) -> int {
+    let n = len(p)
+    let i = from
+    while i + n <= len(s) {
+        if substr(s, i, n) == p { return i }
+        i = i + 1
+    }
+    return -1
+}
+
+# ---- targets --------------------------------------------------------------------------------------
+
+fn t1(name: str, xs: list[int], f: fn(int) -> int) -> Target {
+    let pts: list[list[int]] = []
+    let want: list[int] = []
+    for x in xs {
+        push(pts, [x])
+        push(want, f(x))
+    }
+    return Target { name: name, n: 1, pts: pts, want: want }
+}
+
+fn rng(a: int, b: int) -> list[int] {
+    let o: list[int] = []
+    for x in a..b + 1 { push(o, x) }
+    return o
+}
+
+# the reads of the heads: p times a count, p = (2^30 + G / 2) // G for G up to 64, so 0 and numbers past 2^24
+fn reads() -> list[int] {
+    let o = rng(0, 40)
+    for g in [1, 2, 3, 10, 17, 64] {
+        for k in [1, 2, g] { push(o, looped.lb_mean_p(g) * k) }
+    }
+    return o
+}
+
+type Piece = { name: str, ps: list[str], tg: Target }
+
+fn self_pieces() -> list[Piece] {
+    return [
+        Piece { name: "next_ph", ps: ["ph"], tg: t1("next_ph(ph), ph 0..2", rng(0, 2), search_rule.next_ph) },
+        Piece { name: "next_trit", ps: ["t"], tg: t1("next_trit(t), t -1..1", rng(-1, 1), search_rule.next_trit) },
+        Piece { name: "last_trit", ps: ["t"], tg: t1("last_trit(t), t -1..1", rng(-1, 1), search_rule.last_trit) },
+        Piece { name: "next_b", ps: ["b"], tg: t1("next_b(b), b -8..8", rng(-8, 8), search_rule.next_b) },
+        Piece { name: "last_b", ps: ["b"], tg: t1("last_b(b), b -8..8", rng(-8, 8), search_rule.last_b) },
+        Piece { name: "next_s", ps: ["s"], tg: t1("next_s(s), s -1..1", rng(-1, 1), search_rule.next_s) },
+        Piece { name: "last_s", ps: ["s"], tg: t1("last_s(s), s -1..1", rng(-1, 1), search_rule.last_s) },
+        Piece { name: "no_miss", ps: ["n"], tg: t1("no_miss(n), n a group head's read", reads(), search_rule.no_miss) },
+        Piece { name: "any_hit", ps: ["n"], tg: t1("any_hit(n), n the halt head's read", reads(), search_rule.any_hit) },
+    ]
+}
+
+fn maze_link(b: int) -> Target {
+    let pts: list[list[int]] = []
+    let want: list[int] = []
+    for npath in 0..2 {
+        for np in 0..5 {
+            push(pts, [npath, np])
+            push(want, maze_rule.link(npath, np, b))
+        }
+    }
+    return Target { name: format("maze link(npath, np, {})", b), n: 2, pts: pts, want: want }
+}
+
+fn hit_str(h: Hit, ps: list[str]) -> str {
+    if h.ok == false { return format("no one-unit circuit ({} passes)", h.passes) }
+    let s = source(h, ps)
+    return format("{} ({} passes)", substr(s, 11, len(s) - 12), h.passes)
+}
+
+fn main() {
+    let a = args()
+    let src0 = read_file(RULE)
+    if len(a) > 0 && a[0] == "maze" {
+        print("the search block: " + stats_line(build(src0, 4)))
+        for b in [4, 3, 2, 1] { print(maze_link(b).name + ": " + hit_str(search(src0, maze_link(b), false), ["npath", "np"])) }
+        print("maze next_d(x), x 0..3: " + hit_str(search(src0, t1("next_d", rng(0, 3), maze_rule.next_d), false), ["x"]))
+        print("maze halt(n): " + hit_str(search(src0, t1("halt", reads(), maze_rule.halt), false), ["n"]))
+        return ()
+    }
+    # the block on itself: each round compiles the current source, searches every piece with that block, and
+    # writes back each one-unit circuit smaller than the piece's current lowering
+    let src = src0
+    let round = 0
+    let changed = true
+    while changed && round < 5 {
+        round = round + 1
+        changed = false
+        print(format("round {}: the block from the current source: {}", round, stats_line(build(src, 4))))
+        for p in self_pieces() {
+            let (cur, okc) = piece(src, p.name, p.tg)
+            assert(okc, "search: the current piece " + p.name + " differs from search_rule.tern")
+            let h = search(src, p.tg, false)
+            if h.ok {
+                let cand = replace_body(src, p.name, source(h, p.ps))
+                let (nz, okn) = piece(cand, p.name, p.tg)
+                assert(okn, "search: a found piece differs from search_rule.tern: " + p.name)
+                if nz.trits < cur.trits || (nz.trits == cur.trits && nz.units < cur.units) {
+                    print(format("  {}: {} -> {}: {}", p.tg.name, size_str(cur), size_str(nz), hit_str(h, p.ps)))
+                    src = cand
+                    changed = true
+                } else {
+                    print(format("  {}: {} (found {}: not smaller)", p.tg.name, size_str(cur), size_str(nz)))
+                }
+            } else {
+                print(format("  {}: {}; {}", p.tg.name, size_str(cur), hit_str(h, p.ps)))
+            }
+        }
+    }
+    print(format("fixed point after round {}: {}", round, stats_line(build(src, 4))))
+    write_file("build/search_rule_fixed.tern", src)
+    print("the final source: build/search_rule_fixed.tern")
+}
+
+main()

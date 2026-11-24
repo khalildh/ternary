@@ -22,7 +22,12 @@ let READ_SCALE = 32
 # p = (2^30 + N / 2) // N on each of the N tokens, and the head reads p times the sum of its values over the
 # sequence. It writes that sum in Q30 (no final shift), so one value of 1 among N tokens is about 2^30 / N, never
 # rounded to 0: an exact "any" / count over the whole sequence (the looped block's halt flag uses it).
-type Head = { wq: tensor[int64, 2], wk: tensor[int64, 2], wv: tensor[int64, 2], wo: tensor[int64, 2], mean: logic }
+# group = G > 0 (with mean): the scores single out the tokens of the query's own group, G consecutive tokens with
+# the same id (e.g. q . k = 2 id_q id_k - id_k^2, -(id_q - id_k)^2 up to a constant of the query), so the softmax is
+# exactly uniform over the group, p = (2^30 + G / 2) // G as computed, and 0 elsewhere: the head reads p times its
+# group's sum.
+type Head = { wq: tensor[int64, 2], wk: tensor[int64, 2], wv: tensor[int64, 2], wo: tensor[int64, 2], mean: logic,
+              group: int }
 
 # One ReGLU layer of the circuit, sparse: the terms (src wire, coefficient, dst row; rows 0..k-1 the left forms,
 # k..2k-1 the gates) and the k wires it writes.
@@ -163,9 +168,29 @@ fn _fdiv(a: int, b: int) -> int {
 # the integer softmax), checked to be exactly one-hot with weight 2^30 on every row.
 fn lb_head_index(h: Head, X: tensor[int64, 2]) -> tensor[int64, 1] {
     let N = shape(X)[0]
+    if h.mean && h.group > 0 {
+        # checked on the first groups (up to 64 of them): exactly lb_mean_p(G) within the group, 0 outside it
+        let G = h.group
+        let M = min(N, 64 * G)
+        let Xs = X[0..M]
+        let P = _probs(Xs @ transpose(h.wq) @ transpose(Xs @ transpose(h.wk)), M)
+        let gi = zeros("int64", [M, M])
+        for i in 0..M {
+            for j in 0..M {
+                if _fdiv(i, G) == _fdiv(j, G) { gi[i][j] = lb_mean_p(G) }
+            }
+        }
+        assert(P == gi, "looped: a group head is not uniform over its group")
+        return zeros("int64", [N])
+    }
     if h.mean {
-        let P = _probs(X @ transpose(h.wq) @ transpose(X @ transpose(h.wk)), N)
-        assert(tmin(tmin(P)) == lb_mean_p(N) && tmax(tmax(P)) == lb_mean_p(N), "looped: a mean head is not uniform")
+        # no query / key weights: every score is 0 whatever the tokens, so the softmax is uniform by construction;
+        # the attention itself is checked on up to 1024 tokens (a full N x N check would not fit for large N)
+        assert(tmax(tmax(abs(h.wq))) == 0 && tmax(tmax(abs(h.wk))) == 0, "looped: a mean head has query / key weights")
+        let M = min(N, 1024)
+        let Xs = X[0..M]
+        let P = _probs(Xs @ transpose(h.wq) @ transpose(Xs @ transpose(h.wk)), M)
+        assert(tmin(tmin(P)) == lb_mean_p(M) && tmax(tmax(P)) == lb_mean_p(M), "looped: a mean head is not uniform")
         return zeros("int64", [N])
     }
     let Q = X @ transpose(h.wq)
@@ -201,9 +226,12 @@ fn lb_pass(b: Block, X: tensor[int64, 2], idx: list[tensor[int64, 1]], T: int) -
         let h = b.heads[i]
         let V = X @ transpose(h.wv)
         if h.mean {
+            let G = T
+            if h.group > 0 { G = h.group }
+            let nb = _fdiv(N, G)
             let dv = shape(V)[1]
-            let sums = tsum(transpose(reshape(V, [B, T, dv]), [0, 2, 1]))             # (B, dv)
-            let O = reshape(reshape(sums * lb_mean_p(T), [B, 1, dv]) + zeros("int64", [B, T, dv]), [N, dv])
+            let sums = tsum(transpose(reshape(V, [nb, G, dv]), [0, 2, 1]))            # (nb, dv)
+            let O = reshape(reshape(sums * lb_mean_p(G), [nb, 1, dv]) + zeros("int64", [nb, G, dv]), [N, dv])
             A = A + O @ transpose(h.wo)
         } else {
             A = A + take(V, idx[i]) @ transpose(h.wo)

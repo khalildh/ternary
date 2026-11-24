@@ -105,12 +105,12 @@ fn build(src: str) -> Built {
         let wk = looped.lb_rows([[(F_R2, 1)], [(F_C2, 1)], [(F_S, -1)]], DM)
         let wv = looped.lb_rows([[(F_D, 1)], [(F_P, 1)], [(F_PATH, 1)]], DM)
         let wo = transpose(looped.lb_rows([[(scr(h, 0), 1)], [(scr(h, 1), 1)], [(scr(h, 2), 1)]], DM))
-        push(heads, Head { wq: wq, wk: wk, wv: wv, wo: wo, mean: false })
+        push(heads, Head { wq: wq, wk: wk, wv: wv, wo: wo, mean: false, group: 0 })
     }
     # the halt head: no query / key weights, so uniform over the maze; it sums the changed flags into F_ANY
     let z = zeros("int64", [1, DM])
     push(heads, Head { wq: z, wk: z, wv: looped.lb_rows([[(F_CH, 1)]], DM),
-                       wo: transpose(looped.lb_rows([[(F_ANY, 1)]], DM)), mean: true })
+                       wo: transpose(looped.lb_rows([[(F_ANY, 1)]], DM)), mean: true, group: 0 })
     let ow: list[int] = []
     for (w, f) in outs { push(ow, w) }
     let blk = Block { dm: DM, heads: heads, ffn: looped.lb_ffn(c, ins, outs) }
