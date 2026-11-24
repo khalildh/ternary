@@ -336,3 +336,26 @@ def test_unified_answers_like_the_shipped_agent():
     for mode, prog in progs.items():
         r = u.lockstep(('nested', 0, 12, 0), mode, prog)
         assert r['ok'] and r['dom'] == 0 and r['forbidden_shipped'] == 0, r
+
+
+def test_zunit_circuits_reproduce_the_loop():
+    """the tern-built Z units (tfs/tbuild/z.tern) on their own: two steps of seeds 10 and 12 give the self-improve
+    loop's batches (every token, target and shift row), and their repair rows hash as the loop's buffer did (skips
+    without the agent's data and the loop's buffers)."""
+    import json as _json
+    from tfs import reglu_zunit as Z
+    native = Z.SI / 'seed10' / 'cand_r1' / 'buffer' / 'examples.jsonl'
+    if not Z.AGENT_DATA.exists() or not native.exists():
+        pytest.skip('the agent data / the loop buffers are not here')
+    from tfs.reglu_selfimprove_loop import example_sha
+    zs, ref = Z.Standalone(), Z.Reference()
+    for seed in (10, 12):
+        lines = [_json.loads(x) for x in open(Z.SI / f'seed{seed}' / 'cand_r1' / 'buffer' / 'examples.jsonl')]
+        k = 0
+        for s in range(2):
+            tok, tgt, sh = zs.batch(seed + 131, s)
+            rt, rg, rs, ex = ref.batch(seed + 131, s)
+            assert np.array_equal(tok, rt) and np.array_equal(tgt, rg) and np.array_equal(sh, rs)
+            for r in range(8):
+                assert example_sha(tok[r], tgt[r], sh[r].astype(np.int32)) == lines[k]['sha256']
+                k += 1
