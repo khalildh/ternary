@@ -60,7 +60,12 @@ nets' per-row coefficients. Answer mode needs D = 128 (the skill's projection) a
 | (85,128,2,4,2,4,1,40), kw 2 | 6,781,326 | equal (`c90a746a…`), layouts equal | 10.1 s | 1.7 s |
 | **the unified program**, `reglu_unified.shape()` | **7,975,998** | **equal (`325340df…`)**, layouts, spans and retained equal | 13.7 s, 3.0 GB | **1.75 s, 1.79 GB** |
 
-So the whole unified program is built by tern.
+| **with the Z units**, `reglu_unified.shape(z=True)` (`Shape.zunit`, `Shape.t0`) | **7,992,703** | **equal (`9e53fe75…`)**, layouts and retained equal | 15.0 s, 2.8 GB | **2.0 s, 1.65 GB** |
+
+So the whole unified program is built by tern. The Z units' two sub-programs (the generator's addresses, and the
+labeler with the copy) are written in tern on this builder (`tfs/tbuild/z.tern`, by the in-circuit work).
+`tick.tern` splices their saved arrays (`zsplice`) the way `reglu_zunit.splice` does: every constant cell first, in
+wire order, then each gate in program order.
 
 Tests: `tests/test_tbuild.py`. The answer-mode cases are heavy: run them with `TBUILD_HEAVY=1`.
 

@@ -51,6 +51,8 @@ fn _terms(f, at) {
 type Lvl = { n: int, kl: int, kg: int, w: ints, lw: ints, lc: ints, gw: ints, gc: ints }
 
 let AG = map_new()                 # agent capacity / cut / V
+let COMPUTED = map_new()           # read ports whose address a circuit computes (no affine form)
+let ZPROG = map_new()              # the Z units' sub-programs (tfs/tbuild/z.tern builds): part -> directory
 let PROJ = ints_zeros(0)
 let SIGNALS = []
 let REGS = []
@@ -88,6 +90,8 @@ fn _agent_line(k, f) {
         map_set(AG, "N", parse_int(f[1]))
         map_set(AG, "CUT", parse_int(f[2]))
         map_set(AG, "V", parse_int(f[3]))
+    } else if k == "zprog" {
+        map_set(ZPROG, f[1], f[2])
     } else if k == "proj" {
         PROJ = _ints_of(f)
     } else if k == "signals" {
@@ -158,6 +162,7 @@ fn load_spec(path) {
                         if k == "read" {
                             let t = _terms(f, 3)
                             let at = 4 + 2 * len(t)
+                            if len(f) > at + 3 && f[at + 3] == "1" { map_set(COMPUTED, f[1], 1) }
                             push(READS, (f[1], parse_int(f[2]), t, (f[at], f[at + 1], parse_int(f[at + 2]))))
                         } else {
                             if k == "write" {
@@ -764,6 +769,119 @@ fn agent_part(reg, logits, dmode, answering, NL, D_) {
     return (out, delta, sc_(ph, "stopped"))
 }
 
+# ---------------------------------------------------------------- the Z units (tfs/reglu_zunit.splice)
+
+# a tern-built sub-program spliced in as reglu_zunit.splice does: its input ports bound by name (inputs: (name, IV)),
+# its constant wires as constant cells (all first, in wire order), then every gate in program order; -> OD of outputs
+fn zsplice(part, inputs) {
+    let dir = unwrap(map_get(ZPROG, part))
+    let initial = load_ints(dir + "/initial.npy")
+    let fw = load_ints(dir + "/fw.npy")
+    let ow = load_ints(dir + "/ow.npy")
+    let lp = load_ints(dir + "/lp.npy")
+    let li = load_ints(dir + "/li.npy")
+    let lc = load_ints(dir + "/lc.npy")
+    let gp = load_ints(dir + "/gp.npy")
+    let gi = load_ints(dir + "/gi.npy")
+    let gc = load_ints(dir + "/gc.npy")
+    let yw = load_ints(dir + "/yw.npy")
+    let nw = len(initial)
+    let ids = ints_zeros(nw)
+    for w in 0..nw {
+        ids[w] = -1
+    }
+    let outs = []
+    for line in read_lines(dir + "/layout.txt") {
+        let f = split(line, " ")
+        if f[0] == "in" {
+            let a = parse_int(f[2])
+            let z = parse_int(f[3])
+            let found = false
+            for x in inputs {
+                if x.0 == f[1] {
+                    found = true
+                    if x.1.lo < R(parse_int(f[4])) || x.1.hi > R(parse_int(f[5])) {
+                        panic(format("ValueError: {}: [{}, {}] outside the port [{}, {}]", f[1], x.1.lo, x.1.hi, f[4], f[5]))
+                    }
+                    for i in a..z {
+                        ids[fw[i]] = x.1.w.d[i - a]
+                    }
+                }
+            }
+            if found == false { panic("zsplice: no input " + f[1]) }
+        } else if f[0] == "out" {
+            let sh = ""
+            if len(f) > 6 { sh = f[6] }
+            push(outs, (f[1], parse_int(f[2]), parse_int(f[3]), parse_int(f[4]), parse_int(f[5]), _shape_of(sh)))
+        }
+    }
+    let isop = ints_zeros(nw)
+    for k in 0..len(ow) {
+        isop[ow[k]] = 1
+    }
+    let ncw = 0
+    for w in 0..nw {
+        if ids[w] < 0 && isop[w] == 0 { ncw = ncw + 1 }
+    }
+    let cv = ints_zeros(ncw)
+    let j = 0
+    for w in 0..nw {
+        if ids[w] < 0 && isop[w] == 0 {
+            cv[j] = initial[w]
+            j = j + 1
+        }
+    }
+    let cws = B.const_arr(nd.mk(cv, [ncw]))
+    j = 0
+    for w in 0..nw {
+        if ids[w] < 0 && isop[w] == 0 {
+            ids[w] = cws.d[j]
+            j = j + 1
+        }
+    }
+    for k in 0..len(ow) {
+        let left = []
+        let lco = []
+        for e in lp[k]..lp[k + 1] {
+            let c = ints_zeros(1)
+            c[0] = ids[li[e]]
+            push(left, c)
+            push(lco, lc[e])
+        }
+        if len(left) == 0 {
+            let c = ints_zeros(1)
+            c[0] = B.ZERO
+            push(left, c)
+            push(lco, 1)
+        }
+        let right = []
+        let gco = []
+        for e in gp[k]..gp[k + 1] {
+            let c = ints_zeros(1)
+            c[0] = ids[gi[e]]
+            push(right, c)
+            push(gco, gc[e])
+        }
+        if len(right) == 0 {
+            let c = ints_zeros(1)
+            c[0] = B.ZERO
+            push(right, c)
+            push(gco, 1)
+        }
+        ids[ow[k]] = B.gate_cols(left, lco, right, gco, 1)[0]
+    }
+    let res = od()
+    for o in outs {
+        let (name, a, z, lo, hi, shp) = o
+        let ws = ints_zeros(z - a)
+        for i in a..z {
+            ws[i - a] = ids[yw[i]]
+        }
+        dset(res, name, L.iv(nd.mk(ws, shp), R(lo), R(hi)))
+    }
+    return res
+}
+
 # ---------------------------------------------------------------- decode_gates
 
 fn decode_gates(tau0) {
@@ -921,6 +1039,9 @@ fn tick() {
     let kc = sp("sched", 10)
     let latent = sp("sched", 11)
     let ANS = sp("sched", 12) != 0
+    let T0 = sp("sched", 13)
+    let ZU = sp("sched", 14) != 0
+    let FBv = sp("sched", 6)
     let tbmin = sp("table", 0)
     let tbmax = sp("table", 1)
     let NA = sp("layout", 0)
@@ -946,6 +1067,7 @@ fn tick() {
     for u in UNITS {
         push(en, R_(reg, "en." + u, 0, 1))
     }
+    if sp("sched", 14) != 0 { push(en, R_(reg, "en.Z", 0, 1)) }
     let Fl = R_(reg, "F.l", 0, NL - 1)
     let Fpos = R_(reg, "F.pos", 0, T - 1)
     let Nall = N + NA
@@ -991,8 +1113,18 @@ fn tick() {
     R_(reg, "U.g.ok", 0, 1)
     let mmax = 1
     if ANS { mmax = 2 }
+    if ZU { mmax = 3 }
     let mode = R_(reg, "mode", 0, mmax)
     let traj = R_(reg, "traj", CAND, NV - 1)
+    let zrow = L.zeros([])
+    let zpos = L.zeros([])
+    if ZU {
+        zrow = R_(reg, "zrow", 0, 15)
+        zpos = R_(reg, "zpos", 0, T - 1)
+        R_(reg, "zctr", 0, bit_shl(1, 21))
+        R_(reg, "zhalf", 0, 1)
+        R_(reg, "bufoff", 0, 1)
+    }
     R_(reg, "tpar", 0, 1)
     R_(reg, "tparw", 0, 1)
     R_(reg, "wver", 0, NV - 1)
@@ -1012,7 +1144,9 @@ fn tick() {
     L.stage("S")
     push(vstart, len(L.viol))
     let t1 = L.addk(t, 1)
-    let sc = P.sched(t, steps, warmup)
+    let ts = t
+    if T0 != 0 { ts = L.assume(L.addk(t, 0 - T0), 0, bit_shl(1, 20)) }
+    let sc = P.sched(ts, steps, warmup)
     let lr = P.scaled(lr0, sc)
     let lrwd = L.udiv_cq(lr, K.WD_DIV)
     let c0 = L.mulc(t1, K.CTR_STRIDE)
@@ -1031,9 +1165,17 @@ fn tick() {
     }
     let mode_req = L.rs(porti("S.mode_req", [1], 0, mmax), [])
     let tr = mode
-    if ANS { tr = L.eq(mode, 1) }
+    if mmax > 1 { tr = L.eq(mode, 1) }
     let last = L.band([L.eq(tau, ticks - 1), tr])
     let tau1 = L.facti(L.mul(L.mul(L.addk(tau, 1), L.bnot(last)), tr), 0, ticks - 1)
+    let fill = L.zeros([])
+    if ZU {
+        fill = L.eq(mode, 3)
+        let NC = 16 * T
+        let lastf = L.band([L.eq(tau, NC - 1), fill])
+        let ft = L.mul(L.mul(L.addk(L.mink(tau, NC - 1), 1), L.bnot(lastf)), fill)
+        tau1 = L.facti(L.lin([(tau1, 1), (ft, 1)]), 0, ticks - 1)
+    }
     let boundary = tau1
     let an = L.zeros([])
     let anext = od()
@@ -1054,7 +1196,9 @@ fn tick() {
         let b0 = L.eq(mode, 0)
         let b1 = L.band([tr, L.eq(tau1, 0)])
         let b2 = L.band([an, L.eq(ph1, 0)])
-        boundary = L.lin([(b0, 1), (b1, 1), (b2, 1)])
+        let bterms = [(b0, 1), (b1, 1), (b2, 1)]
+        if ZU { push(bterms, (L.band([fill, L.eq(tau1, 0)]), 1)) }
+        boundary = L.lin(bterms)
     } else {
         boundary = L.eq(tau1, 0)
     }
@@ -1062,7 +1206,7 @@ fn tick() {
     let t_1 = L.add(t, last)
     let nxt = decode_gates(tau1)
     let tr1 = mode1
-    if ANS { tr1 = L.eq(mode1, 1) }
+    if mmax > 1 { tr1 = L.eq(mode1, 1) }
     for u in UNITS {
         dset(nxt, "en." + u, L.mul(dget(nxt, "en." + u), tr1))
     }
@@ -1072,6 +1216,29 @@ fn tick() {
     dset(nxt, "tpar", tp)
     dset(nxt, "tparw", L.bnot(tp))
     dset(nxt, "wver", traj)
+    if ZU {
+        let fill1 = L.eq(mode1, 3)
+        let dT = L.relu(L.addk(tau1, 0 - FBv))
+        let zT = L.band([tr1, L.ge(tau1, FBv), L.bnot(L.ge(tau1, FBv + 16 * T))])
+        let zF = L.band([fill1, L.bnot(L.ge(tau1, 16 * T))])
+        let dd = L.facti(L.mink(L.select(fill1, tau1, dT), 16 * T - 1), 0, 16 * T - 1)
+        let (zr, zp) = L.udiv_c(dd, T)
+        let rel = L.assume(L.addk(t_1, 1 - T0), 1, bit_shl(1, 20))
+        dset(nxt, "en.Z", L.lin([(zT, 1), (zF, 1)]))
+        dset(nxt, "zrow", L.facti(zr, 0, 15))
+        dset(nxt, "zpos", zp)
+        let r1 = L.addk(rel, 1)
+        dset(nxt, "zctr", L.select(fill1, rel, r1))
+        let ntp = L.bnot(tp)
+        dset(nxt, "zhalf", L.select(fill1, tp, ntp))
+        dset(nxt, "bufoff", tp)
+        let zfp = L.rs(porti("S.zF", [1], 0, M32), [])
+        let zs = zsplice("S", [("zrow", dget(nxt, "zrow")), ("zpos", dget(nxt, "zpos")), ("zctr", dget(nxt, "zctr")),
+            ("zF", zfp)])
+        for i in 0..len(zs.names) {
+            oset("reg." + zs.names[i], zs.vals[i])
+        }
+    }
     if ANS {
         let OWN = sp("layout", 1)
         let OSL = sp("layout", 2)
@@ -1103,6 +1270,7 @@ fn tick() {
         dset(nxt, "aver", aver1)
         dset(nxt, "dmode", dmode)
         dset(nxt, "wver", L.select(an1, aver1, traj))
+        if ZU { dset(nxt, "bufoff", L.select(an1, L.constk(1), tp)) }
         oset("A.shift", adelta)
         oset("reg.a_stopped", L.mul(astop, an))
     }
@@ -1113,8 +1281,10 @@ fn tick() {
     }
     for rd in READS {
         let (name, c, terms, zp) = rd
-        oset("reg.addr." + name, affine(c, terms, nxt))
-        if zp.0 != "none" { oset("reg.zp." + name, cond(zp, nxt)) }
+        if map_get(COMPUTED, name) == None {
+            oset("reg.addr." + name, affine(c, terms, nxt))
+            if zp.0 != "none" { oset("reg.zp." + name, cond(zp, nxt)) }
+        }
     }
     for wr in WRITES {
         let (name, c, terms, ens) = wr
@@ -1515,12 +1685,32 @@ fn tick() {
     oset("U.g.r2hi", go.r2hi)
     oset("U.g.c", go.c)
 
+    let order = ["S", "F", "H", "B", "DW", "U"]
+    if ZU {
+        L.stage("Z")
+        push(vstart, len(L.viol))
+        push(order, "Z")
+        let ze = porti("Z.entry", [5], 0, 30)
+        let zct = porti("Z.ctok", [], 0, V - 1)
+        let zcg = porti("Z.ctgt", [], -1, V - 1)
+        let zcs = porti("Z.csi", [], 0, 31)
+        let zo = zsplice("U", [("zrow", zrow), ("zpos", zpos), ("Z.entry", ze), ("Z.ctok", zct), ("Z.ctgt", zcg),
+            ("Z.csi", zcs)])
+        for i in 0..len(zo.names) {
+            if zo.names[i] == "dom" {
+                push(L.viol, L.flat(zo.vals[i]))
+            }
+        }
+        for i in 0..len(zo.names) {
+            if zo.names[i] != "dom" { oset(zo.names[i], zo.vals[i]) }
+        }
+    }
+
     # ---------------- dom: each unit's violations count only while the unit is enabled
     L.stage("dom")
-    let order = ["S", "F", "H", "B", "DW", "U"]
     push(vstart, len(L.viol))
     let total = dom
-    for i in 0..6 {
+    for i in 0..len(order) {
         let a = vstart[i]
         let b = vstart[i + 1]
         if b > a {

@@ -77,15 +77,17 @@ def test_tick_hash(case, tmp_path):
 
 @pytest.mark.skipif(not __import__('os').environ.get('TBUILD_HEAVY'), reason='heavy (6.8-8 M gates, ~3 GB in Python): '
                     'set TBUILD_HEAVY=1')
-@pytest.mark.parametrize('cfg', [(85, 128, 2, 4, 2, 4, 1, 40), None], ids=['answer-small', 'unified-d128'])
+@pytest.mark.parametrize('cfg', [(85, 128, 2, 4, 2, 4, 1, 40), None, 'z'], ids=['answer-small', 'unified-d128',
+                                                                              'unified-z-d128'])
 def test_answer_hash(cfg, tmp_path):
     """answer mode (tfs/reglu_agent.py in the tick): the agent's control with its compiled nets imported gate for
     gate. It needs D = 128 (the skill's projection) and T >= 40 (the owner blocks), so the smallest build is 6.8 M gates;
-    None: the whole unified program, tfs/reglu_unified.shape()."""
+    None: the whole unified program, tfs/reglu_unified.shape(); 'z': with the Z units (shape(z=True)), whose two
+    sub-programs tfs/tbuild/z.tern builds and tick.tern splices as tfs/reglu_zunit.splice does."""
     from tern import intref_hybrid as HY
     from tfs import reglu_tick as TK, reglu_tick_ref as TR, reglu_unified as U
-    if cfg is None:
-        sh = U.shape()
+    if cfg is None or cfg == 'z':
+        sh = U.shape(z=cfg == 'z')
     else:
         sh = TR.Shape(HY.Cfg(*cfg), latent=1, kw=2, kc=1)
         sh.answer = True

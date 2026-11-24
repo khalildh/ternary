@@ -13,7 +13,8 @@ def lines(sh):
     c = sh.cfg
     out = [f'dims {sh.V} {sh.D} {sh.NL} {sh.H} {sh.F} {sh.T} {sh.N} {c.KVQ} {sh.DH} {sh.D0} {sh.B}',
            f'sched {sh.steps} {sh.warmup} {sh.lr} {sh.seed} {sh.se} {sh.ticks} {sh.FB} {sh.DW} {sh.Us} {sh.kw} {sh.kc} '
-           f'{-1 if sh.latent is None else sh.latent} {int(bool(getattr(sh, "answer", False)))}',
+           f'{-1 if sh.latent is None else sh.latent} {int(bool(getattr(sh, "answer", False)))} '
+           f'{int(getattr(sh, "t0", 0) or 0)} {int(bool(getattr(sh, "zunit", False)))}',
            f'table {int(sh.table.min())} {int(sh.table.max())}']
     for n, r, cc in sh.mats:
         out.append(f'mat {n} {r} {cc}')
@@ -31,12 +32,28 @@ def lines(sh):
         return f'{cd[0]} {cd[1]} {cd[2] if len(cd) > 2 else 0}'
     for name, spec in lay.reads.items():
         zp = cond(spec['zp']) if spec['zp'] is not None else 'none - 0'
-        out.append(' '.join(['read', name, *terms(spec), zp]))
+        out.append(' '.join(['read', name, *terms(spec), zp, str(int(bool(spec.get('computed'))))]))
     for name, spec in lay.writes.items():
         out.append(' '.join(['write', name, *terms(spec), str(len(spec['en'])), *[cond(cd) for cd in spec['en']]]))
     if getattr(sh, 'answer', False):
         out += agent_lines_for(sh)
+    if getattr(sh, 'zunit', False):     # the Z units' sub-programs, built by tfs/tbuild/z.tern (cached)
+        from ternary.paths import ROOT
+        from tfs import reglu_zunit as ZS
+        for part in ('S', 'U'):
+            ZS.build(part, ROOT / 'build' / 'zunit')
+            out.append(f'zprog {part} {_zdir(part, ROOT / "build" / "zunit")}')
     return out
+
+
+def _zdir(part, out):
+    """the directory tfs/reglu_zunit.build keeps a part's program in."""
+    import hashlib
+    from pathlib import Path
+    from tfs import reglu_zunit as ZS
+    bundle = Path(out) / 'data' / 'bundle.txt'
+    key = hashlib.sha256(ZS.Z_TERN.read_bytes() + bundle.read_bytes() + part.encode()).hexdigest()[:16]
+    return Path(out) / f'{part}-{key}'
 
 
 def _j(xs):
