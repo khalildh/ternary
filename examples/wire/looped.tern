@@ -18,7 +18,11 @@ from wire import Circuit
 
 let READ_SCALE = 32
 
-type Head = { wq: tensor[int64, 2], wk: tensor[int64, 2], wv: tensor[int64, 2], wo: tensor[int64, 2] }
+# mean: a head with no query / key weights. Every score is 0, so the integer softmax is exactly uniform,
+# p = (2^30 + N / 2) // N on each of the N tokens, and the head reads p times the sum of its values over the
+# sequence. It writes that sum in Q30 (no final shift), so one value of 1 among N tokens is about 2^30 / N, never
+# rounded to 0: an exact "any" / count over the whole sequence (the looped block's halt flag uses it).
+type Head = { wq: tensor[int64, 2], wk: tensor[int64, 2], wv: tensor[int64, 2], wo: tensor[int64, 2], mean: logic }
 
 # One ReGLU layer of the circuit, sparse: the terms (src wire, coefficient, dst row; rows 0..k-1 the left forms,
 # k..2k-1 the gates) and the k wires it writes.
@@ -142,10 +146,28 @@ fn _probs(S: tensor[int64, 2], N: int) -> tensor[int64, 2] {
     return floordiv(shl(e, 30) + floordiv(ss, 2), ss)
 }
 
+# The uniform softmax weight over N tokens, as _probs computes it: e = iexp(0) on every key,
+# p = (e 2^30 + N e / 2) // (N e).
+fn lb_mean_p(N: int) -> int {
+    let e = iexp(tensor([0], "int64"))[0]
+    return _fdiv(e * 1073741824 + _fdiv(N * e, 2), N * e)
+}
+
+fn _fdiv(a: int, b: int) -> int {
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+
 # The key each query reads, for a head over the tokens X (N, dm) of one sequence: the attention itself (scores,
 # the integer softmax), checked to be exactly one-hot with weight 2^30 on every row.
 fn lb_head_index(h: Head, X: tensor[int64, 2]) -> tensor[int64, 1] {
     let N = shape(X)[0]
+    if h.mean {
+        let P = _probs(X @ transpose(h.wq) @ transpose(X @ transpose(h.wk)), N)
+        assert(tmin(tmin(P)) == lb_mean_p(N) && tmax(tmax(P)) == lb_mean_p(N), "looped: a mean head is not uniform")
+        return zeros("int64", [N])
+    }
     let Q = X @ transpose(h.wq)
     let K = X @ transpose(h.wk)
     let S = Q @ transpose(K)
@@ -162,17 +184,30 @@ fn lb_head_read(h: Head, X: tensor[int64, 2]) -> tensor[int64, 2] {
     let Q = X @ transpose(h.wq)
     let K = X @ transpose(h.wk)
     let S = Q @ transpose(K)
-    return rshr(_probs(S, N) @ (X @ transpose(h.wv)), 30)
+    let PV = _probs(S, N) @ (X @ transpose(h.wv))
+    if h.mean { return PV }
+    return rshr(PV, 30)
 }
 
-# One pass over X (N, dm). idx: per head, the key row of each query (lb_head_index, offsets added for several
-# sequences side by side). The heads read only fields no layer writes (positions), so the rows they pick are
-# the same on every pass and are found once.
-fn lb_pass(b: Block, X: tensor[int64, 2], idx: list[tensor[int64, 1]]) -> tensor[int64, 2] {
+# One pass over X (N, dm): sequences of T tokens side by side (N = B T; attention stays within a sequence).
+# idx: per one-hot head, the key row of each query (lb_head_index, offsets added for the sequences). Those heads
+# read only fields no layer writes (positions), so the rows they pick are the same on every pass and are found
+# once. A mean head reads p times its sequence's sum (p = (2^30 + T / 2) // T, the uniform softmax).
+fn lb_pass(b: Block, X: tensor[int64, 2], idx: list[tensor[int64, 1]], T: int) -> tensor[int64, 2] {
+    let N = shape(X)[0]
+    let B = _fdiv(N, T)
     let A = X
     for i in 0..len(b.heads) {
         let h = b.heads[i]
-        A = A + take(X @ transpose(h.wv), idx[i]) @ transpose(h.wo)
+        let V = X @ transpose(h.wv)
+        if h.mean {
+            let dv = shape(V)[1]
+            let sums = tsum(transpose(reshape(V, [B, T, dv]), [0, 2, 1]))             # (B, dv)
+            let O = reshape(reshape(sums * lb_mean_p(T), [B, 1, dv]) + zeros("int64", [B, T, dv]), [N, dv])
+            A = A + O @ transpose(h.wo)
+        } else {
+            A = A + take(V, idx[i]) @ transpose(h.wo)
+        }
     }
     return A + lb_ffn_delta(b.ffn, A, b.dm)
 }

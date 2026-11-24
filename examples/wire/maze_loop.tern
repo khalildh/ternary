@@ -27,7 +27,7 @@ fn main() {
         } else {
             ms = gen_mazes(parse_int(a[1]), n, 1)
         }
-        let res = Res { solved: [0], exact: [0], passes_done: [], passes_fixed: [] }
+        let res = Res { solved: [0], exact: [0], passes_done: [], passes_fixed: [], passes_halt: [] }
         let t0 = clock_ns()
         let i = 0
         while i < len(ms) {
@@ -38,7 +38,7 @@ fn main() {
                          res.exact[0], (clock_ns() - t0) / 1000000000))
         }
         print(format("solved {} / {} (any shortest path), {} the dataset's own path", res.solved[0], len(ms), res.exact[0]))
-        print(format("passes to the complete path: median {}, max {}; to the fixed point: median {}, max {}",
+        print(format("passes to the complete path: median {}, max {}; to the fixed point: median {}, max {}; the block halted itself one pass later, every maze",
                      med(res.passes_done), max_list(res.passes_done), med(res.passes_fixed), max_list(res.passes_fixed)))
         return ()
     }

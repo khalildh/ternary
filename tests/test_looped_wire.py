@@ -1,7 +1,7 @@
 """examples/wire: the looped wire (docs/looped_wire.md). lower.tern compiles tern source into wire circuits; the maze
 block (one looped trit-weight transformer block whose FFN is maze_rule.tern compiled) solves small and generated
-mazes, interpreted and compiled; and the compiled FFN equals maze_rule.tern's functions on every input of each
-update's cone (maze_loop verify)."""
+mazes, interpreted and compiled, and halts itself (its halt head and done flag); and the compiled FFN equals
+maze_rule.tern's functions on every input of each update's cone (maze_loop verify)."""
 
 import subprocess
 import sys
@@ -20,7 +20,7 @@ def tern_test(*flags):
     r = subprocess.run([sys.executable, "-m", "tern.test", *flags, str(WIRE / "test_looped.tern")],
                        capture_output=True, text=True, timeout=900, cwd=ROOT)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert "5 passed, 0 failed" in r.stdout, r.stdout
+    assert "6 passed, 0 failed" in r.stdout, r.stdout
 
 
 def test_looped_interpreted():
@@ -40,4 +40,5 @@ def test_maze_ffn_equals_the_rule(tmp_path):
     r = subprocess.run([str(exe), "verify"], capture_output=True, text=True, timeout=900, cwd=ROOT)
     assert r.returncode == 0, r.stdout + r.stderr
     assert "d, p: 20480 inputs" in r.stdout and "path: 320000 inputs" in r.stdout, r.stdout
-    assert r.stdout.count(", 0 differ") == 2, r.stdout
+    assert "halt: 2064 inputs" in r.stdout, r.stdout
+    assert r.stdout.count(", 0 differ") == 3, r.stdout

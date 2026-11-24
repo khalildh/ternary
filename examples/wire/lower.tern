@@ -4,8 +4,12 @@
 # built from are the ones the interpreter runs and the prover proves theorems about. The subset:
 #   - parameters and values are ints; comparisons and && || & | give 0 / 1 (false / true);
 #   - let, assignment, if / else if / else, return; calls of the file's other functions (inlined);
-#   - int literals, true / false, unary -, + - *, == != < <= > >=.
-# No loops, lists or records: a step rule is straight-line code with branches. Every branch is computed and
+#   - int literals, true / false, unary -, + - *, == != < <= > >=;
+#   - for loops with constant bounds (`for i in 0..4`, `for x in xs`), unrolled; list literals of ints, read by
+#     constant index (a loop variable folds), `len`, and written by `xs[i] = v`;
+#   - assert / invariant: dropped unless they fold (a constant false is an error).
+# No while (a loop of data-dependent length has no fixed depth: it becomes the looped block's passes), no records,
+# no recursion. A step rule is straight-line code with branches. Every branch is computed and
 # merged with a select (w_select: off + (on - off) relu(cond)), as the hardware of a circuit must; a return
 # becomes a (done, value) pair merged the same way. Constants fold, so branches on known values cost nothing.
 #
@@ -160,14 +164,19 @@ fn _sel(c: Circuit, cond: int, on: int, off: int) -> int {
 
 # ---- statements --------------------------------------------------------------------------------
 
-# The state of a path: the variables, whether it returned (a 0 / 1 wire) and what.
-type St = { env: map[str, int], done: int, ret: int }
+# A value: a wire, or a list of wires (a list literal; read by constant index, `len`, `for x in xs`).
+type Val = VInt(int) | VList(list[int])
 
-fn _copy(m: map[str, int]) -> map[str, int] {
-    let o: map[str, int] = map_new()
+# The state of a path: the variables, whether it returned (a 0 / 1 wire) and what.
+type St = { env: map[str, Val], done: int, ret: int }
+
+fn _env_copy(m: map[str, Val]) -> map[str, Val] {
+    let o: map[str, Val] = map_new()
     for (k, v) in map_items(m) { map_set(o, k, v) }
     return o
 }
+
+fn _fork(st: St) -> St { return St { env: _env_copy(st.env), done: st.done, ret: st.ret } }
 
 fn _returned(c: Circuit, st: St) -> logic { return _is_const(c, st.done) && _cv(c, st.done) == 1 }
 
@@ -180,12 +189,49 @@ fn _block(c: Circuit, pr: Prog, b: SX, st: St, depth: int) -> St {
     return s
 }
 
+# cond ? a : b on values: wires, or lists element by element (the same length)
+fn _sel_val(c: Circuit, cond: int, a: Val, b: Val, at: str) -> Val {
+    return match (a, b) {
+        (VInt(x), VInt(y)) => VInt(_sel(c, cond, x, y))
+        (VList(xs), VList(ys)) => VList(_sel_list(c, cond, xs, ys, at))
+        _ => VInt(_die(format("{}: a variable is an int on one branch and a list on the other", at)))
+    }
+}
+
+fn _sel_list(c: Circuit, cond: int, xs: list[int], ys: list[int], at: str) -> list[int] {
+    if len(xs) != len(ys) { _die(format("{}: a list has different lengths on the two branches", at)) }
+    let out: list[int] = []
+    for i in 0..len(xs) { push(out, _sel(c, cond, xs[i], ys[i])) }
+    return out
+}
+
 fn _stmt(c: Circuit, pr: Prog, x: SX, st: St, depth: int) -> St {
     let k = sexpr.kind(x)
     if k == "Let" | k == "Assign" {
         let name = sexpr.str_of(sexpr.field(x, 0))
         if k == "Assign" && map_has(st.env, name) == false { _die(format("{}: assignment to unknown {}", _at(x), name)) }
-        map_set(st.env, name, _expr(c, pr, sexpr.field(x, 1), st.env, depth))
+        let e = sexpr.field(x, 1)
+        let v = _val(c, pr, e, st.env, depth)
+        match v {
+            VList(_) => {
+                # lists are shared references in tern: `let b = a` would alias, which a circuit's values don't
+                if sexpr.kind(e) != "ListLit" { _die(format("{}: a list can only be bound from a list literal", _at(x))) }
+            }
+            VInt(_) => ()
+        }
+        map_set(st.env, name, v)
+        return st
+    }
+    if k == "SetIndex" {
+        let t = sexpr.field(x, 0)
+        if sexpr.kind(t) != "Name" { _die(format("{}: only `name[i] = v`", _at(x))) }
+        let name = sexpr.str_of(sexpr.field(t, 0))
+        let xs = _list_of(c, pr, t, st.env, depth)
+        let i = _const_index(c, pr, sexpr.field(x, 1), st.env, depth, len(xs), x)
+        let ys: list[int] = []
+        for j in 0..len(xs) { push(ys, xs[j]) }
+        ys[i] = _expr(c, pr, sexpr.field(x, 2), st.env, depth)
+        map_set(st.env, name, VList(ys))
         return st
     }
     if k == "Return" {
@@ -199,16 +245,74 @@ fn _stmt(c: Circuit, pr: Prog, x: SX, st: St, depth: int) -> St {
             if _cv(c, cond) != 0 { return _scoped(c, pr, sexpr.field(x, 1), st, depth) }
             return _scoped(c, pr, els, st, depth)
         }
-        let a = _scoped(c, pr, sexpr.field(x, 1), St { env: _copy(st.env), done: st.done, ret: st.ret }, depth)
-        let b = _scoped(c, pr, els, St { env: _copy(st.env), done: st.done, ret: st.ret }, depth)
-        let env: map[str, int] = map_new()
-        for (name, w) in map_items(st.env) {
-            map_set(env, name, _sel(c, cond, map_get_or(a.env, name, w), map_get_or(b.env, name, w)))
+        let a = _scoped(c, pr, sexpr.field(x, 1), _fork(st), depth)
+        let b = _scoped(c, pr, els, _fork(st), depth)
+        let env: map[str, Val] = map_new()
+        for (name, v) in map_items(st.env) {
+            map_set(env, name, _sel_val(c, cond, map_get_or(a.env, name, v), map_get_or(b.env, name, v), _at(x)))
         }
         return St { env: env, done: _sel(c, cond, a.done, b.done), ret: _sel(c, cond, a.ret, b.ret) }
     }
-    _die(format("{}: {} is not in the subset lower compiles (let, assignment, if, return)", _at(x), k))
+    if k == "For" {
+        return _for(c, pr, x, st, depth)
+    }
+    if k == "Call" {
+        # assert(...) and invariant: a circuit cannot stop, so a check is kept only when it folds: a constant
+        # false is an error here; other checks are the interpreter's and the prover's (and the exhaustive check's)
+        let callee = sexpr.field(x, 0)
+        if sexpr.kind(callee) == "Name" && sexpr.str_of(sexpr.field(callee, 0)) == "assert" {
+            let cond = _expr(c, pr, sexpr.items(sexpr.field(x, 1))[0], st.env, depth)
+            if _is_const(c, cond) && _cv(c, cond) == 0 { _die(format("{}: an assertion is always false", _at(x))) }
+            return st
+        }
+    }
+    if k == "While" {
+        _die(format("{}: a while loop has no fixed number of passes, so it has no fixed depth: write its body as a looped block's step (docs/looped_wire.md)", _at(x)))
+    }
+    if k == "Break" | k == "Continue" {
+        _die(format("{}: break / continue are not supported (use if)", _at(x)))
+    }
+    _die(format("{}: {} is not in the subset lower compiles (let, assignment, if, for, return)", _at(x), k))
     return st
+}
+
+let MAX_UNROLL = 4096
+
+# `for i in lo..hi` with bounds that fold to constants, or `for x in xs` over a list value: unrolled, the body
+# compiled once per iteration (its lets stay inside it).
+fn _for(c: Circuit, pr: Prog, x: SX, st: St, depth: int) -> St {
+    let var = sexpr.str_of(sexpr.field(x, 0))
+    let hi = sexpr.field(x, 2)
+    let items: list[int] = []
+    let ranged = sexpr.kind(hi) != ""
+    if ranged {
+        let a = _expr(c, pr, sexpr.field(x, 1), st.env, depth)
+        let b = _expr(c, pr, hi, st.env, depth)
+        if _is_const(c, a) == false || _is_const(c, b) == false {
+            _die(format("{}: a for loop's bounds must be constants (a loop of data-dependent length has no fixed depth)", _at(x)))
+        }
+        if _cv(c, b) - _cv(c, a) > MAX_UNROLL { _die(format("{}: more than {} iterations to unroll", _at(x), MAX_UNROLL)) }
+        for i in _cv(c, a).._cv(c, b) { push(items, _k(c, i)) }
+    } else {
+        items = _list_of(c, pr, sexpr.field(x, 1), st.env, depth)
+    }
+    let outer = map_keys(st.env)
+    let s = st
+    for w in items {
+        if _returned(c, s) { return s }
+        let inner = _fork(s)
+        map_set(inner.env, var, VInt(w))
+        let r = _block(c, pr, sexpr.field(x, 3), inner, depth)
+        let env: map[str, Val] = map_new()
+        for name in outer {
+            match map_get(r.env, name) {
+                Some(v) => map_set(env, name, v)
+                None => ()
+            }
+        }
+        s = St { env: env, done: r.done, ret: r.ret }
+    }
+    return s
 }
 
 # A branch: a Block, an If (else if), or nil (no else). Its lets stay inside it: only the variables of the
@@ -218,55 +322,101 @@ fn _scoped(c: Circuit, pr: Prog, b: SX, st: St, depth: int) -> St {
     if k == "" { return st }
     if k == "If" { return _stmt(c, pr, b, st, depth) }
     let outer = map_keys(st.env)
-    let r = _block(c, pr, b, St { env: _copy(st.env), done: st.done, ret: st.ret }, depth)
-    let env: map[str, int] = map_new()
-    for name in outer { map_set(env, name, map_get_or(r.env, name, 0)) }
+    let r = _block(c, pr, b, _fork(st), depth)
+    let env: map[str, Val] = map_new()
+    for name in outer {
+        match map_get(r.env, name) {
+            Some(v) => map_set(env, name, v)
+            None => ()
+        }
+    }
     return St { env: env, done: r.done, ret: r.ret }
 }
 
 # ---- expressions -------------------------------------------------------------------------------
 
-fn _expr(c: Circuit, pr: Prog, x: SX, env: map[str, int], depth: int) -> int {
+# An expression that must be an int: its wire.
+fn _expr(c: Circuit, pr: Prog, x: SX, env: map[str, Val], depth: int) -> int {
+    return match _val(c, pr, x, env, depth) {
+        VInt(w) => w
+        VList(_) => _die(format("{}: a list where an int is needed", _at(x)))
+    }
+}
+
+fn _list_of(c: Circuit, pr: Prog, x: SX, env: map[str, Val], depth: int) -> list[int] {
+    let none: list[int] = []
+    return match _val(c, pr, x, env, depth) {
+        VList(xs) => xs
+        VInt(_) => _die_list(format("{}: an int where a list is needed", _at(x)))
+    }
+}
+
+fn _die_list(msg: str) -> list[int] {
+    panic("lower: " + msg)
+    return []
+}
+
+fn _const_index(c: Circuit, pr: Prog, ix: SX, env: map[str, Val], depth: int, n: int, at: SX) -> int {
+    let i = _expr(c, pr, ix, env, depth)
+    if _is_const(c, i) == false { _die(format("{}: a list index must fold to a constant (a loop variable, a literal)", _at(at))) }
+    let v = _cv(c, i)
+    if v < 0 || v >= n { _die(format("{}: index {} out of range for a list of {}", _at(at), v, n)) }
+    return v
+}
+
+fn _val(c: Circuit, pr: Prog, x: SX, env: map[str, Val], depth: int) -> Val {
     let k = sexpr.kind(x)
     if k == "Literal" {
         return match sexpr.field(x, 0) {
-            SInt(n) => _k(c, n)
-            SBool(b) => _bool(c, b)
-            _ => _die(format("{}: only int and logic literals", _at(x)))
+            SInt(n) => VInt(_k(c, n))
+            SBool(b) => VInt(_bool(c, b))
+            _ => VInt(_die(format("{}: only int and logic literals", _at(x))))
         }
     }
     if k == "Name" {
         let name = sexpr.str_of(sexpr.field(x, 0))
         return match map_get(env, name) {
-            Some(w) => w
-            None => _die(format("{}: unknown name {}", _at(x), name))
+            Some(v) => v
+            None => VInt(_die(format("{}: unknown name {}", _at(x), name)))
         }
+    }
+    if k == "ListLit" {
+        let ws: list[int] = []
+        for e in sexpr.items(sexpr.field(x, 0)) { push(ws, _expr(c, pr, e, env, depth)) }
+        return VList(ws)
+    }
+    if k == "Index" {
+        let xs = _list_of(c, pr, sexpr.field(x, 0), env, depth)
+        return VInt(xs[_const_index(c, pr, sexpr.field(x, 1), env, depth, len(xs), x)])
     }
     if k == "Unary" {
         let op = sexpr.str_of(sexpr.field(x, 0))
         if op != "-" { _die(format("{}: unary {} is not supported", _at(x), op)) }
-        return _neg(c, _expr(c, pr, sexpr.field(x, 1), env, depth))
+        return VInt(_neg(c, _expr(c, pr, sexpr.field(x, 1), env, depth)))
     }
     if k == "Binary" {
         let op = sexpr.str_of(sexpr.field(x, 0))
         let a = _expr(c, pr, sexpr.field(x, 1), env, depth)
         let b = _expr(c, pr, sexpr.field(x, 2), env, depth)
-        if op == "+" { return _add(c, a, b) }
-        if op == "-" { return _sub(c, a, b) }
-        if op == "*" { return _mul(c, a, b) }
-        if op == "&&" | op == "&" { return _and(c, a, b) }
-        if op == "||" | op == "|" { return _or(c, a, b) }
-        if op == "==" | op == "!=" | op == "<" | op == "<=" | op == ">" | op == ">=" { return _cmp(c, op, a, b) }
-        return _die(format("{}: operator {} is not supported", _at(x), op))
+        if op == "+" { return VInt(_add(c, a, b)) }
+        if op == "-" { return VInt(_sub(c, a, b)) }
+        if op == "*" { return VInt(_mul(c, a, b)) }
+        if op == "&&" | op == "&" { return VInt(_and(c, a, b)) }
+        if op == "||" | op == "|" { return VInt(_or(c, a, b)) }
+        if op == "==" | op == "!=" | op == "<" | op == "<=" | op == ">" | op == ">=" { return VInt(_cmp(c, op, a, b)) }
+        return VInt(_die(format("{}: operator {} is not supported", _at(x), op)))
     }
     if k == "Call" {
         let callee = sexpr.field(x, 0)
         if sexpr.kind(callee) != "Name" { _die(format("{}: only calls of named functions", _at(x))) }
-        let args: list[int] = []
-        for a in sexpr.items(sexpr.field(x, 1)) { push(args, _expr(c, pr, a, env, depth)) }
-        return _call(c, pr, sexpr.str_of(sexpr.field(callee, 0)), args, depth + 1)
+        let fname = sexpr.str_of(sexpr.field(callee, 0))
+        let argx = sexpr.items(sexpr.field(x, 1))
+        if fname == "len" && len(argx) == 1 { return VInt(_k(c, len(_list_of(c, pr, argx[0], env, depth)))) }
+        let args: list[Val] = []
+        for a in argx { push(args, _val(c, pr, a, env, depth)) }
+        return VInt(_call(c, pr, fname, args, depth + 1))
     }
-    return _die(format("{}: {} is not supported", _at(x), k))
+    return VInt(_die(format("{}: {} is not supported", _at(x), k)))
 }
 
 fn _bool(c: Circuit, b: logic) -> int {
@@ -274,17 +424,53 @@ fn _bool(c: Circuit, b: logic) -> int {
     return _k(c, 0)
 }
 
-fn _call(c: Circuit, pr: Prog, name: str, args: list[int], depth: int) -> int {
+# A call, inlined. A list argument is copied (the callee may write its elements; tern would share them, so a
+# callee that writes a list parameter is refused).
+fn _call(c: Circuit, pr: Prog, name: str, args: list[Val], depth: int) -> int {
     if depth > 64 { _die(format("{}: calls nested too deep (recursion is not supported)", name)) }
     let f = _func(pr, name)
     let params = sexpr.items(sexpr.field(f, 1))
     if len(params) != len(args) { _die(format("{} takes {} arguments, got {}", name, len(params), len(args))) }
-    let env: map[str, int] = map_new()
-    for i in 0..len(params) { map_set(env, sexpr.str_of(params[i]), args[i]) }
+    let env: map[str, Val] = map_new()
+    for i in 0..len(params) {
+        let pn = sexpr.str_of(params[i])
+        match args[i] {
+            VList(_) => {
+                if _writes(sexpr.field(f, 2), pn) { _die(format("{} writes its list parameter {} (tern would share it)", name, pn)) }
+            }
+            VInt(_) => ()
+        }
+        map_set(env, pn, args[i])
+    }
     let st = _block(c, pr, sexpr.field(f, 2), St { env: env, done: _k(c, 0), ret: _k(c, 0) }, depth)
     if _returned(c, st) == false { _die(format("{} can end without a return", name)) }
     return st.ret
 }
 
+# Whether a body has `name[i] = v` anywhere.
+fn _writes(x: SX, name: str) -> logic {
+    let k = sexpr.kind(x)
+    if k == "SetIndex" {
+        let t = sexpr.field(x, 0)
+        if sexpr.kind(t) == "Name" && sexpr.str_of(sexpr.field(t, 0)) == name { return true }
+    }
+    return match x {
+        SNode(_, _, _, fs, _) => _writes_any(fs, name)
+        SList(xs) => _writes_any(xs, name)
+        _ => false
+    }
+}
+
+fn _writes_any(xs: list[SX], name: str) -> logic {
+    for y in xs {
+        if _writes(y, name) { return true }
+    }
+    return false
+}
+
 # The wire of name(args...) built into c.
-fn lw_call(c: Circuit, pr: Prog, name: str, args: list[int]) -> int { return _call(c, pr, name, args, 0) }
+fn lw_call(c: Circuit, pr: Prog, name: str, args: list[int]) -> int {
+    let vs: list[Val] = []
+    for a in args { push(vs, VInt(a)) }
+    return _call(c, pr, name, vs, 0)
+}

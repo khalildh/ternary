@@ -31,7 +31,10 @@ let F_D = 7
 let F_P = 8
 let F_PATH = 9
 let F_SCR = 10
-let DM = 22
+let F_CH = 22                    # 1 when the last pass changed this cell (the embedding: 1)
+let F_ANY = 23                   # the halt head's read: (2^30 / T) x the number of changed cells; cleared by the FFN
+let F_DONE = 24                  # 1 when the last pass changed no cell: the block halts
+let DM = 25
 let DR = [1, 0, 0, -1]           # down, left, right, up
 let DC = [0, -1, 1, 0]
 let BACK = [4, 3, 2, 1]          # the pointer that points back from that neighbour: up, right, left, down
@@ -63,6 +66,12 @@ fn build(src: str) -> Built {
         push(ins, (b, scr(h, 1)))
         push(ins, (e, scr(h, 2)))
     }
+    let ch = wire.w_input(c)
+    let any = wire.w_input(c)
+    let done = wire.w_input(c)
+    push(ins, (ch, F_CH))
+    push(ins, (any, F_ANY))
+    push(ins, (done, F_DONE))
     let d2 = lower.lw_call(c, pr, "step_d", [kind, d, nd[0], nd[1], nd[2], nd[3]])
     let p2 = lower.lw_call(c, pr, "step_p", [kind, d, p, nd[0], nd[1], nd[2], nd[3]])
     let links: list[int] = []
@@ -72,14 +81,24 @@ fn build(src: str) -> Built {
     for h in 0..4 {
         for j in 0..3 { push(outs, (wire.w_neg(c, ins[4 + 3 * h + j].0), scr(h, j))) }
     }
+    # the loop's halting: this cell's changed flag from its updates; the block's done flag from the halt head
+    let ch2 = lower.lw_call(c, pr, "changed", [outs[0].0, outs[1].0, outs[2].0])
+    let halt = lower.lw_call(c, pr, "halt", [any])
+    push(outs, (wire.w_sub(c, ch2, ch), F_CH))
+    push(outs, (wire.w_neg(c, any), F_ANY))
+    push(outs, (wire.w_sub(c, halt, done), F_DONE))
     let heads: list[Head] = []
     for h in 0..4 {
         let wq = looped.lb_rows([[(F_R, 1), (F_ONE, DR[h])], [(F_C, 1), (F_ONE, DC[h])], [(F_ONE, 1)]], DM)
         let wk = looped.lb_rows([[(F_R2, 1)], [(F_C2, 1)], [(F_S, -1)]], DM)
         let wv = looped.lb_rows([[(F_D, 1)], [(F_P, 1)], [(F_PATH, 1)]], DM)
         let wo = transpose(looped.lb_rows([[(scr(h, 0), 1)], [(scr(h, 1), 1)], [(scr(h, 2), 1)]], DM))
-        push(heads, Head { wq: wq, wk: wk, wv: wv, wo: wo })
+        push(heads, Head { wq: wq, wk: wk, wv: wv, wo: wo, mean: false })
     }
+    # the halt head: no query / key weights, so uniform over the maze; it sums the changed flags into F_ANY
+    let z = zeros("int64", [1, DM])
+    push(heads, Head { wq: z, wk: z, wv: looped.lb_rows([[(F_CH, 1)]], DM),
+                       wo: transpose(looped.lb_rows([[(F_ANY, 1)]], DM)), mean: true })
     let ow: list[int] = []
     for (w, f) in outs { push(ow, w) }
     let blk = Block { dm: DM, heads: heads, ffn: looped.lb_ffn(c, ins, outs) }
@@ -118,6 +137,11 @@ fn ffn_rows(bt: Built, rows: list[list[int]]) -> tensor[int64, 2] {
         X[i][F_P] = r[2]
         X[i][F_PATH] = r[3]
         for j in 0..12 { X[i][F_SCR + j] = r[4 + j] }
+        if len(r) > 16 {
+            X[i][F_CH] = r[16]
+            X[i][F_ANY] = r[17]
+            X[i][F_DONE] = r[18]
+        }
     }
     return looped.lb_ffn_delta(bt.b.ffn, X, DM)
 }
@@ -133,6 +157,7 @@ fn check_rows(bt: Built, rows: list[list[int]], want: list[list[int]]) -> int {
             let r = rows[i]
             let ok = D[i - i0][F_D] == w[0] && D[i - i0][F_P] == w[1] && D[i - i0][F_PATH] == w[2]
             for j in 0..12 { ok = ok && D[i - i0][F_SCR + j] == -r[4 + j] }
+            ok = ok && D[i - i0][F_CH] == w[3] && D[i - i0][F_ANY] == w[4] && D[i - i0][F_DONE] == w[5]
             if ok == false {
                 if bad < 6 { print(format("differ: {} got {} {} {} want {}", r, D[i - i0][F_D], D[i - i0][F_P], D[i - i0][F_PATH], w)) }
                 bad = bad + 1
@@ -165,14 +190,20 @@ fn verify(bt: Built) {
         push(names, format("np{}", h))
         push(names, format("npath{}", h))
     }
+    push(names, "ch")
+    push(names, "any")
+    push(names, "done")
     let cd = cone(c, bt.outs[0])
     let cp = cone(c, bt.outs[1])
     let cpa = cone(c, bt.outs[2])
-    let want_d = [1, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0]
-    let want_p = [1, 1, 1, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0]
-    let want_pa = [1, 1, 0, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1]
-    for i in 0..16 {
-        assert(cd[i] <= want_d[i] && cp[i] <= want_p[i] && cpa[i] <= want_pa[i], format("cone: {}", names[i]))
+    let chalt = cone(c, bt.outs[17])
+    let want_d = [1, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0]
+    let want_p = [1, 1, 1, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0]
+    let want_pa = [1, 1, 0, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 0, 0]
+    let want_h = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1]
+    for i in 0..19 {
+        assert(cd[i] <= want_d[i] && cp[i] <= want_p[i] && cpa[i] <= want_pa[i] && chalt[i] <= want_h[i],
+               format("cone: {}", names[i]))
     }
     # d and p: kind 0..3, d 0..3, p 0..4, the neighbours' d 0..3 (path and the neighbours' p and path are 0; every
     # update is compared, the path's too, on these inputs)
@@ -182,7 +213,8 @@ fn verify(bt: Built) {
         for d in 0..4 {
             for p in 0..5 {
                 for n in 0..256 {
-                    push(rows, [kind, d, p, 0, _dig(n, 4, 0), 0, 0, _dig(n, 4, 1), 0, 0, _dig(n, 4, 2), 0, 0, _dig(n, 4, 3), 0, 0])
+                    push(rows, [kind, d, p, 0, _dig(n, 4, 0), 0, 0, _dig(n, 4, 1), 0, 0, _dig(n, 4, 2), 0, 0, _dig(n, 4, 3), 0, 0,
+                                0, 0, 0])
                     let r = rows[len(rows) - 1]
                     let nd0 = r[4]
                     let nd1 = r[7]
@@ -190,7 +222,8 @@ fn verify(bt: Built) {
                     let nd3 = r[13]
                     let dd = maze_rule.step_d(kind, d, nd0, nd1, nd2, nd3) - d
                     let dp = maze_rule.step_p(kind, d, p, nd0, nd1, nd2, nd3) - p
-                    push(want, [dd, dp, maze_rule.step_path(kind, d, 0, 0, 0, 0, 0)])
+                    let dpa = maze_rule.step_path(kind, d, 0, 0, 0, 0, 0)
+                    push(want, [dd, dp, dpa, maze_rule.changed(dd, dp, dpa), 0, 1])
                 }
             }
         }
@@ -204,7 +237,7 @@ fn verify(bt: Built) {
         for d in 0..4 {
             for path in 0..2 {
                 for n in 0..10000 {
-                    let r = [kind, d, 0, path, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+                    let r = [kind, d, 0, path, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
                     let ls: list[int] = []
                     for h in 0..4 {
                         let q = _dig(n, 10, h)
@@ -213,15 +246,33 @@ fn verify(bt: Built) {
                     }
                     for h in 0..4 { push(ls, maze_rule.link(r[4 + 3 * h + 2], r[4 + 3 * h + 1], BACK[h])) }
                     push(rows2, r)
-                    push(want2, [maze_rule.step_d(kind, d, 0, 0, 0, 0) - d, maze_rule.step_p(kind, d, 0, 0, 0, 0, 0),
-                                 maze_rule.step_path(kind, d, path, ls[0], ls[1], ls[2], ls[3]) - path])
+                    let w0 = maze_rule.step_d(kind, d, 0, 0, 0, 0) - d
+                    let w1 = maze_rule.step_p(kind, d, 0, 0, 0, 0, 0)
+                    let w2 = maze_rule.step_path(kind, d, path, ls[0], ls[1], ls[2], ls[3]) - path
+                    push(want2, [w0, w1, w2, maze_rule.changed(w0, w1, w2), 0, 1])
                 }
             }
         }
     }
     let bad2 = check_rows(bt, rows2, want2)
     print(format("path: {} inputs (kind x d x path x the 4 neighbours' p and path), {} differ", len(rows2), bad2))
-    assert(bad1 == 0 && bad2 == 0, "maze: the compiled FFN differs from maze_rule.tern")
+    # the halt: its cone is (any, done); any over the values the halt head can write (p k for k = 0..T at the
+    # Maze-Hard size, and beyond) and small negatives, done 0 / 1. (The changed flag's cone is the whole state:
+    # it is the rule's `changed` on the three update wires, checked above on every input of those updates.)
+    let rows3: list[list[int]] = []
+    let want3: list[list[int]] = []
+    let pm = looped.lb_mean_p(32 * 32)
+    let anys: list[int] = [-3, -2, -1, 1, 2, 3, 1 << 40]
+    for k in 0..32 * 32 + 1 { push(anys, pm * k) }
+    for a in anys {
+        for done in 0..2 {
+            push(rows3, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, a, done])
+            push(want3, [0, 0, 0, maze_rule.changed(0, 0, 0), -a, maze_rule.halt(a) - done])
+        }
+    }
+    let bad3 = check_rows(bt, rows3, want3)
+    print(format("halt: {} inputs (the halt head's read x done), {} differ", len(rows3), bad3))
+    assert(bad1 == 0 && bad2 == 0 && bad3 == 0, "maze: the compiled FFN differs from maze_rule.tern")
 }
 
 # ---- mazes ---------------------------------------------------------------------------------------
@@ -339,6 +390,7 @@ fn embed(m: Maze, X: tensor[int64, 2], base: int) {
             X[t][F_S] = r * r + c * c
             X[t][F_KIND] = kind
             if kind == 3 { X[t][F_D] = 1 }
+            X[t][F_CH] = 1
         }
     }
 }
@@ -408,9 +460,11 @@ fn is_shortest(m: Maze, out: str) -> logic {
     return dist[g] == L
 }
 
-type Res = { solved: list[int], exact: list[int], passes_done: list[int], passes_fixed: list[int] }
+type Res = { solved: list[int], exact: list[int], passes_done: list[int], passes_fixed: list[int], passes_halt: list[int] }
 
-# Runs a batch of mazes side by side (same side) until no pass changes anything.
+# Runs a batch of mazes side by side (same side) until the block's own done flag is 1 in every maze. The runner
+# also compares the state fields between passes, and checks that the block halts exactly one pass after the
+# first pass that changed nothing (its halt head reads the flags that pass wrote).
 fn run_batch(bt: Built, ms: list[Maze], res: Res, verbose: logic) {
     let B = len(ms)
     let G = ms[0].side + 2
@@ -424,11 +478,17 @@ fn run_batch(bt: Built, ms: list[Maze], res: Res, verbose: logic) {
         for i in 1..B { assert(looped.lb_head_index(h, X[i * T..(i + 1) * T]) == i0, "maze: heads differ") }
         push(idx, reshape(offs + reshape(i0, [1, T]), [B * T]))
     }
-    # the first pass's reads, by the full attention, equal the gather lb_pass uses
+    # the first pass's reads, by the full attention, equal what lb_pass uses (a gather; the mean head: p x sum)
     for i in 0..len(bt.b.heads) {
         let h = bt.b.heads[i]
         let full = looped.lb_head_read(h, X[0..T])
-        assert(full == take(X[0..T] @ transpose(h.wv), idx[i][0..T]), "maze: a read differs from the attention")
+        let V = X[0..T] @ transpose(h.wv)
+        if h.mean {
+            let want = reshape(tsum(transpose(V)) * looped.lb_mean_p(T), [1, shape(V)[1]]) + zeros("int64", [T, shape(V)[1]])
+            assert(full == want, "maze: the halt head's read differs from the attention")
+        } else {
+            assert(full == take(V, idx[i][0..T]), "maze: a read differs from the attention")
+        }
     }
     let goal: list[int] = []
     for i in 0..B {
@@ -440,9 +500,11 @@ fn run_batch(bt: Built, ms: list[Maze], res: Res, verbose: logic) {
     }
     let done: list[int] = []
     let fixed: list[int] = []
+    let halted: list[int] = []
     for i in 0..B {
         push(done, -1)
         push(fixed, -1)
+        push(halted, -1)
     }
     let cap = 2 * T + 2
     let t = 0
@@ -450,12 +512,14 @@ fn run_batch(bt: Built, ms: list[Maze], res: Res, verbose: logic) {
     while left > 0 {
         t = t + 1
         assert(t <= cap, "maze: no fixed point within the bound")
-        let Y = looped.lb_pass(bt.b, X, idx)
-        let ch = tsum(reshape(tsum(abs(Y - X)), [B, T]))
+        let Y = looped.lb_pass(bt.b, X, idx, T)
+        let dz = reshape(abs(transpose(Y - X)[F_D..F_PATH + 1]), [3, B, T])
+        let ch = tsum(transpose(tsum(dz)))
         for i in 0..B {
             if done[i] < 0 && Y[goal[i]][F_PATH] == 1 { done[i] = t }
-            if fixed[i] < 0 && ch[i] == 0 {
-                fixed[i] = t
+            if fixed[i] < 0 && ch[i] == 0 { fixed[i] = t }
+            if halted[i] < 0 && Y[i * T][F_DONE] == 1 {
+                halted[i] = t
                 left = left - 1
             }
         }
@@ -468,6 +532,8 @@ fn run_batch(bt: Built, ms: list[Maze], res: Res, verbose: logic) {
         if out == ms[i].a { res.exact[0] = res.exact[0] + 1 }
         push(res.passes_done, done[i])
         push(res.passes_fixed, fixed[i])
+        push(res.passes_halt, halted[i])
+        assert(fixed[i] > 0 && halted[i] == fixed[i] + 1, "maze: the block halted at the wrong pass")
         if verbose && ok == false { print(format("maze {}: not a shortest path", len(res.passes_done) - 1)) }
     }
 }
