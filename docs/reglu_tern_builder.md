@@ -16,7 +16,7 @@ This is the relationship ternc has with `compiler.py`.
 | `ops.tern` | `reglu_learn.Ops` | gate forms: lin, relu, ge, ubits, restoring division, lowbias32, prng_key |
 | `lo.tern` | `reglu_block_ops.Lo` | the interval-tracked ops, with the same `2^62` refusal, `fact`, and `assume`/`dom` |
 | `parts.tern`, `consts.tern` | `reglu_block_parts`, `reglu_hybrid_parts` | the training parts the tick uses, and the references' constants (checked against Python) |
-| `tick.tern` | `reglu_tick.tick_fn`, `decode_gates`, `LazyCircuit` | the whole tick (units S, F, H, B, DW, U, dom). Its outputs keep Python dict order. |
+| `tick.tern` | `reglu_tick.tick_fn`, `decode_gates`, `LazyCircuit`, `reglu_agent.agent_part` / `import_net` | the whole tick (units S, F, H, B, DW, U, dom, and answer mode's agent control). Its outputs keep Python dict order. |
 | `spec.py` | | the Shape and the memory Layout written as text: data only, no gates |
 | `harness.py` | | runs a tern build, hashes it, and `build_tick(sh)` returns a `LazyCircuit` |
 
@@ -50,12 +50,21 @@ and retained wires are equal. The largest constant is 2^62.
 | Python (`tick_circuit`) | 13.8 s | 3.0 GB (the process also loaded the tern arrays to compare) |
 | tern, compiled | **2.0 s** | **1.68 GB** (≈ 210 B per gate, the program arrays written out included) |
 
-Tests: `tests/test_tbuild.py`.
+**Answer mode and the unified program** (`tfs/reglu_agent.py` in the tick, `sh.answer`): the agent's control, with
+its compiled nets (control, decision, phase, result, skill) imported gate for gate. `spec.py` writes them as data:
+the initial values, the features, the names, and per depth the padded forms. The builder's `gate_rows` takes the
+nets' per-row coefficients. Answer mode needs D = 128 (the skill's projection) and T ≥ 40 (the owner blocks).
+
+| answer-mode build | gates | hash | Python | tern |
+|---|---|---|---|---|
+| (85,128,2,4,2,4,1,40), kw 2 | 6,781,326 | equal (`c90a746a…`), layouts equal | 10.1 s | 1.7 s |
+| **the unified program**, `reglu_unified.shape()` | **7,975,998** | **equal (`325340df…`)**, layouts, spans and retained equal | 13.7 s, 3.0 GB | **1.75 s, 1.79 GB** |
+
+So the whole unified program is built by tern.
+
+Tests: `tests/test_tbuild.py`. The answer-mode cases are heavy: run them with `TBUILD_HEAVY=1`.
 
 ## Not yet ported
 
-- **Answer mode** (`reglu_agent.agent_part`, the unified tick's agent). The tern build refuses a spec with
-  `answer`. Porting it needs the agent's compiled nets passed in as data, and `gate_cols` with per-row coefficients.
-  The net import (`import_net`) gives each gate its own coefficients.
 - **Constants above tern's `INT_MAX`** (2^62.4) but below 2^63. The tern build stops with an error for these, so it
   never builds a wrong program. None occur in the programs above.

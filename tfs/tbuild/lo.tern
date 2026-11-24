@@ -25,6 +25,10 @@ fn iv(w, lo, hi) {
     return IV { w: w, lo: lo, hi: hi }
 }
 
+fn ivi_w(w, lo, hi) {
+    return IV { w: w, lo: lo, hi: hi }
+}
+
 fn ivi(w, lo, hi) {
     return iv(w, rational(lo), rational(hi))
 }

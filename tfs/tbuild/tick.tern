@@ -46,10 +46,105 @@ fn _terms(f, at) {
     return o
 }
 
+# ---------------------------------------------------------------- the agent's data (tfs/reglu_agent.py)
+
+type Lvl = { n: int, kl: int, kg: int, w: ints, lw: ints, lc: ints, gw: ints, gc: ints }
+
+let AG = map_new()                 # agent capacity / cut / V
+let PROJ = ints_zeros(0)
+let SIGNALS = []
+let REGS = []
+let STATE = []                     # (name, lo, hi, shape)
+let NET_KEYS = []
+let NET_N = []
+let NET_V0 = []
+let NET_FW = []
+let NET_NM = []                    # names in order
+let NET_NMI = []
+let NET_LV = []
+let LV_PEND = []                   # the level being read: n, kl, kg
+
+fn _ints_of(f) {
+    let v = ints_zeros(len(f) - 1)
+    for i in 1..len(f) {
+        v[i - 1] = parse_int(f[i])
+    }
+    return v
+}
+
+fn _shape_of(t) {
+    let o = []
+    if t == "" { return o }
+    for x in split(t, ",") {
+        push(o, parse_int(x))
+    }
+    return o
+}
+
+# an agent line: true when handled
+fn _agent_line(k, f) {
+    let j = len(NET_KEYS) - 1
+    if k == "agent" {
+        map_set(AG, "N", parse_int(f[1]))
+        map_set(AG, "CUT", parse_int(f[2]))
+        map_set(AG, "V", parse_int(f[3]))
+    } else if k == "proj" {
+        PROJ = _ints_of(f)
+    } else if k == "signals" {
+        for i in 1..len(f) {
+            push(SIGNALS, f[i])
+        }
+    } else if k == "regs" {
+        for i in 1..len(f) {
+            push(REGS, f[i])
+        }
+    } else if k == "st" {
+        let sh = ""
+        if len(f) > 4 { sh = f[4] }
+        push(STATE, (f[1], parse_int(f[2]), parse_int(f[3]), _shape_of(sh)))
+    } else if k == "net" {
+        push(NET_KEYS, f[1])
+        push(NET_N, parse_int(f[2]))
+        push(NET_V0, ints_zeros(0))
+        push(NET_FW, map_new())
+        push(NET_NM, [])
+        push(NET_NMI, map_new())
+        push(NET_LV, [])
+    } else if k == "v0" {
+        NET_V0[j] = _ints_of(f)
+    } else if k == "fw" {
+        map_set(NET_FW[j], f[1], parse_int(f[2]))
+    } else if k == "nm" {
+        push(NET_NM[j], f[1])
+        map_set(NET_NMI[j], f[1], parse_int(f[2]))
+    } else if k == "lvl" {
+        LV_PEND = [parse_int(f[1]), parse_int(f[2]), parse_int(f[3])]
+    } else if k == "w" {
+        push(NET_LV[j], Lvl { n: LV_PEND[0], kl: LV_PEND[1], kg: LV_PEND[2], w: _ints_of(f), lw: ints_zeros(0),
+            lc: ints_zeros(0), gw: ints_zeros(0), gc: ints_zeros(0) })
+    } else if k == "lw" || k == "lc" || k == "gw" || k == "gc" {
+        let lv = NET_LV[j]
+        let x = lv[len(lv) - 1]
+        let v = _ints_of(f)
+        if k == "lw" {
+            lv[len(lv) - 1] = Lvl { lw: v, ..x }
+        } else if k == "lc" {
+            lv[len(lv) - 1] = Lvl { lc: v, ..x }
+        } else if k == "gw" {
+            lv[len(lv) - 1] = Lvl { gw: v, ..x }
+        } else {
+            lv[len(lv) - 1] = Lvl { gc: v, ..x }
+        }
+    } else {
+        return false
+    }
+    return true
+}
+
 fn load_spec(path) {
     for line in read_lines(path) {
         let f = split(line, " ")
-        if len(f) > 0 {
+        if len(f) > 0 && _agent_line(f[0], f) == false {
             let k = f[0]
             if k == "mat" {
                 push(MATS, (f[1], parse_int(f[2]), parse_int(f[3])))
@@ -370,6 +465,305 @@ fn names_where(suffix_c) {
     return o
 }
 
+
+# ---------------------------------------------------------------- the agent's control (tfs/reglu_agent.py)
+
+let OUTB = 65536                   # an imported net's outputs are held to +-2^16
+
+fn reg_port(reg, name, lo, hi, s) {
+    let x = porti("reg." + name, s, lo, hi)
+    dset(reg, name, x)
+    return x
+}
+
+fn net_index(key) {
+    for i in 0..len(NET_KEYS) {
+        if NET_KEYS[i] == key { return i }
+    }
+    panic("no net " + key)
+    return 0
+}
+
+type Out = { key: str, names: list[str], lo: int, hi: int }
+
+fn ot(key, names, lo, hi) {
+    return Out { key: key, names: names, lo: lo, hi: hi }
+}
+
+# import_net: the net evaluated in gates, its features bound to scalar IVs (binds: (name, IV)); outs -> OD of IVs
+fn import_net(key, binds, outs) {
+    let k = net_index(key)
+    let n = NET_N[k]
+    let ids = ints_zeros(n)
+    let bound = map_new()
+    for b in binds {
+        map_set(bound, unwrap(map_get(NET_FW[k], b.0)), b.1.w.d[0])
+    }
+    let consts = B.const_arr(nd.mk(NET_V0[k], [n]))
+    for w in 0..n {
+        match map_get(bound, w) {
+            Some(x) => { ids[w] = x }
+            None => { ids[w] = consts.d[w] }
+        }
+    }
+    for lv in NET_LV[k] {
+        let m = lv.n
+        let left = []
+        let lcr = []
+        for j in 0..lv.kl {
+            let col = ints_zeros(m)
+            let cc = ints_zeros(m)
+            for r in 0..m {
+                let x = lv.lw[r * lv.kl + j]
+                if x < 0 {
+                    col[r] = B.ZERO
+                } else {
+                    col[r] = ids[x]
+                }
+                cc[r] = lv.lc[r * lv.kl + j]
+            }
+            push(left, col)
+            push(lcr, cc)
+        }
+        let right = []
+        let rcr = []
+        for j in 0..lv.kg {
+            let col = ints_zeros(m)
+            let cc = ints_zeros(m)
+            for r in 0..m {
+                let x = lv.gw[r * lv.kg + j]
+                if x < 0 {
+                    col[r] = B.ZERO
+                } else {
+                    col[r] = ids[x]
+                }
+                cc[r] = lv.gc[r * lv.kg + j]
+            }
+            push(right, col)
+            push(rcr, cc)
+        }
+        let o = B.gate_rows(left, lcr, right, rcr, m)
+        for r in 0..m {
+            ids[lv.w[r]] = o[r]
+        }
+    }
+    let res = od()
+    for spec in outs {
+        let ws = ints_zeros(len(spec.names))
+        for i in 0..len(spec.names) {
+            ws[i] = ids[unwrap(map_get(NET_NMI[k], spec.names[i]))]
+        }
+        let x = L.iv(nd.mk(ws, [len(spec.names)]), R(0) - big.pow2(61), big.pow2(61))
+        dset(res, spec.key, L.assume(x, spec.lo, spec.hi))
+    }
+    return res
+}
+
+fn take1(x, i) {
+    return L.ivi_w(nd.scalar(x.w.d[i]), x.lo, x.hi)
+}
+
+fn mux(old, new, en) {
+    return L.select(en, new, old)
+}
+
+fn st_dom(name) {
+    for e in STATE {
+        if e.0 == name { return (e.1, e.2) }
+    }
+    panic("no state " + name)
+    return (0, 0)
+}
+
+fn nm_list(p, n) {
+    let o = []
+    for i in 0..n {
+        push(o, p + str(i))
+    }
+    return o
+}
+
+fn ctl_outs(k, N, V) {
+    let bits = ["forced", "copy", "skill_live", "skill_publish", "registry_eval", "registry_close", "halt"]
+    let o = []
+    for nm in NET_NM[k] {
+        if has(bits, nm) {
+            push(o, ot(nm, [nm], 0, 1))
+        } else if nm == "literal" || nm == "registry_token" {
+            push(o, ot(nm, [nm], 0, V - 1))
+        } else {
+            push(o, ot(nm, [nm], 0, N))
+        }
+    }
+    return o
+}
+
+fn with_binds(a, b) {
+    let o = []
+    for x in a {
+        push(o, x)
+    }
+    for x in b {
+        push(o, x)
+    }
+    return o
+}
+
+fn sc_(d, k) {
+    return L.rs(dget(d, k), [])
+}
+
+# compile_graph's state machine without the transformer: (next state OD 'a.name' -> IV, delta, stopped)
+fn agent_part(reg, logits, dmode, answering, NL, D_) {
+    let N = unwrap(map_get(AG, "N"))
+    let V = unwrap(map_get(AG, "V"))
+    let CUT = unwrap(map_get(AG, "CUT"))
+    let s = od()
+    for e in STATE {
+        dset(s, e.0, reg_port(reg, "a." + e.0, e.1, e.2, e.3))
+    }
+    let zero = L.zeros([])
+    let regs = []
+    for i in 0..len(REGS) {
+        push(regs, (REGS[i], take1(dget(s, "regs"), i)))
+    }
+    let kc = net_index("control")
+    let ctl_out = ctl_outs(kc, N, V)
+    let read = import_net("control", with_binds(regs, [("token", zero), ("at", dget(s, "at"))]), ctl_out)
+    let din = []
+    for p in ["p", "t", "o", "j", "c"] {
+        for i in 0..N {
+            push(din, (p + str(i), take1(dget(s, p), i)))
+        }
+    }
+    for i in 0..V {
+        push(din, ("l" + str(i), take1(logits, i)))
+    }
+    let rg = od()
+    for x in regs {
+        dset(rg, x.0, x.1)
+    }
+    for x in [("at", dget(s, "at")), ("halt", dget(rg, "halt")), ("fault", dget(s, "fault")), ("owner", dget(rg, "owner")),
+              ("budget", dget(s, "budget")), ("prompt_length", dget(s, "prompt_length")),
+              ("pending_valid", take1(dget(s, "pending"), 0)), ("pending_token", take1(dget(s, "pending"), 1)),
+              ("forced", dget(read, "forced")), ("copy", dget(read, "copy")), ("source", dget(read, "source")),
+              ("literal", dget(read, "literal"))] {
+        push(din, x)
+    }
+    let douts = []
+    for k in SIGNALS {
+        let (lo, hi) = st_dom("ctx_" + k)
+        push(douts, ot(k, [k], lo, hi))
+    }
+    for p in ["t", "o", "j", "c"] {
+        let (lo, hi) = st_dom(p)
+        push(douts, ot(p, nm_list(p, N), lo, hi))
+    }
+    push(douts, ot("k", nm_list("k", N), 0, 1))
+    push(douts, ot("tail", nm_list("tail", 7), 0, V - 1))
+    let dec0 = import_net("decision", din, douts)
+    let dec = od()
+    for i in 0..len(dec0.names) {
+        if has(SIGNALS, dec0.names[i]) {
+            dset(dec, dec0.names[i], L.rs(dec0.vals[i], []))
+        } else {
+            dset(dec, dec0.names[i], dec0.vals[i])
+        }
+    }
+    let ph = import_net("phase", [("phase", dget(s, "phase")), ("fault", dget(s, "fault")), ("active", dget(dec, "active")),
+        ("address", dget(s, "ctx_address")), ("local", dget(s, "ctx_local")), ("token", dget(dec, "token"))],
+        [ot("begin", ["begin"], 0, 1), ot("finish", ["finish"], 0, 1), ot("ready", ["ready"], 0, 1),
+         ot("stopped", ["stopped"], 0, 1), ot("step", ["step"], 0 - OUTB, OUTB), ot("next_phase", ["next_phase"], 0, NL + 1),
+         ot("block", nm_list("block", NL), 0, 1)])
+    let begin = sc_(ph, "begin")
+    let finish = sc_(ph, "finish")
+    let ready = sc_(ph, "ready")
+    let next_phase = sc_(ph, "next_phase")
+    let block = dget(ph, "block")
+    let is_tok = L.eq(dmode, 1)
+    let cand = import_net("control", with_binds(regs, [("token", dget(dec, "token")), ("at", dget(s, "at"))]), ctl_out)
+    let live = L.rs(L.select(is_tok, dget(cand, "skill_live"), dget(cand, "skill_publish")), [])
+    let newctx = od()
+    for k in SIGNALS {
+        dset(newctx, k, dget(dec, k))
+    }
+    dset(newctx, "k", dget(dec, "k"))
+    dset(newctx, "tail", dget(dec, "tail"))
+    let cl = []
+    for k in REGS {
+        push(cl, sc_(cand, k))
+    }
+    dset(newctx, "candidate", L.stack(cl, 0))
+    dset(newctx, "before", dget(s, "regs"))
+    dset(newctx, "live", live)
+    let ks = net_index("skill")
+    let sbind = [("live", dget(s, "ctx_live")), ("token_mode", is_tok)]
+    for i in 0..7 {
+        push(sbind, ("t" + str(i), take1(dget(s, "ctx_tail"), i)))
+    }
+    let souts = []
+    for nm in NET_NM[ks] {
+        if nm == "valid" {
+            push(souts, ot(nm, [nm], 0, 1))
+        } else {
+            push(souts, ot(nm, [nm], 0, V - 1))
+        }
+    }
+    let skillout = import_net("skill", sbind, souts)
+    let kr = net_index("result")
+    let routs = []
+    for nm in NET_NM[kr] {
+        if nm == "valid" || nm == "rejected" || substr(nm, 0, 1) == "y" {
+            push(routs, ot(nm, [nm], 0, 1))
+        } else {
+            push(routs, ot(nm, [nm], 0, V - 1))
+        }
+    }
+    let dl = import_net("result", [("valid", sc_(skillout, "valid")), ("value", sc_(skillout, "sum")),
+        ("owner", dget(s, "ctx_owner")), ("target", dget(s, "intervention_target")),
+        ("delta", dget(s, "intervention_delta"))], routs)
+    let yl = []
+    for i in 0..31 {
+        push(yl, sc_(dl, "y" + str(i)))
+    }
+    let y = L.stack(yl, 0)
+    let delta0 = L.rs(L.matmul(L.rs(y, [1, 31]), L.const(nd.mk(PROJ, [31, D_]))), [D_])
+    let delta = L.mul(delta0, L.bc(L.eq(dmode, 0), [D_]))
+    let skillvec = L.cat([L.rs(dget(dl, "valid"), [1]), L.rs(dget(skillout, "sum"), [1]), L.rs(dget(dl, "delivered"), [1]),
+        L.rs(dget(dl, "token"), [1]), y], 0)
+    let skillphase = L.select(is_tok, finish, take1(block, CUT))
+    let nxt = od()
+    for k in with_binds(SIGNALS, ["k", "tail", "candidate", "before", "live"]) {
+        dset(nxt, "ctx_" + k, mux(dget(s, "ctx_" + k), dget(newctx, k), begin))
+    }
+    dset(nxt, "ctx_skill", mux(dget(s, "ctx_skill"), skillvec, skillphase))
+    for k in ["p", "budget", "prompt_length", "intervention_target", "intervention_delta"] {
+        dset(nxt, k, dget(s, k))
+    }
+    for k in ["t", "o", "j", "c"] {
+        dset(nxt, k, mux(dget(s, k), dget(dec, k), begin))
+    }
+    dset(nxt, "phase", next_phase)
+    let fm = mux(dget(s, "fault"), dget(dec, "fault"), ready)
+    dset(nxt, "fault", L.maximum(fm, L.mul(skillphase, sc_(dl, "rejected"))))
+    dset(nxt, "at", mux(dget(s, "at"), dget(s, "ctx_next_at"), finish))
+    dset(nxt, "regs", mux(dget(s, "regs"), dget(s, "ctx_candidate"), finish))
+    let pend0 = L.stack([sc_(dl, "valid"), sc_(dl, "token")], 0)
+    let pend = L.mul(pend0, L.bc(is_tok, [2]))
+    dset(nxt, "pending", mux(dget(s, "pending"), pend, finish))
+    dset(nxt, "tlast", mux(dget(s, "tlast"), dget(s, "ctx_token"), finish))
+    let out = od()
+    for e in STATE {
+        let v = mux(dget(s, e.0), dget(nxt, e.0), answering)
+        if v.lo < R(e.1) || v.hi > R(e.2) {
+            dset(out, "a." + e.0, L.assume(v, e.1, e.2))
+        } else {
+            dset(out, "a." + e.0, v)
+        }
+    }
+    return (out, delta, sc_(ph, "stopped"))
+}
+
 # ---------------------------------------------------------------- decode_gates
 
 fn decode_gates(tau0) {
@@ -526,7 +920,7 @@ fn tick() {
     let kw = sp("sched", 9)
     let kc = sp("sched", 10)
     let latent = sp("sched", 11)
-    if sp("sched", 12) != 0 { panic("answer mode is not built by the tern builder yet") }
+    let ANS = sp("sched", 12) != 0
     let tbmin = sp("table", 0)
     let tbmax = sp("table", 1)
     let NA = sp("layout", 0)
@@ -595,11 +989,23 @@ fn tick() {
     }
     let gtid = R_(reg, "U.g.tid", 0, len(GAINS) - 1)
     R_(reg, "U.g.ok", 0, 1)
-    let mode = R_(reg, "mode", 0, 1)
+    let mmax = 1
+    if ANS { mmax = 2 }
+    let mode = R_(reg, "mode", 0, mmax)
     let traj = R_(reg, "traj", CAND, NV - 1)
     R_(reg, "tpar", 0, 1)
     R_(reg, "tparw", 0, 1)
     R_(reg, "wver", 0, NV - 1)
+    let dmode = L.zeros([])
+    let aver = L.zeros([])
+    if ANS {
+        dmode = R_(reg, "dmode", 0, 2)
+        aver = R_(reg, "aver", 0, 1)
+        for k_ in ["F.ans", "H.train", "H.ans", "A.shiftw"] {
+            R_(reg, k_, 0, 1)
+        }
+        R_(reg, "A.i", 0, N + NA - 1)
+    }
     let vstart = []
 
     # ---------------- S
@@ -623,15 +1029,40 @@ fn tick() {
     for g in GAINS {
         map_set(rkey, g, L.key(unwrap(map_get(RKEYS, g)), t1))
     }
-    let mode_req = L.rs(porti("S.mode_req", [1], 0, 1), [])
+    let mode_req = L.rs(porti("S.mode_req", [1], 0, mmax), [])
     let tr = mode
+    if ANS { tr = L.eq(mode, 1) }
     let last = L.band([L.eq(tau, ticks - 1), tr])
     let tau1 = L.facti(L.mul(L.mul(L.addk(tau, 1), L.bnot(last)), tr), 0, ticks - 1)
-    let boundary = L.eq(tau1, 0)
+    let boundary = tau1
+    let an = L.zeros([])
+    let anext = od()
+    let adelta = L.zeros([])
+    let astop = L.zeros([])
+    let ph1 = L.zeros([])
+    if ANS {
+        an = L.eq(mode, 2)
+        let alog = porti("S.alog", [V], 0 - I32M, I32M)
+        let (anx, dlt, stp) = agent_part(reg, alog, dmode, an, NL, D)
+        anext = anx
+        adelta = dlt
+        astop = stp
+        for i in 0..len(anext.names) {
+            oset("reg." + anext.names[i], anext.vals[i])
+        }
+        ph1 = dget(anext, "a.phase")
+        let b0 = L.eq(mode, 0)
+        let b1 = L.band([tr, L.eq(tau1, 0)])
+        let b2 = L.band([an, L.eq(ph1, 0)])
+        boundary = L.lin([(b0, 1), (b1, 1), (b2, 1)])
+    } else {
+        boundary = L.eq(tau1, 0)
+    }
     let mode1 = L.select(boundary, mode_req, mode)
     let t_1 = L.add(t, last)
     let nxt = decode_gates(tau1)
     let tr1 = mode1
+    if ANS { tr1 = L.eq(mode1, 1) }
     for u in UNITS {
         dset(nxt, "en." + u, L.mul(dget(nxt, "en." + u), tr1))
     }
@@ -641,6 +1072,40 @@ fn tick() {
     dset(nxt, "tpar", tp)
     dset(nxt, "tparw", L.bnot(tp))
     dset(nxt, "wver", traj)
+    if ANS {
+        let OWN = sp("layout", 1)
+        let OSL = sp("layout", 2)
+        let an1 = L.eq(mode1, 2)
+        let ansF = L.band([an1, L.ge(ph1, 1), L.bnot(L.ge(ph1, NL + 1))])
+        let ansH = L.band([an1, L.eq(ph1, NL + 1)])
+        let own = dget(anext, "a.ctx_owner")
+        let loc = dget(anext, "a.ctx_local")
+        let fl = L.lin([(ansF, 1), (ansH, 1)])
+        let bl2 = L.lin([(L.ge(own, OWN), 1), (L.ge(loc, OSL), 1)])
+        let beyond = L.band([fl, bl2])
+        push(L.viol, L.flat(beyond))
+        let oc = L.mink(own, OWN - 1)
+        let lc_ = L.mink(loc, OSL - 1)
+        let ai = L.facti(L.lin([(L.mulc(oc, T), 1), (lc_, 1), (L.constk(N), 1)]), N, N + NA - 1)
+        dset(nxt, "F.l", L.select(ansF, L.facti(L.addk(L.mink(L.maxk(ph1, 1), NL), -1), 0, NL - 1), dget(nxt, "F.l")))
+        dset(nxt, "F.pos", L.select(ansF, L.facti(lc_, 0, T - 1), dget(nxt, "F.pos")))
+        dset(nxt, "F.i", L.select(ansF, ai, dget(nxt, "F.i")))
+        dset(nxt, "H.i", L.select(ansH, ai, dget(nxt, "H.i")))
+        dset(nxt, "H.train", dget(nxt, "en.H"))
+        dset(nxt, "en.F", L.lin([(dget(nxt, "en.F"), 1), (ansF, 1)]))
+        dset(nxt, "en.H", L.lin([(dget(nxt, "en.H"), 1), (ansH, 1)]))
+        let first = L.band([an1, L.eq(dget(anext, "a.at"), 0), L.eq(ph1, 0)])
+        let aver1 = L.select(first, L.rs(porti("S.ptr", [1], 0, 1), []), aver)
+        dset(nxt, "F.ans", ansF)
+        dset(nxt, "H.ans", ansH)
+        dset(nxt, "A.i", ai)
+        dset(nxt, "A.shiftw", L.band([an1, L.eq(ph1, 1)]))
+        dset(nxt, "aver", aver1)
+        dset(nxt, "dmode", dmode)
+        dset(nxt, "wver", L.select(an1, aver1, traj))
+        oset("A.shift", adelta)
+        oset("reg.a_stopped", L.mul(astop, an))
+    }
     oset("reg.t", t_1)
     oset("reg.tau", tau1)
     for i in 0..len(nxt.names) {
@@ -673,7 +1138,9 @@ fn tick() {
     let lat = L.zeros([])
     if latent >= 0 { lat = loh[latent] }
     let x = porti("F.x", [D], 0 - I32M, I32M)
-    let ftok = porti("F.tok", [], 0, V - 1)
+    let ftok0 = porti("F.tok", [], 0, V - 1)
+    let ftok = ftok0
+    if ANS { ftok = L.select(dget(reg, "F.ans"), dget(reg, "a.ctx_token"), ftok0) }
     let toh = L.stack(onehot_list(ftok, V), 0)
     let E8 = pick_row(porti("F.E8", [V, D], -127, 127), toh)
     let eE = L.rs(pick_row(porti("F.eE", [V, 1], 1, K.E_MAX), toh), [])
@@ -774,6 +1241,7 @@ fn tick() {
     let nmE = port("H.nm", [V], uE.lo, R(0))
     let gab = pow2_above(R(N) * mag(dgf))
     let gacc = port("H.gacc", [D], R(0) - gab, gab)
+    if ANS { oset("H.logits", L.rs(logits, [V])) }
     oset("H.dx", L.rs(dxh, [D]))
     oset("H.fq", L.rs(hf.q, [D]))
     oset("H.uE", uE)
