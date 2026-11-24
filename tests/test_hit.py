@@ -54,6 +54,8 @@ def run_spec(steps, every, neval, **kw):
     dict(SMALL, mode=1, text=1, corpus=TEXT),                                     # bytes of a text file
     dict(SMALL, mode=0, text=1, corpus=TEXT, wq=1, levels=1, alibi=65536, posfix=1),
     dict(SMALL, mode=2, text=1, corpus=TEXT),
+    dict(SMALL, mode=1, loop=3, wq=1, pred=1),                                    # looped middle blocks
+    dict(SMALL, mode=0, loop=2, text=1, corpus=TEXT),
 ])
 def test_matches_spec(kw):
     want = run_spec(3, 3, 1, **kw)

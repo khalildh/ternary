@@ -20,6 +20,9 @@ Diffusion (JiT): x_t = t x + (1 - t) eps with t = j / NT, j in 0..NT-1; the mode
 loss is MSE(x_hat, x) / (1 - t)^2 (the velocity loss), sampling is NT Euler steps of the velocity
 (x_hat - x_t) / (1 - t). Conditioning by tokens only (a class token and a time token, no adaLN), as the paper's A.4.
 
+loop: the NM middle blocks run `loop` times with the same weights (on the groups in modes 1, 2), carrying the residual
+stream from one pass to the next; the backward goes through every pass and sums the shared weights' gradients.
+
 pred: 0 the network predicts x (JiT, HiT), 1 it predicts the velocity, x_hat = x_t + (1 - t) F, 2 EDM's
 preconditioning, x_hat = c_skip(t) x_t + c_out(t) F (the same loss in every case).
 
@@ -210,7 +213,7 @@ def image_stats(cidx):
 
 class Config:
     def __init__(self, mode=1, IMG=16, PS=2, D=32, H=4, F=64, DG=16, NE=1, NM=2, ND=1, r=2, B=16, NT=16, emb=256,
-                 pins=2, AS=4, TR=2, TB=4, lam=4, ncal=2, eta=20000, gamma=100, gstep=1, pred=0, overfit=0, levels=0, tadd=0, disc=0, ZS=9, wcap=8, posfix=0, alibi=0, alpha=32768, nsteps=0, wq=0, lr=33554432, sched=0, total=0, warmup=-1, start=0, ckpt=0, text=0, corpus="docs/LANGUAGE.md", seed=1):
+                 pins=2, AS=4, TR=2, TB=4, lam=4, ncal=2, eta=20000, gamma=100, gstep=1, pred=0, overfit=0, levels=0, tadd=0, disc=0, ZS=9, wcap=8, posfix=0, alibi=0, alpha=32768, nsteps=0, wq=0, lr=33554432, sched=0, total=0, warmup=-1, start=0, ckpt=0, text=0, corpus="docs/LANGUAGE.md", loop=1, seed=1):
         self.mode, self.IMG, self.PS, self.D, self.H, self.F, self.DG = mode, IMG, PS, D, H, F, DG
         self.NE, self.NM, self.ND, self.r, self.B, self.NT, self.emb, self.pins = NE, NM, ND, r, B, NT, emb, pins
         self.AS, self.TR, self.TB, self.lam, self.ncal = AS, TR, TB, lam, ncal
@@ -221,6 +224,7 @@ class Config:
         self.sched, self.total, self.warmup, self.start = sched, total, warmup, start   # (ckpt: the program's)
         self.nsteps = nsteps or NT              # sampling steps of the discrete sampler
         self.text, self.corpus = text, corpus
+        self.loop = loop                        # the middle blocks run `loop` times (shared weights)
         if text:                                # text: a grid of GS lines x GS PP bytes, a token = PP bytes of a line
             disc = self.disc = 1
         self.V = 256 if text else NPAL          # the discrete alphabet: bytes, or the palette colours
@@ -566,13 +570,16 @@ class IntHiT:
         s, valid = self.embed(xt, j, cls)
         s = self.blocks_fwd(range(c.NE), s, valid, tape["enc"])
         if c.mode == 0:
-            s = self.blocks_fwd(range(c.NE, c.NB), s, valid, tape["mid"])
+            for _ in range(c.loop):
+                s = self.blocks_fwd(range(c.NE, c.NE + c.NM), s, valid, tape["mid"])
+            s = self.blocks_fwd(range(c.NE + c.NM, c.NB), s, valid, tape["mid"])
         else:
             H = s[:, 2:]
             gt = self.group_fwd(H)
             m = np.concatenate([s[:, :2], gt["Z"]], 1)
             mv = np.concatenate([np.ones((B, 2), bool), gt["gv"]], 1)
-            m = self.blocks_fwd(range(c.NE, c.NE + c.NM), m, mv, tape["mid"])
+            for _ in range(c.loop):                      # looping: the middle blocks again, on the groups
+                m = self.blocks_fwd(range(c.NE, c.NE + c.NM), m, mv, tape["mid"])
             Mz = m[:, 2:]
             R = rshr(mm(gt["A"], Mz), 15)
             a, ka = q8r(H)
@@ -856,13 +863,13 @@ class IntHiT:
             se = int((d * d).sum())
             cnt = bnd = 0
         if c.mode == 0:
-            return wl, se, c.B * c.N, c.B * c.N, c.B * c.NB * c.L, cnt, bnd
+            return wl, se, c.B * c.N, c.B * c.N, c.B * (c.NB + c.NM * (c.loop - 1)) * c.L, cnt, bnd
         gt = tape["g"]
         ol = (pl[:, :, None] == np.arange(3)[None, None, :]).astype(I64)
         pc = mm(gt["Mem"].transpose(0, 2, 1), ol)                                     # (B, K, 3)
         pur = int(pc.max(-1).sum())
         Kb = gt["Kb"]
-        tb = int(c.B * (c.NE + c.ND) * c.L + c.NM * (Kb + 2).sum())
+        tb = int(c.B * (c.NE + c.ND) * c.L + c.NM * c.loop * (Kb + 2).sum())
         return wl, se, int(Kb.sum()), pur, tb, cnt, bnd
 
     def disc_sample(self, ctr, st=0, order=0):

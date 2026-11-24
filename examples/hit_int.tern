@@ -23,6 +23,7 @@
 #       (IMG / PS) PS^2 bytes of the file PATH (lines cut and padded with newlines), a token = PS^2 bytes of a line, each
 #       byte in as its 6 balanced trits, out as a 256-way softmax; training windows from the first 90 % of the lines,
 #       validation from the rest; prints the bits per byte bound, groups and samples as text;
+#       loop=R: the NM middle blocks run R times with shared weights (on the groups in modes 1, 2);
 #       posfix=1: the position table starts as 2-D thermometer codes (row, column) instead of random trits; ppm=1 writes the final samples to hit_samples.ppm
 #       and (grouping modes) validation images, their noised inputs and the groups to hit_groups.ppm
 #
@@ -91,6 +92,7 @@ let WARMUP = -1
 let START = 0
 let CKPT = 0
 let TEXT = 0
+let LOOP = 1
 let CORPUS = "docs/LANGUAGE.md"
 for a in args() {
     let kv = split(a, "=")
@@ -116,7 +118,7 @@ for a in args() {
     } else if k == "seed" { SEED = v } else if k == "ppm" { PPM = v } else if k == "pred" { PRED = v } else if k == "overfit" { OVERFIT = v } else if k == "tadd" { TADD = v } else if k == "levels" { LEVELS = v } else if k == "disc" { DISC = v } else if k == "ZS" { ZS = v
     } else if k == "wcap" { WCAP = v } else if k == "posfix" { POSFIX = v } else if k == "alibi" { ALIBI = v } else if k == "alpha" { ALPHA = v } else if k == "nsteps" { NSTEPS = v } else if k == "wq" { WQ = v } else if k == "lr" { LR = v } else if k == "sched" { SCHED = v
     } else if k == "total" { TOTAL = v } else if k == "warmup" { WARMUP = v } else if k == "start" { START = v
-    } else if k == "ckpt" { CKPT = v } else if k == "text" { TEXT = v
+    } else if k == "ckpt" { CKPT = v } else if k == "text" { TEXT = v } else if k == "loop" { LOOP = v
     } else { panic(format("hit_int: unknown key {}", k)) }
 }
 let C = 3
@@ -840,7 +842,8 @@ fn forward(xt: tensor[int64, 3], j: tensor[int64, 1], cls: tensor[int64, 1]) -> 
     let a = zeros("int64", [1, 1])
     let ka = zeros("int64", [1, 1])
     if MODE == 0 {
-        s = blocks_fwd(NE, NB, s, ones_valid(nb, L), L, mid)
+        for it in 0..LOOP { s = blocks_fwd(NE, NE + NM, s, ones_valid(nb, L), L, mid) }
+        s = blocks_fwd(NE + NM, NB, s, ones_valid(nb, L), L, mid)
     } else {
         Hs = rest_part(s, nb)
         let g = group_fwd(Hs)
@@ -848,7 +851,7 @@ fn forward(xt: tensor[int64, 3], j: tensor[int64, 1], cls: tensor[int64, 1]) -> 
         let K = shape(g.Z)[1]
         let m = r2(tconcat(cond_part(s, nb), g.Z, 1))
         let mv = tconcat(ones_valid(nb, 2), g.gv, 1)
-        m = blocks_fwd(NE, NE + NM, m, mv, K + 2, mid)
+        for it in 0..LOOP { m = blocks_fwd(NE, NE + NM, m, mv, K + 2, mid) }      # looping: the middle blocks again
         Mz = rest_part(m, nb)
         let Rr = rshr(g.A @ Mz, 15)
         let (a2, k2) = q8r(r2(Hs))
@@ -1233,14 +1236,14 @@ fn evaluate(i) -> list[int] {
         wl = total(d * d * reshape(weights(bt.j), [B, 1, 1]))
         se = total(d * d)
     }
-    if MODE == 0 { return [wl, se, B * N, B * N, B * NB * L, cnt, bnd] }
+    if MODE == 0 { return [wl, se, B * N, B * N, B * (NB + NM * (LOOP - 1)) * L, cnt, bnd] }
     let g = tp.g[0]
     let pl = zeros("int64", [B, N])
     if TEXT != 0 { pl = text_labels(bt.x) } else { pl = patch_labels(bt.lab) }
     let ol = cast(eq(reshape(pl, [B, N, 1]), reshape(trange(3), [1, 1, 3])), "int64")
     let pc = tr3(g.Mem) @ ol
     let pur = total(tmax(pc))
-    let tb = B * (NE + ND) * L + NM * tsum(g.Kb + 2)
+    let tb = B * (NE + ND) * L + NM * LOOP * tsum(g.Kb + 2)
     return [wl, se, tsum(g.Kb), pur, tb, cnt, bnd]
 }
 
