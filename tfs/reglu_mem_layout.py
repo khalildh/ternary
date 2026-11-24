@@ -30,7 +30,13 @@ XREG = {'qkv': 'hq', 'o': 'o8', 'xy': 'mq', 'C': 'xy'}
 
 
 class Layout:
-    def __init__(self, sh):
+    def __init__(self, sh, owner_slots=40, owners=16, mode_switch='boundary'):
+        """owner_slots, owners: the answer mode's K/V blocks (one per actor, a fault beyond either: docs, "The unified
+        program"; recorded, not yet allocated: answer mode is not built). mode_switch: 'boundary' (the mode changes
+        only at a step boundary, built) or 'co-schedule' (answers on idle units during the DW and U sweeps: not built)."""
+        if mode_switch != 'boundary':
+            raise NotImplementedError('only mode switches at step boundaries are built')
+        self.owner_slots, self.owners, self.mode_switch = owner_slots, owners, mode_switch
         self.sh = sh
         V, D, NL, H, F, T, N = sh.V, sh.D, sh.NL, sh.H, sh.F, sh.T, sh.N
         F2 = F * F

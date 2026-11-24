@@ -334,6 +334,65 @@ TERN_NO_GPU=1 TERN_THREADS=2 PYTHONPATH=. nice uv run python scripts/research_re
   --steps 1 --ckpt AGENT_STEP_06000_DIR
 ```
 
+## The executor with addressed memory
+
+Status: **built and exact.** The executor is `tfs/reglu_mem.c`, run through `tfs/reglu_mem.py`. The layout and
+bindings are `tfs/reglu_mem_layout.py`, and the tests are `tests/test_reglu_tick.py`. The function is the same every
+tick, and the memory is part of the state.
+
+**Semantics as built.**
+
+- **State.** The state is a register file plus a flat int64 memory of regions.
+- **Versions.** The parameters and their rule state are held in 5 versions: 0 and 1 are the live double buffer,
+  2 the candidate, 3 and 4 the replicates. Training reads and writes version `traj`, a register whose domain is 2–4.
+  The tensors of one kind share a region: wide rows, C rows, gains.
+- **Registers come from the previous tick.** The tick's S unit computes, for the next tick:
+  - every port's cell offset, `addr.<port>` and `waddr.<port>`, as an affine form of the decoded task registers;
+  - every zero-page bit, `zp.<port>`.
+
+  For the current tick it computes every write enable, `wen.<port>`.
+- **No data-dependent addresses.** The token's embedding row and the embedding scatter are taken through the token's
+  one-hot over whole-table reads.
+- **Reads see the memory as it was at the start of the tick.** For each input port the executor supplies one of:
+  - its register;
+  - `len` cells of its region at its address;
+  - zeros, when its zero-page bit is 1;
+  - the benign values (each port's domain value nearest 0), when its unit is disabled.
+- **Writes land after every read**, for each write port whose enable is 1.
+- **Next state.** The next registers are the program's register outputs.
+- **Faults count into `dom` and never wrap:**
+  - a read or write outside its region: the read gets the benign values, the write is dropped;
+  - a write into a protected range (the live versions 0 and 1, the RoPE ROM, the judge's region): dropped;
+  - a written cell outside its region's range: the block is dropped. A region's range is the hull of the domains of
+    the ports that read it;
+  - two enabled writes overlapping in one region in one tick: the later one is dropped. With the shared regions, "one
+    writer per region" became "disjoint writes per region", checked every tick;
+  - a read cell outside its port's domain: the port gets the benign values.
+- **Errors that stop the tick** (the tick returns a code): a register outside its domain at the start of a tick, an
+  int64 overflow in a gate, or a write enable that is not a bit.
+- **The mode.** A `mode` register makes a tick idle (τ held at 0, every unit disabled) or training. The judge's
+  request lives in its protected region, which the program only reads. It takes effect at a step boundary only, the
+  default the design proposed; co-scheduling is not built (`Layout(mode_switch=)`). A run starts with one idle tick,
+  which computes the first training tick's registers.
+- **Owner blocks.** The default is 40 slots with a fault beyond (`Layout(owner_slots=40, owners=16)`). It is recorded
+  but not allocated: answer mode is not built yet.
+- **Skipping (an executor option).** With `skip = 1` a disabled unit's gates are not evaluated, and the wires it
+  exports are 0. The program is unchanged. When loading, the executor checks that each skippable unit (F, H, B, DW,
+  U) is one contiguous range of gates, and that it reads only inputs, constants, the S unit's wires and its own
+  wires. So skipping one unit cannot change another's values, and its `dom` term is multiplied by its zero enable.
+
+**Results.**
+
+| check | result |
+|---|---|
+| tiny shapes: (5, 8, 2, 2, 2, 4, 2, 3), (5, 8, 2, 2, 8, 4, 2, 3), (6, 8, 3, 4, 2, 1, 2, 4) with 3 + 2 slots; two steps each, one executor skipping and one not | at every tick every memory region equals the reference, the registers equal the reference decode, `dom` = 0, no fault, and the two executors' registers and memory are bit-identical; the end states equal `Trainer.step` |
+| faults | an out-of-region read and write (only the dropped block differs from a good tick); a write aimed at live version 0 (refused, the live copy unchanged); written values outside the range; overlapping writes; a register outside its domain (the tick stops) |
+| the mode | a request to stop, made mid-step, takes effect at the step's end; then τ stays 0, every unit is disabled, and t holds |
+| **the agent's shape, one step from `step_06000`** (`lockstep_agent.py`, `docs/results/reglu_incircuit/executor_agent.json`) | **all 6,381 ticks**: the skipping and non-skipping executors bit-identical, registers equal to the decode, `dom` = 0, no fault, every region the reference wrote equal; at the end every region equals the reference and the reference equals `Trainer.step` |
+| program | 7,936,431 gates. It grew by 31 k for the address registers, the one-hot picks and the mode |
+| **time per step** (C executor, one thread) | **188.7 s** evaluating every gate (the Python-gathered run took 208.5 s); **63.0 s** skipping disabled units (estimate was ≈ 66–70 s). A 200-step trajectory is ≈ 3.5 h with skipping |
+| memory | peak 3.3 GB for the build plus two executors and the reference |
+
 ## The unified program
 
 Status: **design, for review.** One shared piece is checked: the forward. The program itself is not built.
@@ -525,10 +584,10 @@ sweeps or only run between steps.
 
 1. **d128 numbers:** measured (§5). The tick at d128 has run in lockstep for one step only; the long-run domains are
    open (item 6).
-2. **The executor.** A C executor with regions, gather and scatter by address registers, write enables, range checks
-   on write and optional skipping is not written. The tests' gather is Python over the reference memory.
-3. **The address pipeline** for `tok`-dependent rows, and gates that compute every port's address from the task
-   registers: not built. `decode_gates` produces the task registers and enables, checked at every tick.
+2. **The executor:** built ([above](#the-executor-with-addressed-memory)). A multi-threaded executor is not written;
+   the times are one thread.
+3. **Addresses:** every port's address is computed by gates from the task registers. The token-dependent rows avoid
+   a two-tick pipeline: they are taken through the token's one-hot.
 4. **Z** (fuzzer, labeler, buffer in gates): designed above, not lowered.
 5. **One function with inference:** designed in [The unified program](#the-unified-program) below. Its shared
    forward is checked; the program itself is not built.

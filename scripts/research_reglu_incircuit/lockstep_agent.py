@@ -1,12 +1,14 @@
-"""The gate tick at the agent's shape against the reference tick, tick by tick (docs/reglu_incircuit_learn.md,
-"Sizing"): the whole d128 tick built once (tfs/reglu_tick.py), then every tick of `--steps` training steps from a
-checkpoint (--ckpt, as ref_agent.py) or random weights: each tick's ports gathered from the reference memory, the
-program run, every write and next register compared with tfs/reglu_tick_ref.py, dom = 0; the steps' end states
-compared with intref_hybrid.Trainer. Stops at the first mismatch.
+"""The tick at the agent's shape run by the executor with addressed memory (tfs/reglu_mem.c), against the reference
+(docs/reglu_incircuit_learn.md, "The executor"): `--steps` training steps from a checkpoint (--ckpt, as ref_agent.py)
+or random weights, two executors from the same state, one evaluating every gate and one skipping disabled units. At
+every tick: the two executors' registers and memory are bit-identical, their registers equal the reference decode,
+dom = 0 and no fault, and every memory region the reference wrote equals the reference; at the step's end every region
+equals the reference and the reference equals Trainer.step. Reports each executor's time per step. Stops at the first
+mismatch.
 
     uv run python scripts/research_reglu_incircuit/lockstep_agent.py [--ckpt DIR] [--steps 1]
 
-Python: the lowering, the reference and the Trainer are Python."""
+Python: the lowering, the binding and the reference are Python."""
 import argparse
 import json
 import resource
@@ -19,6 +21,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ref_agent as RA  # noqa: E402
 from tern import intref_hybrid as H  # noqa: E402
+from tfs import reglu_mem as RM  # noqa: E402
 from tfs import reglu_tick as TK  # noqa: E402
 from tfs import reglu_tick_ref as TR  # noqa: E402
 
@@ -47,6 +50,11 @@ def main():
     circ = TK.tick_circuit(sh)
     build = time.time() - t0
     M = TR.init_memory(sh, tr)
+    exs = [RM.MemExec(sh, circ=circ), RM.MemExec(sh, circ=circ)]
+    for ex, skip in zip(exs, (False, True)):
+        ex.skip = skip
+        ex.load_ref(M)
+        assert not any(ex.start(skip).values())
     rng = np.random.default_rng(1000 + a.seed)
     out = dict(gates=circ.gates, build_s=round(build, 1), ckpt=bool(a.ckpt), steps=[])
     for _ in range(a.steps):
@@ -55,26 +63,38 @@ def main():
         shift = rng.integers(-(1 << 20), 1 << 20, (cfg.N, 128)) * (rng.random((cfg.N, 1)) < 0.1)
         info = TR.trainer_step(sh, tr, tok, tgt, shift)
         TR.load_batch(M, tok, tgt, shift)
-        t1, run_s, bad = time.time(), 0.0, None
+        for ex in exs:
+            for r in ('tok', 'tgt', 'shift'):
+                ex.region(r)[...] = M[r]
+        secs, bad, t1 = [0.0, 0.0], None, time.time()
         for tau in range(sh.ticks):
-            vals, tasks = TK.gather(sh, M, tau, circ)
-            t2 = time.time()
-            o = circ.run(vals)
-            run_s += time.time() - t2
-            got = TK.writes_of(sh, M, tasks, o)
+            fs = []
+            for j, ex in enumerate(exs):
+                t2 = time.time()
+                fs.append(ex.tick(ex.skip))
+                secs[j] += time.time() - t2
             _, W = TR.tick(sh, M, tau)
-            ref = {(r, None if isinstance(i, slice) else i): v for r, i, v in W.w}
-            miss = [k for k in set(ref) | set(got) if k not in ref or k not in got or not np.array_equal(
-                np.asarray(ref[k], I64).reshape(-1), np.asarray(got[k], I64).reshape(-1))]
+            touched = sorted({r for key, _, _ in W.w for r in RM.regions_of_ref_key(exs[0].lay, key)})
             nregs, _ = TK.regs_of(sh, (tau + 1) % sh.ticks)
-            rbad = [k for k, v in nregs.items() if int(o['reg.' + k]) != v]
-            if miss or rbad or int(o['reg.dom']):
-                bad = dict(tau=tau, tasks={k: str(v) for k, v in tasks.items()}, miss=[str(m) for m in miss[:6]],
-                           regs=rbad[:6], dom=int(o['reg.dom']))
+            msg = []
+            if any(any(f.values()) for f in fs) or any(ex.reg('dom') for ex in exs):
+                msg.append(f'faults {fs}')
+            if not (np.array_equal(exs[0].regs, exs[1].regs) and np.array_equal(exs[0].mem, exs[1].mem)):
+                msg.append('skipping changed the state')
+            rb = [k for k, v in nregs.items() if exs[0].reg(k) != v]
+            if rb:
+                msg.append(f'registers {rb[:6]}')
+            dr = RM.diff_regions(exs[0], M, touched)
+            if dr:
+                msg.append(f'regions {dr[:6]}')
+            if msg:
+                bad = dict(tau=tau, tasks={k: str(v) for k, v in TR.decode(sh, tau).items()}, msg=msg)
                 break
         row = dict(t=tr.t, gmul=int(info['gmul']), ticks_checked=tau + 1, first_mismatch=bad,
-                   differ=TR.differ(sh, M, tr) if bad is None else None, seconds=round(time.time() - t1, 1),
-                   program_s=round(run_s, 1))
+                   regions_differ=RM.diff_regions(exs[0], M) if bad is None else None,
+                   trainer_differ=TR.differ(sh, M, tr) if bad is None else None,
+                   executor_s=round(secs[0], 1), executor_skip_s=round(secs[1], 1),
+                   wall_s=round(time.time() - t1, 1))
         out['steps'].append(row)
         print(json.dumps(row), flush=True)
         if bad:

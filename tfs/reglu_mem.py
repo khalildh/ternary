@@ -243,3 +243,30 @@ def diff_regions(ex, M, regions=None, traj=ML.CAND):
         if not np.array_equal(ex.region(r), ex.lay.ref_region(M, r, traj, ex.region(r))):
             bad.append(r)
     return bad
+
+
+def regions_of_ref_key(lay, key):
+    """the executor regions holding reference memory key `key` (a region name of tfs/reglu_tick_ref.py's memory)."""
+    if '/' not in key:
+        return [key]
+    k, n = key.split('/', 1)
+    kind = 'g' if n in lay.gains else 'c' if n in lay.ctens else 'w'
+    if k in ('P', 'm'):
+        return [k + kind]
+    if k == 'W8':
+        return ['W8' + kind]
+    if k == 'e':
+        return ['e' + kind]
+    if k == 'r2':
+        return ['r2lo/' + kind, 'r2hi/' + kind]
+    if k == 'c':
+        return ['c']
+    if k in ('G', 'k', 'M'):
+        return [k + kind]
+    if k in ('pm', 'nm'):
+        return [k + '/' + ('E' if n == 'E' else n.split('.')[1])]
+    if k == 'gacc':
+        return ['gacc']
+    if k == 'S2':
+        return ['S2' + kind]
+    raise KeyError(key)
