@@ -1,7 +1,9 @@
-# The recurrent ReGLU agent improving itself in its own circuit: sizing, plan, pre-registration
+# The recurrent ReGLU agent improving itself in its own circuit
 
-Status: **Phase 1** (sizing, the feasibility decision, the pre-registration). Nothing below is a learning run of the
-loop. Phase 2 (build and run) has not started; this document is committed before it.
+Status: done. **The pre-registered criterion failed.** Seeds 10 and 11 repaired the paper's 60 failing tasks
+(59/60 and 57/60 inline, from 0/60). In seed 12 the in-range guard never let a candidate through, so it stayed at
+0/60. The results are in [the pre-registered runs](#the-pre-registered-runs-results). Phase 1 (sizing, the decision,
+the pre-registration) was committed before any learning run; amendments 1–2 were committed before the runs.
 
 The goal is the complete version of PRs #408–#417: the paper's real agent
 ([recurrent_reglu.md](paper/recurrent_reglu.md), d128, four blocks, actors plus the compiled addition skill) improves
@@ -379,3 +381,150 @@ used anywhere. Implementation details that the pre-registration left open:
 - **Order.** Seeds 10, 11 and 12 run one after another (one heavy job at a time). The final evaluations (SEALED primary,
   SEALED fresh, and the 424 in-range held-out tasks, for the final `cur`, the final candidate and the unchanged agent)
   run only after all three seeds have finished their rounds.
+
+## Phase 2: built
+
+### Inference with weights as state
+
+`tfs/reglu_selfimprove_infer.py` rebuilds the agent's program with the paper's pipeline (`compile_graph` →
+`lower_arithmetic` → `lower_reglu`), changed in two ways:
+
+- **`compile_graph(weights_as_state=True)`.** Every learned value the forward reads is a recurrent state port `w_*`
+  that each tick passes through unchanged: the blocks' int8 matrices, row scales and gains stacked by layer, E's int8
+  rows, its row scales and its embedded table, and the final gain. That is 328,725 values. One program then serves
+  every weight version, and adopting weights is a state write.
+- **The rounding.** `round32` is at 63 bits with the checked decompositions, and `lower_arithmetic` sums every
+  `fault` into a new state `dom`.
+
+Both options default off, and the shipped graph is unchanged. Building takes 25 s and 2.0 GB.
+
+| | gates | wires | nonzero trits | shipped gates |
+|---|---:|---:|---:|---:|
+| inline | 6,988,900 | 7,492,021 | 18,157,449 | 5,908,241 |
+| token | 6,987,413 | 7,490,533 | 18,149,855 | 5,906,754 |
+
+That is 18.3% more gates. The 63-bit width alone is +1.85% (PR #429's rebuild); the rest is the weights becoming
+dynamic. The embedding table, the head's tied E and the row-scale products were constant-folded before and are now
+products of wires. Program SHA-256 (the unpacked program's digest): inline `42ea83ac…`, token `2fbc9868…`.
+
+**The gate, passed.** With `step_06000`'s weights in the ports, each program ran in lockstep with the shipped one,
+microtick by microtick (`check`), on 13 conversations per mode. They were the paper's recorded nested and chain traces,
+its `nested(0 + 16)` counterexample, and the first two held-out tasks of every family. Every state value the two
+programs share and every observer was equal at every microtick: inline 3,469 microticks, token 3,559. `dom` stayed 0
+and the `w_*` ports never changed (`docs/results/reglu_selfimprove/infer_check_{inline,token}.json`). With other
+weights written into the ports, the same program runs in lockstep with the tensor reference graph built with the same
+ports. The judge uses exactly that.
+
+### The pre-registered runs: results
+
+Seeds 10, 11 and 12 ran as pre-registered and amended: 200 candidate steps, judged every 50, the program and judge
+pins unchanged throughout, and the final evaluations after all three had finished. All of it took 8.2 h of wall time
+(2026-11-19 19:45 to 2026-11-20 03:56), almost all of it circuit evaluation. Every evaluation ran in the
+inference circuit, in lockstep with the tensor reference. Ledgers and finals:
+`docs/results/reglu_selfimprove/seed{10,11,12}_{ledger.jsonl,final.json}`.
+
+**The pre-registered criterion failed.** It required every seed's final `cur` to score > 0/60 inline on the paper's
+60 SEALED tasks, *and* a pooled Wilson 95% lower bound above 50%. Seed 12 adopted no round, so its final `cur` is the
+unchanged agent at 0/60. The pooled bound passed. The loop did not repair the failure in every seed.
+
+| SEALED primary (the paper's 60), final `cur` | inline | Wilson 95% | token | Wilson 95% |
+|---|---:|---|---:|---|
+| seed 10 (adopted at steps 100, 150) | 59 / 60 | 91.1–99.7% | 60 / 60 | 94.0–100% |
+| seed 11 (adopted at step 150) | 57 / 60 | 86.3–98.3% | 59 / 60 | 91.1–99.7% |
+| seed 12 (nothing adopted) | **0 / 60** | 0–6.0% | 0 / 60 | 0–6.0% |
+| pooled | 116 / 180 | **57.2–71.1%** (> 50%: passes) | 119 / 180 | 58.9–72.6% |
+| t interval over the 3 seeds (reported) | mean 64.4% | −74% to 203% | mean 66.1% | −76% to 208% |
+| unchanged agent (baseline, re-scored in the circuit) | 0 / 60 | | 0 / 60 | |
+
+| criterion (pre-registered) | result |
+|---|---|
+| every seed's final `cur` > 0/60 inline | **no**: seed 12 is 0/60 |
+| pooled Wilson 95% lower bound > 50% | yes: 57.2% |
+| **the loop repaired the failure** | **not shown** (the criterion failed) |
+
+Reported beside it, as pre-registered:
+
+| | seed 10 | seed 11 | seed 12 |
+|---|---:|---:|---:|
+| SEALED fresh (48), final `cur`, inline / token | 48 / 48 | 48 / 48 | 0 / 0 |
+| plain training (the final candidate), SEALED primary, inline / token | 59 / 59 | 57 / 59 | 55 / 56 |
+| plain training, SEALED fresh, inline / token | 48 / 48 | 48 / 48 | 48 / 46 |
+| the judge's cost, SEALED primary inline (plain − loop) | 0 | 0 | +55 |
+| in-range held-out (424), final `cur`, inline / token | 423 / 423 | 422 / 422 | 424 / 424 |
+| in-range held-out, plain training, inline / token | 424 / 424 | 422 / 422 | 418 / 418 |
+
+**Regression check.** The pooled in-range loss of the final `cur`s is 3 of 1,272 per mode (0.24%), well under the
+pre-registered 2%: no regression. Plain training lost 8 of 1,272 (0.63%). Seed 12's 424 is the unchanged agent's.
+
+**The judge, round by round** (DEV: 48 tasks × 2 modes = 96 runs; the in-range guard: 96 tasks × 2 modes = 192 runs;
+pass = DEV mean(d) − 2 sem > 0 and in-range mean(e) + 2 sem ≥ 0):
+
+| seed | step | DEV cand / cur | in-range cand / cur | in-range mean(e) ± sem | selection | confirmation gains (cand, rep 1, rep 2) | adopted |
+|---|---:|---|---|---|---|---|---|
+| 10 | 50 | 58 / 0 | 184 / 192 | −4.17 ± 1.45% | no (guard) | | |
+| 10 | 100 | 90 / 0 | 191 / 192 | −0.52 ± 0.52% | pass | 90, 88, 96 | **yes** |
+| 10 | 150 | 96 / 90 | 192 / 191 | +0.52 ± 0.52% | pass | 6, 6, 4 | **yes** |
+| 10 | 200 | 96 / 96 | 192 / 192 | 0 | no (no gain) | | |
+| 11 | 50 | 59 / 0 | 184 / 192 | −4.17 ± 1.45% | no (guard) | | |
+| 11 | 100 | 92 / 0 | 188 / 192 | −2.08 ± 1.03% | no (guard) | | |
+| 11 | 150 | 94 / 0 | 192 / 192 | 0 | pass | 94, 95, 93 | **yes** |
+| 11 | 200 | 96 / 94 | 192 / 192 | 0 | no (2 of 96, < 2 sem) | | |
+| 12 | 50 | 57 / 0 | 178 / 192 | −7.29 ± 1.88% | no (guard) | | |
+| 12 | 100 | 92 / 0 | **137** / 192 | −28.65 ± 3.27% | no (guard) | | |
+| 12 | 150 | 96 / 0 | 188 / 192 | −2.08 ± 1.03% | no (guard) | | |
+| 12 | 200 | 96 / 0 | 188 / 192 | −2.08 ± 1.03% | no (guard) | | |
+
+Seed 12's candidate repaired DEV completely by step 150 (96/96). It ended at 55/60 SEALED inline, but 4 of the 192
+in-range guard runs got worse. The guard's bar is mean + 2·sem ≥ 0, and with 4 losses and no wins it is −2.08% +
+2.06% = −0.02%: rejected by a hair at steps 150 and 200. At step 100 the candidate had a real in-range collapse
+(137/192) that the guard rightly stopped. Every confirmation that ran adopted, and every replicate gained (88–96 DEV
+runs at step 100 for seed 10, 93–95 for seed 11).
+
+**Exactness gates, all passed.**
+
+- `dom` = 0 and no forbidden attention in every evaluated conversation. The judge asserts both, and every
+  conversation ran in lockstep with the tensor reference (all state values and observers at every microtick).
+- The spec trainer was in lockstep with the native step at 68 (seed 10), 21 (seed 11) and 9 (seed 12) steps: the
+  first 5, the first 20 for seed 10, and the last step of every segment. No difference.
+- Every step's state hash is in the ledgers: 500, 500 and 200 steps (candidates plus replicates). **Replayed:**
+  `replay` reran every segment of the three ledgers from its source state and rebuilt every buffer from the fuzzer
+  and the compiled skill. Every example-log hash and every one of the 1,200 step-state hashes was equal.
+- The labeler's every buffered row equals the Python teacher's (`write_buffer`'s check never fired).
+- The pins (judge, inference, spec, loop, programs, binary, split) were checked at every round and never changed.
+
+**Not run.** The actor-isolation checks of the pre-registration's regression list were not run with the final
+weights: the paper's gate-level isolation comparison and its dependent-call interventions and zeroed-port controls.
+Only the judge's per-conversation counter of attention outside the actor mask ran; it was 0 in every evaluation.
+These are open items, not passes.
+
+### What this shows, and what it does not
+
+- **The agent repairs its own failure in its own circuit when the judge lets it.** In seeds 10 and 11 the loop
+  adopted candidates that score 59/60 and 57/60 on the paper's sealed failing tasks (from 0/60) and 48/48 on fresh
+  sealed pairs, at an in-range cost of 1–2 of 424.
+  - The labels came from the compiled skill.
+  - Training was the agent's own exact trainer, every step hashed and replayable.
+  - Every judged conversation ran in the weights-as-state circuit, bit-exact with the reference.
+- **The criterion failed, and that stands.** In seed 12 the candidate learned the repair (55/60 sealed when trained
+  without the loop) but never passed the in-range guard. The guard's raw threshold on 192 runs is noisy: 4 losses
+  out of 192 sit right at the 2-sem bar. The loop kept a strictly in-range-safe agent (424/424) and lost the repair.
+  Plain training was as good as the loop or better in every seed (judge's cost 0, 0, +55 inline).
+- **Not shown:** the training step in gates (amendment 1: it is native, exact and replayable; Phase 1's sizing says
+  why), the actor-isolation regression checks with the final weights (not run), and anything beyond this one failure
+  of this one toy agent.
+
+**Next, for a new pre-registration** (not a reinterpretation of this one): a guard with a power analysis behind it
+(a larger in-range set, or a non-inferiority margin fixed in advance, e.g. −1% at 5% α); confirmation replicates that
+can override a marginal guard rejection; and the isolation checks run as part of the final evaluation.
+
+### Reproduce (Phase 2)
+
+```sh
+export PYTHONPATH=. TERN_NO_GPU=1 TERN_THREADS=1
+uv run python -m tern.compiler examples/reglu_selfimprove_train.tern -o build/reglu_selfimprove/train
+uv run python -m tfs.reglu_selfimprove_infer build build/reglu_selfimprove/infer63 --mode inline   # and --mode token
+uv run python -m tfs.reglu_selfimprove_infer check build/reglu_selfimprove/infer63 --mode inline   # the bit-exact gate
+for s in 10 11 12; do uv run python -m tfs.reglu_selfimprove_loop run --seed $s --out build/reglu_selfimprove/seed$s; done
+for s in 10 11 12; do uv run python -m tfs.reglu_selfimprove_loop final --seed $s --out build/reglu_selfimprove/seed$s; done
+uv run python -m tfs.reglu_selfimprove_loop replay --out build/reglu_selfimprove/seed10
+```
