@@ -1,0 +1,729 @@
+# The training ops of tfs/reglu_block_parts.py and tfs/reglu_hybrid_parts.py that the tick uses, in tern on lo.tern:
+# the same calls in the same order, so the gates and wires are the Python lowering's.
+
+import nd
+import big
+import lo as L
+import ops as O
+import consts as K
+
+type Norm = { q: L.IV, a: L.IV, rms: L.IV, s: L.IV, z: L.IV, r: L.IV, v: L.IV }
+
+fn R(n) {
+    return rational(n)
+}
+
+fn col(x, s) {
+    return L.bc(L.rs(x, [-1, 1]), s)
+}
+
+fn row(x, s) {
+    return L.bc(L.rs(x, [1, -1]), s)
+}
+
+fn kconst(s, v) {
+    return L.constf(s, v)
+}
+
+fn ks(oh) {
+    let o = []
+    for e in oh {
+        push(o, e.0)
+    }
+    return o
+}
+
+# ---------------------------------------------------------------- reglu_block_parts
+
+fn _fits(a, b) {
+    let (lo, hi) = L.prod_bounds(a, b)
+    return R(0) - big.pow2(62) <= lo && hi <= big.pow2(62)
+}
+
+fn _rawmul(a, b) {
+    let w = a.w
+    if b.lo >= R(0) {
+        w = O.gate([(a.w, 1)], [(b.w, 1)])
+    } else {
+        if a.lo >= R(0) {
+            w = O.gate([(b.w, 1)], [(a.w, 1)])
+        } else {
+            w = O.lin([(O.gate([(a.w, 1)], [(b.w, 1)]), 1), (O.gate([(a.w, 1)], [(b.w, -1)]), -1)])
+        }
+    }
+    return L.iv(w, R(0) - big.pow2(62), big.pow2(62))
+}
+
+# a * b where the true product lies in [lo, hi] by a property of the spec: checked (dom), then clipped
+fn mulx(a, b, lo, hi) {
+    let w = a
+    if _fits(a, b) {
+        w = L.mul(a, b)
+    } else {
+        w = _rawmul(a, b)
+    }
+    return L.assume(w, lo, hi)
+}
+
+# intref_train.inorm (amax: the assumed bound on the unit a)
+fn inorm(x, g, n, amax) {
+    let N = x.w.s[0]
+    let D = x.w.s[1]
+    let v = L.sat(L.rshr_c(L.mul(x, L.rs(g, [1, D])), K.F_G), 32)
+    let av = L.absval(v)
+    let m = L.maxax(av, -1)
+    let X = L.maxax(L.absval(x), -1)
+    let s = L.relu(L.addk(L.bitlen(X), 0 - K.NORM_BITS))
+    let zx = L.assume(L.rshr_v(x, L.rs(s, [N, 1])), 0 - bit_shl(1, 24), bit_shl(1, 24))
+    let az = L.absval(zx)
+    let ssq = L.sumax(L.mul(az, az), -1)
+    let q = L.udiv_cq(ssq, n)
+    let oh = L.onehot(s)
+    let ev = []
+    for e in oh {
+        push(ev, bit_shr(K.EPS2, 2 * e.0))
+    }
+    let ms = L.add(q, L.pick(oh, ev))
+    let r = L.assume(L.isqrt_shl(ms, 2 * K.RSQ_FRAC), K.r_min(n), bit_shl(1, 40))
+    let rms = L.shl_v(r, s)
+    let pos = L.ge(m, 1)
+    let a0 = L.udiv_shl(m, K.F_A + K.RSQ_FRAC, L.mulc(rms, 127))
+    let a = L.assume(L.mul(a0, pos), 0, amax)
+    let Rq0 = L.udivq(L.constf(m.w.s, bit_shl(127, 32)), L.maxk(m, 1), -1)
+    let Rq = L.mul(Rq0, pos)
+    let pr = mulx(av, L.rs(Rq, [N, 1]), 0, bit_shl(127, 32))
+    let qa = L.udiv_cq(L.addk(pr, bit_shl(1, 31)), bit_shl(1, 32))
+    let q = L.mul(qa, L.sign(v))
+    return Norm { q: q, a: a, rms: rms, s: s, z: zx, r: r, v: v }
+}
+
+# intref_train.loss's dlogits: p - onehot, Q24 (tgt (N,) class wires)
+fn softmax_grad(lg, tgt) {
+    let N = lg.w.s[0]
+    let V = lg.w.s[1]
+    let mx = L.maxax(lg, -1)
+    let e = L.iexp_neg(L.sub(L.bc(L.rs(mx, [N, 1]), [N, V]), lg))
+    let S = L.assume(L.sumax(e, -1), K.EXP0, bit_shl(V, 30))
+    let num = L.add(L.mulc(e, bit_shl(1, 24)), L.bc(L.rs(L.shr_c(S, 1), [N, 1]), [N, V]))
+    let p = L.facti(L.udivq(num, L.bc(L.rs(S, [N, 1]), [N, V]), -1), 0, bit_shl(1, 24))
+    let ohs = []
+    for j in 0..V {
+        push(ohs, L.eq(tgt, j))
+    }
+    let oh = L.stack(ohs, 1)
+    return L.sub(p, L.mulc(oh, bit_shl(1, 24)))
+}
+
+# intref_bwd.inorm_bwd from the forward's s, z, r
+fn inorm_bwd(x, g, dy, s, z, r, n) {
+    let N = x.w.s[0]
+    let D = x.w.s[1]
+    let Rc = L.recip_pow2(r, 62)
+    let t = L.relu(L.addk(L.bitlen(Rc), -39))
+    let Rt = L.shr_v(Rc, t, [])
+    let zb = bit_shl(1, 56) * (K.isqrt_int(n) + 1)
+    let zr = mulx(z, L.rs(Rt, [N, 1]), 0 - zb, zb)
+    let xh0 = L.rshr_v(zr, L.rs(L.lin([(L.constf(t.w.s, 39), 1), (t, -1)]), [N, 1]))
+    let xh = L.assume(xh0, 0 - bit_shl(1, 23), bit_shl(1, 23))
+    let gd = L.rshr_c(L.mul(L.rs(g, [1, -1]), dy), K.F_G)
+    let agd = L.maxax(L.absval(gd), -1)
+    let k = L.relu(L.addk(L.bitlen(agd), -24))
+    let gk = L.assume(L.rshr_v(gd, L.rs(k, [N, 1])), 0 - bit_shl(1, 24), bit_shl(1, 24))
+    let c = L.sumax(L.mul(xh, gk), -1)
+    let oh = L.onehot(k)
+    let has_lo = false
+    let has_hi = false
+    for e in oh {
+        if e.0 <= 16 { has_lo = true }
+        if e.0 > 16 { has_hi = true }
+    }
+    let mu = c
+    let mlo = c
+    if has_lo {
+        let dv = []
+        for e in oh {
+            push(dv, bit_shl(n, max(16 - e.0, 0)))
+        }
+        let den = L.pick(oh, dv)
+        mlo = L.rdivs_w(c, den)
+        mu = mlo
+    }
+    if has_hi {
+        let rq = L.rdivs_c(c, n)
+        let mhi = L.shl_v(rq, L.relu(L.addk(k, -16)))
+        if has_lo {
+            mu = L.select(L.ge(k, 17), mhi, mlo)
+        } else {
+            mu = mhi
+        }
+    }
+    let xm = mulx(xh, L.rs(mu, [N, 1]), 0 - bit_shl(1, 61), bit_shl(1, 61))
+    let u = L.sub(gd, L.rshr_c(xm, 16))
+    let au = L.maxax(L.absval(u), -1)
+    let t2 = L.relu(L.add(L.addk(L.bitlen(au), -62), L.bitlen(Rc)))
+    let Rt2 = L.shr_v(Rc, t2, [])
+    let sh = L.lin([(L.constf(s.w.s, 39), 1), (s, 1), (t2, -1)])
+    let sh12 = L.assume(L.addk(sh, -12), 0, 64)
+    let (r2h_, r2l_) = L.udiv_c(Rt2, bit_shl(1, 12))
+    let A_ = mulx(u, L.rs(r2h_, [N, 1]), 0 - bit_shl(1, 50), bit_shl(1, 50))
+    let Bv = L.mul(u, L.rs(r2l_, [N, 1]))
+    let oh2 = L.onehot(L.addk(sh12, 12))
+    let hv = []
+    for e in oh2 {
+        push(hv, bit_shl(1, e.0 - 1))
+    }
+    let h = L.pick(oh2, hv)
+    let q1 = L.shr_c(L.add(Bv, L.rs(h, [N, 1])), 12)
+    let dx = L.satc(L.shr_v(L.add(A_, q1), L.rs(sh12, [N, 1]), []))
+    let dg = L.sumax(L.rshr_c(L.mul(dy, xh), 16), 0)
+    return (dx, dg)
+}
+
+# [r mm < rem 2^32] for r = the hash value h
+fn sr_bump(h, rem, mm) {
+    if mm.hi <= big.pow2(26) {
+        let r = L.hval(h)
+        return L.ge_terms([(L.mulc(rem, bit_shl(1, 32)), 1), (L.mul(r, mm), -1)], 1)
+    }
+    let (bits, _a, _b) = h
+    let t1 = []
+    for i in 0..16 {
+        push(t1, (O.mulc(bits[i], bit_shl(1, i)), 1))
+    }
+    let rl = L.ivi(O.lin(t1), 0, bit_shl(1, 16) - 1)
+    let t2 = []
+    for i in 16..32 {
+        push(t2, (O.mulc(bits[i], bit_shl(1, i - 16)), 1))
+    }
+    let rh = L.ivi(O.lin(t2), 0, bit_shl(1, 16) - 1)
+    let lo = L.shr_c(L.mul(rl, mm), 16)
+    let Ph = L.shr_c(L.add(L.mul(rh, mm), lo), 16)
+    return L.gt2(rem, Ph)
+}
+
+# intref_bwd.iqerr8: (q, m), the stream's key a wire
+fn iqerr8(e, key) {
+    let N = e.w.s[0]
+    let n = e.w.s[1]
+    let ae = L.absval(e)
+    let m = L.maxax(ae, -1)
+    let mm = L.maxk(m, 1)
+    let (q0, rem) = L.udiv(L.mulc(ae, 127), L.rs(mm, [N, 1]), 127)
+    let h8 = L.hash(key, nd.reshape(nd.arange(0, N * n), [N, n]))
+    let bump = sr_bump(h8, rem, L.rs(mm, [N, 1]))
+    let qv = L.facti(L.add(q0, bump), 0, 127)
+    return (L.mul(qv, L.sign(e)), m)
+}
+
+# clamp(floor(x / 2^S), lo, hi) for a wire S >= 0, lo = -2^k, hi = 2^k - 1
+fn clamp_shr(x, S, lo, hi) {
+    let ax = L.absval(x)
+    let oh = L.onehot(S)
+    let qb = O.bitlen(hi) + 1
+    let (q, r, _f) = O.udiv(ax.w, L.dens(oh, qb, ax.hi + R(1), 0), qb)
+    let qa = L.ivi(q, 0, bit_shl(1, qb) - 1)
+    let ra = L.iv(r, R(0), ax.hi)
+    let pos = L.mink(qa, hi)
+    let ng = L.maxk(L.neg(L.add(qa, L.ge(ra, 1))), lo)
+    return L.select(L.ge(L.neg(x), 1), ng, pos)
+}
+
+# Q16 schedule factor of the step index s (a wire, s = t - 1 >= 0)
+fn sched(s, total, warmup) {
+    let warm = L.bnot(L.ge(s, warmup))
+    let A = L.zeros([])
+    if warmup > 0 { A = L.udiv_cq(L.mulc(L.addk(L.mink(s, warmup - 1), 1), 65536), warmup) }
+    let span = max(1, total - warmup)
+    let ds = L.relu(L.addk(s, 0 - warmup))
+    let f = L.mink(L.udiv_cq(L.mulc(ds, 65536), span), 65536)
+    let (i, fr) = L.udiv_c(f, 1024)
+    let oh = L.onehot(i)
+    let cv = []
+    let dv = []
+    for e in oh {
+        let k = e.0
+        push(cv, K.COS_TABLE[k])
+        if k < 64 {
+            push(dv, K.COS_TABLE[k] - K.COS_TABLE[k + 1])
+        } else {
+            push(dv, 0)
+        }
+    }
+    let ci = L.pick(oh, cv)
+    let di = L.pick(oh, dv)
+    let c = L.facti(L.sub(ci, L.udiv_cq(L.mul(di, fr), 1024)), 0, 65536)
+    let sc = L.addk(L.udiv_cq(L.mulc(c, K.SCHED_SPAN), 65536), K.SCHED_MIN)
+    if warmup > 0 { return L.select(warm, A, sc) }
+    return sc
+}
+
+# floor(peak sc / 2^16)
+fn scaled(peak, sc) {
+    return L.udiv_cq(L.mulc(sc, peak), 65536)
+}
+
+fn ubits(x, nb) {
+    let (bits, _m) = O.ubits(x.w, nb)
+    let o = []
+    for b in bits {
+        push(o, L.ivi(b, 0, 1))
+    }
+    return o
+}
+
+fn lcat(a, b) {
+    let o = []
+    for x in a {
+        push(o, x)
+    }
+    for x in b {
+        push(o, x)
+    }
+    return o
+}
+
+# a + b (or a - b, a >= b) on bit lists (LSB first)
+fn ripple(a0, b0, subtract) {
+    let n = max(len(a0), len(b0))
+    let zs = []
+    if len(a0) > 0 {
+        zs = a0[0].w.s
+    } else {
+        zs = b0[0].w.s
+    }
+    let zero = L.zeros(zs)
+    let a = lcat(a0, [])
+    let b = lcat(b0, [])
+    while len(a) < n {
+        push(a, zero)
+    }
+    while len(b) < n {
+        push(b, zero)
+    }
+    let out = []
+    let cy = zero
+    let has = false
+    let sg = 1
+    if subtract { sg = -1 }
+    for i in 0..n {
+        let terms = [(a[i], 1), (b[i], sg)]
+        if has { push(terms, (cy, sg)) }
+        let sm = L.lin(terms)
+        if subtract {
+            cy = L.ge(L.neg(sm), 1)
+            push(out, L.facti(L.add(sm, L.mulc(cy, 2)), 0, 1))
+        } else {
+            cy = L.ge(sm, 2)
+            push(out, L.facti(L.sub(sm, L.mulc(cy, 2)), 0, 1))
+        }
+        has = true
+    }
+    if subtract == false { push(out, cy) }
+    return out
+}
+
+# the value of bits[lo:hi] (LSB first) shifted down by lo
+fn from_bits(bits, lo, hi) {
+    let sel = bits[min(lo, len(bits))..min(hi, len(bits))]
+    if len(sel) == 0 { return L.zeros(bits[0].w.s) }
+    let terms = []
+    for i in 0..len(sel) {
+        push(terms, (O.mulc(sel[i].w, bit_shl(1, i)), 1))
+    }
+    return L.ivi(O.lin(terms), 0, bit_shl(1, len(sel)) - 1)
+}
+
+fn _nzeros(s, n) {
+    let o = []
+    for i in 0..n {
+        push(o, L.zeros(s))
+    }
+    return o
+}
+
+# bits of msq = ((sum_j G_j^2) << 8) // n per group (rows of G (g, n), |G| < 2^31)
+fn msq_bits(G, n) {
+    let aG = L.absval(G)
+    let (h, l_) = L.udiv_c(aG, bit_shl(1, 16))
+    let A = L.sumax(L.mul(h, h), -1)
+    let Bm = L.sumax(L.mul(h, l_), -1)
+    let C = L.sumax(L.mul(l_, l_), -1)
+    let (qA, rA) = L.udiv_c(A, n)
+    let (qB, rB) = L.udiv_c(L.add(L.mulc(rA, bit_shl(1, 15)), Bm), n)
+    let qC = L.udiv_cq(L.mulc(L.add(L.mulc(rB, bit_shl(1, 17)), C), bit_shl(1, 8)), n)
+    let bA = lcat(_nzeros(qA.w.s, 40), ubits(qA, max(big.bitlen(qA.hi), 1)))
+    let bB = lcat(_nzeros(qB.w.s, 25), ubits(qB, max(big.bitlen(qB.hi), 1)))
+    let bC = ubits(qC, max(big.bitlen(qC.hi), 1))
+    return ripple(ripple(bA, bB, false), bC, false)
+}
+
+# bits of r2 - (r2 >> 7) + (msq >> 7)
+fn ema_bits(rbits, mbits) {
+    let sh = K.BETA_SHIFT
+    return ripple(ripple(rbits, rbits[sh..len(rbits)], true), mbits[sh..len(mbits)], false)
+}
+
+# rms = isqrt(((r2 << 32) // c) << 8) from r2's bits (LSB first)
+fn rms_stream(rbits, c0) {
+    let c = L.assume(c0, bit_shl(1, 25), bit_shl(1, 32))
+    let nb = len(rbits)
+    let Rm = L.zeros([])
+    let qbits = []
+    let n = nb + 32
+    for i in 0..n {
+        if i < nb {
+            Rm = L.add(L.mulc(Rm, 2), rbits[nb - 1 - i])
+        } else {
+            Rm = L.mulc(Rm, 2)
+        }
+        let f = L.ge2(Rm, c)
+        Rm = L.facti(L.sub(Rm, L.mul(c, f)), 0, bit_shl(1, 32) - 1)
+        if nb + 32 - 1 - i < nb + 7 { push(qbits, f) }
+    }
+    let xb = lcat(qbits, _nzeros([], 8))
+    if len(xb) % 2 != 0 { xb = lcat([L.zeros([])], xb) }
+    let R_ = L.zeros([])
+    let root = L.zeros([])
+    for k in 0..len(xb) / 2 {
+        R_ = L.lin([(R_, 4), (xb[2 * k], 2), (xb[2 * k + 1], 1)])
+        let trial = L.addk(L.mulc(root, 4), 1)
+        let f = L.ge2(R_, trial)
+        R_ = L.facti(L.sub(R_, L.mul(trial, f)), 0, bit_shl(1, k + 2))
+        root = L.facti(L.add(L.mulc(root, 2), f), 0, bit_shl(1, k + 1) - 1)
+    }
+    return root
+}
+
+# (K, S) of the normalizer for a constant eta
+fn ks_const(rms, eta) {
+    let rmsb = rms.hi
+    let thr = []
+    for S_ in 0..63 {
+        if S_ >= 23 {
+            push(thr, rational(eta) * big.pow2(S_ - 23) + R(1))
+        } else {
+            push(thr, R(bit_shr(eta, 23 - S_) + 1))
+        }
+    }
+    let smax = -1
+    for S_ in 0..63 {
+        if thr[S_] <= rmsb { smax = S_ }
+    }
+    if smax < 0 { return (L.zeros([]), L.zeros([])) }
+    let fits = []
+    for S_ in 0..smax + 1 {
+        push(fits, L.ge(rms, big.int_of(thr[S_])))
+    }
+    let Sv = L.zeros([])
+    if smax >= 1 {
+        let terms = []
+        for S_ in 1..smax + 1 {
+            push(terms, (fits[S_], 1))
+        }
+        Sv = L.facti(L.lin(terms), 0, smax)
+    }
+    let oh = [(0, L.constk(1))]
+    if smax >= 1 { oh = L.onehot(Sv) }
+    let tv = []
+    for e in oh {
+        push(tv, big.int_of(thr[e.0]) - 1)
+    }
+    let Rm = L.pick(oh, tv)
+    let kt = []
+    let j = 30
+    while j >= 0 {
+        let terms = [(Rm, 2)]
+        for e in oh {
+            let sft = j - e.0 - 8
+            if sft >= 0 {
+                if bit_and(bit_shr(eta, sft), 1) != 0 { push(terms, (e.1, 1)) }
+            }
+        }
+        Rm = L.lin(terms)
+        let f = L.ge2(Rm, rms)
+        Rm = L.fact(L.sub(Rm, L.mul(rms, f)), R(0), rmsb)
+        push(kt, (L.mulc(f, bit_shl(1, j)), 1))
+        j = j - 1
+    }
+    let Kv = L.mul(L.lin(kt), fits[0])
+    return (L.facti(Kv, 0, bit_shl(1, 31) - 1), Sv)
+}
+
+# ---------------------------------------------------------------- reglu_hybrid_parts
+
+fn bc2(a, b) {
+    let N = a.w.s[0]
+    let n = b.w.s[0]
+    return (L.bc(L.rs(a, [N, 1]), [N, n]), L.bc(L.rs(b, [1, n]), [N, n]))
+}
+
+# intref_hybrid.w8: rshr(P, 8)
+fn w8(Pm) {
+    return L.facti(L.rshr_c(Pm, 8), -127, 127)
+}
+
+# intref_hybrid.lin: clamp(rshr(acc rshr(a e, 24), s2), +-lim), acc = q8 W8^T; with res: satc(res + .)
+fn lin(q8, a, W8, e, s2, lim) {
+    let acc = L.matmul(q8, L.T(W8))
+    let (av_, ev_) = bc2(a, e)
+    let mult = L.rshr_c(L.mul(av_, ev_), 24)
+    return L.clip(L.rshr_c(L.mul(acc, mult), s2), 0 - lim, lim)
+}
+
+fn lin_res(q8, a, W8, e, s2, lim, res) {
+    return L.satc(L.add(res, lin(q8, a, W8, e, s2, lim)))
+}
+
+# absmax int8 rows, unit (Rq) of max: (c8, Rq scale wire pieces) as quant and codes share it
+fn _absmax8(v, aP, m, CQ) {
+    let pos = L.ge(m, 1)
+    let Rq0 = L.udivq(L.constf(m.w.s, bit_shl(CQ, 32)), L.maxk(m, 1), -1)
+    let Rq = L.mul(Rq0, pos)
+    let pr = mulx(aP, col(Rq, aP.w.s), 0, bit_shl(CQ, 32))
+    let qa = L.udiv_cq(L.addk(pr, bit_shl(1, 31)), bit_shl(1, 32))
+    return L.mul(qa, L.sign(v))
+}
+
+# intref_hybrid.quant: absmax int8 of the rows (q, unit a = (max << 8) // 127)
+fn quant(v) {
+    let av = L.absval(v)
+    let m = L.maxax(av, -1)
+    let q = _absmax8(v, av, m, 127)
+    return (q, L.udiv_cq(L.mulc(m, 256), 127))
+}
+
+# intref_hybrid.ternary: per head vector
+fn ternary(z, H) {
+    let N = z.w.s[0]
+    let D = z.w.s[1]
+    let DH = D / H
+    let v = L.rs(z, [N, H, DH])
+    let az = L.absval(v)
+    let S1 = L.sumax(az, -1)
+    let S1b = L.bc(L.rs(S1, [N, H, 1]), v.w.s)
+    let keep = L.ge_terms([(L.mulc(az, 2 * DH), 1), (S1b, -1)], 1)
+    let s = L.udiv_cq(L.addk(L.mulc(S1, 2), DH), 2 * DH)
+    let sb = L.bc(L.rs(s, [N, H, 1]), v.w.s)
+    let sg = L.mul(L.sign(v), keep)
+    return L.rs(L.mul(sg, sb), [N, D])
+}
+
+# intref_hybrid.codes: (c8, ac, n)
+fn codes(p, F) {
+    let CQ = 127
+    let c8s = []
+    let acs = []
+    let ns = []
+    for h in 0..2 {
+        let Ph = L.sl(p, 1, h * F, (h + 1) * F, 1)
+        let aP = L.absval(Ph)
+        let m = L.maxax(aP, -1)
+        push(c8s, _absmax8(Ph, aP, m, CQ))
+        let nn = L.isqrt(L.addk(L.sumax(L.mul(aP, aP), -1), K.EPS_CODE))
+        let ac = L.udivq(L.mulc(m, bit_shl(1, 32)), L.mulc(nn, CQ), K.fdiv(bit_shl(1, 32), CQ))
+        push(acs, ac)
+        push(ns, nn)
+    }
+    return (L.cat(c8s, 1), L.stack(acs, 1), L.stack(ns, 1))
+}
+
+fn _cxy(c8, F) {
+    let N = c8.w.s[0]
+    let cx = L.bc(L.rs(L.sl(c8, 1, 0, F, 1), [N, F, 1]), [N, F, F])
+    let cy = L.bc(L.rs(L.sl(c8, 1, F, 2 * F, 1), [N, 1, F]), [N, F, F])
+    return (cx, cy)
+}
+
+# intref_hybrid.pair: xy16 = c8x (x) c8y (N, F^2), a_xy = rshr(ac_x ac_y, 24)
+fn pair(c8, ac, F) {
+    let N = c8.w.s[0]
+    let (cx, cy) = _cxy(c8, F)
+    return (L.rs(L.mul(cx, cy), [N, F * F]), L.rshr_c(L.mul(L.take(ac, 1, 0), L.take(ac, 1, 1)), 24))
+}
+
+# intref_hybrid.cube
+fn cube(xy, axy, C8, eC, xm, D0) {
+    let acc = L.matmul(xy, L.T(C8))
+    let a2 = L.rshr_c(L.mulc(axy, K.sqd(D0)), 14)
+    let (av_, ev_) = bc2(a2, eC)
+    let mult = L.rshr_c(L.mul(av_, ev_), 34)
+    let y = L.satc(L.rshr_c(L.mul(acc, mult), 22))
+    return L.satc(L.add(xm, y))
+}
+
+# rshr(u Rt, sh) per row on Rt's 12-bit split
+fn rshr_split(u, Rt, sh, prod_bits) {
+    let s = u.w.s
+    let sh12 = L.addk(sh, -12)
+    if sh12.lo < R(0) { panic("rshr_split: sh >= 12") }
+    let (rh_, rl_) = L.udiv_c(Rt, bit_shl(1, 12))
+    let bnd = bit_shl(1, prod_bits - 12)
+    let A_ = mulx(u, col(rh_, s), 0 - bnd, bnd)
+    let Bv = L.mul(u, col(rl_, s))
+    let oh = L.onehot(sh)
+    let hv = []
+    for e in oh {
+        push(hv, bit_shl(1, e.0 - 1))
+    }
+    let h = L.pick(oh, hv)
+    let q1 = L.shr_c(L.add(Bv, col(h, s)), 12)
+    return L.shr_v(L.add(A_, q1), L.rs(sh12, [-1, 1]), [])
+}
+
+# intref_hybrid.lin_dx (key: the stream's key as a wire)
+fn lin_dx(dY, e, W8, cube_sqd, key) {
+    let N = dY.w.s[0]
+    let n = dY.w.s[1]
+    let w = L.mul(dY, row(e, [N, n]))
+    let m = L.maxax(L.absval(w), -1)
+    let k = L.relu(L.addk(L.bitlen(m), -30))
+    let w2 = L.facti(L.rshr_v(w, L.rs(k, [N, 1])), 0 - bit_shl(1, 30), bit_shl(1, 30))
+    let (q, m2) = iqerr8(w2, key)
+    let c = m2
+    if cube_sqd != 0 {
+        c = L.udiv_cq(L.addk(L.mulc(m2, cube_sqd), 127 * 32), 127 * 64)
+    } else {
+        c = L.udiv_cq(L.addk(L.mulc(m2, 256), 63), 127)
+    }
+    let acc = L.matmul(q, W8)
+    let sh = L.lin([(kconst(k.w.s, 40), 1), (k, -1)])
+    return L.satc(L.rshr_v(L.mul(acc, col(c, acc.w.s)), L.rs(sh, [N, 1])))
+}
+
+# rshr(xh mu, 28) per row
+fn xh_mu(xh, mu) {
+    let xa = big.bmax(R(0) - xh.lo, xh.hi)
+    let ma = big.bmax(R(0) - mu.lo, mu.hi)
+    if xa * ma + big.pow2(27) <= big.LIM { return L.rshr_c(L.mul(xh, col(mu, xh.w.s)), 28) }
+    let mh = L.shr_c(mu, 12)
+    let ml = L.facti(L.sub(mu, L.mulc(mh, bit_shl(1, 12))), 0, bit_shl(1, 12) - 1)
+    let a = L.mul(xh, col(mh, xh.w.s))
+    let b = L.shr_c(L.addk(L.mul(xh, col(ml, xh.w.s)), bit_shl(1, 27)), 12)
+    return L.shr_c(L.add(a, b), 16)
+}
+
+# intref_hybrid._l2_bwd for one half
+fn l2_bwd(g, Ph, n) {
+    let N = g.w.s[0]
+    let Rn = L.recip_pow2(n, 62)
+    let (rh_, rl_) = L.udiv_c(Rn, bit_shl(1, 12))
+    let A_ = mulx(Ph, col(rh_, Ph.w.s), 0 - bit_shl(1, 51), bit_shl(1, 51))
+    let Bv = L.mul(Ph, col(rl_, Ph.w.s))
+    let xh = L.facti(L.shr_c(L.add(A_, L.shr_c(L.addk(Bv, bit_shl(1, 33)), 12)), 22), 0 - bit_shl(1, 28), bit_shl(1, 28))
+    let kk = L.relu(L.addk(L.bitlen(L.maxax(L.absval(g), -1)), -24))
+    let gk = L.facti(L.rshr_v(g, L.rs(kk, [N, 1])), 0 - bit_shl(1, 24), bit_shl(1, 24))
+    let s = L.sumax(L.mul(xh, gk), -1)
+    let mu = L.rshr_v(s, L.lin([(kconst(kk.w.s, 28), 1), (kk, -1)]))
+    let u = L.sub(g, xh_mu(xh, mu))
+    let t2 = L.relu(L.add(L.addk(L.bitlen(L.maxax(L.absval(u), -1)), -62), L.bitlen(Rn)))
+    let Rt = L.shr_v(Rn, t2, [])
+    let sh = L.lin([(kconst(t2.w.s, 46), 1), (t2, -1)])
+    return L.satc(rshr_split(u, Rt, sh, 62))
+}
+
+# intref_hybrid.codes_bwd (no gate)
+fn codes_bwd(dXY, c8, ac, p, n, F) {
+    let N = dXY.w.s[0]
+    let d3 = L.rs(dXY, [N, F, F])
+    let (cx, cy) = _cxy(c8, F)
+    let sx = L.sumax(L.mul(d3, cy), -1)
+    let sy = L.sumax(L.mul(d3, cx), -2)
+    let dcx = L.satc(L.rshr_c(L.mul(L.rshr_c(sx, 8), col(L.take(ac, 1, 1), sx.w.s)), 24))
+    let dcy = L.satc(L.rshr_c(L.mul(L.rshr_c(sy, 8), col(L.take(ac, 1, 0), sy.w.s)), 24))
+    let x = l2_bwd(dcx, L.sl(p, 1, 0, F, 1), L.take(n, 1, 0))
+    let y = l2_bwd(dcy, L.sl(p, 1, F, 2 * F, 1), L.take(n, 1, 1))
+    return L.cat([x, y], 1)
+}
+
+type Srm = { P: L.IV, m: L.IV, e: L.IV, r2lo: L.IV, r2hi: L.IV, c: L.IV }
+type Nst = { r2lo: L.IV, r2hi: L.IV, c: L.IV }
+type Rate = { lr: L.IV, lrwd: L.IV, gmul: L.IV }
+type Scale = { f: int, has_e: logic, e: L.IV, qmax: int }
+
+fn nst(r2lo, r2hi, c) {
+    return Nst { r2lo: r2lo, r2hi: r2hi, c: c }
+}
+
+fn rate(lr, lrwd, gmul) {
+    return Rate { lr: lr, lrwd: lrwd, gmul: gmul }
+}
+
+fn scale(f, has_e, e, qmax) {
+    return Scale { f: f, has_e: has_e, e: e, qmax: qmax }
+}
+
+fn _row_bit(b, r) {
+    if len(b.w.s) > 0 { return L.take(b, 0, r) }
+    return b
+}
+
+# intref_params.update, rule "srm", lag off (the integer hybrid's rule), eta = 2^16. Pm, G, m: (groups, n); f: the
+# fixed-point shift (no row scales: has_e false) or e: the row scales; key: the step's key as a wire
+fn srm_update(Pm, G0, ns, m, rt, sc, key) {
+    let r2lo = ns.r2lo
+    let r2hi = ns.r2hi
+    let c = ns.c
+    let lr = rt.lr
+    let lrwd = rt.lrwd
+    let gmul = rt.gmul
+    let f = sc.f
+    let has_e = sc.has_e
+    let e = sc.e
+    let qmax = sc.qmax
+    let g = Pm.w.s[0]
+    let n = Pm.w.s[1]
+    let G = L.rshr_c(L.mul(G0, gmul), 16)
+    let mb = msq_bits(G, n)
+    let rb = lcat(ubits(r2lo, K.LIMB), ubits(r2hi, K.LIMB))
+    let nb0 = ema_bits(rb, mb)
+    let nb = nb0[0..min(2 * K.LIMB, len(nb0))]
+    let cn = L.facti(L.lin([(c, 1), (L.shr_c(c, K.BETA_SHIFT), -1), (L.constk(bit_shr(bit_shl(1, 32), K.BETA_SHIFT)), 1)]), 0,
+        bit_shl(1, 32))
+    let or2lo = from_bits(nb, 0, K.LIMB)
+    let or2hi = from_bits(nb, K.LIMB, 2 * K.LIMB)
+    let Ks = []
+    let Ss = []
+    for r in 0..g {
+        let rbits = []
+        for b in nb {
+            push(rbits, _row_bit(b, r))
+        }
+        let rms = rms_stream(rbits, cn)
+        let (kr_, sr_) = ks_const(rms, K.PR_ONE)
+        push(Ks, kr_)
+        push(Ss, sr_)
+    }
+    let Kv = L.stack(Ks, 0)
+    let Sv = L.stack(Ss, 0)
+    let z = clamp_shr(L.mul(G, col(Kv, [g, n])), col(Sv, [g, n]), 0 - bit_shl(1, 31), K.I32M)
+    let zq = L.clip(L.shr_c(L.addk(z, 16), 5), -32767, 32767)
+    let h = L.hash(key, nd.reshape(nd.arange(0, g * n), [g, n]))
+    let (bits, _a, _b) = h
+    let h3 = L.ivi(O.lin([(bits[16], 1), (O.mulc(bits[17], 2), 1), (O.mulc(bits[18], 4), 1)]), 0, 7)
+    let mn = L.clip(L.add(m, L.shr_c(L.lin([(zq, 1), (m, -1), (h3, 1)]), 3)), -32767, 32767)
+    let d = mn
+    if has_e {
+        let Lr = L.udivq(L.bc(L.mulc(lr, bit_shl(1, 16 + 40 - 32)), [g]), e, K.I32M)
+        d = L.shr_c(L.mul(mn, col(Lr, [g, n])), 11)
+    } else {
+        let Lr = L.mulc(lr, bit_shl(1, f - 16))
+        d = L.shr_c(L.mul(mn, Lr), 11)
+    }
+    let v = L.lin([(L.mulc(Pm, bit_shl(1, 16)), 1), (d, -1), (L.shr_c(L.mul(Pm, lrwd), 16), -1)])
+    let h16 = L.hlow(h, 16)
+    if has_e == false {
+        let Pn = L.clip(L.shr_c(L.add(v, h16), 16), 0 - K.I32M, K.I32M)
+        return Srm { P: Pn, m: mn, e: e, r2lo: or2lo, r2hi: or2hi, c: cn }
+    }
+    let vmax = L.maxax(L.absval(v), -1)
+    let up = L.ge(vmax, bit_shl(qmax, 16) + 1)
+    let P17 = L.shr_c(L.add(v, L.hlow(h, 17)), 17)
+    let P16 = L.shr_c(L.add(v, h16), 16)
+    let Pn = L.select(col(up, [g, n]), P17, P16)
+    let e1 = L.select(up, L.mulc(e, 2), e)
+    let pmax = L.maxax(L.absval(Pn), -1)
+    let down = L.band([L.bnot(up), L.ge(pmax, 1), L.bnot(L.ge(pmax, K.fdiv(qmax, 4) + 1)), L.ge(e1, 2)])
+    let Pn2 = L.select(col(down, [g, n]), L.mulc(Pn, 2), Pn)
+    let e2 = L.select(down, L.udiv_cq(e1, 2), e1)
+    return Srm { P: L.clip(Pn2, 0 - qmax, qmax), m: mn, e: e2, r2lo: or2lo, r2hi: or2hi, c: cn }
+}

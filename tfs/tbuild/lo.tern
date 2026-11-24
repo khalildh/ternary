@@ -1,0 +1,934 @@
+# tfs/reglu_block_ops.py in tern: bound-tracked integer ops lowered to ReGLU gates. Every value is an IV, an array of
+# builder wires with one static interval [lo, hi] (exact: rationals with denominator 1, since a check can pass
+# 2^63). An interval past 3 << 61 refuses to build; `assume` clips and records a violation bit for `dom`. Each op
+# emits the Python lowering's gates in its order, so programs match hash for hash.
+
+import nd
+import big
+import builder as B
+import ops as O
+
+type IV = { w: nd.W, lo: rational, hi: rational }
+
+let viol = []                      # violation bits of `assume` (IVs, flat)
+let spans = []                     # (stage name, builder size)
+let Z = rational(0)
+let R1 = rational(1)
+
+fn R(n) {
+    return rational(n)
+}
+
+fn iv(w, lo, hi) {
+    if lo > hi { panic(format("ValueError: empty interval {} > {}", lo, hi)) }
+    if lo < Z - big.LIM || hi > big.LIM { panic(format("OverflowError: interval [{}, {}] beyond 2^62", lo, hi)) }
+    return IV { w: w, lo: lo, hi: hi }
+}
+
+fn ivi(w, lo, hi) {
+    return iv(w, rational(lo), rational(hi))
+}
+
+fn reset() {
+    B.reset()
+    viol = []
+    spans = []
+}
+
+fn stage(name) {
+    push(spans, (name, B.nw))
+}
+
+fn shape(x) {
+    return x.w.s
+}
+
+fn rs(x, s) {
+    return IV { w: nd.reshape(x.w, s), lo: x.lo, hi: x.hi }
+}
+
+fn flat(x) {
+    return rs(x, [-1])
+}
+
+fn tp(x, perm) {
+    return IV { w: nd.transpose(x.w, perm), lo: x.lo, hi: x.hi }
+}
+
+fn T(x) {
+    return IV { w: nd.tr(x.w), lo: x.lo, hi: x.hi }
+}
+
+fn take(x, axis, i) {
+    return IV { w: nd.take(x.w, axis, i), lo: x.lo, hi: x.hi }
+}
+
+fn sl(x, axis, a, b, step) {
+    return IV { w: nd.sl(x.w, axis, a, b, step), lo: x.lo, hi: x.hi }
+}
+
+fn bc(x, s) {
+    return IV { w: nd.bc(x.w, s), lo: x.lo, hi: x.hi }
+}
+
+fn cat(xs, axis) {
+    let ws = []
+    let lo = xs[0].lo
+    let hi = xs[0].hi
+    for x in xs {
+        push(ws, x.w)
+        lo = big.bmin(lo, x.lo)
+        hi = big.bmax(hi, x.hi)
+    }
+    return iv(nd.cat(ws, axis), lo, hi)
+}
+
+fn stack(xs, axis) {
+    let ws = []
+    let lo = xs[0].lo
+    let hi = xs[0].hi
+    for x in xs {
+        push(ws, x.w)
+        lo = big.bmin(lo, x.lo)
+        hi = big.bmax(hi, x.hi)
+    }
+    return iv(nd.stack(ws, axis), lo, hi)
+}
+
+fn bshape2(a, b) {
+    return nd.bshape(a.w.s, b.w.s)
+}
+
+fn is0(x) {
+    return x.lo == Z && x.hi == Z
+}
+
+fn prod_bounds(a, b) {
+    let p1 = a.lo * b.lo
+    let p2 = a.lo * b.hi
+    let p3 = a.hi * b.lo
+    let p4 = a.hi * b.hi
+    return (big.bmin(big.bmin(p1, p2), big.bmin(p3, p4)), big.bmax(big.bmax(p1, p2), big.bmax(p3, p4)))
+}
+
+# ------------------------------------------------------------ basics
+
+# const of an array of values (np.int64)
+fn const(vals) {
+    let n = len(vals.d)
+    let lo = 0
+    let hi = 0
+    if n > 0 {
+        lo = vals.d[0]
+        hi = vals.d[0]
+        for i in 0..n {
+            lo = min(lo, vals.d[i])
+            hi = max(hi, vals.d[i])
+        }
+    }
+    return ivi(B.const_arr(vals), lo, hi)
+}
+
+fn constk(v) {
+    return ivi(nd.scalar(B.const(v)), v, v)
+}
+
+fn constf(s, v) {
+    return const(nd.full(s, v))
+}
+
+fn zeros(s) {
+    return ivi(nd.full(s, B.ZERO), 0, 0)
+}
+
+fn ones(s) {
+    return ivi(nd.full(s, B.ONE), 1, 1)
+}
+
+fn port(s) {
+    return nd.reshape(B.inputs(nd.size(s)), s)
+}
+
+# sum c x over terms (IV, int c); coefficients other than +-1 cost one gate each
+fn lin(terms) {
+    let L = []
+    let lo = Z
+    let hi = Z
+    for t in terms {
+        let x = t.0
+        let c = t.1
+        if c != 0 && is0(x) == false {
+            if abs(c) != 1 {
+                x = mulc(x, c)
+                c = 1
+            }
+            push(L, (x.w, c))
+            if c > 0 {
+                lo = lo + x.lo
+                hi = hi + x.hi
+            } else {
+                lo = lo - x.hi
+                hi = hi - x.lo
+            }
+        }
+    }
+    if len(L) == 0 { return ivi(nd.scalar(B.ZERO), 0, 0) }
+    if len(L) == 1 && L[0].1 == 1 { return iv(L[0].0, lo, hi) }
+    return iv(O.lin(L), lo, hi)
+}
+
+fn add(a, b) {
+    return lin([(a, 1), (b, 1)])
+}
+
+fn sub(a, b) {
+    return lin([(a, 1), (b, -1)])
+}
+
+fn addk(a, k) {
+    if k == 0 { return a }
+    return lin([(a, 1), (constk(k), 1)])
+}
+
+# addk for a bound past tern's int (a rational constant)
+fn neg(a) {
+    return lin([(a, -1)])
+}
+
+fn mulc(x, c) {
+    if c == 0 { return zeros(x.w.s) }
+    if c == 1 { return x }
+    let p = x.lo * R(c)
+    let q = x.hi * R(c)
+    return iv(O.mulc(x.w, c), big.bmin(p, q), big.bmax(p, q))
+}
+
+fn mul(a, b) {
+    let (lo, hi) = prod_bounds(a, b)
+    if is0(a) || is0(b) { return zeros(bshape2(a, b)) }
+    let w = a.w
+    if b.lo >= Z {
+        w = O.gate([(a.w, 1)], [(b.w, 1)])
+    } else {
+        if a.lo >= Z {
+            w = O.gate([(b.w, 1)], [(a.w, 1)])
+        } else {
+            if b.hi <= Z {
+                w = O.gate([(a.w, -1)], [(b.w, -1)])
+            } else {
+                if a.hi <= Z {
+                    w = O.gate([(b.w, -1)], [(a.w, -1)])
+                } else {
+                    let p = O.gate([(a.w, 1)], [(b.w, 1)])
+                    let n = O.gate([(a.w, 1)], [(b.w, -1)])
+                    w = O.lin([(p, 1), (n, -1)])
+                }
+            }
+        }
+    }
+    return iv(w, lo, hi)
+}
+
+fn relu(x) {
+    if x.lo >= Z { return x }
+    if x.hi <= Z { return zeros(x.w.s) }
+    return iv(O.relu([(x.w, 1)]), Z, x.hi)
+}
+
+fn _tlo(terms) {
+    let lo = Z
+    for t in terms {
+        if t.1 > 0 {
+            lo = lo + t.0.lo
+        } else {
+            lo = lo - t.0.hi
+        }
+    }
+    return lo
+}
+
+fn _thi(terms) {
+    let hi = Z
+    for t in terms {
+        if t.1 > 0 {
+            hi = hi + t.0.hi
+        } else {
+            hi = hi - t.0.lo
+        }
+    }
+    return hi
+}
+
+fn _tshape(terms) {
+    let ws = []
+    for t in terms {
+        push(ws, t.0.w)
+    }
+    return nd.bshape_all(ws)
+}
+
+fn _twires(terms) {
+    let G = []
+    for t in terms {
+        push(G, (t.0.w, t.1))
+    }
+    return G
+}
+
+# relu(sum c x + k), terms with +-1 coefficients
+fn relu_terms(terms, k) {
+    let lo = _tlo(terms) + R(k)
+    let hi = _thi(terms) + R(k)
+    if hi <= Z { return zeros(_tshape(terms)) }
+    let G = _twires(terms)
+    if k != 0 { push(G, (O.k(k), 1)) }
+    return iv(O.relu(G), big.bmax(lo, Z), hi)
+}
+
+# [sum c x >= thr] as a bit (terms with +-1 coefficients)
+fn ge_terms(terms, thr) {
+    let lo = _tlo(terms)
+    let hi = _thi(terms)
+    let s = _tshape(terms)
+    if lo >= R(thr) { return ones(s) }
+    if hi < R(thr) { return zeros(s) }
+    let f = O.ge(_twires(terms), thr)
+    return ivi(O.lin(f), 0, 1)
+}
+
+fn ge(x, thr) {
+    return ge_terms([(x, 1)], thr)
+}
+
+fn ge2(a, b) {
+    return ge_terms([(a, 1), (b, -1)], 0)
+}
+
+fn gt2(a, b) {
+    return ge_terms([(a, 1), (b, -1)], 1)
+}
+
+fn eq(x, k) {
+    return fact(sub(ge(x, k), ge(x, k + 1)), Z, R1)
+}
+
+fn bnot(c) {
+    return lin([(constk(1), 1), (c, -1)])
+}
+
+# AND of bits: [sum >= n]
+fn band(cs) {
+    let terms = []
+    for c in cs {
+        push(terms, (c, 1))
+    }
+    return ge_terms(terms, len(cs))
+}
+
+# c ? a : b for a bit c (b + (a - b) relu(c))
+fn select(c, a, b) {
+    if c.lo == R1 { return bc(a, nd.bshape(nd.bshape(c.w.s, a.w.s), b.w.s)) }
+    if c.hi == Z { return bc(b, nd.bshape(nd.bshape(c.w.s, a.w.s), b.w.s)) }
+    let d = O.gate([(a.w, 1), (b.w, -1)], [(c.w, 1)])
+    return iv(O.lin([(d, 1), (b.w, 1)]), big.bmin(a.lo, b.lo), big.bmax(a.hi, b.hi))
+}
+
+fn maximum(a, b) {
+    if a.lo >= b.hi { return a }
+    if b.lo >= a.hi { return b }
+    let r = relu_terms([(a, 1), (b, -1)], 0)
+    return iv(O.lin([(b.w, 1), (r.w, 1)]), big.bmax(a.lo, b.lo), big.bmax(a.hi, b.hi))
+}
+
+fn minimum(a, b) {
+    if a.hi <= b.lo { return a }
+    if b.hi <= a.lo { return b }
+    let r = relu_terms([(a, 1), (b, -1)], 0)
+    return iv(O.lin([(a.w, 1), (r.w, -1)]), big.bmin(a.lo, b.lo), big.bmin(a.hi, b.hi))
+}
+
+fn maxk(x, k) {
+    return maximum(x, constk(k))
+}
+
+fn mink(x, k) {
+    return minimum(x, constk(k))
+}
+
+fn clip(x, lo, hi) {
+    let y = x
+    if y.lo < R(lo) { y = maxk(y, lo) }
+    if y.hi > R(hi) { y = mink(y, hi) }
+    return y
+}
+
+fn sat(x, bits) {
+    return clip(x, 0 - bit_shl(1, bits - 1), bit_shl(1, bits - 1) - 1)
+}
+
+fn satc(x) {
+    let h = bit_shl(1, 31) - 1
+    return clip(x, 0 - h, h)
+}
+
+fn satcb(x, bits) {
+    let h = bit_shl(1, bits - 1) - 1
+    return clip(x, 0 - h, h)
+}
+
+fn absval(x) {
+    if x.lo >= Z { return x }
+    if x.hi <= Z { return neg(x) }
+    let a = relu(x)
+    let b = relu(neg(x))
+    return iv(O.lin([(a.w, 1), (b.w, 1)]), Z, big.bmax(Z - x.lo, x.hi))
+}
+
+fn sign(x) {
+    return sub(ge(x, 1), ge(neg(x), 1))
+}
+
+# x with the interval narrowed to [lo, hi] (rationals): a bound from the construction, no gates
+fn fact(x, lo, hi) {
+    return iv(x.w, big.bmax(x.lo, lo), big.bmin(x.hi, hi))
+}
+
+fn facti(x, lo, hi) {
+    return fact(x, R(lo), R(hi))
+}
+
+# x clipped to [lo, hi], recording [x outside] (the domain counter)
+fn assume(x, lo, hi) {
+    if x.lo >= R(lo) && x.hi <= R(hi) { return x }
+    let out = clip(x, lo, hi)
+    let terms = []
+    if x.hi > R(hi) { push(terms, ge(x, hi + 1)) }
+    if x.lo < R(lo) { push(terms, ge(neg(x), 1 - lo)) }
+    let v = terms[0]
+    if len(terms) > 1 { v = lin([(terms[0], 1), (terms[1], 1)]) }
+    push(viol, flat(v))
+    return out
+}
+
+# ------------------------------------------------------------ reductions
+
+fn sumax(x, axis) {
+    let a = nd.ax(x.w, axis)
+    let k = x.w.s[a]
+    if k == 1 { return take(x, a, 0) }
+    return iv(O.sumaxis([(x.w, 1)], a), R(k) * x.lo, R(k) * x.hi)
+}
+
+fn maxax(x, axis) {
+    let v = IV { w: nd.moveaxis(x.w, axis, -1), lo: x.lo, hi: x.hi }
+    while v.w.s[len(v.w.s) - 1] > 1 {
+        let n = v.w.s[len(v.w.s) - 1]
+        let h = bit_shr(n, 1)
+        let m = maximum(sl(v, -1, 0, 2 * h, 2), sl(v, -1, 1, 2 * h, 2))
+        if n % 2 != 0 {
+            v = cat([m, sl(v, -1, 2 * h, n, 1)], -1)
+        } else {
+            v = m
+        }
+    }
+    return take(v, -1, 0)
+}
+
+# (..., m, k) @ (k, n)
+fn matmul(a, b) {
+    let sa = a.w.s
+    let r = len(sa)
+    let s3 = copy_ints(sa)
+    push(s3, 1)
+    let bw = b.w
+    if r == 2 { bw = nd.reshape(b.w, [1, b.w.s[0], b.w.s[1]]) }
+    let p = mul(IV { w: nd.reshape(a.w, s3), lo: a.lo, hi: a.hi }, IV { w: bw, lo: b.lo, hi: b.hi })
+    return sumax(p, -2)
+}
+
+fn copy_ints(l) {
+    let o = []
+    for x in l {
+        push(o, x)
+    }
+    return o
+}
+
+# ------------------------------------------------------------ division and shifts
+
+fn _ib(x) {
+    return big.bitlen(x)
+}
+
+# (floor(x / d), x mod d) for x >= 0, a constant d >= 1
+fn udiv_c(x, d) {
+    if x.lo < Z || d < 1 { panic("udiv_c: x >= 0, d >= 1") }
+    if d == 1 { return (x, zeros(x.w.s)) }
+    let qb = _ib(big.fdiv(x.hi, R(d)))
+    if qb == 0 { return (zeros(x.w.s), x) }
+    let (q, r, _f) = O.udivc(x.w, d, qb)
+    return (iv(q, big.fdiv(x.lo, R(d)), big.fdiv(x.hi, R(d))), iv(r, Z, big.bmin(R(d - 1), x.hi)))
+}
+
+fn udiv_cq(x, d) {
+    let (q, _r) = udiv_c(x, d)
+    return q
+}
+
+fn udiv_cr(x, d) {
+    let (_q, r) = udiv_c(x, d)
+    return r
+}
+
+# floor(x / d), any sign, a constant d >= 1
+fn fdiv_c(x, d) {
+    if d == 1 { return x }
+    if x.lo >= Z { return udiv_cq(x, d) }
+    let off = Z - big.fdiv(x.lo, R(d)) * R(d)
+    if x.hi + off > big.LIM {
+        let (qa, ra) = udiv_c(absval(x), d)
+        let ng = ge(neg(x), 1)
+        let nq = neg(add(qa, ge(ra, 1)))
+        return select(ng, nq, qa)
+    }
+    let q = udiv_cq(addr(x, off), d)
+    return addr(q, Z - big.fdiv(off, R(d)))
+}
+
+# addk for a rational constant (it must fit tern's int to be a cell)
+fn addr(a, k) {
+    if k == Z { return a }
+    return addk(a, big.int_of(k))
+}
+
+fn shr_c(x, s) {
+    if s == 0 { return x }
+    return fdiv_c(x, bit_shl(1, s))
+}
+
+fn rshr_c(x, s) {
+    if s == 0 { return x }
+    return shr_c(addk(x, bit_shl(1, s - 1)), s)
+}
+
+# (floor(num / den), remainder) for num >= 0, den >= 1; qmax: a structural bound on the quotient (-1: none)
+fn udiv(num, den, qmax) {
+    if num.lo < Z || den.lo < R1 { panic("udiv: num >= 0, den >= 1") }
+    if den.lo == den.hi && qmax < 0 { return udiv_c(num, big.int_of(den.lo)) }
+    let qcap = big.fdiv(num.hi, den.lo)
+    if qmax >= 0 {
+        qcap = big.bmin(qcap, R(qmax))
+    } else {
+        qcap = big.bmin(qcap, num.hi)
+    }
+    let qb = _ib(qcap)
+    if qb == 0 { return (zeros(bshape2(num, den)), num) }
+    let dens = []
+    for i in 0..qb {
+        let d = den
+        if big.shl(den.hi, i) >= big.LIM {
+            d = mink(den, big.int_of(big.shr(num.hi, i)) + 1)
+        }
+        push(dens, mulc(d, bit_shl(1, i)).w)
+    }
+    let (q, r, _f) = O.udiv(num.w, dens, qb)
+    let s = bshape2(num, den)
+    let qhi = big.fdiv(num.hi, den.lo)
+    if qmax >= 0 { qhi = big.bmin(qhi, R(qmax)) }
+    let q2 = iv(nd.bc(q, s), big.bmin(big.fdiv(num.lo, den.hi), qhi), qhi)
+    let r2 = iv(nd.bc(r, s), Z, big.bmin(num.hi, den.hi - R1))
+    return (q2, r2)
+}
+
+fn udivq(num, den, qmax) {
+    let (q, _r) = udiv(num, den, qmax)
+    return q
+}
+
+# round(a / b), ties away from zero, a constant b
+fn rdivs_c(a, b) {
+    let q = udiv_cq(addk(absval(a), bit_shr(b, 1)), b)
+    return _rdivs_tail(a, q)
+}
+
+fn rdivs_w(a, b) {
+    let q = udivq(add(absval(a), shr_c(b, 1)), b, -1)
+    return _rdivs_tail(a, q)
+}
+
+fn _rdivs_tail(a, q) {
+    if a.lo >= Z { return q }
+    let ng = ge(neg(a), 1)
+    return sub(q, mulc(mul(q, ng), 2))
+}
+
+# [(k, [s == k] bit) for k in s's range]
+fn onehot(s) {
+    if s.lo == s.hi { return [(big.int_of(s.lo), ones(s.w.s))] }
+    let lo = big.int_of(s.lo)
+    let hi = big.int_of(s.hi)
+    let g = []
+    push(g, zeros([]))                     # (unused: g[0] is s.lo's)
+    let k = lo + 1
+    while k <= hi {
+        push(g, ge(s, k))
+        k = k + 1
+    }
+    let out = []
+    k = lo
+    while k <= hi {
+        if k == lo {
+            push(out, (k, bnot(g[k + 1 - lo])))
+        } else {
+            if k == hi {
+                push(out, (k, g[k - lo]))
+            } else {
+                push(out, (k, fact(sub(g[k - lo], g[k + 1 - lo]), Z, R1)))
+            }
+        }
+        k = k + 1
+    }
+    return out
+}
+
+# sum_k oh_k vals[k] for constants vals (one per one-hot entry)
+fn pick(oh, vals) {
+    let same_ = true
+    for v in vals {
+        if v != vals[0] { same_ = false }
+    }
+    if same_ { return constf(oh[0].1.w.s, vals[0]) }
+    let terms = []
+    let lo = vals[0]
+    let hi = vals[0]
+    for i in 0..len(oh) {
+        let v = vals[i]
+        lo = min(lo, v)
+        hi = max(hi, v)
+        if v != 0 {
+            let sg = 1
+            if v < 0 { sg = -1 }
+            push(terms, (O.gate([(oh[i].1.w, sg)], [(O.k(abs(v)), 1)]), 1))
+        }
+    }
+    return ivi(O.lin(terms), lo, hi)
+}
+
+fn _ks(oh) {
+    let ks = []
+    for e in oh {
+        push(ks, e.0)
+    }
+    return ks
+}
+
+# trial divisors 2^(sv(k) + i), i < qb (sv(k) = k + sh), for a one-hot oh; any value >= cap where that would pass
+# cap (such a trial fails either way)
+fn dens(oh, qb, cap, sh) {
+    let out = []
+    if len(oh) <= 3 {
+        for i in 0..qb {
+            let vals = []
+            for e in oh {
+                push(vals, big.int_of(big.bmin(big.pow2(e.0 + sh + i), cap)))
+            }
+            push(out, pick(oh, vals).w)
+        }
+        return out
+    }
+    let vals = []
+    for e in oh {
+        push(vals, big.int_of(big.bmin(big.pow2(e.0 + sh), cap)))
+    }
+    let Pw = pick(oh, vals)
+    for i in 0..qb {
+        let c = Z - big.shr(Z - cap, i)
+        let d = Pw
+        if Pw.hi > c { d = mink(Pw, big.int_of(c)) }
+        push(out, mulc(d, bit_shl(1, i)).w)
+    }
+    return out
+}
+
+fn pow2(s) {
+    let oh = onehot(s)
+    let vals = []
+    for e in oh {
+        push(vals, bit_shl(1, e.0))
+    }
+    return pick(oh, vals)
+}
+
+# floor(x / 2^s) for a wire s >= 0 (oh: s's one-hot, [] to make it)
+fn shr_v(x, s, oh0) {
+    if s.lo < Z { panic("shr_v: s >= 0") }
+    if s.lo == s.hi { return shr_c(x, big.int_of(s.lo)) }
+    let oh = oh0
+    if len(oh) == 0 { oh = onehot(s) }
+    let off = Z
+    let shi = big.int_of(s.hi)
+    if x.lo < Z {
+        off = big.shl(big.shr(Z - x.lo, shi) + R1, shi)
+        if x.hi + off > big.LIM || _dens_fit(x.hi + off, s, oh) == false {
+            let ax = absval(x)
+            let (qa, ra) = _ushr_v(ax, s, oh)
+            let nq = neg(add(qa, ge(ra, 1)))
+            return select(ge(neg(x), 1), nq, qa)
+        }
+    }
+    let (q, _r) = _ushr_v(addr(x, off), s, oh)
+    if off != Z {
+        let vals = []
+        for e in oh {
+            push(vals, big.int_of(big.shr(off, e.0)))
+        }
+        return sub(q, pick(oh, vals))
+    }
+    return q
+}
+
+fn _dens_fit(hi, s, oh) {
+    let qb = _ib(big.shr(hi, big.int_of(s.lo)))
+    if len(oh) <= 3 || qb == 0 { return true }
+    let ph = big.bmin(big.pow2(big.int_of(s.hi)), hi + R1)
+    for i in 0..qb {
+        let c = Z - big.shr(Z - (hi + R1), i)
+        if big.shl(big.bmin(ph, c), i) > big.LIM { return false }
+    }
+    return true
+}
+
+# (floor(xo / 2^s), xo mod 2^s) for xo >= 0
+fn _ushr_v(xo, s, oh) {
+    let slo = big.int_of(s.lo)
+    let shi = big.int_of(s.hi)
+    let qb = _ib(big.shr(xo.hi, slo))
+    if qb == 0 { return (zeros(xo.w.s), xo) }
+    let (qw, rw, _f) = O.udiv(xo.w, dens(oh, qb, xo.hi + R1, 0), qb)
+    return (iv(qw, big.shr(xo.lo, shi), big.shr(xo.hi, slo)), iv(rw, Z, big.bmin(xo.hi, big.pow2(shi) - R1)))
+}
+
+fn rshr_v(x, s) {
+    if s.lo == s.hi { return rshr_c(x, big.int_of(s.lo)) }
+    let oh = onehot(s)
+    let vals = []
+    for e in oh {
+        if e.0 > 0 {
+            push(vals, bit_shl(1, e.0 - 1))
+        } else {
+            push(vals, 0)
+        }
+    }
+    let half = pick(oh, vals)
+    return shr_v(add(x, half), s, oh)
+}
+
+fn shl_v(x, s) {
+    return mul(x, pow2(s))
+}
+
+# bit length of x >= 0
+fn bitlen(x) {
+    if x.lo < Z { panic("bitlen: x >= 0") }
+    let nb = _ib(x.hi)
+    if nb == 0 { return zeros(x.w.s) }
+    let terms = []
+    for j in 0..nb {
+        if x.lo >= big.pow2(j) {
+            push(terms, (const(nd.full(x.w.s, 1)).w, 1))
+        } else {
+            for f in O.ge([(x.w, 1)], bit_shl(1, j)) {
+                push(terms, f)
+            }
+        }
+    }
+    return iv(O.lin(terms), R(_ib(x.lo)), R(nb))
+}
+
+# floor(sqrt(X)) for X >= 0, bit by bit
+fn isqrt(X) {
+    if X.lo < Z { panic("isqrt: X >= 0") }
+    let Rt = big.isqrt(X.hi)
+    let nb = _ib(Rt)
+    let root = zeros(X.w.s)
+    let kb = nb - 1
+    while kb >= 0 {
+        let cnd = addk(root, bit_shl(1, kb))
+        if cnd.hi > Rt + R1 {
+            if cnd.hi * cnd.hi > big.LIM { cnd = mink(cnd, big.int_of(Rt) + 1) }
+        }
+        let f = ge2(X, mul(cnd, cnd))
+        root = add(root, mulc(f, bit_shl(1, kb)))
+        root = iv(root.w, Z, big.bmin(root.hi, Rt))
+        kb = kb - 1
+    }
+    return iv(root.w, big.isqrt(X.lo), big.isqrt(X.hi))
+}
+
+# floor((x << k) / den) for x >= 0, den >= 1, streamed over x's bits
+fn udiv_shl(x, k, den) {
+    let nb = max(_ib(x.hi), 1)
+    let qb = _ib(big.fdiv(big.shl(x.hi, k), den.lo))
+    let (bw, _m) = O.ubits(x.w, nb)
+    let Rm = zeros(bshape2(x, den))
+    let terms = []
+    let n = nb + k
+    for i in 0..n {
+        if i < nb {
+            Rm = add(mulc(Rm, 2), ivi(bw[nb - 1 - i], 0, 1))
+        } else {
+            Rm = mulc(Rm, 2)
+        }
+        let f = ge2(Rm, den)
+        Rm = fact(sub(Rm, mul(den, f)), Z, den.hi - R1)
+        let j = nb + k - 1 - i
+        if j < qb { push(terms, (mulc(f, bit_shl(1, j)), 1)) }
+    }
+    let q = zeros(Rm.w.s)
+    if len(terms) > 0 { q = lin(terms) }
+    return iv(q.w, Z, big.fdiv(big.shl(x.hi, k), den.lo))
+}
+
+# floor(2^e / r) for r >= 1, streamed (the remainder stays below r)
+fn recip_pow2(r, e) {
+    let qb = _ib(big.fdiv(big.pow2(e), r.lo))
+    let Rm = constf(r.w.s, bit_shl(1, e - qb))
+    let terms = []
+    let i = qb - 1
+    while i >= 0 {
+        Rm = mulc(Rm, 2)
+        let f = ge2(Rm, r)
+        Rm = fact(sub(Rm, mul(r, f)), Z, r.hi - R1)
+        push(terms, (mulc(f, bit_shl(1, i)), 1))
+        i = i - 1
+    }
+    let q = lin(terms)
+    return iv(q.w, big.fdiv(big.pow2(e), r.hi), big.fdiv(big.pow2(e), r.lo))
+}
+
+# floor(sqrt(x << k)) for x >= 0, k even, digit by digit from x's bits
+fn isqrt_shl(x, k) {
+    let nb = max(_ib(x.hi), 1)
+    let (bw, _m) = O.ubits(x.w, nb)
+    let xb = []
+    let z = zeros(x.w.s)
+    let n = nb + k
+    if n % 2 != 0 { push(xb, z) }
+    let j = nb - 1
+    while j >= 0 {
+        push(xb, ivi(bw[j], 0, 1))
+        j = j - 1
+    }
+    for i in 0..k {
+        push(xb, z)
+    }
+    let R_ = zeros(x.w.s)
+    let root = zeros(x.w.s)
+    for i in 0..len(xb) / 2 {
+        R_ = lin([(R_, 4), (xb[2 * i], 2), (xb[2 * i + 1], 1)])
+        let trial = addk(mulc(root, 4), 1)
+        let f = ge2(R_, trial)
+        R_ = fact(sub(R_, mul(trial, f)), Z, big.pow2(i + 2))
+        root = fact(add(mulc(root, 2), f), Z, big.pow2(i + 1) - R1)
+    }
+    return iv(root.w, big.isqrt(big.shl(x.lo, k)), big.isqrt(big.shl(x.hi, k)))
+}
+
+# tbl[x - base] for x in [x.lo, x.hi] (a constant table)
+fn table(x, tbl, base) {
+    let lo = big.int_of(x.lo)
+    let hi = big.int_of(x.hi)
+    let f = []
+    for v in lo..hi + 1 {
+        push(f, tbl[v - base])
+    }
+    if len(f) == 1 { return constf(x.w.s, f[0]) }
+    let d1 = f[1] - f[0]
+    let fl = f[0]
+    let fh = f[0]
+    for v in f {
+        fl = min(fl, v)
+        fh = max(fh, v)
+    }
+    let t0 = constf(x.w.s, f[0])
+    let t1 = mulc(addk(x, 0 - lo), d1)
+    let G = [(t0.w, 1), (t1.w, 1)]
+    for j in 0..len(f) - 2 {
+        let c = f[j + 2] - 2 * f[j + 1] + f[j]
+        if c != 0 {
+            let pt = lo + 1 + j
+            push(G, (O.gate([(O.k(c), 1)], [(x.w, 1), (O.k(0 - pt), 1)]), 1))
+        }
+    }
+    return ivi(O.lin(G), fl, fh)
+}
+
+# ------------------------------------------------------------ the counter-based PRNG
+
+# prng_key(seed, ctr) for a wire ctr in [0, 2^32)
+fn key(seed, ctr) {
+    if ctr.lo < Z || ctr.hi >= big.pow2(32) { panic("key: ctr in [0, 2^32)") }
+    return ivi(O.key(seed, ctr.w), 0, O.M32)
+}
+
+# lowbias32((idx + key) mod 2^32) for constant indices (a W of values): (bits, m32, m16)
+fn hash(key, idx) {
+    return O.rnd(key.w, idx)
+}
+
+fn hval(h) {
+    let (bits, m32, m16) = h
+    return ivi(O.value32(bits, m32, m16), 0, O.M32)
+}
+
+# h mod 2^nb (nb <= 16)
+fn hlow(h, nb) {
+    let (bits, _a, _b) = h
+    let terms = []
+    for i in 0..nb {
+        push(terms, (O.mulc(bits[i], bit_shl(1, i)), 1))
+    }
+    return ivi(O.lin(terms), 0, bit_shl(1, nb) - 1)
+}
+
+# ------------------------------------------------------------ intref.iexp
+
+let LN2_S = 45426
+let F_S = 16
+let EXP_COEFFS = [127494503, 515997870, 1070942615, 1073682383]
+let EXP_STEPS = [5791437798775, 19424981095350, 35183521563550]
+
+# iexp(-nd) for nd >= 0 (Q16 in, Q30 out), as tfs/reglu_learn.py lowers it
+fn iexp_neg(nd_) {
+    let ZC = 32
+    let ndc = mink(nd_, ZC * LN2_S)
+    let (z, rr, zf) = O.udivc(ndc.w, LN2_S, 6)
+    let y = O.karr(nd.full(ndc.w.s, EXP_COEFFS[0]))
+    for i in 0..3 {
+        let p = O.lin([(O.mulpos(y, rr), -1)])
+        y = O.lin([(O.rshr(p, F_S, EXP_STEPS[i]), 1), (O.k(EXP_COEFFS[i + 1]), 1)])
+    }
+    let P = O.lin(O.cat2([(O.one(), 1)], zf[0]))
+    for i in 1..6 {
+        let Pb = O.gate([(P, 1)], zf[i])
+        P = O.lin([(P, 1), (O.mulc(Pb, bit_shl(1, bit_shl(1, i)) - 1), 1)])
+    }
+    let num = O.lin([(O.mulc(y, 2), 1), (P, 1)])
+    let ds = []
+    for i in 0..31 {
+        let cap = bit_shl(1, 32 - i)
+        let Pc = P
+        if cap < bit_shl(1, ZC) { Pc = O.lin([(P, 1), (O.relu([(P, 1), (O.k(0 - cap), 1)]), -1)]) }
+        push(ds, O.mulc(Pc, bit_shl(1, i + 1)))
+    }
+    let (e, _r, _f) = O.udiv(num, ds, 31)
+    return ivi(e, 0, bit_shl(1, 30))
+}
+
+# ------------------------------------------------------------ finishing
+
+# the number of violated assumptions this step (a scalar)
+fn domain() {
+    if len(viol) == 0 { return zeros([]) }
+    return sumax(cat(viol, 0), -1)
+}

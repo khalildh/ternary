@@ -1,0 +1,129 @@
+# Part-level cases for the hash tests (tests/test_tbuild.py): the training parts at small shapes, the same calls as
+# tfs/tbuild/pcases.py makes on the Python lowering. Usage: pcases.tern NAME OUTDIR
+
+import nd
+import builder as B
+import lo as L
+import parts as P
+import consts as K
+
+let I32M = K.I32M
+
+fn Pt(s, lo, hi) {
+    return L.ivi(L.port(s), lo, hi)
+}
+
+# reglu_tick.amax
+fn amax(D) {
+    return K.fdiv(bit_shl((K.isqrt_int(D) + 1) * K.G_MAX, 9), 127)
+}
+
+fn case_inorm(outs) {
+    let x = Pt([2, 8], 0 - I32M, I32M)
+    let g = Pt([8], 0 - K.G_MAX, K.G_MAX)
+    let h = P.inorm(x, g, 8, amax(8))
+    for v in [h.q, h.a, h.rms, h.s, h.z, h.r, h.v] {
+        push(outs, v)
+    }
+    let dy = Pt([2, 8], 0 - I32M, I32M)
+    let (dx, dg) = P.inorm_bwd(x, g, dy, h.s, h.z, h.r, 8)
+    push(outs, dx)
+    push(outs, dg)
+}
+
+fn case_softmax(outs) {
+    push(outs, P.softmax_grad(Pt([2, 5], 0 - I32M, I32M), Pt([2], 0, 4)))
+}
+
+fn case_lin(outs) {
+    let x = Pt([1, 8], 0 - I32M, I32M)
+    let g = Pt([8], 0 - K.G_MAX, K.G_MAX)
+    let h = P.inorm(x, g, 8, amax(8))
+    let W = Pt([24, 8], -127, 127)
+    let e = Pt([24], 1, K.E_MAX)
+    let y = P.lin(h.q, h.a, W, e, 20, K.QKV_MAX)
+    push(outs, y)
+    let (o8, ao) = P.quant(y)
+    push(outs, o8)
+    push(outs, ao)
+    push(outs, P.lin_res(o8, ao, Pt([8, 24], -127, 127), Pt([8], 1, K.E_MAX), 16, I32M, x))
+    push(outs, P.ternary(y, 2))
+}
+
+fn case_codes(outs) {
+    let F = 2
+    let pc = Pt([1, 2 * F], 0 - K.P_MAX, K.P_MAX)
+    let (c8, ac, nn) = P.codes(pc, F)
+    let (xy, axy) = P.pair(c8, ac, F)
+    let xm = Pt([1, 8], 0 - I32M, I32M)
+    let x2 = P.cube(xy, axy, Pt([8, F * F], -127, 127), Pt([8], 1, K.E_MAX), xm, 8)
+    for v in [c8, ac, nn, xy, axy, x2] {
+        push(outs, v)
+    }
+    let dxy = Pt([1, F * F], 0 - I32M, I32M)
+    push(outs, P.codes_bwd(dxy, c8, ac, pc, nn, F))
+}
+
+fn case_lindx(outs) {
+    let key = L.key(5 + bit_shl(1, 32), Pt([], 0, bit_shl(1, 30)))
+    let dY = Pt([1, 24], 0 - I32M, I32M)
+    push(outs, P.lin_dx(dY, Pt([24], 1, K.E_MAX), Pt([24, 8], -127, 127), 0, key))
+    push(outs, P.lin_dx(Pt([1, 8], 0 - I32M, I32M), Pt([8], 1, K.E_MAX), Pt([8, 4], -127, 127), K.sqd(8), key))
+}
+
+fn case_sched(outs) {
+    let t = Pt([], 0, bit_shl(1, 20))
+    let sc = P.sched(t, 20, 3)
+    push(outs, sc)
+    push(outs, P.scaled(8589935, sc))
+    push(outs, P.sched(t, 6200, 0))
+}
+
+fn case_srm(outs) {
+    let M36 = bit_shl(1, K.LIMB) - 1
+    let t1 = Pt([], 0, bit_shl(1, 20))
+    let key = L.key(7 + bit_shl(1000, 32), t1)
+    let lr = P.scaled(4294967, P.sched(Pt([], 0, bit_shl(1, 20)), 20, 3))
+    let lrwd = L.udiv_cq(lr, K.WD_DIV)
+    let gmul = Pt([], 0, bit_shl(1, 16))
+    let r2lo = Pt([1], 0, M36)
+    let r2hi = Pt([1], 0, M36)
+    let c = Pt([], 0, bit_shl(1, 32))
+    let Pm = Pt([1, 8], 0 - K.QMAX16, K.QMAX16)
+    let G = Pt([1, 8], 0 - I32M, I32M)
+    let m = Pt([1, 8], -32767, 32767)
+    let e = Pt([1], 1, K.E_MAX)
+    let o = P.srm_update(Pm, G, P.nst(r2lo, r2hi, c), m, P.rate(lr, lrwd, gmul),
+        P.scale(0, true, e, K.QMAX16), key)
+    for v in [o.P, o.m, o.e, o.r2lo, o.r2hi, o.c, P.w8(o.P)] {
+        push(outs, v)
+    }
+    let Pg = Pt([1, 8], 0 - K.G_MAX, K.G_MAX)
+    let Gg = Pt([1, 8], 0 - I32M, I32M)
+    let mg = Pt([1, 8], -32767, 32767)
+    let o2 = P.srm_update(Pg, Gg, P.nst(r2lo, r2hi, c), mg,
+        P.rate(lr, L.zeros([]), gmul), P.scale(16, false, e, K.QMAX16), key)
+    for v in [o2.P, o2.m, o2.r2lo, o2.r2hi, o2.c] {
+        push(outs, v)
+    }
+}
+
+let a = args()
+L.reset()
+let outs = []
+let name = a[0]
+if name == "inorm" { case_inorm(outs) }
+if name == "softmax" { case_softmax(outs) }
+if name == "lin" { case_lin(outs) }
+if name == "codes" { case_codes(outs) }
+if name == "lindx" { case_lindx(outs) }
+if name == "sched" { case_sched(outs) }
+if name == "srm" { case_srm(outs) }
+let ws = []
+for o in outs {
+    push(ws, nd.flat(o.w))
+    print(o.lo, o.hi)
+}
+let pw = B.port_wires()
+B.dump_raw(a[1])
+print(B.finish(nd.mk(pw, [len(pw)]), nd.cat(ws, 0), a[1]))

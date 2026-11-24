@@ -1,0 +1,417 @@
+# The ReGLU program builder (tfs/flat_reglu.py's Builder), in tern: gates v[o] = (sum +-v) relu(sum +-v), int64
+# constant cells, constant folding, dead-code elimination and the program arrays, wire for wire as the Python
+# builder numbers them, so the two give the same program SHA-256 (tfs/packed_reglu.program_digest).
+#
+# One builder per process (module state). Memory: per wire one int (its constant's index, 0 for a gate or an
+# input), per gate three ints (its wire, its first edge, its left-edge count), per edge one int (wire * 2, + 1 for
+# a -1 coefficient): no per-gate objects.
+
+import nd
+import big
+
+let nw = 0
+let wk = ints_zeros(1024)          # wire -> constant index + 1 (0: not a constant)
+let cvals = [0]                    # constant index -> value
+let cmap = map_new()               # value -> wire
+let ngate = 0
+let gout = ints_zeros(1024)
+let gptr = ints_zeros(1025)
+let gnl = ints_zeros(1024)
+let nedge = 0
+let ew = ints_zeros(4096)
+let pins = ints_zeros(16)
+let npin = 0
+let ZERO = 0
+let ONE = 1
+let I61 = bit_shl(1, 61)
+let I31 = bit_shl(1, 31)
+
+fn _grow(a, need) {
+    if need <= len(a) { return a }
+    let n = max(need, 2 * len(a))
+    let b = ints_zeros(n)
+    for i in 0..len(a) {
+        b[i] = a[i]
+    }
+    return b
+}
+
+fn allocate(n) {
+    let start = nw
+    nw = nw + n
+    wk = _grow(wk, nw)
+    return start
+}
+
+fn inputs(n) {
+    let a = nd.arange(allocate(n), n)
+    pins = _grow(pins, npin + n)
+    for i in 0..n {
+        pins[npin + i] = a.d[i]
+    }
+    npin = npin + n
+    return a
+}
+
+# every input wire allocated so far, in order
+fn port_wires() {
+    return pins[0..npin]
+}
+
+fn _newconst(v) {
+    let w = allocate(1)
+    push(cvals, v)
+    wk[w] = len(cvals) - 1
+    map_set(cmap, v, w)
+    return w
+}
+
+fn const(v) {
+    match map_get(cmap, v) {
+        Some(w) => { return w }
+        None => { return _newconst(v) }
+    }
+}
+
+fn kw(v) {
+    return nd.scalar(const(v))
+}
+
+# const of an array of values (np.unique: new constants in increasing order of value)
+fn const_arr(vals) {
+    let n = len(vals.d)
+    let u = []
+    for i in 0..n {
+        push(u, vals.d[i])
+    }
+    sort(u)
+    let prev = 0
+    for i in 0..len(u) {
+        if i == 0 || u[i] != prev {
+            const(u[i])
+        }
+        prev = u[i]
+    }
+    let d = ints_zeros(n)
+    for i in 0..n {
+        d[i] = const(vals.d[i])
+    }
+    return nd.mk(d, vals.s)
+}
+
+fn is_const(w) {
+    return wk[w] != 0
+}
+
+fn value(w) {
+    return cvals[wk[w]]
+}
+
+fn reset() {
+    nw = 0
+    wk = ints_zeros(1024)
+    pins = ints_zeros(16)
+    npin = 0
+    cvals = [0]
+    cmap = map_new()
+    ngate = 0
+    gout = ints_zeros(1024)
+    gptr = ints_zeros(1025)
+    gnl = ints_zeros(1024)
+    nedge = 0
+    ew = ints_zeros(4096)
+    ZERO = _newconst(0)
+    ONE = _newconst(1)
+}
+
+fn _check64(r, what) {
+    if r >= big.I64 || r < big.ZERO - big.I64 { panic(format("OverflowError: Constant {} overflow", what)) }
+    return big.int_of(r)
+}
+
+# the exact sum of a row's constant terms; (known, value)
+fn _csum(cols, cs, r) {
+    for c in cols {
+        if is_const(c[r]) == false { return (false, 0) }
+    }
+    let acc = 0
+    let wide = false
+    let racc = big.ZERO
+    for j in 0..len(cols) {
+        let v = cvals[wk[cols[j][r]]] * cs[j]
+        if wide == false && abs(v) < I61 && abs(acc) < I61 {
+            acc = acc + v
+        } else {
+            if wide == false {
+                racc = rational(acc)
+                wide = true
+            }
+            racc = racc + rational(v)
+        }
+    }
+    if wide { acc = _check64(racc, "affine") }
+    return (true, acc)
+}
+
+# a batch of n gates: left / right columns (ints of n wires each), coefficients per column; the output wires
+fn gate_cols(left, lc, right, rc, n) {
+    let out = ints_zeros(n)
+    let kind = ints_zeros(n)           # 0 live, 1 zero, 2 folded, 3 alias
+    let fv = ints_zeros(n)
+    let nf = 0
+    let nlive = 0
+    let nl = len(left)
+    for r in 0..n {
+        let (kl, lv) = _csum(left, lc, r)
+        let (kg, gv) = _csum(right, rc, r)
+        if (kl && lv == 0) || (kg && gv <= 0) {
+            kind[r] = 1
+            out[r] = ZERO
+        } else {
+            if kl && kg {
+                kind[r] = 2
+                if abs(lv) < I31 && abs(gv) < I31 {
+                    fv[r] = lv * gv
+                } else {
+                    fv[r] = _check64(rational(lv) * rational(gv), "ReGLU")
+                }
+                nf = nf + 1
+            } else {
+                if nl == 1 && kg && gv == 1 && lc[0] == 1 {
+                    kind[r] = 3
+                    out[r] = left[0][r]
+                } else {
+                    nlive = nlive + 1
+                }
+            }
+        }
+    }
+    if nf > 0 {
+        let u = ints_zeros(nf)
+        let j = 0
+        for r in 0..n {
+            if kind[r] == 2 {
+                u[j] = fv[r]
+                j = j + 1
+            }
+        }
+        let ws = const_arr(nd.mk(u, [nf]))
+        j = 0
+        for r in 0..n {
+            if kind[r] == 2 {
+                out[r] = ws.d[j]
+                j = j + 1
+            }
+        }
+    }
+    if nlive > 0 {
+        let id = allocate(nlive)
+        let ng = len(right)
+        let per = nl + ng
+        gout = _grow(gout, ngate + nlive)
+        gnl = _grow(gnl, ngate + nlive)
+        gptr = _grow(gptr, ngate + nlive + 1)
+        ew = _grow(ew, nedge + nlive * per)
+        let lneg = ints_zeros(nl)
+        let gneg = ints_zeros(ng)
+        for j in 0..nl {
+            if lc[j] < 0 { lneg[j] = 1 }
+        }
+        for j in 0..ng {
+            if rc[j] < 0 { gneg[j] = 1 }
+        }
+        for r in 0..n {
+            if kind[r] == 0 {
+                out[r] = id
+                gout[ngate] = id
+                gptr[ngate] = nedge
+                gnl[ngate] = nl
+                for j in 0..nl {
+                    ew[nedge] = 2 * left[j][r] + lneg[j]
+                    nedge = nedge + 1
+                }
+                for j in 0..ng {
+                    ew[nedge] = 2 * right[j][r] + gneg[j]
+                    nedge = nedge + 1
+                }
+                ngate = ngate + 1
+                gptr[ngate] = nedge
+                id = id + 1
+            }
+        }
+    }
+    return out
+}
+
+# Ops.gate: (sum L) relu(sum G) over terms (W, +-1) broadcast to one shape
+fn gate(L, G) {
+    let ws = []
+    for t in L {
+        push(ws, t.0)
+    }
+    for t in G {
+        push(ws, t.0)
+    }
+    let s = nd.bshape_all(ws)
+    let n = nd.size(s)
+    let left = []
+    let lc = []
+    let right = []
+    let rc = []
+    for t in L {
+        push(left, nd.bc(t.0, s).d)
+        push(lc, t.1)
+    }
+    for t in G {
+        push(right, nd.bc(t.0, s).d)
+        push(rc, t.1)
+    }
+    return nd.mk(gate_cols(left, lc, right, rc, n), s)
+}
+
+# ow (what 0) or lp and gp (what 1) of the live gates, saved one array at a time (the peak stays near the store)
+fn _save_gates(dir, need, live, what) {
+    if what == 0 {
+        let ow = ints_zeros(live)
+        let k = 0
+        for g in 0..ngate {
+            if need[gout[g]] != 0 {
+                ow[k] = need[gout[g]] - 1
+                k = k + 1
+            }
+        }
+        save_ints(dir + "/ow.npy", ow)
+        return ()
+    }
+    let lp = ints_zeros(live + 1)
+    let k = 0
+    let a = 0
+    for g in 0..ngate {
+        if need[gout[g]] != 0 {
+            a = a + gnl[g]
+            k = k + 1
+            lp[k] = a
+        }
+    }
+    save_ints(dir + "/lp.npy", lp)
+    lp = ints_zeros(0)
+    let gp = ints_zeros(live + 1)
+    k = 0
+    a = 0
+    for g in 0..ngate {
+        if need[gout[g]] != 0 {
+            a = a + gptr[g + 1] - gptr[g] - gnl[g]
+            k = k + 1
+            gp[k] = a
+        }
+    }
+    save_ints(dir + "/gp.npy", gp)
+    return ()
+}
+
+# the left (side 0) or right (side 1) edges' wires (what 0) or coefficients (what 1)
+fn _save_edges(dir, need, n, side, what) {
+    let out = ints_zeros(n)
+    let a = 0
+    for g in 0..ngate {
+        if need[gout[g]] != 0 {
+            let e0 = gptr[g]
+            let e1 = gptr[g] + gnl[g]
+            if side == 1 {
+                e0 = e1
+                e1 = gptr[g + 1]
+            }
+            for e in e0..e1 {
+                if what == 0 {
+                    out[a] = need[bit_shr(ew[e], 1)] - 1
+                } else {
+                    out[a] = 1 - 2 * bit_and(ew[e], 1)
+                }
+                a = a + 1
+            }
+        }
+    }
+    let names = ["li", "lc", "gi", "gc"]
+    save_ints(dir + "/" + names[2 * side + what] + ".npy", out)
+    return ()
+}
+
+# (program arrays) dead-code elimination from the outputs and inputs, wires renumbered in order; each array is saved
+# as dir/<name>.npy (int64), the arrays of tfs/flat_reglu.Builder.finish
+fn finish(inp, outp, dir) {
+    let need = ints_zeros(nw)
+    for i in 0..len(outp.d) {
+        need[outp.d[i]] = 1
+    }
+    for i in 0..len(inp.d) {
+        need[inp.d[i]] = 1
+    }
+    let g = ngate - 1
+    let live = 0
+    let nlive_e = 0
+    let nl_e = 0
+    while g >= 0 {
+        if need[gout[g]] != 0 {
+            live = live + 1
+            for e in gptr[g]..gptr[g + 1] {
+                need[bit_shr(ew[e], 1)] = 1
+            }
+            nlive_e = nlive_e + gptr[g + 1] - gptr[g]
+            nl_e = nl_e + gnl[g]
+        }
+        g = g - 1
+    }
+    let nr = 0
+    for w in 0..nw {
+        if need[w] != 0 {
+            nr = nr + 1
+            need[w] = nr                   # new index + 1
+        }
+    }
+    let initial = ints_zeros(nr)
+    for w in 0..nw {
+        if need[w] != 0 && wk[w] != 0 {
+            initial[need[w] - 1] = cvals[wk[w]]
+        }
+    }
+    save_ints(dir + "/initial.npy", initial)
+    initial = ints_zeros(0)
+    let ret = ints_zeros(nr)
+    for w in 0..nw {
+        if need[w] != 0 { ret[need[w] - 1] = w }
+    }
+    save_ints(dir + "/retained.npy", ret)              # the builder wire of each final wire (provenance)
+    ret = ints_zeros(0)
+    let fw = ints_zeros(len(inp.d))
+    for i in 0..len(inp.d) {
+        fw[i] = need[inp.d[i]] - 1
+    }
+    let yw = ints_zeros(len(outp.d))
+    for i in 0..len(outp.d) {
+        yw[i] = need[outp.d[i]] - 1
+    }
+    _save_gates(dir, need, live, 0)
+    _save_gates(dir, need, live, 1)
+    _save_edges(dir, need, nl_e, 0, 0)
+    _save_edges(dir, need, nl_e, 0, 1)
+    _save_edges(dir, need, nlive_e - nl_e, 1, 0)
+    _save_edges(dir, need, nlive_e - nl_e, 1, 1)
+    save_ints(dir + "/fw.npy", fw)
+    save_ints(dir + "/yw.npy", yw)
+    return (live, nr, nlive_e)
+}
+
+reset()
+
+# (debugging) the raw gate store before dead-code elimination: dir/raw_{gout,gptr,gnl,ew}.npy
+fn dump_raw(dir) {
+    save_ints(dir + "/raw_gout.npy", gout[0..ngate])
+    save_ints(dir + "/raw_gptr.npy", gptr[0..ngate + 1])
+    save_ints(dir + "/raw_gnl.npy", gnl[0..ngate])
+    save_ints(dir + "/raw_ew.npy", ew[0..nedge])
+    let cw = ints_zeros(nw)
+    for w in 0..nw {
+        cw[w] = wk[w]
+    }
+    save_ints(dir + "/raw_wk.npy", cw)
+}
