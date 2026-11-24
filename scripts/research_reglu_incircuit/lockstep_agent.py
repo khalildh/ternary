@@ -67,7 +67,7 @@ def main():
         TR.load_batch(M, tok, tgt, shift)
         for ex in exs:
             for r in ('tok', 'tgt', 'shift'):
-                ex.region(r)[...] = M[r]
+                ex.region(r)[:cfg.N] = M[r]
         secs, bad, t1 = [0.0, 0.0], None, time.time()
         for tau in range(sh.ticks):
             fs = []

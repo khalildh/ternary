@@ -43,7 +43,7 @@ def train_step(u, rng, skip=True):
         _, W = TR.tick(sh, M, tau)
         touched = sorted({r for key, _, _ in W.w for r in RM.regions_of_ref_key(u.lay, key)})
         nregs, _ = TK.regs_of(sh, (tau + 1) % sh.ticks)
-        rb = [k for k, v in nregs.items() if ex.reg(k) != v]
+        rb = [k for k, v in nregs.items() if ex.reg(k) != v] if tau < sh.ticks - 1 else []   # (then idle)
         dr = RM.diff_regions(ex, M, touched)
         if any(f.values()) or ex.reg('dom') or rb or dr:
             raise AssertionError(f'train tick {tau}: faults {f} dom {ex.reg("dom")} registers {rb[:5]} regions {dr[:5]}')
@@ -70,6 +70,7 @@ def graph_of(u, mode):
 def run(u, emit, mode='inline', seed=10):
     ex = u.ex
     r = u.lockstep(CASE, mode, U.shipped(mode))
+    before = r['logits_sha256']
     emit(dict(phase='1 answer (live slot 0 = step_06000) vs the shipped program', **r))
     live = {k: ex.region(k)[list(ML.LIVE)].copy() for k in u.lay.versioned}
     r = train_step(u, np.random.default_rng(1000 + seed))
@@ -83,5 +84,7 @@ def run(u, emit, mode='inline', seed=10):
     g = graph_of(u, mode)
     r = u.lockstep(CASE, mode, g)
     r['pinned_version'] = ex.reg('aver')
+    r['logits_differ_from_phase_1'] = r['logits_sha256'] != before
+    r['live_slots_differ'] = not np.array_equal(ex.region('Pw')[0], ex.region('Pw')[1])
     emit(dict(phase='4 answer again (pinned live slot 1 = the trained weights) vs compile_graph with them', **r))
     assert r['pinned_version'] == 1

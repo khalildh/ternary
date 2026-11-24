@@ -316,3 +316,23 @@ def test_d128_intervals():
     """the interval-only pass at the agent's shape finds no interval past the lowering's bound (no gates kept)."""
     sh = TR.Shape(HY.Cfg(85, 128, 4, 4, 8, 4, 16, 40), latent=1, kw=4)
     assert TK.dry_run(sh) == []
+
+
+def test_unified_answers_like_the_shipped_agent():
+    """the unified program (the agent and its trainer, one program at d128) answers a recorded conversation in
+    lockstep with the shipped program at every microtick, in inline and token delivery (one register), dom = 0, the
+    forward always on the actor's own key block (skips without the checkpoint, the nets or the shipped programs;
+    builds the 8 M-gate program: about 15 s and 2.7 GB)."""
+    from tfs import reglu_lens as RL
+    from tfs import reglu_unified as U
+    ck = U.SELFIMPROVE / 'build/reglu_selfimprove/agent_step06000'
+    if not ck.exists() or not all(RL.source(k).exists() for k in ('data', 'clock', 'phase')):
+        pytest.skip('the agent checkpoint / nets are not here')
+    try:
+        progs = {m: U.shipped(m) for m in ('inline', 'token')}
+    except FileNotFoundError:
+        pytest.skip('the shipped programs are not here')
+    u = U.Unified(ck)
+    for mode, prog in progs.items():
+        r = u.lockstep(('nested', 0, 12, 0), mode, prog)
+        assert r['ok'] and r['dom'] == 0 and r['forbidden_shipped'] == 0, r
