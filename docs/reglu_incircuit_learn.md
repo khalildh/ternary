@@ -450,7 +450,7 @@ executor fault, and the forward always on the actor's own key block.
 | the 424 in-range held-out tasks | inline / token | 111,112 / 114,040 | **424 / 424** each |
 | the 60 sealed tasks (the paper's failing nested tasks) | inline / token | 18,780 / 19,140 | **0 / 60** each, the paper's result |
 
-That is 1,007 conversations and 273,038 microticks, all equal to the shipped program. The recorded set's microtick
+That is 1,007 conversations and 273,569 microticks, all equal to the shipped program. The recorded set's microtick
 counts are the self-improve inference gate's (3,469 and 3,559). Results: `docs/results/reglu_incircuit/
 unified_recorded.jsonl`, `unified_tasks.jsonl`. `test_shared_forward_on_agent` and
 `test_unified_answers_like_the_shipped_agent` re-check a part of this.
