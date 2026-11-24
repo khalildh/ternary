@@ -32,7 +32,7 @@ Code: `tfs/reglu_tick_ref.py` (the tensor reference: the schedule of ticks over 
 | builder | the 7.9 M-gate tick builds with the current Python builder in 14 s at 2.8 GB peak | measured |
 | intervals at d128 | the first d128 build refused (a one-hot pick bounded at T × a row: 2^65.3); fixed with the other site an interval-only pass found (`size_tick.py --dry`, 10 s); the pass is now clean | measured |
 | F = 8 FFN backward | **fixed**: built and exact. The F ≤ 4 programs are byte-identical to main's | measured |
-| one program for the agent and its training | designed ([The unified program](#the-unified-program)); the shared forward is **exact**: the agent's decode under its actor masks = `Trainer.forward` on actor-local windows = the training F unit on owner-addressed blocks, 1,167 rows of 26 recorded runs | measured (forward); design (rest) |
+| one program for the agent and its training | **built** ([Answer mode](#answer-mode-the-unified-program-built)): 7,975,998 gates. 1,007 conversations match the shipped agent at every microtick (424 / 424 in-range, 0 / 60 sealed, in both delivery modes, now one register). Training in it equals `Trainer.step` with skipping on and off. A combined answer, train, adopt, answer run passes | measured |
 | clipping norm at d128 | **found**: the batched lowering's `sq_shift` overflows past 2¹⁴ entries per tensor (the agent's qkv has 49,152). The tick's split form builds and is exact | measured |
 
 ## The constraint, and how the design meets it
@@ -393,9 +393,104 @@ tick, and the memory is part of the state.
 | **time per step** (C executor, one thread) | **188.7 s** evaluating every gate (the Python-gathered run took 208.5 s); **63.0 s** skipping disabled units (estimate was ≈ 66–70 s). A 200-step trajectory is ≈ 3.5 h with skipping |
 | memory | peak 3.3 GB for the build plus two executors and the reference |
 
+## Answer mode: the unified program, built
+
+Status: **built and exact.** The code is `tfs/reglu_agent.py`, with answer mode in `tfs/reglu_tick.py` and its
+layout in `tfs/reglu_mem_layout.py`. The harness and replay are `tfs/reglu_unified.py` and
+`scripts/research_reglu_incircuit/unified_run.py`; the combined run is `tfs/reglu_unified_combined.py`. The paper's
+agent and its trainer are now **one** program at the agent's shape, the same gates every tick. A mode register
+(idle / train / answer) picks each tick's work.
+
+**What is in the one program.**
+
+- **The agent's control.** This is compile_graph's state machine without the transformer block: the actor
+  controller, the clock's decision (argmax, forced copies, the token / owner / position / copy memories, the mask), the
+  six-phase microtick machine, and the skill with its result port and projection.
+  - The four compiled nets are imported gate for gate from their exported levels (19,091 + 2,085 + 360 × 2 + 280 + 208
+    gates).
+  - The glue between them (packs, takes, muxes, the projection, the fault maximum) is written as compile_graph writes
+    it, op for op.
+  - It runs in the S unit every tick and holds its state when not answering.
+- **The imported nets carry no intervals.** Interval arithmetic cannot see that their eq tests' outputs are bits, and
+  their bounds explode within a few levels. Their arithmetic is checked int64 at run time, as in the shipped program,
+  and every output is held to its domain by an `assume` counted in `dom`. Bits are held to [0, 1], so the glue's
+  selects are compile_graph's muxes exactly. `dom` stayed 0 in every run below.
+- **The transformer block is the training F unit.** On a block microtick, F runs at the actor's row N + owner·T +
+  local. Its key block is (layer, owner) and its mask is [slot ≤ local].
+  - The token comes from the agent's latch.
+  - The skill's shift is written to the shift row on the block-0 microtick and added after block CUT.
+  - The weights are read from the conversation's pinned live version (`wver`).
+- **The logits are the H unit's forward on the finish microtick,** written to memory.
+- **The delivery mode** (inline, token, zero), three programs in the shipped artifacts, is one register (`dmode`).
+- **Defaults** (configurable in `Layout`): 16 owner blocks of 40 slots, with a fault when an actor goes past either;
+  mode switches at step and token boundaries only.
+- **Gates.** The program is **7,975,998 gates**, against an estimate of ≈ 8.0 M: the training units' 7,936,431 plus
+  ≈ 40 k for the agent's control. The build takes 14.6 s, and the interval-only pass is clean.
+
+**Forbidden attention is zero by construction, and that is checked.** At every block microtick the harness asserts
+that the forward's key-block address register equals the actor's own block, (layer · N_total + N + owner · T) · D, and
+that its row and position are the actor's. The keys of any other actor are therefore never read. The shipped program's
+probabilities on every key outside the actor are 0, and the unified program's beyond the query's slot are 0; both are
+compared at every block microtick.
+
+**The replay against the shipped agent.** "The same" is defined under the layout map in `tfs/reglu_unified.py`. At
+every microtick, every agent state value both programs hold must be equal, and so must the logits. On block
+microticks the block residual, the K/V row written (levels × unit) and the attention probabilities over the actor's
+own keys must be equal too, and on finish microticks xlast. It follows that the tokens, owners, positions, forced
+flags, the registers at every commit, the skill events, the public answer, halt, fault and the microticks to halt are
+all equal. Each conversation is compared against the shipped program of its delivery mode (`inline.npz`, `token.npz`,
+`zero.npz`, SHA-256 checked).
+
+The paper's agent is `step_06000` in live slot 0. Every row below ran in lockstep at every microtick, with `dom` = 0, no
+executor fault, and the forward always on the actor's own key block.
+
+| conversations | modes | microticks | correct (exact public answer, halted, no fault) |
+|---|---|---:|---|
+| the 13 recorded (traces, the counterexample, two held-out tasks per family) | inline / token / zero | 3,469 / 3,559 / 3,469 | 12 / 12 / 2 of 13 (the counterexample `nested(0 + 16)` fails, as in the paper; zero is the skill-disabled control) |
+| the 424 in-range held-out tasks | inline / token | 111,112 / 114,040 | **424 / 424** each |
+| the 60 sealed tasks (the paper's failing nested tasks) | inline / token | 18,780 / 19,140 | **0 / 60** each, the paper's result |
+
+That is 1,007 conversations and 273,569 microticks, all equal to the shipped program. The recorded set's microtick
+counts are the self-improve inference gate's (3,469 and 3,559). Results: `docs/results/reglu_incircuit/
+unified_recorded.jsonl`, `unified_tasks.jsonl`. `test_shared_forward_on_agent` and
+`test_unified_answers_like_the_shipped_agent` re-check a part of this.
+
+**Training is still exact in the unified program.** One step from `step_06000` ran in the unified program (`lockstep_agent.py --unified`, `unified_train.json`), with
+answer mode compiled in and idle. All 6,381 ticks matched: the skipping and non-skipping executors were bit-identical,
+the registers equalled the decode, `dom` = 0 with no fault, and every region the reference wrote was equal. The end
+state equals `Trainer.step`.
+
+**The combined run** (`unified_run.py combined`, `docs/results/reglu_incircuit/unified_combined.jsonl`):
+
+
+1. **Answer** `nested(0 + 12)` inline with live slot 0 (`step_06000`), in lockstep with the shipped program: 313
+   microticks, answer 80, correct.
+2. **Train one step** of the candidate (version 2) in the same program. Every tick matched the reference, the end
+   state equals `Trainer.step` (t = 6001, gmul 11,930), and the live versions are unchanged.
+3. **The judge adopts.** It copies the candidate into live slot 1 and flips the pointer. These are host writes; the
+   program has no port that can write a live slot, and `test_executor_faults` shows the executor refusing a write aimed
+   at one.
+4. **Answer again.** The new conversation pinned live slot 1. It ran in lockstep with compile_graph's program (the
+   shipped construction) built with the trained weights: 313 microticks, the same answer, and logits that differ from
+   step 1's, so the new weights are the ones in use.
+
+**Time.** The C executor runs on one thread. The machine was shared during these runs (load average ≈ 6, other jobs running),
+so these are measurements, not benchmarks.
+
+| | every gate evaluated | skipping disabled units |
+|---|---:|---:|
+| one answered token (6 microticks; the 13 recorded, inline) | 218.7 ms | **≈ 20–21 ms** (the 1,007 conversations above: 19.6–21.4 ms) |
+| one training step (6,381 ticks, from `step_06000`) | 230.8 s | **77.9 s** (the training-only program: 188.7 s and 63.0 s, measured earlier on a quieter machine) |
+| build | 15.2 s, 2.66 GB peak, 8.29 M wires, 25.7 M edges | |
+
+A token costs about 11× less with skipping, because an answer microtick runs one unit: F or H, plus the always-on S
+unit.
+
 ## The unified program
 
-Status: **design, for review.** One shared piece is checked: the forward. The program itself is not built.
+Status: the design below; **built**, see [Answer mode](#answer-mode-the-unified-program-built) above. Where the built
+program differs: the imported nets' outputs are held to their domains by assumes, and the shift is written to memory
+for the CUT block.
 
 The aim is **one** ReGLU program, the same gates every tick, that is three things at once:
 
@@ -589,8 +684,9 @@ sweeps or only run between steps.
 3. **Addresses:** every port's address is computed by gates from the task registers. The token-dependent rows avoid
    a two-tick pipeline: they are taken through the token's one-hot.
 4. **Z** (fuzzer, labeler, buffer in gates): designed above, not lowered.
-5. **One function with inference:** designed in [The unified program](#the-unified-program) below. Its shared
-   forward is checked; the program itself is not built.
+5. **One function with inference:** built ([Answer mode](#answer-mode-the-unified-program-built)). Not built: the Z
+   units (task generator, labeler, buffer in gates), co-scheduling, and answer conversations in more than one owner set
+   at a time.
 6. **Long runs.** The reference was compared over 2–3 steps at the agent's shape and the gate tick over 2 steps at tiny
    shapes. Long-run domains (gains |g| ≤ 16, row scales < 2²⁹, the declared sum ranges) are counted in `dom` but not
    yet exercised.

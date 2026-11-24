@@ -126,6 +126,8 @@ class Unified:
         NL, T, N = sh.NL, sh.T, sh.N
         Nt = N + self.lay.NA
         ticks, blocks, stopped, secs = 0, 0, False, 0.0
+        import hashlib
+        lh = hashlib.sha256()
         for _ in range(limit * (NL + 2) + 1):
             pre_owner, pre_local = ex.reg('a.ctx_owner'), ex.reg('a.ctx_local')
             fb = (ex.reg('en.F'), ex.reg('F.l'), ex.reg('F.i'), ex.reg('F.pos'), ex.reg('addr.F.K'), pre_owner,
@@ -136,6 +138,7 @@ class Unified:
             ticks += 1
             if any(f.values()) or ex.reg('dom'):
                 raise AssertionError(f'{case} {dmode} microtick {ticks}: faults {f} dom {ex.reg("dom")}')
+            lh.update(ex.region('alog').tobytes())
             if fb[0]:                                           # a block microtick: the actor's own key block
                 blocks += 1
                 own_block = (fb[1] * Nt + N + pre_owner * T) * sh.D
@@ -153,7 +156,7 @@ class Unified:
         at = int(a['at'])
         tokens, owners = a['t'][:at].tolist(), a['o'][:at].tolist()
         rec = dict(case=list(case), mode=dmode, microticks=ticks, block_ticks=blocks, tokens=len(tokens),
-                   unified_s=round(secs, 3), skip=skip,
+                   unified_s=round(secs, 3), skip=skip, logits_sha256=lh.hexdigest()[:16],
                    answer=public_answer(tokens, owners), halt=int(a['regs'][list(state_names()).index('halt')]),
                    fault=int(a['fault']), dom=ex.reg('dom'))
         rec['ok'] = (rec['answer'] == D.teacher(tuple(case), dmode)[3] and bool(rec['halt']) and rec['fault'] == 0)
