@@ -7,6 +7,7 @@ that skips disabled units).
     uv run python scripts/research_reglu_incircuit/size_tick.py --fit sizes.jsonl     # per-unit fits, extrapolated
     uv run python scripts/research_reglu_incircuit/size_tick.py --plan 85 128 4 4 8 4 16 40 --kw 4   # schedule only
     uv run python scripts/research_reglu_incircuit/size_tick.py --micro          # the per-MAC costs the fits fix
+    uv run python scripts/research_reglu_incircuit/size_tick.py 85 128 4 4 8 4 16 40 --dry   # interval-only pass
 
 Python: it drives the Python lowering (tfs/reglu_tick.py)."""
 import argparse
@@ -169,6 +170,7 @@ def main():
     ap.add_argument('--fit')
     ap.add_argument('--plan', action='store_true')
     ap.add_argument('--micro', action='store_true')
+    ap.add_argument('--dry', action='store_true', help='interval-only pass: list every site past 2^62, build nothing')
     a = ap.parse_args()
     if a.micro:
         return micro()
@@ -176,6 +178,15 @@ def main():
         return fit(a.fit)
     a.shape = tuple(a.shape) if a.shape else AGENT
     assert len(a.shape) == 8, 'V D NL H F KVQ B T'
+    if a.dry:
+        from tfs import reglu_tick as TK
+        t0 = time.time()
+        hits = TK.dry_run(shape_of(a))
+        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        print(json.dumps(dict(shape=list(a.shape), kw=a.kw, dry=True, sites=[dict(line=h[0], src=h[1], lo=str(h[2]),
+              hi=str(h[3])) for h in hits], s=round(time.time() - t0, 1),
+              peak_mb=rss >> 20 if sys.platform == 'darwin' else rss >> 10)))
+        return
     if a.plan:
         sh = shape_of(a)
         print(json.dumps(dict(shape=list(a.shape), kw=a.kw, kc=a.kc, plan=plan(sh), memory=memory_cells(sh))))

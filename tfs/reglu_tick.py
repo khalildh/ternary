@@ -206,17 +206,28 @@ def attn_bwd1(L, q, Kw, Vw, dO, p, keep, H):
     return dq, tK, tV
 
 
-def pick_row(L, A, oh):
-    """sum_j oh_j A[j] over the rows of A (T, D) for one-hot bits oh (T,)."""
+def pick_row(L, A, oh, checked=False):
+    """sum_j oh_j A[j] over the rows of A (T, D) for bits oh (T,) with at most one set: the result's interval is one
+    row's (with 0), not T times it. onehot_list's bits [x == j] have at most one set for any x (proved by
+    construction, no gates). checked=True for other bits: the pick is taken only where sum oh = 1, else it is 0 and
+    the violation counts in dom."""
     T, D = A.shape
-    return L.sumax(L.mul(A, bc(oh.reshape(T, 1), (T, D))), axis=0)
+    if checked:
+        ok = L.eq(L.sumax(oh), 1)
+        L.viol.append(L.bnot(ok).reshape(-1))
+        oh = L.mul(oh, bc(ok, oh.shape))
+    prods = L.mul(A, bc(oh.reshape(T, 1), (T, D)))
+    return IV(L.o.sumaxis([(prods.w, 1)], axis=0), min(A.lo, 0), max(A.hi, 0))
 
 
 def select_oh(L, vals, oh):
-    """sum_k oh_k vals[k] for a list of same-shape IVs and one-hot bits oh (list of IV scalars)."""
+    """sum_k oh_k vals[k] for a list of same-shape IVs and bits oh (list of IV scalars) with at most one set
+    (onehot_list's): the interval is one value's (with 0), as pick_row."""
     if len(vals) == 1:
         return vals[0]
-    return L.lin(*[(L.mul(v, b), 1) for v, b in zip(vals, oh)])
+    prods = [L.mul(v, b) for v, b in zip(vals, oh)]
+    w = L.o.lin(*[(x.w, 1) for x in prods])
+    return IV(w, min(0, min(v.lo for v in vals)), max(0, max(v.hi for v in vals)))
 
 
 def onehot_list(L, x, n):
@@ -796,3 +807,38 @@ def writes_of(sh, M, tasks, o):
                           ('r2/' + n, 0): (int(o['U.g.r2hi'][0]) << P.LIMB) + int(o['U.g.r2lo'][0]),
                           ('c/' + n, par): int(o['U.g.c'])})
     return w
+
+
+def dry_run(sh, info=None):
+    """an interval-only pass over the tick at a shape: tick_fn runs with no gate forms kept (the builder's parts are
+    dropped, so memory stays near the wires' value table), and an interval past the lowering's bound is recorded with
+    its site in this file and clamped instead of raised, so one pass lists every site. A clamped interval can hide a
+    later one that depends on it: fix and run again until the list is empty. Returns [(line, source, lo, hi)]."""
+    import traceback
+    from . import reglu_block_ops as BO
+    hits, seen = [], set()
+    orig = BO.IV.__init__
+
+    def lenient(self, w, lo, hi):
+        lo, hi = int(lo), int(hi)
+        if lo < -BO.LIM or hi > BO.LIM:
+            fr = [f for f in traceback.extract_stack()[:-1] if f.filename.endswith('reglu_tick.py')]
+            site = (fr[-1].lineno, fr[-1].line) if fr else (None, None)
+            if site not in seen:
+                seen.add(site)
+                hits.append((*site, lo, hi))
+            lo, hi = max(lo, -BO.LIM), min(hi, BO.LIM)
+            lo = min(lo, hi)
+        orig(self, w, lo, hi)
+
+    class Dropped(list):
+        def append(self, x):
+            pass
+    BO.IV.__init__ = lenient
+    try:
+        L = Lo()
+        L.b.parts = Dropped()
+        tick_fn(sh, info)(L, lambda name, shape, lo, hi: IV(L.inputs(int(np.prod(shape))).reshape(shape), lo, hi))
+    finally:
+        BO.IV.__init__ = orig
+    return hits

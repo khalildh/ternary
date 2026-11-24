@@ -125,10 +125,11 @@ def norm(idx):
     return None if isinstance(idx, slice) else idx
 
 
-def test_gate_tick_lockstep():
+@pytest.mark.parametrize('shape,latent', [((5, 8, 2, 2, 2, 4, 2, 3), 0), ((5, 8, 2, 2, 8, 4, 2, 3), 1)])
+def test_gate_tick_lockstep(shape, latent):
     """the gate tick equals the reference tick at every tick of a step: every write, the next tick's registers, and
     dom = 0 (disabled units read the benign page and raise no violation)."""
-    sh, tr, M = setup((5, 8, 2, 2, 2, 4, 2, 3), 0)
+    sh, tr, M = setup(shape, latent)
     circ = TK.tick_circuit(sh)
     (tok, tgt, shift), = batches(sh.cfg, 1, 1)
     TR.trainer_step(sh, tr, tok, tgt, shift)
@@ -182,3 +183,33 @@ def test_shared_forward_on_agent():
         for mode in ('inline', 'token'):
             r = DV.check(cfg, params, nets, skill, case, mode)
             assert r['equal'] and r['unit_F_equal'] and r['rows'] == r['tokens'], r
+
+
+def test_pick_row():
+    """the one-hot pick: exact against numpy, its interval one row's (not T times it), and the checked form's
+    behaviour on bits that are not one-hot (0 and a violation in dom)."""
+    from tfs.reglu_block import Circuit
+    T, D, B = 6, 3, (1 << 60)
+
+    def fn(L, i):
+        oh = TK.stack(TK.onehot_list(L, i['pos'], T))
+        p = TK.pick_row(L, i['A'], oh)
+        assert (p.lo, p.hi) == (-B, B)
+        return dict(p=p, c=TK.pick_row(L, i['A'], i['bits'], checked=True))
+    c = Circuit([('A', (T, D), -B, B), ('pos', (), 0, T - 1), ('bits', (T,), 0, 1)], fn)
+    rng = np.random.default_rng(6)
+    for _ in range(10):
+        A = rng.integers(-B, B, (T, D))
+        pos = int(rng.integers(0, T))
+        oh = np.eye(T, dtype=np.int64)[pos]
+        o = c.run(dict(A=A, pos=pos, bits=oh))
+        assert np.array_equal(o['p'], A[pos]) and np.array_equal(o['c'], A[pos]) and o['dom'] == 0
+    for bits in (np.zeros(T, np.int64), np.array([1, 0, 1, 0, 0, 0])):
+        o = c.run(dict(A=A, pos=0, bits=bits))
+        assert np.array_equal(o['c'], np.zeros(D)) and o['dom'] == 1
+
+
+def test_d128_intervals():
+    """the interval-only pass at the agent's shape finds no interval past the lowering's bound (no gates kept)."""
+    sh = TR.Shape(HY.Cfg(85, 128, 4, 4, 8, 4, 16, 40), latent=1, kw=4)
+    assert TK.dry_run(sh) == []
