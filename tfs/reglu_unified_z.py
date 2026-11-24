@@ -100,16 +100,19 @@ def fill(u, exs, skip):
     assert all(ex.reg('mode') == 1 and ex.reg('tau') == 0 for ex in exs)
 
 
-def step0(ckpt, emit, seed=10):
-    """fill and one training step from ckpt, two executors (skipping on and off) and the reference at every tick."""
+def step0(ckpt, emit, seed=10, configs=((1, True),)):
+    """fill and one training step from ckpt: the single-threaded executor without skipping, one executor per
+    (threads, skip) of configs, and the reference at every tick (every executor's state equal to the first's)."""
     sh = U.shape(seed=seed, z=True)
     u = U.Unified(ckpt, sh)
     ex0 = u.ex
-    ex1 = RM.MemExec(sh, circ=u.circ)
-    ex1.mem[...] = ex0.mem
-    ex1.regs[...] = ex0.regs
-    exs = [ex0, ex1]
-    skip = {id(ex0): False, id(ex1): True}
+    exs, skip = [ex0], {id(ex0): False}
+    for th, sk in configs:
+        ex = RM.MemExec(sh, circ=u.circ, threads=th)
+        ex.mem[...] = ex0.mem
+        ex.regs[...] = ex0.regs
+        exs.append(ex)
+        skip[id(ex)] = sk
     R = ZS.Reference()
     F = seed + 131
     emit(dict(gates=u.circ.gates))
@@ -118,12 +121,12 @@ def step0(ckpt, emit, seed=10):
     s = ex0.reg('t') - sh.t0
     b0 = R.batch(F, s)
     emit(dict(phase='fill', step=s, batch_equal=[same_batch(ex, ex.reg('t') % 2, b0) for ex in exs],
-              bit_identical=bool(np.array_equal(ex0.mem, ex1.mem) and np.array_equal(ex0.regs, ex1.regs)),
+              bit_identical=all(np.array_equal(ex0.mem, ex.mem) and np.array_equal(ex0.regs, ex.regs) for ex in exs),
               s=round(time.time() - t0, 1)))
     flat = (b0[0].reshape(-1), b0[1].reshape(-1), b0[2].reshape(sh.N, sh.D))
     info = TR.trainer_step(sh, u.tr, *flat)
     TR.load_batch(u.M, *flat)
-    secs = [0.0, 0.0]
+    secs = [0.0] * len(exs)
     for tau in range(sh.ticks):
         fs = []
         for j, ex in enumerate(exs):
@@ -136,8 +139,9 @@ def step0(ckpt, emit, seed=10):
         msg = []
         if any(any(f.values()) for f in fs) or any(ex.reg('dom') for ex in exs):
             msg.append(f'faults {fs} dom {[ex.reg("dom") for ex in exs]}')
-        if not (np.array_equal(ex0.regs, ex1.regs) and np.array_equal(ex0.mem, ex1.mem)):
-            msg.append('skipping changed the state')
+        if any(f != fs[0] for f in fs) or not all(np.array_equal(ex0.regs, ex.regs) and np.array_equal(ex0.mem, ex.mem)
+                                                  for ex in exs[1:]):
+            msg.append('skipping or threads changed the state')
         rb = [k for k, v in nregs.items() if ex0.reg(k) != v]
         dr = RM.diff_regions(ex0, u.M, touched)
         if rb or dr:
@@ -150,7 +154,35 @@ def step0(ckpt, emit, seed=10):
                trainer_differ=TR.differ(sh, u.M, u.tr), regions_differ=RM.diff_regions(ex0, u.M),
                next_batch_equal=same_batch(ex0, (ex0.reg('t')) % 2, b1),
                state_sha=state_sha(ex0, native), ledger_sha=ledger_steps(seed)[s + 1],
-               executor_s=round(secs[0], 1), executor_skip_s=round(secs[1], 1))
+               configs=[[1, False]] + [list(c) for c in configs], executor_s=[round(x, 1) for x in secs])
+    row['state_equals_ledger'] = row['state_sha'] == row['ledger_sha']
+    emit(row)
+    return row
+
+
+def timed_step(ckpt, emit, seed=10, threads=1, skip=True, min_width=2048):
+    """fill and one training step on one executor (threads, skip), no reference beside it: the step's time and its
+    state hash against the ledger's."""
+    sh = U.shape(seed=seed, z=True)
+    u = U.Unified(ckpt, sh)
+    ex = RM.MemExec(sh, circ=u.circ, threads=threads, min_width=min_width)
+    ex.mem[...] = u.ex.mem
+    ex.regs[...] = u.ex.regs
+    u.ex = None
+    sk = {id(ex): skip}
+    t0 = time.perf_counter()
+    fill(u, [ex], sk)
+    fill_s = time.perf_counter() - t0
+    s = ex.reg('t') - sh.t0
+    t0 = time.perf_counter()
+    for _ in range(sh.ticks):
+        f = ex.tick(skip)
+        assert not any(f.values()) and not ex.reg('dom'), f
+    step_s = time.perf_counter() - t0
+    native = ZS.SI / f'seed{seed}' / 'cand_r1' / 'ck' / f'step_{sh.t0 + s + 1:05d}'
+    row = dict(threads=threads, skip=skip, min_width=min_width, step=s, ticks=sh.ticks, fill_s=round(fill_s, 1),
+               step_s=round(step_s, 1),
+               state_sha=state_sha(ex, native), ledger_sha=ledger_steps(seed)[s + 1])
     row['state_equals_ledger'] = row['state_sha'] == row['ledger_sha']
     emit(row)
     return row

@@ -6,6 +6,10 @@ agent, and the combined run (answer, train a step of the candidate, the judge ad
     uv run python scripts/research_reglu_incircuit/unified_run.py combined
     uv run python scripts/research_reglu_incircuit/unified_run.py zstep [--seed 10]        # the Z units: fill + a step
     uv run python scripts/research_reglu_incircuit/unified_run.py ztraj --steps 5          # the in-circuit loop
+    uv run python scripts/research_reglu_incircuit/unified_run.py zstep --configs 4:0,4:1  # threaded executors beside
+    uv run python scripts/research_reglu_incircuit/unified_run.py ztime --threads 4        # one executor, timed
+    (--threads N: the executor's threads, replay / ztime; --configs THREADS:SKIP,...: zstep's executors beside the
+    single-threaded one without skipping)
     (--ckpt DIR: step_06000 by default, from the reglu-selfimprove worktree; --out FILE: JSON lines)
 
 Every replayed conversation runs in lockstep with the shipped program of its delivery mode at every microtick
@@ -54,26 +58,33 @@ def replay(a, u, f):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('cmd', choices=['replay', 'combined', 'zstep', 'ztraj'])
+    ap.add_argument('cmd', choices=['replay', 'combined', 'zstep', 'ztraj', 'ztime'])
     ap.add_argument('--seed', type=int, default=10)
     ap.add_argument('--steps', type=int, default=5)
     ap.add_argument('--cases', default='recorded')
     ap.add_argument('--modes', default='inline,token')
     ap.add_argument('--ckpt', default=str(U.SELFIMPROVE / 'build/reglu_selfimprove/agent_step06000'))
     ap.add_argument('--no-skip', action='store_true')
+    ap.add_argument('--threads', type=int, default=1)
+    ap.add_argument('--configs', default='1:1')
+    ap.add_argument('--min-width', type=int, default=2048)
     ap.add_argument('--out')
     a = ap.parse_args()
     f = open(a.out, 'a') if a.out else None
-    if a.cmd in ('zstep', 'ztraj'):
+    if a.cmd in ('zstep', 'ztraj', 'ztime'):
         from tfs import reglu_unified_z as UZ
         if a.cmd == 'zstep':
-            UZ.step0(Path(a.ckpt), lambda r: emit(f, r), seed=a.seed)
+            configs = [(int(c.split(':')[0]), bool(int(c.split(':')[1]))) for c in a.configs.split(',')]
+            UZ.step0(Path(a.ckpt), lambda r: emit(f, r), seed=a.seed, configs=configs)
+        elif a.cmd == 'ztime':
+            UZ.timed_step(Path(a.ckpt), lambda r: emit(f, r), seed=a.seed, threads=a.threads, skip=not a.no_skip,
+                          min_width=a.min_width)
         else:
             UZ.trajectory(Path(a.ckpt), lambda r: emit(f, r), seed=a.seed, n=a.steps)
         return
     t0 = time.time()
-    u = U.Unified(Path(a.ckpt))
-    emit(f, dict(gates=u.circ.gates, build_s=round(time.time() - t0, 1)))
+    u = U.Unified(Path(a.ckpt), threads=a.threads)
+    emit(f, dict(gates=u.circ.gates, build_s=round(time.time() - t0, 1), threads=a.threads))
     if a.cmd == 'replay':
         replay(a, u, f)
     else:

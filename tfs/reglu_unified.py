@@ -70,9 +70,9 @@ def shape(seed=10, steps=6200, warmup=20, lr=4294967, z=False):
 
 
 class Unified:
-    def __init__(self, ckpt, sh=None, circ=None):
+    def __init__(self, ckpt, sh=None, circ=None, threads=1):
         self.sh = sh or shape()
-        self.ex = RM.MemExec(self.sh, circ=circ)
+        self.ex = RM.MemExec(self.sh, circ=circ, threads=threads)
         self.circ, self.lay = self.ex.circ, self.ex.lay
         self.tr = load_trainer(ckpt, self.sh)
         self.M = TR.init_memory(self.sh, self.tr)
