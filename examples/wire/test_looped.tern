@@ -4,6 +4,8 @@ import wire
 import lower
 import looped
 import maze_block
+import maze_rule
+import maze_rule_min
 from maze_block import Maze, Res
 
 let SRC = "fn g(x) {
@@ -197,4 +199,20 @@ fn test_heads_are_static_and_the_block_has_trit_weights() {
     assert(nl > 0 && ops > 0 && nz > 0 && at == 54, "stats")
     # shallow: linear forms, one-unit logic, returns as a one-hot choice (lower.tern); was 37 with select chains
     assert(nl <= 9, format("the FFN is {} layers deep", nl))
+}
+
+# the candidate pieces of maze_rule_min.tern (minsearch.tern) against maze_rule.tern on their whole domains
+fn test_min_pieces_equal_the_rule() {
+    for x in 0..4 { assert_eq(maze_rule_min.next_d(x), maze_rule.next_d(x)) }
+    for b in 1..5 {
+        for npath in 0..2 {
+            for np in 0..5 { assert_eq(maze_rule_min.link(npath, np, b), maze_rule.link(npath, np, b)) }
+        }
+    }
+    for dd in -3..4 {
+        for dp in -4..5 {
+            for dpath in -1..2 { assert_eq(maze_rule_min.changed(dd, dp, dpath), maze_rule.changed(dd, dp, dpath)) }
+        }
+    }
+    for n in 0..100 { assert_eq(maze_rule_min.halt(n), maze_rule.halt(n)) }
 }
