@@ -27,7 +27,10 @@ pred: 0 the network predicts x (JiT, HiT), 1 it predicts the velocity, x_hat = x
 preconditioning, x_hat = c_skip(t) x_t + c_out(t) F (the same loss in every case).
 
 mode: 0 no grouping (every block at full resolution, the JiT-like baseline), 1 HiT's learned grouping, 2 a fixed
-grid grouping (r consecutive tokens in raster order per group: the same compression without learning).
+grid grouping (r consecutive tokens in raster order per group: the same compression without learning), 3 prototype
+grouping after e-means (Bessa et al. 2026, arXiv:2611.09501; faiss.contrib.e_means): KP prototypes shared by all
+examples, each token in the group of its nearest prototype (unit-normalized projections, spherical), the prototypes
+trained by e-means' moving average of their batch means (step 2^-pa) and dead ones revived by splitting busy ones.
 
 Integers only, with lol/intref.py's machinery: trit matrices trained by the trit update, q8r activations, gradients
 as (int64, exponent) pairs (value g 2^-e). The data: 16x16 RGB images of one shape class (square, disc, triangle,
@@ -213,7 +216,7 @@ def image_stats(cidx):
 
 class Config:
     def __init__(self, mode=1, IMG=16, PS=2, D=32, H=4, F=64, DG=16, NE=1, NM=2, ND=1, r=2, B=16, NT=16, emb=256,
-                 pins=2, AS=4, TR=2, TB=4, lam=4, ncal=2, eta=20000, gamma=100, gstep=1, pred=0, overfit=0, levels=0, tadd=0, disc=0, ZS=9, wcap=8, posfix=0, alibi=0, alpha=32768, nsteps=0, wq=0, lr=33554432, sched=0, total=0, warmup=-1, start=0, ckpt=0, text=0, corpus="docs/LANGUAGE.md", loop=1, seed=1):
+                 pins=2, AS=4, TR=2, TB=4, lam=4, ncal=2, eta=20000, gamma=100, gstep=1, pred=0, overfit=0, levels=0, tadd=0, disc=0, ZS=9, wcap=8, posfix=0, alibi=0, alpha=32768, nsteps=0, wq=0, lr=33554432, sched=0, total=0, warmup=-1, start=0, ckpt=0, text=0, corpus="docs/LANGUAGE.md", loop=1, KP=64, pa=4, seed=1):
         self.mode, self.IMG, self.PS, self.D, self.H, self.F, self.DG = mode, IMG, PS, D, H, F, DG
         self.NE, self.NM, self.ND, self.r, self.B, self.NT, self.emb, self.pins = NE, NM, ND, r, B, NT, emb, pins
         self.AS, self.TR, self.TB, self.lam, self.ncal = AS, TR, TB, lam, ncal
@@ -225,6 +228,7 @@ class Config:
         self.nsteps = nsteps or NT              # sampling steps of the discrete sampler
         self.text, self.corpus = text, corpus
         self.loop = loop                        # the middle blocks run `loop` times (shared weights)
+        self.KP, self.pa = KP, pa               # mode 3: prototypes, their moving-average step 2^-pa
         if text:                                # text: a grid of GS lines x GS PP bytes, a token = PP bytes of a line
             disc = self.disc = 1
         self.V = 256 if text else NPAL          # the discrete alphabet: bytes, or the palette colours
@@ -267,8 +271,9 @@ class IntHiT:
         for b in range(c.NB):
             shapes = ((D, D), (D, D), (D, D), (D, D), (F, D), (D, F))
             self.blk.append([mat(f"b{b}.{m}", *sh) for m, sh in zip(MATS, shapes)])
-        if c.mode == 1:
+        if c.mode in (1, 3):
             self.iGQ = mat("gq", c.DG, D)
+        if c.mode == 1:
             self.iGK = mat("gk", c.DG, D)
         if c.mode != 0:
             self.iSK = mat("skip", D, D)
@@ -286,6 +291,8 @@ class IntHiT:
         self.OG = np.full(c.PD, 64, I64)
         self.tau = 0
         self.t = 0
+        self.PQ = np.zeros((c.KP, c.DG), I64)             # mode 3: prototypes, unit length 2^23
+        self.PN = np.zeros(c.KP, I64)                     # their moving-average masses (Q16)
         if c.text:
             GS = c.IMG // c.PS
             self.lines = text_lines(c.corpus, GS * c.PP)
@@ -461,6 +468,65 @@ class IntHiT:
         S = mm(qn, kn.transpose(0, 2, 1)) + mm(kn, qn.transpose(0, 2, 1))
         return S, (a, ka, nq, nk, qn, kn)
 
+    def proj(self, H):
+        """mode 3: H (B, N, D) -> the unit-normalized projection qn (B, N, DG) (length 2^7), cache."""
+        a, ka = q8r(H)
+        q = self.lin(a, self.iGQ)
+        nq = np.maximum(isqrt((q * q).sum(-1, keepdims=True)), 1)
+        qn = rdiv(q << 7, nq)
+        return qn, (a, ka, nq, qn)
+
+    def init_protos(self):
+        """mode 3: the prototypes start as the projections of KP tokens of a training batch (e-means starts from
+        data points), with mass 2^-16."""
+        c = self.c
+        xt, cls, j = self.train_batch(8000000)[:3]
+        s, valid = self.embed(xt, j, cls)
+        qn, _ = self.proj(self.blocks_fwd(range(c.NE), s, valid, [])[:, 2:])
+        pick = rand32((c.KP,), c.seed, 8100000) % (c.B * c.N)
+        self.PQ = qn.reshape(-1, c.DG)[pick] << 16
+        self.PN = np.ones(c.KP, I64)
+
+    def proto_update(self, qn, lab):
+        """mode 3, after a training step: e-means' update (faiss e_means.py _apply_statistics) in integers. Every
+        mass decays, N <- (1 - 2^-pa) N; a prototype with n tokens in the batch: N <- N + 2^-pa n,
+        c <- c + (2^-pa n / N) (batch mean - c), then back to unit length (spherical e-means)."""
+        c = self.c
+        q = qn.reshape(-1, c.DG)
+        oh = (lab.reshape(-1)[:, None] == np.arange(c.KP)[None, :]).astype(I64)
+        n = oh.sum(0)
+        sm = mm(oh.T, q)
+        self.PN = rshr(self.PN * ((1 << c.pa) - 1), c.pa)
+        add = rshr(n << 16, c.pa)
+        mass = self.PN + add
+        mean = rdiv(sm << 16, np.maximum(n, 1)[:, None])
+        w = rdiv(add << 16, np.maximum(mass, 1))
+        P = self.PQ + rshr(w[:, None] * (mean - self.PQ), 16)
+        P = rdiv(P << 23, np.maximum(isqrt((P * P).sum(-1)), 1)[:, None])
+        hit = n > 0
+        self.PQ = np.where(hit[:, None], P, self.PQ)
+        self.PN = np.where(hit, mass, self.PN)
+
+    def proto_revive(self):
+        """mode 3, every 5 steps: prototypes with mass below a tenth of the mean are replaced by splitting the
+        heaviest others (e-means picks donors at random by mass; here the heaviest, ties to the lower index): the
+        donor and the copy move apart by 2^-10 of each coordinate, alternating signs, and share the donor's mass."""
+        c = self.c
+        unused = self.PN * 10 * c.KP < self.PN.sum()
+        donors = ~unused & (self.PN > 0)
+        k = min(int(unused.sum()), int(donors.sum()))
+        if k == 0:
+            return
+        src = np.argsort(-np.where(donors, self.PN, -1), kind="stable")[:k]
+        dst = np.flatnonzero(unused)[:k]
+        sign = np.where(np.arange(c.DG) % 2 == 0, 1, -1)
+        off = rshr(self.PQ[src] * sign, 10)
+        half = self.PN[src] // 2
+        self.PQ[dst] = self.PQ[src] + off
+        self.PQ[src] = self.PQ[src] - off
+        self.PN[dst] = half
+        self.PN[src] = half
+
     def cluster(self, S, tau):
         """the full average-linkage merge tree of every example: heights (B, N-1) (mean affinity Q23), the merged
         clusters' memberships U, V (B, N-1, N), and the hard labels (each token's cluster representative, the
@@ -525,6 +591,19 @@ class IntHiT:
             e = mm(S, Mem) // cnt[:, None, :]
             A = isoftmax(e << (c.TR + 1), np.broadcast_to(gv[:, None, :], e.shape))
             gt.update(S=S, ac=ac, hts=hts, U=U, V=V, cnt=cnt)
+        elif c.mode == 3:
+            qn, ac = self.proj(H)
+            Pq = rshr(self.PQ, 16)                                              # length 2^7
+            sc = mm(qn, Pq.T)                                                   # (B, N, KP)
+            lab = sc.argmax(-1)                                                 # the nearest prototype
+            labh = (lab[:, :, None] == lab[:, None, :]).argmax(-1)              # the group's first token
+            Mem, gv, Kb = self.members(labh)
+            cnt = np.maximum(Mem.sum(1), 1)
+            gp = (Mem * lab[:, :, None]).sum(1) // cnt                         # each group's prototype (B, K)
+            Pg = Pq[gp]                                                         # (B, K, DG)
+            e = 2 * mm(qn, Pg.transpose(0, 2, 1))                               # Q15 cosines to the groups
+            A = isoftmax(e << (c.TR + 1), np.broadcast_to(gv[:, None, :], e.shape))
+            gt.update(ac=ac, lab=lab, Pg=Pg)
         else:
             slot = np.arange(N) // c.r
             Mem = np.broadcast_to((slot[:, None] == np.arange(N // c.r)[None, :]).astype(I64), (B, N, N // c.r))
@@ -638,7 +717,7 @@ class IntHiT:
         # pool Z = A^T H / cA
         gz, ez = fit(*gMz0, 24)
         gH = gadd(gH, (mm(A, rdiv(gz << 15, cA[:, :, None])), ez + 15))
-        if c.mode != 1:
+        if c.mode == 2:
             return gH
         gz, ez = fit(*gMz0, 20)
         num = mm(H, gz.transpose(0, 2, 1)) - (Z * gz).sum(-1)[:, None, :]
@@ -647,6 +726,11 @@ class IntHiT:
         ga, ea = fit(*dA, 28)
         X = A * ((ga << 15) - (A * ga).sum(-1, keepdims=True))
         de, ee = fit(X, ea + 31 - (c.TR + 1), 30)
+        if c.mode == 3:                     # e = 2 qn Pg^T: G for qn, then through the normalization to gq
+            a, ka, nq, qn = gt["ac"]
+            d24, e2 = fit(2 * mm(de, gt["Pg"]), ee, 24)
+            num = (d24 << 14) - qn * (qn * d24).sum(-1, keepdims=True)
+            return gadd(gH, q8r_bwd(*self.lin_bwd(self.iGQ, (rdiv(num, nq), e2 + 7), a, None), ka))
         dd = rdiv(de << 12, gt["cnt"][:, None, :])
         dS = (mm(dd, gt["Mem"].transpose(0, 2, 1)), ee + 12)
         if c.lam < 40:
@@ -822,6 +906,10 @@ class IntHiT:
         for (slot, which), (g, e) in sorted(self.gbias.items()):
             g, _ = fit(g, e, c.gstep)
             self.Bf[slot, which] = np.clip(self.Bf[slot, which] - g, -1024, 1024)
+        if c.mode == 3:
+            self.proto_update(tape["g"]["ac"][3], tape["g"]["lab"])
+            if (self.t + 1) % 5 == 0:
+                self.proto_revive()
         self.t += 1
         if c.disc:
             return correct, pt, cnt
@@ -971,6 +1059,10 @@ def run(c, steps, every, neval=2, log=print):
     if c.mode == 1:
         net.calibrate(c.ncal)
         log(f"calibrate: tau {net.tau}")
+    net.t = c.start
+    if c.mode == 3:
+        net.init_protos()
+        log(f"prototypes: {c.KP}")
     P = c.N * c.PD
     tl = tn = 0
     tr = [0, 0, 0]

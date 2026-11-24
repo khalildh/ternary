@@ -56,6 +56,9 @@ def run_spec(steps, every, neval, **kw):
     dict(SMALL, mode=2, text=1, corpus=TEXT),
     dict(SMALL, mode=1, loop=3, wq=1, pred=1),                                    # looped middle blocks
     dict(SMALL, mode=0, loop=2, text=1, corpus=TEXT),
+    dict(SMALL, mode=3),                                                          # prototype grouping (e-means)
+    dict(SMALL, mode=3, KP=8, pa=2, wq=1, pred=1, loop=2),
+    dict(SMALL, mode=3, text=1, corpus=TEXT, KP=16),
 ])
 def test_matches_spec(kw):
     want = run_spec(3, 3, 1, **kw)
@@ -67,7 +70,7 @@ def test_matches_spec(kw):
 def test_compiled_matches_interpreter(tmp_path):
     exe = str(tmp_path / "hit_int")
     build(PROG.read_text(), exe, str(PROG))
-    for kw in (dict(mode=1), dict(mode=2), dict(mode=1, disc=1), dict(mode=1, text=1, corpus=TEXT)):
+    for kw in (dict(mode=1), dict(mode=2), dict(mode=1, disc=1), dict(mode=1, text=1, corpus=TEXT), dict(mode=3)):
         args = args_of(3, 3, 1, **dict(SMALL, **kw))
         assert run_tern(args, exe=exe) == run_tern(args)
 
@@ -135,9 +138,36 @@ def test_grouping_pools_and_calibrates():
     assert abs(groups - c.B * c.N // c.r) <= c.B
 
 
-def test_resume_is_exact(tmp_path):
+def test_prototypes():
+    """mode 3: the prototypes stay unit length, revival moves mass from the heaviest to the dead ones, every token is
+    in the group of its nearest prototype."""
+    c = R.Config(**dict(SMALL, mode=3))
+    net = R.IntHiT(c)
+    net.init_protos()
+    for t in range(6):
+        net.step(1000 + 4 * t)
+    n = np.sqrt((net.PQ.astype(float) ** 2).sum(1)) / 2 ** 23
+    assert (np.abs(n - 1) < 1e-3).all()
+    PN = np.array([1000, 5, 400, 900, 0, 1000] + [500] * (c.KP - 6), np.int64)
+    net.PN = PN.copy()
+    P0 = net.PQ.copy()
+    net.proto_revive()                                     # dead: 1 and 4 (below a tenth of the mean)
+    assert net.PN[[0, 1, 4, 5]].tolist() == [500, 500, 500, 500] and (net.PQ[1] != P0[1]).any()
+    assert ((net.PQ[0] + net.PQ[1]) // 2 == P0[0]).all() or (np.abs(net.PQ[0] + net.PQ[1] - 2 * P0[0]) <= 1).all()
+    xt, cls, j = net.train_batch(1000)[:3]
+    s, valid = net.embed(xt, j, cls)
+    gt = net.group_fwd(net.blocks_fwd(range(c.NE), s, valid, [])[:, 2:])
+    qn = gt["ac"][3]
+    near = (qn @ R.rshr(net.PQ, 16).T).argmax(-1)
+    assert (near == gt["lab"]).all()
+    for b in range(c.B):                                   # one group per prototype used
+        assert gt["Kb"][b] == len(np.unique(near[b]))
+
+
+@pytest.mark.parametrize("mode", [1, 3])
+def test_resume_is_exact(tmp_path, mode):
     """wq: 2 steps, a checkpoint, 2 more from it == 4 steps (the step-4 evaluation and the samples)."""
-    kw = dict(SMALL, mode=1, disc=1, wq=1, sched=1, total=4)
+    kw = dict(SMALL, mode=mode, disc=1, wq=1, sched=1, total=4)
     keep = lambda lines: [l for l in lines if l.startswith(("step 4", "sample"))]
     whole = keep(run_tern(args_of(4, 2, 1, **kw)))
     ck = str(tmp_path / "ck")

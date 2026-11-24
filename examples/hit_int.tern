@@ -23,6 +23,9 @@
 #       (IMG / PS) PS^2 bytes of the file PATH (lines cut and padded with newlines), a token = PS^2 bytes of a line, each
 #       byte in as its 6 balanced trits, out as a 256-way softmax; training windows from the first 90 % of the lines,
 #       validation from the rest; prints the bits per byte bound, groups and samples as text;
+#       mode=3: prototype grouping after e-means (Bessa et al. 2026, arXiv:2611.09501): KP= prototypes shared by all
+#       examples, each token grouped with the others of its nearest prototype; the prototypes move by e-means'
+#       moving average of their batch means (step 2^-pa) and dead ones are revived by splitting the heaviest;
 #       loop=R: the NM middle blocks run R times with shared weights (on the groups in modes 1, 2);
 #       posfix=1: the position table starts as 2-D thermometer codes (row, column) instead of random trits; ppm=1 writes the final samples to hit_samples.ppm
 #       and (grouping modes) validation images, their noised inputs and the groups to hit_groups.ppm
@@ -93,6 +96,8 @@ let START = 0
 let CKPT = 0
 let TEXT = 0
 let LOOP = 1
+let KP = 64
+let PA = 4
 let CORPUS = "docs/LANGUAGE.md"
 for a in args() {
     let kv = split(a, "=")
@@ -118,7 +123,7 @@ for a in args() {
     } else if k == "seed" { SEED = v } else if k == "ppm" { PPM = v } else if k == "pred" { PRED = v } else if k == "overfit" { OVERFIT = v } else if k == "tadd" { TADD = v } else if k == "levels" { LEVELS = v } else if k == "disc" { DISC = v } else if k == "ZS" { ZS = v
     } else if k == "wcap" { WCAP = v } else if k == "posfix" { POSFIX = v } else if k == "alibi" { ALIBI = v } else if k == "alpha" { ALPHA = v } else if k == "nsteps" { NSTEPS = v } else if k == "wq" { WQ = v } else if k == "lr" { LR = v } else if k == "sched" { SCHED = v
     } else if k == "total" { TOTAL = v } else if k == "warmup" { WARMUP = v } else if k == "start" { START = v
-    } else if k == "ckpt" { CKPT = v } else if k == "text" { TEXT = v } else if k == "loop" { LOOP = v
+    } else if k == "ckpt" { CKPT = v } else if k == "text" { TEXT = v } else if k == "loop" { LOOP = v } else if k == "KP" { KP = v } else if k == "pa" { PA = v
     } else { panic(format("hit_int: unknown key {}", k)) }
 }
 let C = 3
@@ -390,8 +395,8 @@ for b in 0..NB {
 let IGQ = -1
 let IGK = -1
 let ISK = -1
+if MODE == 1 || MODE == 3 { IGQ = mat(DG, D) }
 if MODE == 1 {
-    IGQ = mat(DG, D)
     IGK = mat(DG, D)
 }
 if MODE != 0 {
@@ -424,6 +429,9 @@ let GAIN = zeros("int64", [(NB + 1) * 2, D]) + 64
 let FBIAS = zeros("int64", [(NB + 1) * 2, D])
 let OG = zeros("int64", [PD]) + 64
 let TAU = ints_zeros(1)
+let PQ = zeros("int64", [KP, DG])                # mode 3: prototypes, unit length 2^23
+let PN = zeros("int64", [KP])                    # their moving-average masses (Q16)
+let STEPT = ints_zeros(1)                        # the current training step (mode 3's revival schedule)
 if LOADP != "" {
     for i in 0..len(WTS) { WTS[i] = load_tensor(format("{}_w{}.npy", LOADP, i), "ptrit", 2) }
     if WQ != 0 {
@@ -445,6 +453,10 @@ if LOADP != "" {
     assign(FBIAS, load_tensor(format("{}_fbias.npy", LOADP), "int64", 2))
     assign(OG, load_tensor(format("{}_og.npy", LOADP), "int64", 1))
     TAU[0] = load_tensor(format("{}_tau.npy", LOADP), "int64", 1)[0]
+    if MODE == 3 {
+        PQ = load_tensor(format("{}_pq.npy", LOADP), "int64", 2)
+        PN = load_tensor(format("{}_pn.npy", LOADP), "int64", 1)
+    }
 }
 # the hybrid's schedule (examples/hybrid_int_model.tern sched): Q16 factor of step index s
 let COS = [65536, 65497, 65378, 65181, 64906, 64554, 64125, 63621, 63042, 62390, 61667, 60874, 60014, 59088, 58098,
@@ -485,6 +497,10 @@ fn save_weights(prefix) {
     save_tensor(format("{}_fbias.npy", prefix), FBIAS)
     save_tensor(format("{}_og.npy", prefix), OG)
     save_tensor(format("{}_tau.npy", prefix), tensor([TAU[0]], "int64"))
+    if MODE == 3 {
+        save_tensor(format("{}_pq.npy", prefix), PQ)
+        save_tensor(format("{}_pn.npy", prefix), PN)
+    }
 }
 # EDM preconditioning (pred=2), Q15 per time level: c_skip = t / (t^2 + (1-t)^2), c_out = (1-t) / sqrt(t^2 + (1-t)^2)
 let JT = trange(NT)
@@ -717,6 +733,16 @@ fn affinity(Hs: tensor[int64, 3]) -> Aff {
     return Aff { S: S, a: a, ka: ka, nq: nq, nk: nk, qn: qn, kn: kn }
 }
 
+# mode 3: the unit-normalized projection qn (length 2^7) of the tokens, in an Aff (S, k unused)
+fn proj(Hs: tensor[int64, 3]) -> Aff {
+    let nb = shape(Hs)[0]
+    let (a, ka) = q8r(r2(Hs))
+    let q = r3(lin(a, IGQ), nb)
+    let nq = max(isqrt(keepdim3(tsum(q * q))), 1)
+    let z3 = zeros("int64", [1, 1, 1])
+    return Aff { S: z3, a: a, ka: ka, nq: nq, nk: z3, qn: rdiv(shl(q, 7), nq), kn: z3 }
+}
+
 type Tree = { hts: tensor[int64, 2], U: tensor[int64, 3], V: tensor[int64, 3], labh: tensor[int64, 2] }
 # the full average-linkage merge tree; the hard labels after the merges of height >= tau (hard: false, none kept)
 fn cluster(S: tensor[int64, 3], tau, hard: logic) -> Tree {
@@ -762,7 +788,7 @@ fn cluster(S: tensor[int64, 3], tau, hard: logic) -> Tree {
 }
 
 type Grp = { Mem: tensor[int64, 3], gv: tensor[int64, 2], Kb: tensor[int64, 1], A: tensor[int64, 3], cA: tensor[int64, 2],
-             Z: tensor[int64, 3], cnt: tensor[int64, 2], af: Aff, tree: Tree }
+             Z: tensor[int64, 3], cnt: tensor[int64, 2], af: Aff, tree: Tree, lab: tensor[int64, 2], Pg: tensor[int64, 3] }
 fn members(labh: tensor[int64, 2]) -> (tensor[int64, 3], tensor[int64, 2], tensor[int64, 1]) {
     let nb = shape(labh)[0]
     let rep = cast(eq(labh, row(trange(N))), "int64")
@@ -786,7 +812,24 @@ fn group_fwd(Hs: tensor[int64, 3]) -> Grp {
                    kn: zeros("int64", [1, 1, 1]) }
     let tree = Tree { hts: zeros("int64", [1, 1]), U: zeros("int64", [1, 1, 1]), V: zeros("int64", [1, 1, 1]),
                       labh: zeros("int64", [1, 1]) }
-    if MODE == 1 {
+    let lab = zeros("int64", [1, 1])
+    let Pg = zeros("int64", [1, 1, 1])
+    if MODE == 3 {
+        af = proj(Hs)
+        let Pq = rshr(PQ, 16)                                        # length 2^7
+        lab = targmax(af.qn @ reshape(transpose(Pq), [1, DG, KP]))   # the nearest prototype (nb, N)
+        let labh = targmax(cast(eq(reshape(lab, [nb, N, 1]), reshape(lab, [nb, 1, N])), "int64"))
+        let (mem3, g3, k3) = members(labh)
+        Mem = mem3
+        gv = g3
+        Kb = k3
+        let K = shape(Mem)[2]
+        cnt = max(tsum(tr3(Mem)), 1)
+        let gp = floordiv(tsum(tr3(Mem * reshape(lab, [nb, N, 1]))), cnt)        # each group's prototype (nb, K)
+        Pg = reshape(take(Pq, reshape(gp, [-1])), [nb, K, DG])
+        let e = (af.qn @ tr3(Pg)) * 2                                # Q15 cosines to the groups
+        A = isoftmax3(shl(e, TR + 1), reshape(gv, [nb, 1, K]))
+    } else if MODE == 1 {
         af = affinity(Hs)
         tree = cluster(af.S, TAU[0], true)
         let (mem2, g2, k2) = members(tree.labh)
@@ -806,7 +849,7 @@ fn group_fwd(Hs: tensor[int64, 3]) -> Grp {
     let cA = max(tsum(tr3(A)), 1)
     let cA3 = reshape(cA, [nb, K, 1])
     let Z = floordiv(tr3(A) @ Hs + floordiv(cA3, 2), cA3)
-    return Grp { Mem: Mem, gv: gv, Kb: Kb, A: A, cA: cA, Z: Z, cnt: cnt, af: af, tree: tree }
+    return Grp { Mem: Mem, gv: gv, Kb: Kb, A: A, cA: cA, Z: Z, cnt: cnt, af: af, tree: tree, lab: lab, Pg: Pg }
 }
 
 # ---------------------------------------------------------------- the model
@@ -909,13 +952,20 @@ fn group_bwd(gR: tensor[int64, 3], eR, gZ: tensor[int64, 3], eZ, g: Grp, tp: Tap
     let (h1, x1) = gadd(gH, eH, r2(g.A @ rdiv(shl(gz, 15), reshape(g.cA, [nb, K, 1]))), ez + 15)
     gH = h1
     eH = x1
-    if MODE != 1 { return (gH, eH) }
+    if MODE == 2 { return (gH, eH) }
     let (gz2, ez2) = fit(gZ, eZ, 20)
     let num = tp.Hs @ tr3(gz2) - reshape(tsum(g.Z * gz2), [nb, 1, K])
     let (d2, xd) = gadd(dA, eA, rdiv(num, reshape(g.cA, [nb, 1, K])), ez2)
     let (ga, ea) = fit(d2, xd, 28)
     let X = g.A * (shl(ga, 15) - keepdim3(tsum(g.A * ga)))
     let (de, ee) = fit(X, ea + 31 - (TR + 1), 30)
+    if MODE == 3 {                           # e = 2 qn Pg^T: G for qn, then through the normalization to gq
+        let (d3, e3) = fit((de @ g.Pg) * 2, ee, 24)
+        let num3 = shl(d3, 14) - g.af.qn * keepdim3(tsum(g.af.qn * d3))
+        let (a3, y3) = lin_bwd(IGQ, r2(rdiv(num3, g.af.nq)), e3 + 7, g.af.a)
+        let (qa3, xq3) = q8r_bwd(a3, y3, g.af.ka)
+        return gadd(gH, eH, qa3, xq3)
+    }
     let dd = rdiv(shl(de, 12), reshape(g.cnt, [nb, 1, K]))
     let dS = dd @ tr3(g.Mem)
     let eS = ee + 12
@@ -1160,6 +1210,59 @@ fn calibrate() {
     TAU[0] = hs[top[m - 1]]
 }
 
+# mode 3: the prototypes start as the projections of KP tokens of a training batch, with mass 2^-16 (e-means
+# starts from data points)
+fn init_protos() {
+    let bt = train_batch(8000000)
+    let enc: list[Blk] = []
+    let s = blocks_fwd(0, NE, embed(bt.xt, bt.j, bt.cls), ones_valid(B, L), L, enc)
+    let qn = proj(rest_part(s, B)).qn
+    let pick = modn(rand32([KP], SEED, 8100000), B * N)
+    PQ = shl(take(reshape(qn, [B * N, DG]), pick), 16)
+    PN = zeros("int64", [KP]) + 1
+}
+# mode 3, after a training step: e-means' update in integers (faiss e_means.py _apply_statistics). Every mass decays,
+# N <- (1 - 2^-pa) N; a prototype with n tokens in the batch: N <- N + 2^-pa n, c <- c + (2^-pa n / N) (mean - c),
+# then back to unit length (spherical e-means)
+fn proto_update(qn: tensor[int64, 3], lab: tensor[int64, 2]) {
+    let q = reshape(qn, [-1, DG])
+    let oh = cast(eq(col(reshape(lab, [-1])), row(trange(KP))), "int64")
+    let n = tsum(transpose(oh))
+    let sm = transpose(oh) @ q
+    PN = rshr(PN * (pow2(PA) - 1), PA)
+    let add = rshr(shl(n, 16), PA)
+    let mass = PN + add
+    let mean = rdiv(shl(sm, 16), col(max(n, 1)))
+    let w = rdiv(shl(add, 16), max(mass, 1))
+    let P = PQ + rshr(col(w) * (mean - PQ), 16)
+    P = rdiv(shl(P, 23), col(max(isqrt(tsum(P * P)), 1)))
+    let hit = gt(col(n) + zeros("int64", [KP, DG]), 0)
+    PQ = where(hit, P, PQ)
+    PN = where(gt(n, 0), mass, PN)
+}
+# mode 3, every 5 steps: prototypes with mass below a tenth of the mean are replaced by splitting the heaviest others
+# (e-means picks donors at random by mass; here the heaviest, ties to the lower index): donor and copy move apart by
+# 2^-10 of each coordinate, alternating signs, and share the donor's mass
+fn proto_revive() {
+    let unused = cast(lt(PN * 10 * KP, tsum(PN)), "int64")
+    let donors = (1 - unused) * cast(gt(PN, 0), "int64")
+    let k = min(tsum(unused), tsum(donors))
+    if k == 0 { return }
+    let src = topk(where(gt(donors, 0), PN, -1), k)
+    let dst = topk(unused * (KP - trange(KP)), k)                 # the first k unused, in order
+    let sign = 1 - modn(trange(DG), 2) * 2
+    for i in 0..k {
+        let s = src[i]
+        let d = dst[i]
+        let off = rshr(PQ[s] * sign, 10)
+        let half = fdiv(PN[s], 2)
+        assign(PQ[d], PQ[s] + off)
+        assign(PQ[s], PQ[s] - off)
+        PN[d] = half
+        PN[s] = half
+    }
+}
+
 fn train_step(ctr) -> list[int] {
     let bt = train_batch(ctr)
     let tp = forward(bt.xt, bt.j, bt.cls)
@@ -1195,6 +1298,10 @@ fn train_step(ctr) -> list[int] {
             let (g2, _) = fit(GB[r], GBE[r], GSTEP)
             assign(FBIAS[r], clamp(FBIAS[r] - g2, -1024, 1024))
         }
+    }
+    if MODE == 3 {
+        proto_update(tp.g[0].af.qn, tp.g[0].lab)
+        if STEPT[0] + 1 - fdiv(STEPT[0] + 1, 5) * 5 == 0 { proto_revive() }
     }
     if DISC != 0 { return out }
     let (go, _) = fit(GOG[0], GOGE[0], GSTEP)
@@ -1321,12 +1428,17 @@ if MODE == 1 && LOADP == "" {
     calibrate()
     print(format("calibrate: tau {}", TAU[0]))
 }
+if MODE == 3 {
+    if LOADP == "" { init_protos() }
+    print(format("prototypes: {}", KP))
+}
 let P = N * PD
 let tl = 0
 let tn = 0
 let trs = ints_zeros(3)
 for t in START..START + STEPS {
     if SCHED != 0 { LRNOW[0] = fdiv(LR * sched(t, TOTAL, WARMUP), 65536) }
+    STEPT[0] = t
     let out = train_step(1000 + 4 * t * (1 - OVERFIT))
     if CKPT > 0 && SAVEP != "" && (t + 1) - fdiv(t + 1, CKPT) * CKPT == 0 { save_weights(SAVEP) }
     if DISC != 0 {
