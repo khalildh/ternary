@@ -53,3 +53,34 @@ def load_layout(d):
         elif f[0] == 'size':
             size = int(f[1])
     return ins, outs, spans, size
+
+
+TICK = ROOT / 'tfs' / 'tbuild' / 'tick.tern'
+
+
+def build_tick(sh, out_dir=None, compiled=True, timeout=3600):
+    """tfs/reglu_tick.tick_circuit(sh) built by the tern builder: a LazyCircuit (net, in_layout, out_layout, gates,
+    wires, edges, spans, size, retained; benign / run / stage_counts / port_cells work as on the Python build). The
+    program arrays stay in out_dir (a temporary directory by default)."""
+    import tempfile
+    import time
+    from tfs.flat_reglu import Network
+    from tfs.reglu_tick import LazyCircuit
+    from tfs.tbuild import spec
+    d = Path(out_dir or tempfile.mkdtemp(prefix='tbuild_'))
+    d.mkdir(parents=True, exist_ok=True)
+    spec.write(sh, d / 'spec.txt')
+    t0 = time.time()
+    log = run_tern(TICK, [d / 'spec.txt', d], compiled=compiled, timeout=timeout)
+    prog = load_dir(d)
+    c = LazyCircuit.__new__(LazyCircuit)
+    c.in_layout, c.out_layout, c.spans, c.size = load_layout(d)
+    c.net = Network(prog, {'x': np.zeros(len(prog['fw']), np.int64)}, {}, {}, dict(format='reglu-tick-v0'))
+    c.gates = len(prog['ow'])
+    c.retained = np.load(d / 'retained.npy')
+    c.wires = len(prog['initial'])
+    c.edges = len(prog['li']) + len(prog['gi'])
+    c.build_s = time.time() - t0
+    c.build_log = log.strip()
+    c.dir = d
+    return c

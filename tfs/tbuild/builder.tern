@@ -269,6 +269,73 @@ fn gate(L, G) {
     return nd.mk(gate_cols(left, lc, right, rc, n), s)
 }
 
+# ow (what 0) or lp and gp (what 1) of the live gates, saved one array at a time (the peak stays near the store)
+fn _save_gates(dir, need, live, what) {
+    if what == 0 {
+        let ow = ints_zeros(live)
+        let k = 0
+        for g in 0..ngate {
+            if need[gout[g]] != 0 {
+                ow[k] = need[gout[g]] - 1
+                k = k + 1
+            }
+        }
+        save_ints(dir + "/ow.npy", ow)
+        return ()
+    }
+    let lp = ints_zeros(live + 1)
+    let k = 0
+    let a = 0
+    for g in 0..ngate {
+        if need[gout[g]] != 0 {
+            a = a + gnl[g]
+            k = k + 1
+            lp[k] = a
+        }
+    }
+    save_ints(dir + "/lp.npy", lp)
+    lp = ints_zeros(0)
+    let gp = ints_zeros(live + 1)
+    k = 0
+    a = 0
+    for g in 0..ngate {
+        if need[gout[g]] != 0 {
+            a = a + gptr[g + 1] - gptr[g] - gnl[g]
+            k = k + 1
+            gp[k] = a
+        }
+    }
+    save_ints(dir + "/gp.npy", gp)
+    return ()
+}
+
+# the left (side 0) or right (side 1) edges' wires (what 0) or coefficients (what 1)
+fn _save_edges(dir, need, n, side, what) {
+    let out = ints_zeros(n)
+    let a = 0
+    for g in 0..ngate {
+        if need[gout[g]] != 0 {
+            let e0 = gptr[g]
+            let e1 = gptr[g] + gnl[g]
+            if side == 1 {
+                e0 = e1
+                e1 = gptr[g + 1]
+            }
+            for e in e0..e1 {
+                if what == 0 {
+                    out[a] = need[bit_shr(ew[e], 1)] - 1
+                } else {
+                    out[a] = 1 - 2 * bit_and(ew[e], 1)
+                }
+                a = a + 1
+            }
+        }
+    }
+    let names = ["li", "lc", "gi", "gc"]
+    save_ints(dir + "/" + names[2 * side + what] + ".npy", out)
+    return ()
+}
+
 # (program arrays) dead-code elimination from the outputs and inputs, wires renumbered in order; each array is saved
 # as dir/<name>.npy (int64), the arrays of tfs/flat_reglu.Builder.finish
 fn finish(inp, outp, dir) {
@@ -307,6 +374,14 @@ fn finish(inp, outp, dir) {
             initial[need[w] - 1] = cvals[wk[w]]
         }
     }
+    save_ints(dir + "/initial.npy", initial)
+    initial = ints_zeros(0)
+    let ret = ints_zeros(nr)
+    for w in 0..nw {
+        if need[w] != 0 { ret[need[w] - 1] = w }
+    }
+    save_ints(dir + "/retained.npy", ret)              # the builder wire of each final wire (provenance)
+    ret = ints_zeros(0)
     let fw = ints_zeros(len(inp.d))
     for i in 0..len(inp.d) {
         fw[i] = need[inp.d[i]] - 1
@@ -315,45 +390,13 @@ fn finish(inp, outp, dir) {
     for i in 0..len(outp.d) {
         yw[i] = need[outp.d[i]] - 1
     }
-    let ow = ints_zeros(live)
-    let lp = ints_zeros(live + 1)
-    let gp = ints_zeros(live + 1)
-    let li = ints_zeros(nl_e)
-    let lc = ints_zeros(nl_e)
-    let gi = ints_zeros(nlive_e - nl_e)
-    let gc = ints_zeros(nlive_e - nl_e)
-    let k = 0
-    let a = 0
-    let c = 0
-    for g2 in 0..ngate {
-        if need[gout[g2]] != 0 {
-            ow[k] = need[gout[g2]] - 1
-            let e0 = gptr[g2]
-            let e1 = e0 + gnl[g2]
-            for e in e0..e1 {
-                li[a] = need[bit_shr(ew[e], 1)] - 1
-                lc[a] = 1 - 2 * bit_and(ew[e], 1)
-                a = a + 1
-            }
-            for e in e1..gptr[g2 + 1] {
-                gi[c] = need[bit_shr(ew[e], 1)] - 1
-                gc[c] = 1 - 2 * bit_and(ew[e], 1)
-                c = c + 1
-            }
-            k = k + 1
-            lp[k] = a
-            gp[k] = c
-        }
-    }
-    save_ints(dir + "/initial.npy", initial)
+    _save_gates(dir, need, live, 0)
+    _save_gates(dir, need, live, 1)
+    _save_edges(dir, need, nl_e, 0, 0)
+    _save_edges(dir, need, nl_e, 0, 1)
+    _save_edges(dir, need, nlive_e - nl_e, 1, 0)
+    _save_edges(dir, need, nlive_e - nl_e, 1, 1)
     save_ints(dir + "/fw.npy", fw)
-    save_ints(dir + "/ow.npy", ow)
-    save_ints(dir + "/lp.npy", lp)
-    save_ints(dir + "/li.npy", li)
-    save_ints(dir + "/lc.npy", lc)
-    save_ints(dir + "/gp.npy", gp)
-    save_ints(dir + "/gi.npy", gi)
-    save_ints(dir + "/gc.npy", gc)
     save_ints(dir + "/yw.npy", yw)
     return (live, nr, nlive_e)
 }
