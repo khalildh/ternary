@@ -39,6 +39,17 @@ porting was of this kind: `inorm` built `onehot(s)` before `udiv_c(ssq, n)` beca
 At these tiny shapes the Python build takes 10–12 s. The compiled tern build takes 0.25–0.42 s inside the program,
 or about 1 s with compiling. The tern build of (5,8,2,2,8,4,2,3), 0.93 M gates, peaks at 186 MB RSS.
 
+The interpreted build of (5,8,2,2,2,4,2,3) with kw 2 and kc 1 is equal too, in 359 s.
+
+**d128, the agent's shape** ((85,128,4,4,8,4,16,40), kw 4, latent 1, as `lockstep_agent.py` builds it): the
+program is hash-equal (`4f5fe4d8…`, 7,936,431 gates, 8,251,308 wires, 25,564,518 edges), and the layouts, spans
+and retained wires are equal. The largest constant is 2^62.
+
+| d128 build | time | peak RSS |
+|---|---|---|
+| Python (`tick_circuit`) | 13.8 s | 3.0 GB (the process also loaded the tern arrays to compare) |
+| tern, compiled | **2.0 s** | **1.68 GB** (≈ 210 B per gate, the program arrays written out included) |
+
 Tests: `tests/test_tbuild.py`.
 
 ## Not yet ported
