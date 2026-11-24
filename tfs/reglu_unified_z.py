@@ -160,7 +160,7 @@ def step0(ckpt, emit, seed=10, configs=((1, True),)):
     return row
 
 
-def timed_step(ckpt, emit, seed=10, threads=1, skip=True, min_width=2048):
+def timed_step(ckpt, emit, seed=10, threads=1, skip=True, min_width=512):
     """fill and one training step on one executor (threads, skip), no reference beside it: the step's time and its
     state hash against the ledger's."""
     sh = U.shape(seed=seed, z=True)

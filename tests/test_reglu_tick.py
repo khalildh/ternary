@@ -362,15 +362,16 @@ def test_zunit_circuits_reproduce_the_loop():
 
 
 def test_threads_bit_identical():
-    """the threaded executor (1, 2, 4 threads, levels down to 8 ops split), skipping on and off, is bit-identical to
-    the single-threaded one at every tick of a step: registers, the whole memory, dom and faults; and equals the
-    reference (tiny shape)."""
+    """the threaded executor (1, 2, 4 threads; levels down to 8 ops split, or every level in chunks of one op),
+    skipping on and off, is bit-identical to the single-threaded one at every tick of a step: registers, the whole
+    memory, dom and faults; and equals the reference (tiny shape)."""
     from tfs import reglu_mem as RM
     sh, tr, M, ex = executor((5, 8, 2, 2, 2, 4, 2, 3), 0)
     exs = []
-    for th in (1, 2, 4):
+    for th, mw in ((1, 0), (2, 8), (4, 8), (4, 1)):     # (min_width 1: every level across the threads)
         for skip in (False, True):
-            e = ex if (th, skip) == (1, False) else RM.MemExec(sh, circ=ex.circ, threads=th, min_width=8)
+            e = ex if (th, skip) == (1, False) else RM.MemExec(sh, circ=ex.circ, threads=th, min_width=mw,
+                                                                 min_chunk=1 if mw == 1 else 64)
             e.load_ref(M)
             e.skip = skip
             exs.append(e)

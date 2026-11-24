@@ -96,9 +96,9 @@ def unit_ranges(circ):
 
 
 class MemExec:
-    def __init__(self, sh, circ=None, traj=ML.CAND, threads=1, min_width=2048):
+    def __init__(self, sh, circ=None, traj=ML.CAND, threads=1, min_width=512, min_chunk=64):
         """threads: the executor's threads (capped at MAX_THREADS; 1: the single-threaded executor); min_width: the
-        narrowest dependency level split across them."""
+        narrowest dependency level split across them; min_chunk: the fewest ops the threads take at a time."""
         self.sh, self.lay = sh, ML.Layout(sh)
         self.circ = circ if circ is not None else TK.tick_circuit(sh)
         c, lay = self.circ, self.lay
@@ -187,7 +187,7 @@ class MemExec:
                       a64(un or [[0, 0, 0, 0, 0]]), a64(ex or [0]), a64(benign or [0])]
         dims = a64([len(p['initial']), len(p['fw']), len(p['ow']), len(p['yw']), nregs, len(pi), len(po),
                     len(rg), len(prot), len(un), self.ri['dom'], min(max(int(threads), 1), MAX_THREADS),
-                    int(min_width)])
+                    int(min_width), int(min_chunk)])
         self.threads = min(max(int(threads), 1), MAX_THREADS)
         arrp = (I64P * len(self._arr))(*[ptr(x) for x in self._arr])
         self._ctx = lib().reglu_mem_new(ptr(dims), arrp)

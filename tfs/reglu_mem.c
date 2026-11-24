@@ -46,7 +46,7 @@ typedef struct {
 } worker_t;
 
 struct ctx {
-    int64_t nw, nf, no, ny, nregs, npi, npo, nr, nprot, nu, dom, nthreads, min_width;
+    int64_t nw, nf, no, ny, nregs, npi, npo, nr, nprot, nu, dom, nthreads, min_width, min_chunk;
     const int64_t *initial, *fw, *ow, *lp, *li, *lc, *gp, *gi, *gc, *yw;
     const int64_t *reg_lo, *reg_hi, *reg_chk, *pi, *po, *rg, *prot, *un, *exports, *benign;
     int64_t *v, *next, *acc;
@@ -55,12 +55,19 @@ struct ctx {
     int64_t nseg, *seg_a, *seg_b, *seg_l0, *seg_l1;
     int64_t nlev, *lev_a, *lev_b;
     int64_t *perm;
+    /* the gates packed in that order (wire indices as int32): each thread streams its slice */
+    int64_t *plp, *pgp, *plc, *pgc;
+    int32_t *pli, *pgi, *pow;
+    int64_t *own_fw, *own_yw, *own_ex;      /* the ports' wires, renumbered (the threaded context's own) */
     /* the pool */
     pthread_t th[MAXT];
     worker_t wk[MAXT];
-    _Atomic int64_t gen, left;
-    int64_t job_a, job_b, job_limit, stop;
-    int64_t res_op[MAXT], res_code[MAXT];
+    _Atomic int64_t ticket;                  /* (generation << 16) | (chunks << 8) | the next chunk to take */
+    _Atomic int64_t done, best, sleepers;    /* chunks finished; the smallest overflow (op * 4 + code) */
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    _Atomic int64_t stop;
+    int64_t job_a, job_b, job_cs, job_nc, job_limit, started;
 };
 
 static inline int eval_op(ctx_t *c, int64_t op) {
@@ -83,16 +90,60 @@ static int eval_ops(ctx_t *c, int64_t o0, int64_t o1) {
     return 0;
 }
 
+/* the op at position k of the level order, from the packed arrays (the same arithmetic as eval_op) */
+static inline int eval_packed(ctx_t *c, int64_t k) {
+    int64_t *v = c->v;
+    int64_t l = 0, g = 0, term;
+    for (int64_t j = c->plp[k]; j < c->plp[k + 1]; ++j)
+        if (__builtin_mul_overflow(c->plc[j], v[c->pli[j]], &term) || __builtin_add_overflow(l, term, &l)) return 1;
+    for (int64_t j = c->pgp[k]; j < c->pgp[k + 1]; ++j)
+        if (__builtin_mul_overflow(c->pgc[j], v[c->pgi[j]], &term) || __builtin_add_overflow(g, term, &g)) return 2;
+    if (g < 0) g = 0;
+    if (__builtin_mul_overflow(l, g, &v[c->pow[k]])) return 3;
+    return 0;
+}
+
 /* the ops perm[a..b) with index < limit; the smallest overflowing op (and its code) into *op, *code */
 static void eval_chunk(ctx_t *c, int64_t a, int64_t b, int64_t limit, int64_t *op, int64_t *code) {
+    if (limit == INT64_MAX && *op == INT64_MAX) {          /* (no overflow yet: every op, until one overflows) */
+        for (int64_t k = a; k < b; ++k) {
+            int rc = eval_packed(c, k);
+            if (rc) { *op = c->perm[k]; *code = rc; a = k + 1; goto rest; }
+        }
+        return;
+    }
+rest:
     for (int64_t k = a; k < b; ++k) {
         int64_t o = c->perm[k];
         if (o >= limit || o >= *op) continue;
-        int rc = eval_op(c, o);
+        int rc = eval_packed(c, k);
         if (rc) { *op = o; *code = rc; }
     }
 }
 
+/* take and evaluate chunks of the current level until none is left (any thread, any number of chunks: the result is
+   the same, every op evaluated once, the smallest overflowing op kept) */
+static void take_chunks(ctx_t *c, int64_t gen) {
+    for (;;) {
+        /* (the chunk count is in the ticket: the job fields change only while the ticket is exhausted) */
+        int64_t t = atomic_load_explicit(&c->ticket, memory_order_acquire);
+        if ((t >> 16) != gen || (t & 0xff) >= ((t >> 8) & 0xff)) return;
+        if (!atomic_compare_exchange_weak_explicit(&c->ticket, &t, t + 1, memory_order_acq_rel, memory_order_acquire))
+            continue;
+        int64_t i = t & 0xff, a = c->job_a + i * c->job_cs, b = a + c->job_cs;
+        if (b > c->job_b) b = c->job_b;
+        int64_t op = INT64_MAX, code = 0;
+        eval_chunk(c, a, b, c->job_limit, &op, &code);
+        if (code) {
+            int64_t enc = op * 4 + code, cur = atomic_load_explicit(&c->best, memory_order_relaxed);
+            while (enc < cur && !atomic_compare_exchange_weak_explicit(&c->best, &cur, enc, memory_order_acq_rel,
+                                                                       memory_order_relaxed)) {}
+        }
+        atomic_fetch_add_explicit(&c->done, 1, memory_order_acq_rel);
+    }
+}
+
+/* a worker: spin a while for the next level, then sleep until one is published */
 static void *worker(void *arg) {
     worker_t *w = arg;
     ctx_t *c = w->c;
@@ -100,36 +151,40 @@ static void *worker(void *arg) {
     for (;;) {
         int64_t g;
         int spins = 0;
-        while ((g = atomic_load_explicit(&c->gen, memory_order_acquire)) == seen) {
-            if (++spins > 4096) { sched_yield(); spins = 0; }
+        while ((g = atomic_load(&c->ticket) >> 16) == seen && !c->stop) {
+            if (++spins < 20000) continue;
+            pthread_mutex_lock(&c->mu);
+            atomic_fetch_add(&c->sleepers, 1);
+            while ((g = atomic_load(&c->ticket) >> 16) == seen && !c->stop) pthread_cond_wait(&c->cv, &c->mu);
+            atomic_fetch_sub(&c->sleepers, 1);
+            pthread_mutex_unlock(&c->mu);
+            spins = 0;
         }
-        seen = g;
         if (c->stop) return NULL;
-        int64_t n = c->job_b - c->job_a, T = c->nthreads;
-        int64_t a = c->job_a + n * w->t / T, b = c->job_a + n * (w->t + 1) / T;
-        int64_t op = INT64_MAX, code = 0;
-        eval_chunk(c, a, b, c->job_limit, &op, &code);
-        c->res_op[w->t] = op;
-        c->res_code[w->t] = code;
-        atomic_fetch_sub_explicit(&c->left, 1, memory_order_acq_rel);
+        seen = g;
+        take_chunks(c, g);
     }
 }
 
-/* one level across the threads; merged in a fixed order (the smallest op index wins) */
+/* one level across the threads, in chunks taken dynamically; the smallest overflowing op index wins */
 static void par_level(ctx_t *c, int64_t a, int64_t b, int64_t limit, int64_t *op, int64_t *code) {
-    int64_t T = c->nthreads;
-    c->job_a = a; c->job_b = b; c->job_limit = limit < *op ? limit : *op;
-    atomic_store_explicit(&c->left, T - 1, memory_order_relaxed);
-    atomic_fetch_add_explicit(&c->gen, 1, memory_order_release);
-    int64_t o0 = INT64_MAX, k0 = 0;
-    eval_chunk(c, a, a + (b - a) / T, c->job_limit, &o0, &k0);
-    int spins = 0;
-    while (atomic_load_explicit(&c->left, memory_order_acquire) > 0) {
-        if (++spins > 4096) { sched_yield(); spins = 0; }
+    int64_t n = b - a, cs = n / (4 * c->nthreads);         /* (at most 8 T chunks: < 256) */
+    if (cs < c->min_chunk) cs = c->min_chunk;
+    c->job_a = a; c->job_b = b; c->job_cs = cs; c->job_nc = (n + cs - 1) / cs;
+    c->job_limit = limit < *op ? limit : *op;
+    atomic_store(&c->done, 0);
+    atomic_store(&c->best, INT64_MAX);
+    int64_t gen = ((atomic_load(&c->ticket) >> 16) + 1) & 0x3fffffffffff;    /* (wraps; workers only compare) */
+    atomic_store(&c->ticket, (gen << 16) | (c->job_nc << 8));
+    if (atomic_load(&c->sleepers)) {
+        pthread_mutex_lock(&c->mu);
+        pthread_cond_broadcast(&c->cv);
+        pthread_mutex_unlock(&c->mu);
     }
-    c->res_op[0] = o0; c->res_code[0] = k0;
-    for (int64_t t = 0; t < T; ++t)
-        if (c->res_op[t] < *op) { *op = c->res_op[t]; *code = c->res_code[t]; }
+    take_chunks(c, gen);
+    while (atomic_load_explicit(&c->done, memory_order_acquire) < c->job_nc) {}
+    int64_t best = atomic_load(&c->best);
+    if (best != INT64_MAX && best / 4 < *op) { *op = best / 4; *code = best % 4; }
 }
 
 /* the ops [a, b) in level order (threads on wide levels); the first overflow in program order, as eval_ops */
@@ -214,9 +269,54 @@ static int build_schedule(ctx_t *c) {
     }
     c->nlev = nl;
     free(lv);
+    if (c->nw > INT32_MAX) return 1;
+    /* the wires renumbered: the ones no op writes (inputs, constants) first, then the ops' outputs in level order, so a
+       level's outputs are contiguous (each thread writes its own lines). Only this context's view changes. */
+    int32_t *wmap = malloc((size_t)c->nw * sizeof(int32_t));
+    if (!wmap) return 1;
+    for (int64_t w = 0; w < c->nw; ++w) wmap[w] = -1;
+    int64_t nin = 0;
+    for (int64_t k = 0; k < no; ++k) wmap[c->ow[c->perm[k]]] = -2;
+    for (int64_t w = 0; w < c->nw; ++w) if (wmap[w] == -1) wmap[w] = (int32_t)nin++;
+    for (int64_t k = 0, at = nin; k < no; ++k) {
+        int64_t w = c->ow[c->perm[k]];
+        if (wmap[w] == -2) wmap[w] = (int32_t)at++;
+    }
+    for (int64_t w = 0; w < c->nw; ++w) c->v[wmap[w]] = c->initial[w];
+    int64_t nex = 0;
+    for (int64_t u = 0; u < nu; ++u) if (c->un[u * UN_N + UN_XB] > nex) nex = c->un[u * UN_N + UN_XB];
+    c->own_fw = malloc((size_t)(c->nf ? c->nf : 1) * sizeof(int64_t));
+    c->own_yw = malloc((size_t)(c->ny ? c->ny : 1) * sizeof(int64_t));
+    c->own_ex = malloc((size_t)(nex ? nex : 1) * sizeof(int64_t));
+    if (!c->own_fw || !c->own_yw || !c->own_ex) { free(wmap); return 1; }
+    for (int64_t j = 0; j < c->nf; ++j) c->own_fw[j] = wmap[c->fw[j]];
+    for (int64_t j = 0; j < c->ny; ++j) c->own_yw[j] = wmap[c->yw[j]];
+    for (int64_t j = 0; j < nex; ++j) c->own_ex[j] = wmap[c->exports[j]];
+    c->fw = c->own_fw; c->yw = c->own_yw; c->exports = c->own_ex;
+    int64_t nl_ = c->lp[no] - c->lp[0], ng = c->gp[no] - c->gp[0];
+    c->plp = malloc((size_t)(no + 1) * sizeof(int64_t));
+    c->pgp = malloc((size_t)(no + 1) * sizeof(int64_t));
+    c->plc = malloc((size_t)(nl_ ? nl_ : 1) * sizeof(int64_t));
+    c->pgc = malloc((size_t)(ng ? ng : 1) * sizeof(int64_t));
+    c->pli = malloc((size_t)(nl_ ? nl_ : 1) * sizeof(int32_t));
+    c->pgi = malloc((size_t)(ng ? ng : 1) * sizeof(int32_t));
+    c->pow = malloc((size_t)(no ? no : 1) * sizeof(int32_t));
+    if (!c->plp || !c->pgp || !c->plc || !c->pgc || !c->pli || !c->pgi || !c->pow) return 1;
+    c->plp[0] = c->pgp[0] = 0;
+    for (int64_t k = 0; k < no; ++k) {
+        int64_t o = c->perm[k], x = c->plp[k], y = c->pgp[k];
+        for (int64_t j = c->lp[o]; j < c->lp[o + 1]; ++j, ++x) { c->pli[x] = wmap[c->li[j]]; c->plc[x] = c->lc[j]; }
+        for (int64_t j = c->gp[o]; j < c->gp[o + 1]; ++j, ++y) { c->pgi[y] = wmap[c->gi[j]]; c->pgc[y] = c->gc[j]; }
+        c->plp[k + 1] = x; c->pgp[k + 1] = y;
+        c->pow[k] = wmap[c->ow[o]];
+    }
+    free(wmap);
+    pthread_mutex_init(&c->mu, NULL);
+    pthread_cond_init(&c->cv, NULL);
     for (int64_t t = 1; t < c->nthreads; ++t) {
         c->wk[t].c = c; c->wk[t].t = t;
         if (pthread_create(&c->th[t], NULL, worker, &c->wk[t])) { c->nthreads = t; break; }
+        c->started = t;
     }
     return 0;
 }
@@ -254,6 +354,7 @@ void *reglu_mem_new(int64_t *dims, const int64_t **arr) {
     c->exports = arr[18]; c->benign = arr[19];
     c->nthreads = dims[11] < 1 ? 1 : dims[11] > MAXT ? MAXT : dims[11];
     c->min_width = dims[12] < 1 ? 1 : dims[12];
+    c->min_chunk = dims[13] < 1 ? 1 : dims[13];
     c->err_op = -1;
     c->v = malloc((size_t)c->nw * sizeof(int64_t));
     c->next = malloc((size_t)(c->nregs + 1) * sizeof(int64_t));
@@ -359,12 +460,16 @@ int reglu_mem_tick(void *p, int64_t *regs, int64_t *mem, int64_t skip, int64_t *
 void reglu_mem_free(void *p) {
     ctx_t *c = p;
     if (!c) return;
-    if (c->nthreads > 1 && c->perm) {
+    if (c->started) {
+        pthread_mutex_lock(&c->mu);
         c->stop = 1;
-        atomic_fetch_add_explicit(&c->gen, 1, memory_order_release);
-        for (int64_t t = 1; t < c->nthreads; ++t) pthread_join(c->th[t], NULL);
+        pthread_cond_broadcast(&c->cv);
+        pthread_mutex_unlock(&c->mu);
+        for (int64_t t = 1; t <= c->started; ++t) pthread_join(c->th[t], NULL);
     }
     free(c->seg_a); free(c->seg_b); free(c->seg_l0); free(c->seg_l1); free(c->lev_a); free(c->lev_b); free(c->perm);
+    free(c->plp); free(c->pgp); free(c->plc); free(c->pgc); free(c->pli); free(c->pgi); free(c->pow);
+    free(c->own_fw); free(c->own_yw); free(c->own_ex);
     free(c->v); free(c->next); free(c->acc); free(c);
 }
 
