@@ -1,0 +1,294 @@
+{
+ "stories test (400 memories)": {
+  "BM25 (words)": {
+   "r1": 0.8425,
+   "r5": 0.955,
+   "mrr": 0.8941890196384447,
+   "bytes": null
+  },
+  "MiniLM-L6 dense (384 x f32)": {
+   "r1": 0.9275,
+   "r5": 0.98,
+   "mrr": 0.9503717750257998,
+   "bytes": 1536
+  },
+  "fingerprint code 5+5 x4 layers": {
+   "r1": 0.225,
+   "r5": 0.4575,
+   "mrr": 0.3410819917746417,
+   "bytes": 80
+  },
+  "fingerprint code 10+10 x4 layers": {
+   "r1": 0.355,
+   "r5": 0.555,
+   "mrr": 0.4592445361501227,
+   "bytes": 160
+  },
+  "fingerprint code 20+20 x4 layers": {
+   "r1": 0.42,
+   "r5": 0.66,
+   "mrr": 0.5326493758252117,
+   "bytes": 320
+  },
+  "fingerprint code 40+40 x4 layers": {
+   "r1": 0.465,
+   "r5": 0.73,
+   "mrr": 0.5851971742572142,
+   "bytes": 640
+  },
+  "fingerprint code 80+80 x4 layers": {
+   "r1": 0.4375,
+   "r5": 0.67,
+   "mrr": 0.5408410841693037,
+   "bytes": 1280
+  },
+  "fingerprint code 20+20, norm=bank": {
+   "r1": 0.295,
+   "r5": 0.5625,
+   "mrr": 0.4166094738653526,
+   "bytes": 320
+  },
+  "fingerprint resid 20+20 x4": {
+   "r1": 0.335,
+   "r5": 0.5525,
+   "mrr": 0.4403861633546089,
+   "bytes": 320
+  },
+  "fingerprint pair 20+20 x4": {
+   "r1": 0.3825,
+   "r5": 0.58,
+   "mrr": 0.4797031951111853,
+   "bytes": 320
+  },
+  "dense code, same 4 layers (640 x f32)": {
+   "r1": 0.4825,
+   "r5": 0.725,
+   "mrr": 0.5958777657663407,
+   "bytes": 2560
+  },
+  "dense code, 12 layers (1920 x f32)": {
+   "r1": 0.495,
+   "r5": 0.735,
+   "mrr": 0.6051743499984107,
+   "bytes": 7680
+  },
+  "dense resid, 12 layers (9216 x f32)": {
+   "r1": 0.6325,
+   "r5": 0.85,
+   "mrr": 0.7281385816140644,
+   "bytes": 36864
+  }
+ },
+ "facts, question queries (160 memories)": {
+  "BM25 (words)": {
+   "r1": 0.35625,
+   "r5": 0.625,
+   "mrr": 0.45546875,
+   "bytes": null,
+   "name": 1.0,
+   "kind": 0.35625
+  },
+  "MiniLM-L6 dense (384 x f32)": {
+   "r1": 0.7,
+   "r5": 0.95,
+   "mrr": 0.8074627976190476,
+   "bytes": 1536,
+   "name": 1.0,
+   "kind": 0.7
+  },
+  "fingerprint code 5+5 x4 layers": {
+   "r1": 0.075,
+   "r5": 0.1875,
+   "mrr": 0.15442724286470916,
+   "bytes": 80,
+   "name": 0.4125,
+   "kind": 0.1375
+  },
+  "fingerprint code 10+10 x4 layers": {
+   "r1": 0.11875,
+   "r5": 0.28125,
+   "mrr": 0.22295646448300815,
+   "bytes": 160,
+   "name": 0.5375,
+   "kind": 0.25
+  },
+  "fingerprint code 20+20 x4 layers": {
+   "r1": 0.16875,
+   "r5": 0.35625,
+   "mrr": 0.2688499027273393,
+   "bytes": 320,
+   "name": 0.58125,
+   "kind": 0.3
+  },
+  "fingerprint code 40+40 x4 layers": {
+   "r1": 0.1875,
+   "r5": 0.3875,
+   "mrr": 0.290537164366374,
+   "bytes": 640,
+   "name": 0.5625,
+   "kind": 0.35625
+  },
+  "fingerprint code 80+80 x4 layers": {
+   "r1": 0.175,
+   "r5": 0.3625,
+   "mrr": 0.2748420365326381,
+   "bytes": 1280,
+   "name": 0.475,
+   "kind": 0.36875
+  },
+  "fingerprint code 20+20, norm=bank": {
+   "r1": 0.0875,
+   "r5": 0.16875,
+   "mrr": 0.14770069314288697,
+   "bytes": 320,
+   "name": 0.3125,
+   "kind": 0.25
+  },
+  "fingerprint resid 20+20 x4": {
+   "r1": 0.1125,
+   "r5": 0.3375,
+   "mrr": 0.2231392244340571,
+   "bytes": 320,
+   "name": 0.41875,
+   "kind": 0.28125
+  },
+  "fingerprint pair 20+20 x4": {
+   "r1": 0.1625,
+   "r5": 0.525,
+   "mrr": 0.3153743241201271,
+   "bytes": 320,
+   "name": 0.7625,
+   "kind": 0.25
+  },
+  "dense code, same 4 layers (640 x f32)": {
+   "r1": 0.225,
+   "r5": 0.4125,
+   "mrr": 0.3188665792977045,
+   "bytes": 2560,
+   "name": 0.74375,
+   "kind": 0.29375
+  },
+  "dense code, 12 layers (1920 x f32)": {
+   "r1": 0.18125,
+   "r5": 0.4,
+   "mrr": 0.2853049428959099,
+   "bytes": 7680,
+   "name": 0.7625,
+   "kind": 0.25625
+  },
+  "dense resid, 12 layers (9216 x f32)": {
+   "r1": 0.2375,
+   "r5": 0.36875,
+   "mrr": 0.3210314100939257,
+   "bytes": 36864,
+   "name": 0.88125,
+   "kind": 0.26875
+  }
+ },
+ "facts, cloze queries (160 memories)": {
+  "BM25 (words)": {
+   "r1": 0.25,
+   "r5": 0.75,
+   "mrr": 0.4688572827635327,
+   "bytes": null,
+   "name": 0.88125,
+   "kind": 0.25
+  },
+  "MiniLM-L6 dense (384 x f32)": {
+   "r1": 0.8125,
+   "r5": 0.98125,
+   "mrr": 0.8874727182539683,
+   "bytes": 1536,
+   "name": 1.0,
+   "kind": 0.8125
+  },
+  "fingerprint code 5+5 x4 layers": {
+   "r1": 0.16875,
+   "r5": 0.375,
+   "mrr": 0.28345206221131225,
+   "bytes": 80,
+   "name": 0.43125,
+   "kind": 0.425
+  },
+  "fingerprint code 10+10 x4 layers": {
+   "r1": 0.28125,
+   "r5": 0.54375,
+   "mrr": 0.4121626556120194,
+   "bytes": 160,
+   "name": 0.4875,
+   "kind": 0.58125
+  },
+  "fingerprint code 20+20 x4 layers": {
+   "r1": 0.30625,
+   "r5": 0.58125,
+   "mrr": 0.44482984306511275,
+   "bytes": 320,
+   "name": 0.525,
+   "kind": 0.58125
+  },
+  "fingerprint code 40+40 x4 layers": {
+   "r1": 0.28125,
+   "r5": 0.61875,
+   "mrr": 0.4302938133738438,
+   "bytes": 640,
+   "name": 0.475,
+   "kind": 0.63125
+  },
+  "fingerprint code 80+80 x4 layers": {
+   "r1": 0.29375,
+   "r5": 0.5375,
+   "mrr": 0.4089466478792083,
+   "bytes": 1280,
+   "name": 0.5,
+   "kind": 0.6
+  },
+  "fingerprint code 20+20, norm=bank": {
+   "r1": 0.1875,
+   "r5": 0.4,
+   "mrr": 0.2901865414493593,
+   "bytes": 320,
+   "name": 0.375,
+   "kind": 0.45625
+  },
+  "fingerprint resid 20+20 x4": {
+   "r1": 0.20625,
+   "r5": 0.4375,
+   "mrr": 0.3233895382029176,
+   "bytes": 320,
+   "name": 0.48125,
+   "kind": 0.41875
+  },
+  "fingerprint pair 20+20 x4": {
+   "r1": 0.2625,
+   "r5": 0.60625,
+   "mrr": 0.42497310703922153,
+   "bytes": 320,
+   "name": 0.83125,
+   "kind": 0.35
+  },
+  "dense code, same 4 layers (640 x f32)": {
+   "r1": 0.39375,
+   "r5": 0.65625,
+   "mrr": 0.524675957702039,
+   "bytes": 2560,
+   "name": 0.6,
+   "kind": 0.71875
+  },
+  "dense code, 12 layers (1920 x f32)": {
+   "r1": 0.44375,
+   "r5": 0.7125,
+   "mrr": 0.5611112584965536,
+   "bytes": 7680,
+   "name": 0.68125,
+   "kind": 0.69375
+  },
+  "dense resid, 12 layers (9216 x f32)": {
+   "r1": 0.50625,
+   "r5": 0.7875,
+   "mrr": 0.6377548032712494,
+   "bytes": 36864,
+   "name": 0.80625,
+   "kind": 0.61875
+  }
+ }
+}
