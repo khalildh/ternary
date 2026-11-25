@@ -1,0 +1,522 @@
+{
+  "dataset": {
+    "source": "https://github.com/ServiceNow/HypE",
+    "source_commit": "2fecf70ecc312ded4cc3f2539e34b41436a2a5a0",
+    "source_sha256": {
+      "train": "89e882954c4da0366a1f05089451a2651f23a7a2be029a36ec06163b9fa7b1e7",
+      "valid": "a8ed3b053c3a346cbc641f35e90a39984926472fcfe620b91ea4def0a15582c5",
+      "test": "1148386d8514b39f0f73bcbd27874c37e2410046cade5de6370caaf360ffc4a9"
+    },
+    "dataset": "M-FB15K",
+    "relation": "sports*sport",
+    "statement_counts": {
+      "train": 9412,
+      "valid": 910,
+      "test": 898
+    },
+    "counts": {
+      "train": 47060,
+      "valid": 4550,
+      "test": 4490
+    },
+    "roles": 5,
+    "values": 10314,
+    "entity_candidates": 10314,
+    "minimum_arity": 5,
+    "maximum_arity": 5,
+    "target": "all entity positions",
+    "protocol": "relation slice; full source entity vocabulary; filtered by all source splits"
+  },
+  "raw_log": "tern_mfb15k_sports_results.txt",
+  "validation_global_modes": {
+    "subject": "f0",
+    "object": "f0",
+    "qualifier": "f0"
+  },
+  "validation_role_gate_count": 5,
+  "validation_crossfit": {
+    "queries": 4550,
+    "statement_folds": 5,
+    "seed": 20261125,
+    "minimum_validation_queries_per_role": 10,
+    "factor_mrr": 1.0,
+    "global_gate_mrr": 1.0,
+    "role_gate_mrr": 1.0
+  },
+  "test": {
+    "subject": {
+      "f0": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "f1": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "f1tn": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "q0": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "q1": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "q1tn": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "p1": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "p2": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "p4": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "up1": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "up2": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "up4": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "w1": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "w2": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "qw1": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "global": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "selected": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      }
+    },
+    "object": {
+      "f0": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "f1": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "f1tn": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "q0": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "q1": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "q1tn": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "p1": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "p2": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "p4": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "up1": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "up2": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "up4": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "w1": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "w2": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "qw1": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "global": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "selected": {
+        "count": 898,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      }
+    },
+    "qualifier": {
+      "f0": {
+        "count": 2694,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "f1": {
+        "count": 2694,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "f1tn": {
+        "count": 2694,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "q0": {
+        "count": 2694,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "q1": {
+        "count": 2694,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "q1tn": {
+        "count": 2694,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "p1": {
+        "count": 2694,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "p2": {
+        "count": 2694,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "p4": {
+        "count": 2694,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "up1": {
+        "count": 2694,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "up2": {
+        "count": 2694,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "up4": {
+        "count": 2694,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "w1": {
+        "count": 2694,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "w2": {
+        "count": 2694,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "qw1": {
+        "count": 2694,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "global": {
+        "count": 2694,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "selected": {
+        "count": 2694,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      }
+    },
+    "all": {
+      "f0": {
+        "count": 4490,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "f1": {
+        "count": 4490,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "f1tn": {
+        "count": 4490,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "q0": {
+        "count": 4490,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "q1": {
+        "count": 4490,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "q1tn": {
+        "count": 4490,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "p1": {
+        "count": 4490,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "p2": {
+        "count": 4490,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "p4": {
+        "count": 4490,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "up1": {
+        "count": 4490,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "up2": {
+        "count": 4490,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "up4": {
+        "count": 4490,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "w1": {
+        "count": 4490,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "w2": {
+        "count": 4490,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "qw1": {
+        "count": 4490,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "global": {
+        "count": 4490,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      },
+      "selected": {
+        "count": 4490,
+        "mrr": 1.0,
+        "hits1": 1.0,
+        "hits10": 1.0
+      }
+    }
+  },
+  "test_paired": {
+    "selected_minus_fixed_factor": {
+      "delta_mrr": 0.0,
+      "bootstrap_95_percent": [
+        0.0,
+        0.0
+      ],
+      "resamples": 2000,
+      "unit": "statement",
+      "seed": 20261125
+    },
+    "selected_minus_global_gate": {
+      "delta_mrr": 0.0,
+      "bootstrap_95_percent": [
+        0.0,
+        0.0
+      ],
+      "resamples": 2000,
+      "unit": "statement",
+      "seed": 20261125
+    },
+    "selected_minus_six_mode_control_from_same_ranks": {
+      "delta_mrr": 0.0,
+      "bootstrap_95_percent": [
+        0.0,
+        0.0
+      ],
+      "resamples": 2000,
+      "unit": "statement",
+      "seed": 20261125
+    }
+  },
+  "test_elapsed_seconds_tern": 13.641276,
+  "caution": "Read the dataset report for test-set development history and protocol limits.",
+  "validation_crossfit_six_mode_control": {
+    "queries": 4550,
+    "statement_folds": 5,
+    "seed": 20261125,
+    "minimum_validation_queries_per_role": 10,
+    "factor_mrr": 1.0,
+    "global_gate_mrr": 1.0,
+    "role_gate_mrr": 1.0
+  },
+  "six_mode_control_from_same_ranks": {
+    "count": 4490,
+    "mrr": 1.0,
+    "hits1": 1.0,
+    "hits10": 1.0
+  },
+  "validation_crossfit_twelve_mode_control": {
+    "queries": 4550,
+    "statement_folds": 5,
+    "seed": 20261125,
+    "minimum_validation_queries_per_role": 10,
+    "factor_mrr": 1.0,
+    "global_gate_mrr": 1.0,
+    "role_gate_mrr": 1.0
+  }
+}
