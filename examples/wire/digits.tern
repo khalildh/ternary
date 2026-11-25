@@ -1,0 +1,305 @@
+# Handwritten digits with written weights (docs/written_digits.md): an exact MNIST reader, features written from what
+# digits look like (holes by flood fill, ink statistics, row crossings), and decision rules in plain tern.
+#
+#     uv run python -m tern.compiler examples/wire/digits.tern
+#     ./examples/wire/digits t0 [N]          # the T0 rule (written without looking at data) on train[:N] and test
+#
+# The data: data/mnist/*-ubyte (the standard idx files, unpacked; git-ignored).
+#
+# Tiers, reported separately: T0 written from knowledge only, the test set read once; T1 revised by looking at
+# training errors (no fitting); T2 thresholds or templates counted from the training set.
+
+let DIR = "data/mnist"
+let W = 28
+
+type Set = { px: ints, lab: ints, n: int }
+
+fn _u32(b: ints, at: int) -> int { return ((b[at] * 256 + b[at + 1]) * 256 + b[at + 2]) * 256 + b[at + 3] }
+
+fn read_set(prefix: str) -> Set {
+    let im = read_bytes(format("{}/{}-images-idx3-ubyte", DIR, prefix))
+    let lb = read_bytes(format("{}/{}-labels-idx1-ubyte", DIR, prefix))
+    assert(_u32(im, 0) == 2051 && _u32(lb, 0) == 2049, "digits: not idx files")
+    let n = _u32(im, 4)
+    assert(_u32(im, 8) == W && _u32(im, 12) == W && _u32(lb, 4) == n, "digits: unexpected shape")
+    return Set { px: im[16..len(im)], lab: lb[8..len(lb)], n: n }
+}
+
+# ---- features ------------------------------------------------------------------------------------
+
+let INK = 128          # a pixel is ink at this value or above
+
+# one image's ink as a padded grid: G = W + 2 (a ring of background), 1 ink, 0 background
+let G = 30
+
+fn grid(s: Set, k: int) -> list[int] {
+    let g: list[int] = []
+    for i in 0..G * G { push(g, 0) }
+    let base = k * W * W
+    for r in 0..W {
+        for c in 0..W {
+            if s.px[base + r * W + c] >= INK { g[(r + 1) * G + c + 1] = 1 }
+        }
+    }
+    return g
+}
+
+let DR = [1, 0, 0, -1]
+let DC = [0, -1, 1, 0]
+
+# the background reachable from the border (4-connected: diagonal ink pixels seal a gap), as 1s; the
+# wave the maze block runs, from the ring inwards
+fn outside(g: list[int]) -> list[int] {
+    let o: list[int] = []
+    for i in 0..G * G { push(o, 0) }
+    let q: list[int] = [0]
+    o[0] = 1
+    let qi = 0
+    while qi < len(q) {
+        let x = q[qi]
+        qi = qi + 1
+        let r = x / G
+        if r * G > x { r = r - 1 }
+        let c = x - r * G
+        for h in 0..4 {
+            let r2 = r + DR[h]
+            let c2 = c + DC[h]
+            if r2 >= 0 && r2 < G && c2 >= 0 && c2 < G {
+                let y = r2 * G + c2
+                if o[y] == 0 && g[y] == 0 {
+                    o[y] = 1
+                    push(q, y)
+                }
+            }
+        }
+    }
+    return o
+}
+
+type Hole = { area: int, top: int, bottom: int, rsum: int, csum: int }
+
+# the enclosed background's 4-connected regions of at least MIN_HOLE pixels
+let MIN_HOLE = 2
+
+fn holes(g: list[int], o: list[int]) -> list[Hole] {
+    let seen: list[int] = []
+    for i in 0..G * G { push(seen, 0) }
+    let out: list[Hole] = []
+    for s in 0..G * G {
+        if g[s] == 0 && o[s] == 0 && seen[s] == 0 {
+            let area = 0
+            let top = G
+            let bottom = 0
+            let rs = 0
+            let cs = 0
+            let q = [s]
+            seen[s] = 1
+            let qi = 0
+            while qi < len(q) {
+                let x = q[qi]
+                qi = qi + 1
+                let r = x / G
+                if r * G > x { r = r - 1 }
+                let c = x - r * G
+                area = area + 1
+                top = min(top, r)
+                bottom = max(bottom, r)
+                rs = rs + r
+                cs = cs + c
+                for h in 0..4 {
+                    let y = (r + DR[h]) * G + c + DC[h]
+                    if g[y] == 0 && o[y] == 0 && seen[y] == 0 {
+                        seen[y] = 1
+                        push(q, y)
+                    }
+                }
+            }
+            if area >= MIN_HOLE { push(out, Hole { area: area, top: top, bottom: bottom, rsum: rs, csum: cs }) }
+        }
+    }
+    return out
+}
+
+# What a rule sees of an image.
+type Feat = {
+    top: int, bottom: int, left: int, right: int,          # the ink's bounding box (grid coordinates)
+    mass: int,
+    holes: list[Hole],
+    rowl: list[int], rowr: list[int], runs: list[int],    # per grid row: leftmost and rightmost ink (-1 none), ink runs
+    tcx: int, bcx: int, tmass: int, bmass: int,            # ink column sums and masses of the top and bottom halves
+}
+
+fn features(g: list[int]) -> Feat {
+    let top = G
+    let bottom = -1
+    let left = G
+    let right = -1
+    let mass = 0
+    let rowl: list[int] = []
+    let rowr: list[int] = []
+    let runs: list[int] = []
+    for r in 0..G {
+        let l = -1
+        let rr = -1
+        let n = 0
+        for c in 0..G {
+            if g[r * G + c] == 1 {
+                mass = mass + 1
+                if l < 0 { l = c }
+                rr = c
+                if c == 0 || g[r * G + c - 1] == 0 { n = n + 1 }
+                top = min(top, r)
+                bottom = max(bottom, r)
+                left = min(left, c)
+                right = max(right, c)
+            }
+        }
+        push(rowl, l)
+        push(rowr, rr)
+        push(runs, n)
+    }
+    let mid = (top + bottom) / 2
+    let tcx = 0
+    let bcx = 0
+    let tm = 0
+    let bm = 0
+    for r in 0..G {
+        for c in 0..G {
+            if g[r * G + c] == 1 {
+                if r <= mid {
+                    tcx = tcx + c
+                    tm = tm + 1
+                } else {
+                    bcx = bcx + c
+                    bm = bm + 1
+                }
+            }
+        }
+    }
+    let o = outside(g)
+    return Feat { top: top, bottom: bottom, left: left, right: right, mass: mass, holes: holes(g, o), rowl: rowl,
+                  rowr: rowr, runs: runs, tcx: tcx, bcx: bcx, tmass: tm, bmass: bm }
+}
+
+# ---- T0: written from what digits look like, before looking at any data -----------------------------
+
+fn width_at(f: Feat, r: int) -> int {
+    if f.rowl[r] < 0 { return 0 }
+    return f.rowr[r] - f.rowl[r] + 1
+}
+
+# the widest row among rows lo..hi (the first if tied)
+fn widest(f: Feat, lo: int, hi: int) -> int {
+    let b = lo
+    for r in lo..hi + 1 {
+        if width_at(f, r) > width_at(f, b) { b = r }
+    }
+    return b
+}
+
+fn t0(f: Feat) -> int {
+    let h = f.bottom - f.top + 1
+    let w = f.right - f.left + 1
+    if f.mass == 0 { return 1 }
+    if len(f.holes) >= 2 { return 8 }
+    if len(f.holes) == 1 {
+        let ho = f.holes[0]
+        let hh = ho.bottom - ho.top + 1
+        # a tall hole: 0
+        if 100 * hh >= 45 * h { return 0 }
+        # the hole's centre, as a share of the height (0 top, 100 bottom)
+        let rel = (100 * (ho.rsum - ho.area * f.top)) / (ho.area * h)
+        if rel < 50 {
+            # 4 or 9: a 4's crossbar is its widest row, below the hole's centre
+            let cr = ho.rsum / ho.area
+            if widest(f, f.top, f.bottom) > cr { return 4 }
+            return 9
+        }
+        return 6
+    }
+    # no hole: 1, 2, 3, 5, 7, or an open 4
+    if 100 * w <= 45 * h { return 1 }
+    let q = h / 4
+    let bottomw = width_at(f, widest(f, f.bottom - q, f.bottom))
+    let topw = width_at(f, widest(f, f.top, f.top + q))
+    if 100 * bottomw >= 70 * w { return 2 }
+    let lowerw = width_at(f, widest(f, f.top + h / 2, f.bottom))
+    if 100 * topw >= 70 * w && 100 * lowerw <= 45 * w { return 7 }
+    # an open 4: two strokes across most of the upper half's rows
+    let two = 0
+    let rows = 0
+    for r in f.top..f.top + h / 2 {
+        rows = rows + 1
+        if f.runs[r] >= 2 { two = two + 1 }
+    }
+    if 100 * two >= 60 * rows { return 4 }
+    # 5: the upper half's ink further left than the lower half's; 3: not
+    if f.tmass > 0 && f.bmass > 0 && f.tcx * f.bmass + f.tmass * f.bmass < f.bcx * f.tmass { return 5 }
+    return 3
+}
+
+# ---- evaluation -----------------------------------------------------------------------------------
+
+fn confusion(s: Set, n: int, rule: fn(Feat) -> int) -> list[list[int]] {
+    let m: list[list[int]] = []
+    for i in 0..10 {
+        let row: list[int] = []
+        for j in 0..10 { push(row, 0) }
+        push(m, row)
+    }
+    for k in 0..n {
+        let p = rule(features(grid(s, k)))
+        m[s.lab[k]][p] = m[s.lab[k]][p] + 1
+    }
+    return m
+}
+
+fn report(name: str, m: list[list[int]]) {
+    let ok = 0
+    let n = 0
+    for i in 0..10 {
+        for j in 0..10 {
+            n = n + m[i][j]
+            if i == j { ok = ok + m[i][j] }
+        }
+    }
+    let pm = fdiv(1000 * ok, n)
+    print(format("{}: {} / {} correct ({}.{}%)", name, ok, n, fdiv(pm, 10), pm - 10 * fdiv(pm, 10)))
+    print("    true \\ predicted  0     1     2     3     4     5     6     7     8     9   recall")
+    for i in 0..10 {
+        let row = format("    {}                ", i)
+        let t = 0
+        for j in 0..10 {
+            row = row + format("{}", pad(m[i][j], 6))
+            t = t + m[i][j]
+        }
+        print(row + format("{}%", fdiv(100 * m[i][i], max(t, 1))))
+    }
+}
+
+# floor division (tern's / rounds to nearest)
+fn fdiv(a: int, b: int) -> int {
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+
+fn pad(x: int, w: int) -> str {
+    let s = str(x)
+    while len(s) < w { s = s + " " }
+    return s
+}
+
+fn main() {
+    let a = args()
+    let n = 10000
+    if len(a) > 1 { n = parse_int(a[1]) }
+    let train = read_set("train")
+    let test = read_set("t10k")
+    if len(a) == 0 || a[0] == "t0" {
+        report(format("T0 on train[:{}]", n), confusion(train, n, t0))
+        report("T0 on test (10,000)", confusion(test, test.n, t0))
+    }
+}
+
+main()
