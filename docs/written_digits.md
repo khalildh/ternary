@@ -13,7 +13,8 @@ turns it into a tern program that is checked equal to the net on every MNIST ima
   (64). It decompiles exactly, but long: the 64-unit net is 66 lines and 60,596 operators, the pixel sums of its units.
 - A looped MLP (one shared block on a 32-trit state) does not gain from more passes on MNIST: its state settles
   after one or two. A **looped per-pixel cell rule** does: 17 trits learn the flood fill, accuracy rises with every
-  pass until the fill completes, and the rule decompiles to one line checked on all 64 of its inputs.
+  pass until the fill completes, the rule decompiles to one line checked on all 64 of its inputs, and its hole cells
+  equal the written flood fill's on all 70,000 images.
 
 Splits everywhere: train[:50000] for training (and for looking at errors), train[50000:] for validation (also used to
 compare thresholds in T1, so it is not clean for T1), the test set read once per model when it was frozen.
@@ -102,7 +103,11 @@ more than the 7 errors it made on the training images. Validation, images whose 
 | images (of 10,000) | 0 | 122 | 4,507 | 7,917 | 9,278 | 9,581 | 9,611 | 9,611 |
 
 Unlike the looped MLP every pass helps until the fill completes (it moves one pixel per pass); from 40 passes the
-remaining 389 images differ only by the ink-cell error.
+remaining 389 images differ only by the ink-cell error, which never touches a hole: after 60 passes the **hole cells
+(background the fill leaves at 0) are exactly right on 70,000 / 70,000 images** (`digits_fill holes`), so the learned
+rule is a drop-in for the written flood fill wherever holes are read. Retraining to remove the ink-cell error (a wrong
+cell 10x a trit, from the found rule; or a fresh rule with 4 hidden units) did not move: the fix needs two trits
+changed at once, and the fresh start fell into the trivial rule.
 
 ## What it means
 
@@ -123,5 +128,5 @@ uv run python -m tern.compiler examples/wire/digits_pix.tern -o build/digits_pix
 uv run python -m tern.compiler examples/wire/digits_loop.tern -o build/digits_loop
 ./build/digits_loop train 32 64 4 16 4000 1 build/loop4 && ./build/digits_loop passes build/loop4
 uv run python -m tern.compiler examples/wire/digits_fill.tern -o build/digits_fill
-./build/digits_fill train 3 40 200 300 1 build/fill && ./build/digits_fill passes build/fill
+./build/digits_fill train 3 40 200 300 1 build/fill && ./build/digits_fill passes build/fill && ./build/digits_fill holes build/fill
 ```
