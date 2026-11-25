@@ -398,7 +398,12 @@ fn t1(f: Feat) -> int {
         return 4
     }
     # no hole
-    if wide_rows(f, 6) <= 2 { return 1 }
+    if wide_rows(f, 6) <= 2 {
+        # a 7's bar: a wide row near the top of a wide box
+        let wr = widest(f, f.top, f.top + max(fdiv(h, 4), 1))
+        if w >= 9 && 100 * width_at(f, wr) >= 60 * w { return 7 }
+        return 1
+    }
     if ne == 0 { return 0 }
     if ne == 1 {
         if e[0].0 >= 50 { return 9 }
@@ -416,6 +421,14 @@ fn t1(f: Feat) -> int {
         if f.runs[r] >= 2 { t2 = t2 + 1 }
     }
     if b1[2] >= 50 && lower[2] <= 30 && bot.0 >= 70 && 100 * t2 <= 34 * tr { return 7 }
+    # (and not an open 9: two runs, the loop's sides, in many of the top rows)
+    let tr4 = 0
+    let t24 = 0
+    for r in f.top..f.top + max(fdiv(2 * h, 5), 1) {
+        tr4 = tr4 + 1
+        if f.runs[r] >= 2 { t24 = t24 + 1 }
+    }
+    if b1[2] >= 50 && lower[2] <= 22 && bot.0 >= 80 && 100 * t24 <= 70 * tr4 { return 7 }
     if ne >= 3 {
         # an open 4: two ends in the upper half, one left and one right, and one at the bottom
         let upl = false
@@ -424,7 +437,7 @@ fn t1(f: Feat) -> int {
             if p.0 <= 45 && p.1 <= 45 { upl = true }
             if p.0 <= 45 && p.1 >= 55 { upr = true }
         }
-        if upl && upr && bot.0 >= 65 { return 4 }
+        if upl && upr && bot.0 >= 65 && bot.1 >= 25 { return 4 }
         # 3: its ends on the left at the top, middle and bottom
         let left = 0
         for p in e {
@@ -432,6 +445,13 @@ fn t1(f: Feat) -> int {
         }
         if left >= 3 { return 3 }
     }
+    # an open 6: its stroke down the left side through the middle, its top end above
+    let bm = band(f, 35, 60)
+    if ne == 2 && bm[0] <= 12 && top.0 <= 20 && top.1 >= 30 && bot.0 >= 50 && bot.0 <= 85 { return 6 }
+    # 2: in the lower half its right edge pulls in to the left, then a wide base
+    let b4 = band(f, 55, 75)
+    let bb = band(f, 85, 100)
+    if b4[1] <= 60 && bb[2] >= 50 { return 2 }
     # 7: a bar across the top from its top-left end, a stroke down to the other
     if top.0 <= 25 && top.1 <= 45 && bot.0 >= 70 && b1[2] >= 55 && lower[2] <= 45 { return 7 }
     # 2: from the top left to the bottom right
