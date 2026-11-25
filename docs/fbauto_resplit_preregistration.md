@@ -84,3 +84,21 @@ The pinned README command is run from a temporary directory containing the
 new split at `data/FB-AUTO/`, with `main_mps.py` as the script. Split hashes,
 model hashes, full logs, protocol checks, and summary code will be committed
 with the results.
+
+## Protocol deviation recorded during the runs
+
+At approximately **2026-11-25 14:14 UTC**, a progress check searched RAM's
+live logs for validation-improvement lines. RAM's line labeled
+`Valid MRR didnt increase` also prints `Best_MRR`, but its source code fills
+that field with the **test MRR at the best-validation epoch**. The check
+exposed interim values `0.828284` for seed 903101 and `0.829728` for seed
+903103, at around epochs 69 and 57 respectively. No interim test value for
+903102 was read in that check. This broke the planned condition that RAM
+test scores would remain unseen until each run ended.
+
+The original Tern model and adapter were frozen before these resplits; the
+RAM code, hyperparameters, and three running processes were not changed in
+response. The comparison can still report the predetermined per-seed
+criterion, but it must be labeled a **protocol-deviated local resplit
+comparison**, not a fully blinded preregistered test. No subsequent model
+choice should use these interim RAM values.
