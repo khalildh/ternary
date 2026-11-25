@@ -524,6 +524,11 @@ fn sat32(x: tensor[int64, 2]) -> tensor[int32, 2] {
 }
 
 # ---------------------------------------------------------------- BitLinear error quantizers
+#
+# The stochastic roundings test r m < X 2^32 (r < 2^32 from rand32, 1 <= m < 2^31, 0 <= X < 2^32) as
+# floor(r / 2^16) m + floor((r mod 2^16) m / 2^16) < X 2^16: the same boolean (r m = (rh m + floor(rl m / 2^16)) 2^16
+# + (rl m mod 2^16), and z 2^16 + b < 0 with 0 <= b < 2^16 iff z < 0), with every intermediate below 2^48
+# (the circuit compiler's bound, docs/tern_to_reglu.md, instead of r m and X 2^32 reaching 2^63).
 
 # stochastic int8 errors for dx: q = sign(e) (floor(127|e| / m) + [r m < rem 2^32]), m = max|e_t| per row
 # (q0 = floor(127|e| / m) is in [0, 127]: int8)
@@ -532,7 +537,7 @@ fn qerr8(e: tensor[int32, 2], seed, ctr) -> (tensor[int8, 2], tensor[int64, 1]) 
     let mm = col(max(m, 1))
     let q0 = cast(floordiv(abs(cast(e, "int64")) * 127, mm), "int8")
     let r = rand32([shape(e)[0], shape(e)[1]], seed, ctr)
-    return (cast(sign(cast(e, "int64")) * where(lt(r * mm, shl(abs(cast(e, "int64")) * 127 - cast(q0, "int64") * mm, 32)),
+    return (cast(sign(cast(e, "int64")) * where(lt(floordiv(r, 65536) * mm + floordiv((r - floordiv(r, 65536) * 65536) * mm, 65536), shl(abs(cast(e, "int64")) * 127 - cast(q0, "int64") * mm, 16)),
                                                 cast(q0, "int64") + 1, cast(q0, "int64")), "int8"), m)
 }
 
@@ -552,7 +557,7 @@ fn qerr8w(e: tensor[int32, 2], a: tensor[int64, 1], seed, ctr) -> tensor[int8, 2
     let m = max(tmax(tmax(abs(cast(u, "int64")))), 1)
     let q0 = cast(floordiv(abs(cast(u, "int64")) * 127, m), "int8")
     let r = rand32([shape(e)[0], shape(e)[1]], seed, ctr)
-    return cast(sign(cast(u, "int64")) * where(lt(r * m, shl(abs(cast(u, "int64")) * 127 - cast(q0, "int64") * m, 32)),
+    return cast(sign(cast(u, "int64")) * where(lt(floordiv(r, 65536) * m + floordiv((r - floordiv(r, 65536) * 65536) * m, 65536), shl(abs(cast(u, "int64")) * 127 - cast(q0, "int64") * m, 16)),
                                               cast(q0, "int64") + 1, cast(q0, "int64")), "int8")
 }
 
@@ -563,7 +568,8 @@ fn qerr3(e: tensor[int32, 2], a: tensor[int64, 1], seed, ctr) -> (tensor[trit, 2
     let r = rand32([N * n + N], seed, ctr)
     let me = tmax(abs(cast(e, "int64")))
     let m = col(max(me, 1))
-    let tau = cast(sign(cast(e, "int64")) * cast(lt(reshape(r[0..N * n], [N, n]) * m, shl(abs(cast(e, "int64")), 32)), "int64"),
+    let rr = reshape(r[0..N * n], [N, n])
+    let tau = cast(sign(cast(e, "int64")) * cast(lt(floordiv(rr, 65536) * m + floordiv((rr - floordiv(rr, 65536) * 65536) * m, 65536), shl(abs(cast(e, "int64")), 16)), "int64"),
                    "trit")
     let p = rshr(me * a, 16)
     let P = tmax(p)

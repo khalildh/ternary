@@ -117,3 +117,23 @@ def test_trainer_unfused_bit_exact(tmp_path):
     assert log == ref_log
     assert not C.compare_models(out / "model_ref.npz", out / "model_out.npz")[0]
     assert not C.compare_states(ref_st, out / "state_out.npy")
+
+
+QSPLIT = ROOT / "examples" / "qerr_split_check.tern"
+
+
+def test_qerr_split_interpreter():
+    """qerr8 / qerr8w / qerr3 test r m < X 2^32 in pieces below 2^48: the same as the earlier r m form, on edge and
+    random values (examples/qerr_split_check.tern)."""
+    r = subprocess.run([sys.executable, "-m", "tern", str(QSPLIT), "60"], capture_output=True, text=True, cwd=ROOT,
+                       timeout=600)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split("\n")[:2] == ["comparison mismatches: 0", "mismatches: 0"], r.stdout
+
+
+@native
+def test_qerr_split_compiled(tmp_path):
+    build(QSPLIT.read_text(), str(tmp_path / "qsplit"), str(QSPLIT))
+    r = subprocess.run([str(tmp_path / "qsplit"), "400"], capture_output=True, text=True, cwd=ROOT, timeout=300)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split("\n")[:2] == ["comparison mismatches: 0", "mismatches: 0"], r.stdout
