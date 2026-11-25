@@ -52,6 +52,12 @@ small CPU model's weights to MPS and found a maximum score difference of
 `1.11e-16` on 900 outputs; its
 [record](../examples/fbauto_resplit_ram_forward_check.json) is committed.
 This checks one inference calculation, not training reproducibility.
+The later [one-step CPU/MPS check](../examples/fbauto_resplit_ram_train_step_check.json)
+matched the loss exactly on a small arity-5 batch; maximum absolute gradient
+and post-Adam parameter differences were `3.33e-16` and `7.45e-9`.
+Dropout was disabled for this deterministic check. It is evidence for one
+training calculation, not a proof that full stochastic CPU, MPS, and CUDA
+training trajectories coincide.
 
 The primary criterion is full filtered all-position test MRR. A decisive
 result for the Tern model requires its **worst-tie MRR to exceed RAM's MRR on

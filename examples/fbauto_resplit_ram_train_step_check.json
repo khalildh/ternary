@@ -1,0 +1,15 @@
+{
+  "torch": "2.15.0",
+  "dropout": 0,
+  "batch_size": 3,
+  "arity": 5,
+  "cpu_loss": 17.111347198486328,
+  "mps_loss": 17.111347198486328,
+  "absolute_loss_difference": 0.0,
+  "maximum_absolute_gradient_difference": 3.3306690738754696e-16,
+  "maximum_absolute_cpu_gradient": 2.4643109775013272e-09,
+  "maximum_absolute_post_adam_weight_difference": 7.450580596923828e-09,
+  "maximum_absolute_cpu_adam_update": 0.000988546758890152,
+  "one_step_check_passed": true,
+  "scope": "one deterministic small-model step, not complete training equivalence"
+}
