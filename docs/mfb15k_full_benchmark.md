@@ -33,6 +33,7 @@ The five-role perfect filtered score repeats the degeneracy found in the [relati
 The Tern build reports **503,370 one-cue entries**, **1,076,841 cue-pair entries**, **222,066 relation-walk edges**, and **235,939 undirected graph edges**. The full process peaked at **3.24 GB resident memory** and ran for **1,096.94 seconds** on this machine, including both validation and test. These are actual process measurements; the entry counts alone do not represent resident bytes. The [tie and raw summary](../examples/mfb15k_full_tie_ranks.json) and [timing record](../examples/mfb15k_full_dual_time.txt) contain the remaining measurements.
 
 An [integer bilinear entity-code pilot](mfb15k_integer_bilinear_probe.md) tested a shared representation on training and validation only. Its sign-perceptron objective failed badly, so it did not advance to test.
+The [candidate-ceiling audit](mfb15k_candidate_ceiling.md) shows that even perfect per-query choice among the 15 existing modes reaches only 0.6853 filtered MRR, while a raw top-250 shortlist retains at least 88.4% of targets under every tie order. A useful next decoder therefore needs new candidate evidence and enough capacity to rerank a fairly large shortlist.
 
 ## Reproduce
 
