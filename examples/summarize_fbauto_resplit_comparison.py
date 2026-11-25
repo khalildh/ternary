@@ -3,6 +3,7 @@
 import argparse
 import gzip
 import json
+import math
 import re
 from pathlib import Path
 
@@ -38,18 +39,44 @@ def tern_metrics(path: Path, expected: int) -> dict:
     }
 
 
-def ram_metrics(path: Path) -> dict:
+def ram_metrics(path: Path, max_epochs: int = 200) -> dict:
     text = read_text(path)
-    assert "++++++++++++ Early Stopping +++++++++++++" in text, "RAM run incomplete"
-    epoch = re.search(r"Best epoch (\d+)", text)
-    mrr = re.search(r"Mean reciprocal rank: ([0-9.]+)", text)
-    hits1 = re.search(r"Hits @1: ([0-9.]+)", text)
-    hits10 = re.search(r"Hits @10: ([0-9.]+)", text)
+    marker = "++++++++++++ Early Stopping +++++++++++++"
+    assert text.count(marker) == 1, "RAM run incomplete or duplicate terminal block"
+    terminal = text.split(marker, 1)[1]
+    started = [int(value) for value in re.findall(
+        r"^Epoch (\d+) starts training\.\.\.$", text, re.MULTILINE
+    )]
+    improved = [int(value) for value in re.findall(
+        r"^Epoch=(\d+), Valid MRR increases\.$", text, re.MULTILINE
+    )]
+    losses = re.findall(r"^Epoch (\d+) train, Loss=([^\n]+)$", text, re.MULTILINE)
+    assert started == list(range(1, started[-1] + 1)), "missing RAM training epoch"
+    assert len(losses) == len(started), "missing RAM training loss"
+    assert [int(epoch) for epoch, _ in losses] == started
+    assert all(math.isfinite(float(loss)) for _, loss in losses), "nonfinite RAM loss"
+    assert improved and improved == sorted(set(improved)), "invalid validation history"
+    epoch = re.search(r"Best epoch (\d+)", terminal)
+    mrr = re.search(r"Mean reciprocal rank: ([0-9.]+)", terminal)
+    hits1 = re.search(r"Hits @1: ([0-9.]+)", terminal)
+    hits10 = re.search(r"Hits @10: ([0-9.]+)", terminal)
     assert epoch and mrr and hits1 and hits10
-    return {"best_validation_epoch": int(epoch.group(1)),
-            "test_mrr": float(mrr.group(1)),
-            "test_hits1": float(hits1.group(1)),
-            "test_hits10": float(hits10.group(1))}
+    best_epoch = int(epoch.group(1))
+    assert best_epoch == improved[-1], "terminal best epoch differs from validation selection"
+    assert started[-1] <= max_epochs and (
+        started[-1] - best_epoch >= 10 or started[-1] == max_epochs
+    ), "RAM stopped before its configured gate"
+    test_mrr = float(mrr.group(1))
+    test_hits1 = float(hits1.group(1))
+    test_hits10 = float(hits10.group(1))
+    assert 0 <= test_hits1 <= test_hits10 <= 1
+    assert 0 <= test_mrr <= 1
+    return {"best_validation_epoch": best_epoch,
+            "last_training_epoch": started[-1],
+            "validation_improvement_count": len(improved),
+            "test_mrr": test_mrr,
+            "test_hits1": test_hits1,
+            "test_hits10": test_hits10}
 
 
 if __name__ == "__main__":
