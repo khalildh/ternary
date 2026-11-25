@@ -792,6 +792,45 @@ counters, as the hand-built tick splits its step (6,381 ticks at d128, one unifo
 next compiler item: a loop over rows or tiles run one per tick, its state in memory regions. The tick form of
 train() (the loop as passes, the heap cells as state) comes before it.
 
+### train() in the tick form
+
+The loop's body is one pass per tick (`tlower.tern build_heap`; `test_train_tick`, `TLOWER_SLOW=1`). At the tiny
+shape, with B 1 and T 2, a tick is 2,429,643 gates. Over 2 steps, after every step the model, the trit-update
+states and the step line equal `intref_trainstep.Trainer` stepped as many times, and the saves at the end equal
+the interpreter's.
+
+- **State.** The state is the graph the function's variables reach at the loop: cells, records and lists. Every
+  leaf is a register, and a cell reached twice is one register. The prologue's values are taken on the first tick
+  (pc). At the pass's end, the same walk must reach the same structure.
+- **Liveness.** A variable the pass assigns before it reads it is not state (UT, QS, DD, flips, ...).
+- **Domains.** A leaf's domain comes from, in order:
+  - the model's declared domains;
+  - a state file (here the embedding's row scales, ES and TM.ES);
+  - the dtype's range for small dtypes;
+  - otherwise the initial interval, widened by builds. The same step twice means a counter: its domain becomes
+    the initial value plus one step per pass for the budget. A shrinking step means a contraction (an EMA, r2): the
+    domain jumps to its extrapolated fixed point.
+
+  A value past its domain counts into dom.
+- **Rebuilds.** Constants the pass writes become registers on the next build. The loop's condition clips its
+  variables where the pass runs.
+
+**Builtins lowered without their runtime value.** Each is justified, not assumed:
+
+| builtin | lowered as | why it is sound |
+|---|---|---|
+| `clock_ns` | an input register (any value) | the compiled graph's dependents of the clock inputs are found (`tlower_exec.timing_outputs`); a compared output among them is refused (`test_clock_refused`: a branch on it) |
+| `isat_count` | 0 | only the builtin int kernels and GPU primitives count into its counter, and each is refused (`COUNTED`, `tgpu_*`; `test_counted_kernel_refused`) |
+| `print` | an output | its ints are observed; the step line is compared |
+| `save_imodel`, `save_ragged` | outputs | compared with the interpreter's files |
+| `gpu_batch_begin` / `_end` | refused | behind `if BATCH`, constant false |
+
+**A while inside a function** is unrolled as nested ifs until the intervals prove its condition false. The S search
+in `trit_update.params` is proved within 63. Past 128 levels the compile is refused; a while is never truncated.
+
+Two trainer source changes, both bit-identical, each its own PR: `trit_update`'s K bound (#452) and
+`int_tensor_trainer`'s fdiv as floordiv (#453).
+
 ### The plan, updated
 
 | step | what | check |
