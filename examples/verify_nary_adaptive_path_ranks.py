@@ -229,7 +229,11 @@ def main():
         for mode, name in enumerate(names):
             rank = 2 + 2 * greater[mode] + tied[mode]
             assert rank == int(logs[i][name]), (i, name, rank, logs[i][name])
-        assert int(logs[i]["selected"]) == int(logs[i][names[int(logs[i]["selected_mode"])]])
+        selected_mode = int(logs[i]["selected_mode"])
+        assert int(logs[i]["selected"]) == int(logs[i][names[selected_mode]])
+        if "selected_best" in logs[i] and "selected_worst" in logs[i]:
+            assert int(logs[i]["selected_best"]) == 1 + greater[selected_mode]
+            assert int(logs[i]["selected_worst"]) == 1 + greater[selected_mode] + tied[selected_mode]
     print(f"verified {len(sample)} all-entity filtered test queries across {len(names)} modes; "
           f"{negative_own} sampled targets had a negative signed score")
     if args.extra_indices:
