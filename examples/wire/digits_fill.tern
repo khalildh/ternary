@@ -5,7 +5,10 @@
 # has 6 binary inputs, so the decompiler checks it on all 64 of them, and the loop is the rule applied T times.
 #
 #     uv run python -m tern.compiler examples/wire/digits_fill.tern -o build/digits_fill   # run from the repository root
-#     ./build/digits_fill train H T NIMG EVALS SEED OUT   # train on train[:NIMG] (T passes), save the rule to OUT
+#     ./build/digits_fill train H T NIMG EVALS SEED OUT [WW] [INIT]   # train on train[:NIMG] (T passes), save the rule
+#                                                         to OUT; WW: the loss of a wrong cell (a nonzero trit costs 1);
+#                                                         INIT: start from a saved rule
+#     ./build/digits_fill holes OUT                       # the hole cells after 60 passes, on all 70,000 images
 #     ./build/digits_fill passes OUT                      # validation (train[50000:]) after 1..60 passes
 #     ./build/digits_fill decompile OUT                   # the rule as tern, checked on all 64 inputs
 #
@@ -125,10 +128,10 @@ fn nz(r: Rule) -> int {
     return n
 }
 
-fn train(r0: Rule, b: Batch, T: int, evals: int, seed: int, out: str) -> Rule {
+fn train(r0: Rule, b: Batch, T: int, evals: int, seed: int, out: str, ww: int) -> Rule {
     rand_seed(seed)
     let r = copy(r0)
-    let cur = wrong_cells(r, b, T) + nz(r)
+    let cur = ww * wrong_cells(r, b, T) + nz(r)
     let best = copy(r)
     let best_loss = cur
     let pos: list[(int, int)] = []
@@ -147,7 +150,7 @@ fn train(r0: Rule, b: Batch, T: int, evals: int, seed: int, out: str) -> Rule {
             for x in [-1, 0, 1] {
                 if x != old {
                     setw(r, p.0, p.1, x)
-                    let l = wrong_cells(r, b, T) + nz(r)
+                    let l = ww * wrong_cells(r, b, T) + nz(r)
                     n = n + 1
                     let take = l < cur
                     if l == cur { take = rand_int(0, 99) < 10 }
@@ -165,16 +168,16 @@ fn train(r0: Rule, b: Batch, T: int, evals: int, seed: int, out: str) -> Rule {
             }
         }
         sweep = sweep + 1
-        print(format("  sweep {}: {} trials, wrong cells {}, weights {}", sweep, n, best_loss - nz(best), nz(best)))
+        print(format("  sweep {}: {} trials, wrong cells {}, weights {}", sweep, n, (best_loss - nz(best)) / ww, nz(best)))
         save(best, out)
-        if best_loss - nz(best) == 0 && improved == false { break }
+        if best_loss == nz(best) && improved == false { break }
         if improved == false {
             r = copy(best)
             for k in 0..3 {
                 let p = pos[rand_int(0, len(pos) - 1)]
                 setw(r, p.0, p.1, rand_int(-1, 1))
             }
-            cur = wrong_cells(r, b, T) + nz(r)
+            cur = ww * wrong_cells(r, b, T) + nz(r)
         }
     }
     return best
@@ -237,8 +240,12 @@ fn main() {
         let evals = parse_int(a[4])
         let seed = parse_int(a[5])
         let b = batch_of(tr, 0, nimg)
+        let ww = 1
+        if len(a) > 7 { ww = parse_int(a[7]) }
+        let r0 = rand_rule(h, seed)
+        if len(a) > 8 { r0 = load(a[8]) }
         let t0 = clock_ns()
-        let r = train(rand_rule(h, seed), b, T, evals, seed, a[6])
+        let r = train(r0, b, T, evals, seed, a[6], ww)
         print(format("trained in {} s: {} / {} training images exactly right after {} passes; {} weights",
                      (clock_ns() - t0) / 1000000000, right_images(r, b, T), nimg, T, nz(r)))
         save(r, a[6])
@@ -251,6 +258,30 @@ fn main() {
             print(format("  {} passes: {} / 10000 validation images exactly right, {} wrong cells", n, right_images(r, v, n),
                          wrong_cells(r, v, n)))
         }
+        return ()
+    }
+    if a[0] == "holes" {
+        # the hole cells (background the fill leaves at 0) after 60 passes against the exact ones, on all 70,000 images
+        let te = digits_lib.read_set("t10k")
+        let same = 0
+        let total = 0
+        let bad = 0
+        for part in [(tr, 0, 60000), (te, 0, 10000)] {
+            let (st, from, to) = part
+            let k = from
+            while k < to {
+                let k2 = min(k + 2000, to)
+                let b = batch_of(st, k, k2)
+                let bg = 1 - b.ink
+                let d = reshape(abs(run(r, b, 60) * bg - b.target * bg), [b.n, G * G])
+                let per = tsum(d)
+                same = same + tsum(cast(eq(per, 0), "int64"))
+                bad = bad + tsum(per)
+                total = total + b.n
+                k = k2
+            }
+        }
+        print(format("hole cells exactly right on {} / {} images ({} wrong background cells)", same, total, bad))
         return ()
     }
     if a[0] == "decompile" {
