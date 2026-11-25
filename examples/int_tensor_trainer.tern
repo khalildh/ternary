@@ -62,12 +62,8 @@ fn train(M, cfg, train_path, valid_path, dsilu, out_model, out_state) {
     let SEED_ERR = SEED + P32               # error quantizers and the embedding update
     let STRIDE = 256                        # PRNG counters per step: 2 per BitLinear, 255 = embedding
 
-    # floor(a / b) for a >= 0, b > 0 (tern's `/` rounds to nearest)
-    fn fdiv(a, b) {
-        let q = a / b
-        if q * b > a { q = q - 1 }
-        return q
-    }
+    # floor(a / b) for b > 0
+    fn fdiv(a, b) { return floordiv(a, b) }
 
     # ------------------------------------------------------------------ schedule (Q16)
     let COS = [65536, 65497, 65378, 65181, 64906, 64554, 64125, 63621, 63042, 62390, 61667, 60874, 60014, 59088, 58098, 57047, 55938, 54774, 53556, 52288, 50973, 49614, 48215, 46778, 45308, 43807, 42280, 40730, 39161, 37576, 35980, 34376, 32768, 31160, 29556, 27960, 26375, 24806, 23256, 21729, 20228, 18758, 17321, 15922, 14563, 13248, 11980, 10762, 9598, 8489, 7438, 6448, 5522, 4662, 3869, 3146, 2494, 1915, 1411, 982, 630, 355, 158, 39, 0]
