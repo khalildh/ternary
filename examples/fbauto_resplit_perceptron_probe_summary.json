@@ -1,0 +1,124 @@
+{
+  "filtered_tie_policy": "average rank",
+  "method": "Tern integer sparse feature perceptron, warm started from log-bucket counts",
+  "selection": "10 epochs chosen from validation on seed 903101; fixed for all test runs",
+  "splits": {
+    "903101": {
+      "test": {
+        "counts": {
+          "elapsed_ns": 1610643000,
+          "hits1": 0.6604390471742176,
+          "hits10": 0.7691499299392807,
+          "mrr": 0.7049672776739841,
+          "queries": 8564,
+          "rr_sum_micro": 6037339766
+        },
+        "perceptron_10": {
+          "elapsed_ns": 1136219000,
+          "hits1": 0.7100653900046707,
+          "hits10": 0.7943717888836992,
+          "mrr": 0.7436949821345166,
+          "queries": 8564,
+          "rr_sum_micro": 6369003827
+        }
+      },
+      "test_mrr_gain": 0.03872770446053242,
+      "valid": {
+        "counts": {
+          "elapsed_ns": 1661535000,
+          "hits1": 0.653850477796515,
+          "hits10": 0.7689713322091062,
+          "mrr": 0.7004101240022484,
+          "queries": 8895,
+          "rr_sum_micro": 6230148053
+        },
+        "perceptron_10": {
+          "elapsed_ns": 1289339000,
+          "hits1": 0.7070264193367061,
+          "hits10": 0.7924676784710512,
+          "mrr": 0.7408254786958965,
+          "queries": 8895,
+          "rr_sum_micro": 6589642633
+        }
+      }
+    },
+    "903102": {
+      "test": {
+        "counts": {
+          "elapsed_ns": 1615790000,
+          "hits1": 0.6550677253619804,
+          "hits10": 0.7657636618402616,
+          "mrr": 0.7008385085240542,
+          "queries": 8564,
+          "rr_sum_micro": 6001980987
+        },
+        "perceptron_10": {
+          "elapsed_ns": 1169487000,
+          "hits1": 0.6976879962634283,
+          "hits10": 0.8060485754320411,
+          "mrr": 0.7401868573096684,
+          "queries": 8564,
+          "rr_sum_micro": 6338960246
+        }
+      },
+      "test_mrr_gain": 0.03934834878561422,
+      "valid": {
+        "counts": {
+          "elapsed_ns": 1640368000,
+          "hits1": 0.66070826306914,
+          "hits10": 0.7712197863968522,
+          "mrr": 0.7051872165261382,
+          "queries": 8895,
+          "rr_sum_micro": 6272640291
+        },
+        "perceptron_10": {
+          "elapsed_ns": 1256822000,
+          "hits1": 0.7025295109612142,
+          "hits10": 0.811804384485666,
+          "mrr": 0.7449836152894885,
+          "queries": 8895,
+          "rr_sum_micro": 6626629258
+        }
+      }
+    },
+    "903103": {
+      "test": {
+        "counts": {
+          "elapsed_ns": 1603853000,
+          "hits1": 0.6578701541335824,
+          "hits10": 0.7692666978047641,
+          "mrr": 0.7036903443484354,
+          "queries": 8564,
+          "rr_sum_micro": 6026404109
+        },
+        "perceptron_10": {
+          "elapsed_ns": 1219117000,
+          "hits1": 0.7079635684259692,
+          "hits10": 0.8070994862213918,
+          "mrr": 0.7437911634750117,
+          "queries": 8564,
+          "rr_sum_micro": 6369827524
+        }
+      },
+      "test_mrr_gain": 0.04010081912657637,
+      "valid": {
+        "counts": {
+          "elapsed_ns": 1678403000,
+          "hits1": 0.6627318718381113,
+          "hits10": 0.7698707138842046,
+          "mrr": 0.7060233993254638,
+          "queries": 8895,
+          "rr_sum_micro": 6280078137
+        },
+        "perceptron_10": {
+          "elapsed_ns": 1243059000,
+          "hits1": 0.7075885328836425,
+          "hits10": 0.8070826306913996,
+          "mrr": 0.744607305227656,
+          "queries": 8895,
+          "rr_sum_micro": 6623281980
+        }
+      }
+    }
+  }
+}
