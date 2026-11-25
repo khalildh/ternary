@@ -289,8 +289,22 @@ can form words), longer runs, or code-aware purity labels (indent blocks, bracke
 
 The NM middle blocks run R times with shared weights, on the groups in the grouping modes (each pass about half a
 full-resolution block), carrying the residual stream; the backward goes through every pass and the shared weights'
-gradients sum. `loop=1` is the model above exactly. The comparison (images, learned grouping, the grouping rerun's
-recipe; loop 2, loop 3, and 4 distinct middle blocks at loop 2's compute) is in `runs/hit/loop`; results to come.
+gradients sum. `loop=1` is the model above exactly.
+
+Images, learned grouping, the grouping rerun's recipe (`mode=1 pred=1 wq=1 alibi=262144 posfix=1 sched=1 B=32`, D 32,
+4000 steps), three seeds (`hit/results/loop`; val loss x1000, the mean of the last two evaluations):
+
+| middle | val loss | palette distance | purity | tokblocks |
+|---|---|---|---|---|
+| NM 2, loop 1 (the grouping rerun) | **564** (555, 574, 564) | **261** | **904** | 193 |
+| NM 2, loop 2 | 570 (572, 568, 572) | 277 | 887 | ~258 |
+| NM 4, loop 1 (loop 2's compute, twice the middle weights) | 573 (584, 575, 562) | 274 | 873 | ~265 |
+| NM 2, loop 3 | 581 (590, 601, 554) | 341 | 884 | ~328 |
+
+More middle depth does not pay here, looped or not: loop 2 is level with loop 1 within the seeds (one win, two
+losses) at a third more token work, loop 3 is worse, and the groups' purity drops a little with any deeper middle.
+Looping is a hair ahead of distinct blocks at the same compute (570 vs 573, inside the seed spread), unlike the float
+proxy of docs/infiloop.md where distinct layers won. At this size the middle's depth is not the bottleneck.
 
 ## Next steps
 
