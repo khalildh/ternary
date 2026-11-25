@@ -79,6 +79,8 @@ shows the same direction.
 A subsequent [WD50K_33 transfer test](wd50k33_pair_walk_transfer.md)
 kept the model fixed and found a smaller overall gain, concentrated in
 statements absent from the earlier WD variants.
+The [complete M-FB15K test](mfb15k_full_benchmark.md) found a filtered
+MRR of 0.5891, below HypE's published 0.777, and a raw MRR of 0.1952.
 
 For FB-AUTO queries whose exact target-role, counterpart, and answer link
 was absent from training, the combined model reached 0.4342 subject MRR,

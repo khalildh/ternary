@@ -1,0 +1,191 @@
+{
+  "log": "tern_mfb15k_full_dual_results.txt",
+  "dataset": "M-FB15K",
+  "source_commit": "2fecf70ecc312ded4cc3f2539e34b41436a2a5a0",
+  "all": {
+    "queries": 111668,
+    "tied_queries": 43849,
+    "optimistic_mrr": 0.6734269832301882,
+    "average_rank_mrr": 0.5891115961522811,
+    "f0_average_rank_mrr": 0.5369933417044233,
+    "pessimistic_mrr": 0.5733833155506444,
+    "pessimistic_hits1": 0.5008059605258445,
+    "pessimistic_hits10": 0.7221227209227352
+  },
+  "by_arity": {
+    "2": {
+      "queries": 13042,
+      "tied_queries": 10310,
+      "optimistic_mrr": 0.49656637846841145,
+      "average_rank_mrr": 0.2575477246511966,
+      "f0_average_rank_mrr": 0.10652383911586867,
+      "pessimistic_mrr": 0.23660394683683447,
+      "pessimistic_hits1": 0.18624444103665083,
+      "pessimistic_hits10": 0.31551909216377855
+    },
+    "3": {
+      "queries": 94128,
+      "tied_queries": 33539,
+      "optimistic_mrr": 0.6823264666769129,
+      "average_rank_mrr": 0.6154170522504963,
+      "f0_average_rank_mrr": 0.5745122447274233,
+      "pessimistic_mrr": 0.5996598186114358,
+      "pessimistic_hits1": 0.520535866054734,
+      "pessimistic_hits10": 0.7651814550399456
+    },
+    "4": {
+      "queries": 8,
+      "tied_queries": 0,
+      "optimistic_mrr": 1.0,
+      "average_rank_mrr": 1.0,
+      "f0_average_rank_mrr": 1.0,
+      "pessimistic_mrr": 1.0,
+      "pessimistic_hits1": 1.0,
+      "pessimistic_hits10": 1.0
+    },
+    "5": {
+      "queries": 4490,
+      "tied_queries": 0,
+      "optimistic_mrr": 1.0,
+      "average_rank_mrr": 1.0,
+      "f0_average_rank_mrr": 1.0,
+      "pessimistic_mrr": 1.0,
+      "pessimistic_hits1": 1.0,
+      "pessimistic_hits10": 1.0
+    }
+  },
+  "by_kind": {
+    "0": {
+      "queries": 38797,
+      "tied_queries": 18342,
+      "optimistic_mrr": 0.5530165640073349,
+      "average_rank_mrr": 0.5114797461499272,
+      "f0_average_rank_mrr": 0.4770458133850438,
+      "pessimistic_mrr": 0.4967502068183293,
+      "pessimistic_hits1": 0.43098693197927673,
+      "pessimistic_hits10": 0.636131659664407
+    },
+    "1": {
+      "queries": 38797,
+      "tied_queries": 13010,
+      "optimistic_mrr": 0.7390943432977398,
+      "average_rank_mrr": 0.6375848354694983,
+      "f0_average_rank_mrr": 0.5839843184856415,
+      "pessimistic_mrr": 0.6204930648961177,
+      "pessimistic_hits1": 0.526226254607315,
+      "pessimistic_hits10": 0.8026136041446503
+    },
+    "2": {
+      "queries": 34074,
+      "tied_queries": 12497,
+      "optimistic_mrr": 0.7357579824098893,
+      "average_rank_mrr": 0.6223118843120462,
+      "f0_average_rank_mrr": 0.5517458019389658,
+      "pessimistic_mrr": 0.6069989102599207,
+      "pessimistic_hits1": 0.551358807301755,
+      "pessimistic_hits10": 0.7283852790984329
+    }
+  },
+  "pessimistic_mrr_statement_bootstrap_95_percent": [
+    0.5697632903047692,
+    0.5768978037624675
+  ],
+  "bootstrap_resamples": 2000,
+  "seed": 20261125,
+  "raw": {
+    "all": {
+      "queries": 111668,
+      "tied_queries": 89729,
+      "optimistic_mrr": 0.35556445411321486,
+      "average_rank_mrr": 0.19521072470394246,
+      "f0_average_rank_mrr": 0.19064238635404182,
+      "pessimistic_mrr": 0.17253898546166915,
+      "pessimistic_hits1": 0.07529462334778092,
+      "pessimistic_hits10": 0.37303435182863487
+    },
+    "f0_average_rank_mrr": 0.19064238635404182,
+    "by_arity": {
+      "2": {
+        "queries": 13042,
+        "tied_queries": 11842,
+        "optimistic_mrr": 0.06948022717330893,
+        "average_rank_mrr": 0.0492049840088682,
+        "f0_average_rank_mrr": 0.03659557938803315,
+        "pessimistic_mrr": 0.04382792235556071,
+        "pessimistic_hits1": 0.009661094924091397,
+        "pessimistic_hits10": 0.0862597761079589
+      },
+      "3": {
+        "queries": 94128,
+        "tied_queries": 75719,
+        "optimistic_mrr": 0.3756708211877048,
+        "average_rank_mrr": 0.19822431724096803,
+        "f0_average_rank_mrr": 0.19455181435347643,
+        "pessimistic_mrr": 0.17391463318324477,
+        "pessimistic_hits1": 0.06868306986231515,
+        "pessimistic_hits10": 0.39236996430392657
+      },
+      "4": {
+        "queries": 8,
+        "tied_queries": 2,
+        "optimistic_mrr": 0.6499999999999999,
+        "average_rank_mrr": 0.6467391304347827,
+        "f0_average_rank_mrr": 0.6467391304347827,
+        "pessimistic_mrr": 0.6442307692307692,
+        "pessimistic_hits1": 0.5,
+        "pessimistic_hits10": 0.75
+      },
+      "5": {
+        "queries": 4490,
+        "tied_queries": 2166,
+        "optimistic_mrr": 0.764513871350636,
+        "average_rank_mrr": 0.5553290330715881,
+        "f0_average_rank_mrr": 0.5553290330715881,
+        "pessimistic_mrr": 0.5167236585191277,
+        "pessimistic_hits1": 0.40378619153674833,
+        "pessimistic_hits10": 0.8
+      }
+    },
+    "by_kind": {
+      "0": {
+        "queries": 38797,
+        "tied_queries": 35411,
+        "optimistic_mrr": 0.15414794970518617,
+        "average_rank_mrr": 0.10964986683415422,
+        "f0_average_rank_mrr": 0.1058756854567835,
+        "pessimistic_mrr": 0.09444041369388011,
+        "pessimistic_hits1": 0.033327319122612574,
+        "pessimistic_hits10": 0.1998092636028559
+      },
+      "1": {
+        "queries": 38797,
+        "tied_queries": 25567,
+        "optimistic_mrr": 0.38745890880922823,
+        "average_rank_mrr": 0.3173850814907222,
+        "f0_average_rank_mrr": 0.2991860436209561,
+        "pessimistic_mrr": 0.28843384700816094,
+        "pessimistic_hits1": 0.13052555609969843,
+        "pessimistic_hits10": 0.625641157821481
+      },
+      "2": {
+        "queries": 34074,
+        "tied_queries": 28751,
+        "optimistic_mrr": 0.5485839693647321,
+        "average_rank_mrr": 0.15352222562872328,
+        "f0_average_rank_mrr": 0.16356970406605248,
+        "pessimistic_mrr": 0.12950374878434362,
+        "pessimistic_hits1": 0.060192522157656865,
+        "pessimistic_hits10": 0.2826495274989728
+      }
+    },
+    "pessimistic_mrr_statement_bootstrap_95_percent": [
+      0.17108695798014603,
+      0.1740724232011399
+    ],
+    "selected_minus_f0_average_mrr": 0.004568338349883806,
+    "selected_minus_f0_statement_bootstrap_95_percent": [
+      0.0038531681724323064,
+      0.005250124227314354
+    ]
+  }
+}

@@ -2,6 +2,8 @@
 
 This is an exploratory test of the existing [Tern pair-and-walk memory](../examples/nary_pair_walk_energy.tern) on two previously unused relations from the [HypE M-FB15K source data](https://github.com/ServiceNow/HypE/tree/2fecf70ecc312ded4cc3f2539e34b41436a2a5a0/data/M-FB15K). It is **not** the published whole-dataset M-FB15K benchmark: each run trains only on one relation. The three-role relation and raw metric were chosen after examining the first five-role result, so neither is a preregistered test.
 
+The subsequent [complete-split run](mfb15k_full_benchmark.md) scored 0.5891 filtered MRR and 0.1952 raw MRR, showing how much harder the full mixture of relations is.
+
 ## Method
 
 The [adapter](../examples/prepare_mfb15k_relation.py) preserves the source train, validation, and test partitions. It masks every entity role in every fact of the chosen relation, uses the entire 10,314-entity source vocabulary as candidates, and computes filtered alternatives from all three source partitions. A second run uses empty filters to measure raw rank. Source SHA-256 values are in each JSON summary. There are no exact fact overlaps between the chosen relation's train, validation, and test splits.

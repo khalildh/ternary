@@ -24,6 +24,7 @@ def metrics(rows, raw=False):
     count = len(rows)
     assert count
     prefix = "selected_raw" if raw else "selected"
+    control = "f0_raw" if raw else "f0"
     best = prefix + "_best"
     worst = prefix + "_worst"
     return {"queries": count,
@@ -31,6 +32,7 @@ def metrics(rows, raw=False):
                                 for row in rows),
             "optimistic_mrr": sum(1 / row[best] for row in rows) / count,
             "average_rank_mrr": sum(2 / row[prefix] for row in rows) / count,
+            "f0_average_rank_mrr": sum(2 / row[control] for row in rows) / count,
             "pessimistic_mrr": sum(1 / row[worst] for row in rows) / count,
             "pessimistic_hits1": sum(row[worst] == 1 for row in rows) / count,
             "pessimistic_hits10": sum(row[worst] <= 10 for row in rows) / count}
