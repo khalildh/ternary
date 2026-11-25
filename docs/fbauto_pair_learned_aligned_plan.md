@@ -17,10 +17,33 @@ the frozen model's `p4` energy is:
 | 903102 | 0.869016 | 0.881198 |
 | 903103 | 0.870759 | 0.882395 |
 
-We will freeze this code and the validation logs before running test. The
-primary check is whether validation-selected worst-tie MRR improves over the
+We froze this code and the validation logs before running test. The
+primary check was whether validation-selected worst-tie MRR improved over the
 frozen 15-mode model on **each** resplit. Average-tie MRR, role-15 MRR, exact
 rank-column identity for the original 15 modes, added pair entries, and a
-statement-level paired bootstrap are secondary. This is an exploratory
+statement-level paired bootstrap were secondary. This is an exploratory
 follow-up on the same previously inspected corpus, not an independent
 external benchmark.
+
+## Held-out result
+
+The pre-test commit was `55260d83`. The [summary](../examples/fbauto_resplit_pair_aligned_summary.json)
+checks all 8,564 test queries per split and verifies that every one of the
+original 15 rank columns is unchanged. Its 95% intervals resample whole test
+statements 2,000 times within each split.
+
+| Split | Frozen worst-tie MRR | Aligned worst-tie MRR | Delta | Paired 95% interval |
+| --- | ---: | ---: | ---: | ---: |
+| 903101 | 0.863674 | 0.866551 | +0.002876 | +0.001960 to +0.003790 |
+| 903102 | 0.855521 | 0.858628 | +0.003107 | +0.002136 to +0.004071 |
+| 903103 | 0.863318 | 0.865187 | +0.001869 | +0.001046 to +0.002811 |
+
+Average-tie MRR became `0.870101`, `0.862455`, and `0.868793`. The aligned
+model gives approximately the same result as the initial pair learner, while
+using the inference energy during training. Its epoch-10 sparse pair maps
+contained 61,389, 61,112, and 61,578 entries. The
+[independent rank verifier](../examples/verify_fbauto_pair_learned_ranks.py)
+replayed training and matched full-vocabulary scores and ranks on 36 sampled
+queries per split, including 18 learned-mode selections each. The local
+resplit comparison shows a consistent but small gain; it does not establish
+an improvement on an independent benchmark corpus.

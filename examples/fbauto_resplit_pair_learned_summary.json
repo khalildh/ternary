@@ -1,6 +1,6 @@
 {
   "bootstrap": "2000 resamples of whole test statements within each resplit",
-  "method": "Tern integer perceptron on sparse higher-order cue pairs",
+  "method": "Tern integer perceptron on sparse higher-order cue pairs (pair_learned)",
   "selection": "10 training epochs fixed before test; kind/role energy selected on validation",
   "splits": {
     "903101": {

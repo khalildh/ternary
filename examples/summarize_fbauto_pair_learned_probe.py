@@ -6,6 +6,7 @@ import gzip
 import json
 import random
 import re
+import argparse
 from pathlib import Path
 
 
@@ -101,9 +102,13 @@ def bootstrap(groups: list[tuple[float, float, int]], seed: int) -> dict[str, li
 
 
 def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--variant", choices=("pair_learned", "pair_aligned"),
+                    default="pair_learned")
+    args = ap.parse_args()
     directory = Path(__file__).parent
     output: dict[str, object] = {
-        "method": "Tern integer perceptron on sparse higher-order cue pairs",
+        "method": f"Tern integer perceptron on sparse higher-order cue pairs ({args.variant})",
         "selection": "10 training epochs fixed before test; kind/role energy selected on validation",
         "tie_policy": "average and worst filtered ranks over all 3388 entity candidates",
         "bootstrap": "2000 resamples of whole test statements within each resplit",
@@ -113,7 +118,7 @@ def main() -> None:
     assert isinstance(splits, dict)
     for seed in (903101, 903102, 903103):
         old, _ = read(directory / f"fbauto_resplit_{seed}_tern.log.gz")
-        new, build = read(directory / f"fbauto_resplit_{seed}_pair_learned_test.log.gz")
+        new, build = read(directory / f"fbauto_resplit_{seed}_{args.variant}_test.log.gz")
         for a, b in zip(old, new, strict=True):
             assert (a["kind"], a["role"], a["arity"]) == (
                 b["kind"], b["role"], b["arity"]
@@ -136,7 +141,7 @@ def main() -> None:
             "training_epoch10": build,
             "original_15_mode_ranks_identical": True,
         }
-    (directory / "fbauto_resplit_pair_learned_summary.json").write_text(
+    (directory / f"fbauto_resplit_{args.variant}_summary.json").write_text(
         json.dumps(output, indent=2, sort_keys=True) + "\n"
     )
 

@@ -52,6 +52,8 @@ def pair_keys(role: int, cues: tuple[int, ...], candidate: int):
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("seed", type=int, choices=(903101, 903102, 903103))
+    ap.add_argument("--variant", choices=("pair_learned", "pair_aligned"),
+                    default="pair_learned")
     ap.add_argument("--data-root", type=Path, default=Path("/tmp"))
     ap.add_argument("--samples", type=int, default=36)
     args = ap.parse_args()
@@ -103,10 +105,13 @@ def main() -> None:
                 pick = ((index % len(candidates)) * 13 + epoch * 19 + j * 7 + 17) % len(candidates)
                 candidate = candidates[pick]
                 if candidate != value:
-                    s = score(fact, candidate)
+                    s = score(fact, candidate,
+                              inference=args.variant == "pair_aligned")
                     if s > hardest_score:
                         hardest, hardest_score = candidate, s
-            if hardest is not None and score(fact, value) <= hardest_score:
+            if hardest is not None and score(
+                fact, value, inference=args.variant == "pair_aligned"
+            ) <= hardest_score:
                 updates += 1
                 for positive, negative in zip(
                     pair_keys(role, cues, value),
@@ -117,7 +122,7 @@ def main() -> None:
                     learned[negative] = learned.get(negative, 0) - 1
         last_updates = updates
 
-    log = Path(f"examples/fbauto_resplit_{args.seed}_pair_learned_test.log.gz")
+    log = Path(f"examples/fbauto_resplit_{args.seed}_{args.variant}_test.log.gz")
     queries: dict[int, dict[str, int]] = {}
     with gzip.open(log, "rt") as handle:
         for line in handle:
@@ -160,6 +165,7 @@ def main() -> None:
             assert (q["selected_best"], q["selected_worst"]) == (best, worst)
     result = {
         "seed": args.seed,
+        "variant": args.variant,
         "training_facts": len(train),
         "pair_entries": len(learned),
         "epoch10_updates": last_updates,
