@@ -1,0 +1,211 @@
+# Integer-only shared entity states for binary and principal n-ary links.
+# TERN_COMPILER=python uv run python -m tern.compiler \
+#   examples/jf17k_integer_transe_probe.tern --run -- DATA VALUES WIDTH EPOCHS TRAIN_LIMIT EVAL_LIMIT SEED MARGIN CLIP
+
+type Fact = { role: int, value: int, cues: list[int] }
+type Triple = { role: int, head: int, tail: int }
+
+fn modpos(a: int, b: int) -> int {
+    let r = a % b
+    if r < 0 { return r+b }
+    return r
+}
+fn sign(x: int) -> int {
+    if x > 0 { return 1 }
+    if x < 0 { return -1 }
+    return 0
+}
+fn clip(x: int, limit: int) -> int { return max(-limit, min(limit, x)) }
+fn read_facts(path: str, values: int) -> list[Fact] {
+    let lines = split(trim(read_file(path)), "\n")
+    let n = parse_int(lines[0]); assert(len(lines) == n+1, "fact count")
+    let out: list[Fact] = []
+    for i in 0..n {
+        let p = split(lines[i+1], " ")
+        let m = parse_int(p[2]); assert(len(p) == 3+2*m, "fact width")
+        let cues: list[int] = []
+        for j in 0..m { push(cues, parse_int(p[3+2*j])*values+parse_int(p[4+2*j])) }
+        push(out, Fact { role: parse_int(p[0]), value: parse_int(p[1]), cues: cues })
+    }
+    return out
+}
+fn read_kinds(path: str) -> list[int] {
+    let lines = split(trim(read_file(path)), "\n")
+    let n = parse_int(lines[0]); assert(len(lines) == n+1, "kind count")
+    let out: list[int] = []
+    for i in 0..n {
+        let k = 2
+        if lines[i+1] == "h" { k = 0 }
+        if lines[i+1] == "t" { k = 1 }
+        push(out, k)
+    }
+    return out
+}
+fn read_filters(path: str) -> list[list[int]] {
+    let lines = split(trim(read_file(path)), "\n")
+    let n = parse_int(lines[0]); assert(len(lines) == n+1, "filter count")
+    let out: list[list[int]] = []
+    for i in 0..n {
+        let p = split(lines[i+1], " ")
+        let m = parse_int(p[0]); assert(len(p) == m+1, "filter width")
+        let row: list[int] = []
+        for j in 0..m { push(row, parse_int(p[j+1])) }
+        push(out, row)
+    }
+    return out
+}
+fn triple_key(role: int, head: int, tail: int, values: int) -> int {
+    return (role*values+head)*values+tail
+}
+fn distance(head: int, role: int, tail: int,
+            entities: list[list[int]], relations: map[int, list[int]],
+            zeros: list[int]) -> int {
+    let h = entities[head]; let t = entities[tail]
+    let r = map_get_or(relations, role, zeros)
+    let total = 0
+    for d in 0..len(zeros) { total = total+abs(h[d]+r[d]-t[d]) }
+    return total
+}
+fn train_step(triple: Triple, negative: int, corrupt_head: logic,
+              entities: list[list[int]], relations: map[int, list[int]],
+              zeros: list[int], clip_limit: int) {
+    let head = entities[triple.head]
+    let tail = entities[triple.tail]
+    let bad = entities[negative]
+    let relation = map_get_or(relations, triple.role, zeros)
+    for d in 0..len(zeros) {
+        let pos = sign(head[d]+relation[d]-tail[d])
+        let neg = 0
+        if corrupt_head { neg = sign(bad[d]+relation[d]-tail[d])
+        } else { neg = sign(head[d]+relation[d]-bad[d]) }
+        if corrupt_head {
+            head[d] = clip(head[d]-pos, clip_limit)
+            bad[d] = clip(bad[d]+neg, clip_limit)
+            tail[d] = clip(tail[d]+pos-neg, clip_limit)
+        } else {
+            head[d] = clip(head[d]-pos+neg, clip_limit)
+            tail[d] = clip(tail[d]+pos, clip_limit)
+            bad[d] = clip(bad[d]-neg, clip_limit)
+        }
+        relation[d] = clip(relation[d]-pos+neg, clip_limit)
+    }
+    entities[triple.head] = head
+    entities[triple.tail] = tail
+    entities[negative] = bad
+    map_set(relations, triple.role, relation)
+}
+fn rank_binary(q: Fact, kind: int, filtered: list[int],
+               entities: list[list[int]], relations: map[int, list[int]],
+               zeros: list[int], values: int) -> int {
+    let relation = q.role
+    let known = modpos(q.cues[0], values)
+    if kind == 1 { relation = q.cues[0]/values }
+    let own = 0
+    if kind == 0 { own = distance(q.value, relation, known, entities, relations, zeros)
+    } else { own = distance(known, relation, q.value, entities, relations, zeros) }
+    let excluded: set[int] = set_new()
+    for value in filtered { set_add(excluded, value) }
+    let better = 0; let tied = 0
+    for candidate in 0..values {
+        if candidate != q.value & -set_has(excluded, candidate) {
+            let trial = 0
+            if kind == 0 { trial = distance(candidate, relation, known, entities, relations, zeros)
+            } else { trial = distance(known, relation, candidate, entities, relations, zeros) }
+            if trial < own { better = better+1 }
+            if trial == own { tied = tied+1 }
+        }
+    }
+    return 2+2*better+tied
+}
+
+let argv = args()
+assert(len(argv) == 9, "DATA VALUES WIDTH EPOCHS TRAIN_LIMIT EVAL_LIMIT SEED MARGIN CLIP")
+let data = argv[0]; let values = parse_int(argv[1]); let width = parse_int(argv[2])
+let epochs = parse_int(argv[3]); let train_limit = parse_int(argv[4])
+let eval_limit = parse_int(argv[5]); let seed = parse_int(argv[6])
+let margin = parse_int(argv[7])
+let clip_limit = parse_int(argv[8])
+assert(width > 0 & width <= 64 & values > 0 & epochs > 0 & clip_limit > 0,
+       "dimensions")
+let facts = read_facts(data+"/train.facts.txt", values)
+let kinds = read_kinds(data+"/train.kind.txt")
+assert(len(facts) == len(kinds), "training alignment")
+let triples: list[Triple] = []
+let observed: set[int] = set_new()
+for i in 0..len(facts) {
+    if kinds[i] == 0 {
+        let q = facts[i]
+        let t = modpos(q.cues[0], values)
+        push(triples, Triple { role: q.role, head: q.value, tail: t })
+        set_add(observed, triple_key(q.role, q.value, t, values))
+    }
+}
+print(format("BUILD statements={} observed_links={} entities={} width={} clip={} margin={} seed={}",
+             len(triples), len(set_items(observed)), values, width,
+             clip_limit, margin, seed))
+rand_seed(seed)
+let entities: list[list[int]] = []
+for _ in 0..values {
+    let row: list[int] = []
+    for _ in 0..width { push(row, rand_int(-4, 4)) }
+    push(entities, row)
+}
+let zeros: list[int] = []
+for _ in 0..width { push(zeros, 0) }
+let relations: map[int, list[int]] = map_new()
+let order: list[int] = []
+for i in 0..len(triples) { push(order, i) }
+let start_fit = clock_ns()
+for epoch in 0..epochs {
+    shuffle(order)
+    let updates = 0; let comparisons = 0
+    let train_distance = 0
+    for step in 0..min(train_limit,len(order)) {
+        let q = triples[order[step]]
+        let corrupt_head = rand_int(0, 1) == 1
+        let best = -1; let best_distance = 1000000000
+        for _ in 0..8 {
+            let candidate = rand_int(0, values-1)
+            let key = 0; let d = 0
+            if corrupt_head {
+                key = triple_key(q.role, candidate, q.tail, values)
+                d = distance(candidate, q.role, q.tail, entities, relations, zeros)
+            } else {
+                key = triple_key(q.role, q.head, candidate, values)
+                d = distance(q.head, q.role, candidate, entities, relations, zeros)
+            }
+            if -set_has(observed, key) & d < best_distance {
+                best = candidate; best_distance = d
+            }
+        }
+        if best >= 0 {
+            let positive = distance(q.head, q.role, q.tail, entities, relations, zeros)
+            train_distance = train_distance+positive
+            comparisons = comparisons+1
+            if positive+margin >= best_distance {
+                train_step(q, best, corrupt_head, entities, relations, zeros,
+                           clip_limit)
+                updates = updates+1
+            }
+        }
+    }
+    print(format("EPOCH index={} comparisons={} updates={} positive_distance_sum={} elapsed_ns={}",
+                 epoch, comparisons, updates, train_distance, clock_ns()-start_fit))
+}
+let valid = read_facts(data+"/valid.facts.txt", values)
+let valid_kinds = read_kinds(data+"/valid.kind.txt")
+let filters = read_filters(data+"/valid.filter.txt")
+assert(len(valid) == len(valid_kinds) & len(valid) == len(filters), "valid alignment")
+let start_eval = clock_ns(); let n = 0; let rr = 0; let hits1 = 0
+for i in 0..len(valid) {
+    if len(valid[i].cues) == 1 & valid_kinds[i] < 2 & n < eval_limit {
+        let rank2 = rank_binary(valid[i], valid_kinds[i], filters[i],
+                                entities, relations, zeros, values)
+        rr = rr+2000000/rank2
+        if rank2 == 2 { hits1 = hits1+1 }
+        print(format("QUERY index={} kind={} rank2={}", i, valid_kinds[i], rank2))
+        n = n+1
+    }
+}
+print(format("SUMMARY queries={} rr_sum={} hits1={} elapsed_ns={}",
+             n, rr, hits1, clock_ns()-start_eval))
