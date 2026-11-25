@@ -1,0 +1,115 @@
+# Ternary-Bonsai-1.7B against our formats
+
+The question: PrismML's Ternary Bonsai models (Qwen3 made ternary, Apache-2.0) are the strongest open ternary-weight
+LLMs. What do they score on the text next6 and SmolLM2 were measured on, and what does each of our integer hybrid's
+formats cost a strong ternary model with **no training**? Bonsai's weights are ternary already, so unlike the
+SmolLM2 conversion (`docs/smollm_conversion.md`) only our activation and scale formats are in question.
+
+**Answer, in a float simulation of our formats (not the integer forward):**
+
+- Bonsai-1.7B scores **0.906 bits per byte** on next6's 64 modelbench windows (next6: 1.078; float SmolLM2-135M:
+  0.852, which beats it: both have contamination caveats, below).
+- **int8 activations are free** (+0.0001 bpb), and so is the head / embedding as trits with one scale per row
+  (`trowE`, +0.0013), our trit E format.
+- **One scale per row instead of per group of 128 costs +0.079 bpb** (`trow`). It is the main weight-format cost.
+- **Two-trit q / k / v as next6 does them destroy it** (3.05 bpb, top-1 agreement 7 %): Qwen3's per-head q / k norms
+  give vectors a few large dimensions, and one absmax scale per head vector rounds the rest to zero. 16 levels are
+  still 2.00 bpb.
+- **A per-head Hadamard rotation of q, k, v before quantizing fixes most of it** (exact in float, no weight changes):
+  8 levels +0.009 bpb, 4 levels +0.24.
+- **Everything ours at once, with 8 levels and the rotation (`ours_kvq8_hrot`): 1.002 bpb, below next6's 1.078 with
+  no training.** With next6's 4 levels it is 1.480.
+
+So a short heal (distillation from Bonsai itself, as SmolLM2's) starting from `ours_kvq8_hrot` would begin below
+next6. The integer forward (integer softmax, norms, SiLU, RoPE tables) is not measured here; see "What this does not
+show".
+
+Script: `scripts/research_bonsai/bonsai.py` (Python: MLX evaluation, Hugging Face tokenizers and the reference
+check). Results: `runs/bonsai/eval_w64_*.json`, log `runs/bonsai/eval_w64.log` (local, not committed).
+
+## Setup
+
+- **Model:** `prism-ml/Ternary-Bonsai-1.7B-unpacked` (FP16 safetensors, 3.4 GB, in `data/bonsai/`): Qwen3, 28 layers,
+  d2048, 16 query / 8 KV heads of 128, SwiGLU 6144, per-head RMSNorm on q and k, tied embeddings (151,669 tokens),
+  RoPE θ 1e6 with YaRN (factor 4, original 8192; YaRN also multiplies cos and sin by 0.1 ln 4 + 1 ≈ 1.139 at every
+  length).
+- **Its format** (`bonsai.py inspect`): every matrix *and the embedding* is trits times one fp16 scale per group of
+  128 inputs: in every group of 64 or 128 all nonzero |w| are equal, in groups of 256 only 0.4-2.5 % are. 31-43 % of
+  the weights are zero. Ours: trits (or int8) times one scale per output row.
+- **The forward** is our own MLX code with every quantization site explicit (as `smol.py`). It matches transformers'
+  Qwen3ForCausalLM in float32 on CPU within **4e-5** on every logit of three prompts, every argmax equal
+  (`bonsai.py check`).
+- **Evaluation text:** the windows of `docs/smollm_conversion.md`: the first 64 × 257 tokens of
+  `data/mix-next/valid.bin` (next6's modelbench windows), decoded to bytes and re-encoded with Qwen3's tokenizer (our
+  specials one token each: `<|endoftext|>`, `<|im_start|>`, `<|im_end|>`), the first piece unscored context, bits
+  per byte over the scored pieces' bytes (a special counts 1): 70,158 bytes, 16,743 Qwen3 tokens (4.19 bytes per
+  token; SmolLM2 3.93, next6 4.28).
+- **KL** is KL(float Bonsai ‖ variant) per scored token over the full vocabulary; **top-1** the share of tokens where
+  the variant's argmax is the float model's.
+
+Variants (the quantizers are `smol.py`'s, so they are the formats SmolLM2 was measured in):
+
+| name | what |
+|---|---|
+| `act8` | int8 per-token absmax at every matrix input (our forward's quant / inorm outputs) |
+| `kvqL` | q, k (after RoPE) and v per head vector to −L..L × max / L (our `qlevels`; L = 4: two balanced trits, next6) |
+| `hrot` | q, k, v rotated per head by H₁₂₈ / √128 before the levels, attention output rotated back: exact in float (q·k unchanged; attention mixes positions only), no weight changes |
+| `trow` | every matrix: Bonsai's own trits, one least-squares scale per output row (our matrices' format) |
+| `trowE` / `tritE` / `int8E` | the tied E: its trits with a row scale / our `ternarize_rows` rule / int8 per row |
+| `ours_*` | `act8` + `trow` + `trowE` + the named q / k / v format |
+
+## Results (64 windows, one model, no training)
+
+| variant | bpb | Δ vs float | KL / token | top-1 |
+|---|---|---|---|---|
+| float (Bonsai as released) | **0.9063** | | 0 | 1.000 |
+| `hrot` (check: must equal float) | 0.9063 | 0 | 0.0000 | 1.000 |
+| `act8` | 0.9062 | −0.0001 | 0.0039 | 0.967 |
+| `int8E` | 0.9062 | −0.0001 | 0.0000 | 0.996 |
+| `tritE` | 0.9076 | +0.0013 | 0.0032 | 0.968 |
+| `trowE` | 0.9076 | +0.0013 | 0.0032 | 0.968 |
+| `trow` | 0.9849 | +0.079 | 0.145 | 0.834 |
+| `trow_all` (`trow` + `trowE`) | 0.9868 | +0.081 | 0.149 | 0.831 |
+| `kvq4` | 3.0598 | +2.15 | 6.71 | 0.065 |
+| `act8_kvq4` (next6's activations) | 3.0510 | +2.14 | 6.68 | 0.066 |
+| `act8_kvq8` | 2.9054 | +2.00 | 6.26 | 0.070 |
+| `act8_kvq16` | 2.0005 | +1.09 | 3.55 | 0.219 |
+| `act8_kvq4_hrot` | 1.1469 | +0.241 | 0.886 | 0.615 |
+| `act8_kvq8_hrot` | 0.9153 | +0.009 | 0.065 | 0.883 |
+| `ours_full` (next6's formats: 4 levels, no rotation) | 3.4983 | +2.59 | 7.93 | 0.055 |
+| `ours_int8E` | 3.5150 | +2.61 | 7.99 | 0.054 |
+| `ours_full_hrot` | 1.4795 | +0.573 | 1.79 | 0.458 |
+| **`ours_kvq8_hrot`** | **1.0021** | +0.096 | 0.236 | 0.784 |
+| next6 (`runs/next6/step_317449`, its own tokenizer) | 1.0783 | | | |
+| SmolLM2-135M float (`docs/smollm_conversion.md`) | 0.852 | | | |
+
+The costs add up nearly independently: `trow` (+0.079) and `act8_kvq8_hrot` (+0.009) sum to +0.088 against
+`ours_kvq8_hrot`'s +0.096.
+
+## What this does not show
+
+- **Not the integer forward.** Matrices, E and activations are in our formats, but the norms, softmax, SiLU and RoPE
+  run in float32. For SmolLM2 the integer trainer and the float proxy were compared on the same windows
+  (`docs/smollm_conversion.md`, "Forward checks"); for Qwen3 that needs the q / k norms and the YaRN tables in an
+  integer reference, which does not exist.
+- **Whether the trainer takes 8 levels for k and v.** `qlevels=L` and the head rotations (`rot_heads`) exist in
+  `tern/intref_hybrid.py`; whether K and V follow L = 8 there, and what 8 levels cost in the trainer's memory and
+  WebGPU kernels, is unchecked.
+- **Contamination.** Qwen3 was pretrained on tens of trillions of tokens of web text, code and math; our held-out mix
+  documents (FineWeb-Edu, python, math, Cosmopedia, Wikipedia, Gutenberg) are held out from our training, not from
+  Qwen's. Bonsai's absolute bpb, and its lead over next6, are upper bounds. The variants are compared with each other
+  on the same text and are unaffected.
+- **Scale.** 1.7B parameters against next6's 114M: the comparison with next6 is not of architectures (see CLAUDE.md:
+  don't overclaim the architecture). What is comparable is what each of our formats costs.
+- **One model, 64 windows, no multiple choice.** `bonsai.py eval --tasks VARIANTS` runs modelbench's multiple choice
+  (smol.py's scoring) and was not run.
+
+## What next
+
+1. **Multiple choice** for float, `act8_kvq8_hrot` and `ours_kvq8_hrot` (`--tasks`; about 20 minutes per variant here).
+2. **Heal `ours_kvq8_hrot` by distillation from float Bonsai** in the float QAT proxy (`heal.py`'s recipe, KL only),
+   to see how much of its +0.096 a few million tokens recover, before any integer work.
+3. **The integer reference for Qwen3** (q / k norms, YaRN tables, GQA 16 / 8, head dim 128) in the style of
+   `intref_smol.py`, and its check against this simulation.
+
+Training 1.7B parameters in the integer trainer does not fit this Mac (24 GB); steps 1-2 do.
