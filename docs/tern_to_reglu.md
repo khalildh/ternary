@@ -724,6 +724,74 @@ What this leaves open for the tick: the trainer's update writes the model in pla
 with TModel's views). As state, M's tensors are memory regions or registers that both views name. The tick form needs
 that aliasing (one storage, two names) before `train_step` compiles.
 
+### The trainer's train(), as written
+
+`examples/int_tensor_trainer.tern`'s `train()` compiles whole: its closures, the builtin model, the data, the trit
+updates in place, the integer SR rules, the saves (`tfs/tbuild/train_lockstep.py`, `tests/test_tlower.py`
+`test_train_step`). At vocab 8, D 8, 1 layer, 2 heads, FFN 8, the step lines, the saved model and every trit-update
+state equal the interpreter's:
+
+| run | gates | compile |
+|---|---:|---|
+| B 1, T 2, 1 step | 1,177,230 | ~2 min |
+| B 1, T 2, 2 steps | 2,313,460 | 5 min, 4.4 GB |
+| B 1, T 2, 3 steps | 3,516,762 | 9 min, 5.2 GB |
+| B 2, T 3, seed 5, 2 steps | 4,715,878 | — |
+
+These run in fn mode: the whole run is one function, the loop unrolled (its trip count is a constant). One trainer
+source change: `trit_update.tern`'s K = min(.., 2^31 - 1), bit-identical (PR #452).
+
+**What it took.**
+- **The heap.** tern's tensors, lists (ints arrays) and int128 values are shared objects. Once bound (a name, a
+  parameter, a list element, a record field), they are heap cells, and a write through any reference is seen
+  through all.
+  - Writes are gated by the path and the callers' paths.
+  - `packed(w)` is the cell itself.
+  - reshape, transpose, a slice or a row of a cell is a view, recomputed when the cell changes; a write through
+    one is refused.
+  - A name bound to two cells on an if's branches is a select view; a write goes to both under the condition.
+  - A branch's tmax narrowing is a clip view.
+- **Closures.** A function with nested functions keeps its variables in variable cells, which its closures share.
+- **The builtin model** is a parameter: a record of cells from a description file. Its fields have declared domains
+  (gains [0, 2^17], scales [1, 2^19], embedding scales [1, 2^32)); a write outside them counts into dom.
+  `u16_len` / `load_u16` read a data tensor. `iembed_get` / `iembed_put` / `iset_scale` read and write the cells.
+  `save_imodel`, `save_ragged` and `print` are outputs. `clock_ns` and `isat_count` are 0 (timing only, so PROF
+  is not compared).
+- **Control flow and builtins:**
+  - while loops inside functions, unrolled as nested ifs until the intervals end them;
+  - match; block expressions (`fused`);
+  - logic and trit literals; `-b` of a logic;
+  - an if on a constant runs only its live branch;
+  - for over a list; `ints_zeros`; `scatter_add`;
+  - int128 compare, reshape, tsum and element reads;
+  - int `/` by an int wire, and q·b of that quotient without a wide product;
+  - pure user functions (`col`) are common subexpressions.
+- **Wide forms.** min / max of a difference past 3·2^61 is computed by its parts. A select avoids a wide
+  difference. A form with wide terms is made one wire before it is scaled. A branch's narrowing of `d` also bounds
+  `a = c d + k`.
+- **Soundness.** A case run's value definitions (vdefs) used to leak into later cases, which could give an interval
+  tighter than the value. Found by checking `inorm`'s rms on random inputs: the interval claimed ≤ 2^31, the value
+  reached 2^37. Case-run definitions are now journaled and undone after each case, squares included.
+
+**Size per unit, one step at the tiny shape** (gates made outside case runs, before dead-gate removal: 1.66 M for
+1.18 M live):
+
+| unit | gates |
+|---|---:|
+| the 7 trit updates (`trit_update.update`, 8×8 each) | 810 k (116 k each: the 62-step search for S is int128 compares; rand32 ~650 per weight) |
+| backward (lin_bwd ×7, norm_bwd ×5, glu_bwd, attn_bwd, rope_bwd) | 489 k (glu_bwd 115 k: the SiLU' table) |
+| non-ternary rule (embed int8, gains, scales, clip) | 232 k |
+| forward (body) + head_loss | 129 k |
+
+**d128.** The per-step costs scale with the weights and tokens:
+- The trit update costs ~1 k gates per weight plus a fixed search per tensor. About 400 k weights gives ~0.4 G.
+- The matmuls are ~N·out·in. With N = 1024 that is ~1 G.
+
+One step is therefore ~10^9 gates. That is far past the tick's ~8 M, so the step must be split across ticks by
+counters, as the hand-built tick splits its step (6,381 ticks at d128, one uniform function). That split is the
+next compiler item: a loop over rows or tiles run one per tick, its state in memory regions. The tick form of
+train() (the loop as passes, the heap cells as state) comes before it.
+
 ### The plan, updated
 
 | step | what | check |
