@@ -3,10 +3,54 @@
 # The shape is constant parameters (T tokens per window, NL layers, B windows, FB / DW: the first DW and U ticks,
 # Us: one U sweep's ticks).
 
+fn decode(tau, T, NL, B, FB, DW, Us) {
+    let TL = T * NL
+    let F = (0, 0, 0, 0)
+    if tau < B * TL {
+        let b = floordiv(tau, TL)
+        let r = tau - b * TL
+        let pos = floordiv(r, NL)
+        F = (1, b * T + pos, pos, r - pos * NL)
+    }
+    let H = (0, 0)
+    if tau >= 1 && tau <= B * TL {
+        let hb = floordiv(tau - 1, TL)
+        let hr = tau - 1 - hb * TL
+        let hp = floordiv(hr, NL)
+        if hr - hp * NL == NL - 1 {
+            H = (1, hb * T + hp)
+        }
+    }
+    let Bk = (0, 0, 0, 0)
+    if tau >= TL + 1 && tau < FB {
+        let bb = floordiv(tau - TL - 1, TL)
+        let br = tau - TL - 1 - bb * TL
+        let bp = floordiv(br, NL)
+        Bk = (1, bb * T + T - 1 - bp, T - 1 - bp, NL - 1 - (br - bp * NL))
+    }
+    let D = (0, 0, 0)
+    if tau >= FB && tau < FB + DW {
+        let di = floordiv(tau - FB, NL)
+        D = (1, di, tau - FB - di * NL)
+    }
+    let U = (0, 0, 0)
+    if tau >= FB + DW {
+        let tu = tau - FB - DW
+        let sw = 0
+        if tu >= Us {
+            sw = 1
+        }
+        U = (1, sw, tu - sw * Us)
+    }
+    return (F, H, Bk, D, U)
+}
+
+# The same before tern had floordiv on ints: floor division by a rounding / and the remainders' bounds stated
+# by asserts (each a clip counted into dom). Kept for the size comparison (docs/tern_to_reglu.md).
 # floor(a / b) for a >= 0, b >= 1 constant: (2a - b + 1) / 2b lies within 1/2 of it, so tern's rounding gives it
 fn fdiv(a, b) { return (2 * a - b + 1) / (2 * b) }
 
-fn decode(tau, T, NL, B, FB, DW, Us) {
+fn decode_v1(tau, T, NL, B, FB, DW, Us) {
     let TL = T * NL
     let F = (0, 0, 0, 0)
     if tau < B * TL {

@@ -26,12 +26,14 @@ fn kspec(name: str, v: int) -> T.Spec {
     return T.spec(name, 3, "", none, v, v)
 }
 
-fn tl_decode() -> (int, int, int) {
+fn tl_decode() -> (int, int, int) { return tl_decode_f("decode") }
+
+fn tl_decode_f(fname: str) -> (int, int, int) {
     let pr = T.parse_prog(read_file("tfs/tbuild/prog_decode.tern"), "prog_decode.tern")
     let none: list[int] = []
     let specs = [T.spec("tau", 0, "", none, 0, ticks - 1), kspec("T", Tn), kspec("NL", NL), kspec("B", Bn),
                  kspec("FB", FB), kspec("DW", DWn), kspec("Us", Us)]
-    return T.save(T.build_fn(pr, "decode", specs), dir)
+    return T.save(T.build_fn(pr, fname, specs), dir)
 }
 
 # decode_gates (tick.tern) for the same fields: F (en, i, pos, l), H (en, i), B (en, i, pos, l), DW (en, i, l),
@@ -183,6 +185,8 @@ print("unit gates_tlower edges_tlower gates_hand edges_hand")
 let x = tl_decode()
 let y = hand_decode()
 print("decode", x.0, x.2, y.0, y.2)
+let x1 = tl_decode_f("decode_v1")
+print("decode_v1", x1.0, x1.2, y.0, y.2)
 let x2 = tl_srm()
 let y2 = hand_srm()
 print("srm_row", x2.0, x2.2, y2.0, y2.2)

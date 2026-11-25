@@ -71,6 +71,7 @@ let MAXREP = 2
 let BITCACHE = true                      # floor divisions of tensors >= 0 by 2^k from the value's bits (made once)
 let tbits = map_new()                    # tensor wires -> its bits
 let pow2of: map[str, F] = map_new()      # tensor wires of shl(1, e) for an int e -> e's form
+let quot: map[int, (str, int, L.IV)] = map_new()   # q = floordiv(a, c) of ints: q's wire -> (a's form, c, a mod c)
 let memo = map_new()                     # gate key -> L.IV (common subexpressions)
 let bmemo = map_new()                    # form key -> its bits
 let viol: list[F] = []                   # 0 / 1 violation forms, summed into dom
@@ -679,6 +680,58 @@ fn _bind(pat: SX, v: Val, env: map[str, Val], at: SX) {
     _die(format("{}: pattern {} is not supported", _at(at), k))
 }
 
+# Path narrowing: in an if's branch, an int variable compared with a constant in the condition (`v < c`, `v >= c`
+# and their conjunctions in the then-branch; one comparison, negated, in the else-branch) is clipped to the interval
+# the branch runs under: the identity where the branch's results are used, and the intervals of the branch's work
+# shrink (no dom count: the select drops the other lanes). Returns the names clipped, with their clipped forms.
+fn _narrow(pr: Prog, c: SX, negate: logic, env: map[str, Val]) -> map[str, F] {
+    let out: map[str, F] = map_new()
+    let xs: list[SX] = []
+    if negate {
+        if sexpr.kind(c) != "Binary" { return out }
+        let op = sexpr.str_of(sexpr.field(c, 0))
+        let nop = ""
+        if op == "<" { nop = ">=" }
+        if op == "<=" { nop = ">" }
+        if op == ">" { nop = "<=" }
+        if op == ">=" { nop = "<" }
+        if nop == "" { return out }
+        let doms: map[str, (int, int)] = map_new()
+        _dom1e(pr, SNode("Binary", sexpr.line(c), sexpr.col(c), [SStr(nop), sexpr.field(c, 1), sexpr.field(c, 2)], []), env, doms)
+        return _clip_doms(doms, env)
+    }
+    _operands(c, true, xs)
+    let doms: map[str, (int, int)] = map_new()
+    for e in xs { _dom1e(pr, e, env, doms) }
+    return _clip_doms(doms, env)
+}
+
+fn _clip_doms(doms: map[str, (int, int)], env: map[str, Val]) -> map[str, F] {
+    let out: map[str, F] = map_new()
+    for (nm, d) in map_items(doms) {
+        let v = _vi(map_get_or(env, nm, VR(0)), SNil).f
+        if _isc(v) == false && (v.lo < rational(d.0) || v.hi > rational(d.1)) {
+            let y = v
+            if y.hi > rational(d.1) { y = _fact(_fsub(y, _relu(_faddk(y, 0 - d.1))), y.lo, rational(d.1)) }
+            if y.lo < rational(d.0) { y = _fact(_fadd(y, _relu(_fsub(_k(d.0), y))), rational(d.0), y.hi) }
+            map_set(env, nm, VI(_v(y)))
+            map_set(out, nm, y)
+        }
+    }
+    return out
+}
+
+fn _unnarrow(nr: map[str, F], env: map[str, Val], outer: map[str, Val]) {
+    for (nm, y) in map_items(nr) {
+        match map_get(env, nm) {
+            Some(VI(v)) => {
+                if _feq(v.f, y) { map_set(env, nm, map_get_or(outer, nm, VR(0))) }
+            }
+            _ => ()
+        }
+    }
+}
+
 fn _sel_tuple(c: F, xs: list[Val], ys: list[Val], at: str) -> list[Val] {
     if len(xs) != len(ys) { _die(format("{}: tuples of different lengths on the two branches", at)) }
     let out: list[Val] = []
@@ -757,11 +810,18 @@ fn _stmt(pr: Prog, fr: Frame, x: SX, st: St, depth: int) -> St {
             return _scoped(pr, fr, els, st, depth)
         }
         let names = map_keys(st.env)
-        let a = _scoped(pr, fr, sexpr.field(x, 1), _with(st, cond), depth)
-        let b = _scoped(pr, fr, els, _with(st, _not(cond)), depth)
+        let sa = _with(st, cond)
+        let na = _narrow(pr, sexpr.field(x, 0), false, sa.env)
+        let a = _scoped(pr, fr, sexpr.field(x, 1), sa, depth)
+        let sb = _with(st, _not(cond))
+        let nb = _narrow(pr, sexpr.field(x, 0), true, sb.env)
+        let b = _scoped(pr, fr, els, sb, depth)
         if a.dead && b.dead { return St { env: st.env, conj: st.conj, dead: true } }
         if a.dead { return St { env: _outer(names, b.env), conj: st.conj, dead: false } }
         if b.dead { return St { env: _outer(names, a.env), conj: st.conj, dead: false } }
+        # (a narrowed variable the branch did not assign is the outer value again)
+        _unnarrow(na, a.env, st.env)
+        _unnarrow(nb, b.env, st.env)
         let env: map[str, Val] = map_new()
         for (name, v) in map_items(st.env) {
             map_set(env, name, _sel_val(cond, map_get_or(a.env, name, v), map_get_or(b.env, name, v), _at(x)))
@@ -966,6 +1026,12 @@ fn _val(pr: Prog, x: SX, env: map[str, Val], depth: int) -> Val {
         if _is_tensor(av) || _is_tensor(bv) { return VT(_tbin(op, av, bv, x)) }
         let a = _vi(av, x)
         let b = _vi(bv, x)
+        if op == "-" {
+            match _remainder(a.f, b.f) {
+                Some(r) => { return VI(_v(r)) }
+                None => ()
+            }
+        }
         if op == "+" { return VI(_v(_fadd(a.f, b.f))) }
         if op == "-" { return VI(_v(_fsub(a.f, b.f))) }
         if op == "*" { return VI(_v(_mul(a.f, b.f))) }
@@ -1168,6 +1234,40 @@ fn _expr_d1(pr: Prog, x: SX, env: map[str, Val], depth: int, n: int) -> V {
         }
     }
     return _expr(pr, x, env, depth)
+}
+
+# floordiv(a, c) on ints (tern's floor division), c a constant: one restoring division; for a >= 0 its remainder is
+# kept, so that a - c floordiv(a, c) is that remainder, in [0, c - 1] (no multiply, and the interval known)
+fn _sfloordiv(a: F, b: F, at: SX) -> F {
+    if _isc(b) == false { _die(format("{}: floordiv of ints by a constant only", _at(at))) }
+    let c = b.k
+    if c == 0 { _die(format("{}: division by zero", _at(at))) }
+    if _isc(a) { return _k(floordiv(a.k, c)) }
+    if c < 0 { return _sfloordiv(_fscale(a, -1), _k(0 - c), at) }
+    if c == 1 { return a }
+    if a.lo >= _z() {
+        let (q, r) = L.udiv_c(_mat(a), c)
+        let qf = _fiv(q)
+        if _isc(qf) == false { map_set(quot, _wid(q), (_key(a), c, r)) }
+        return qf
+    }
+    return _fiv(L.fdiv_c(_mat(a), c))
+}
+
+# a - c q where q = floordiv(a, c) (made above): the division's remainder
+fn _remainder(a: F, b: F) -> Option[F] {
+    if b.k != 0 || len(b.t) != 1 { return None }
+    let w = _wid(b.t[0].0)
+    return match map_get(quot, w) {
+        Some(e) => _rem_if(e, a, b.t[0].1)
+        None => None
+    }
+}
+
+fn _rem_if(e: (str, int, L.IV), a: F, c: int) -> Option[F] {
+    let (ak, d, r) = e
+    if ak == _key(a) && c == d { return Some(_fiv(r)) }
+    return None
 }
 
 # tern's a / c for a constant c: round to nearest, ties toward zero, = sign(a c) floor((2|a| + |c| - 1) / (2|c|))
@@ -1674,6 +1774,10 @@ fn _tcall(pr: Prog, name: str, argx: list[SX], env: map[str, Val], depth: int, a
         let b = _operand(cv, dt, false, at)
         let s = nd.bshape(nd.bshape(m.x.w.s, a.w.s), b.w.s)
         return VT(T { x: L.bc(L.select(_bit_mask(m), a, b), s), dt: dt })
+    }
+    if name == "floordiv" && _is_int(av) {
+        let bv0 = _val(pr, argx[1], env, depth)
+        if _is_int(bv0) { return VI(_v(_sfloordiv(_vi(av, at).f, _vi(bv0, at).f, at))) }
     }
     if name == "floordiv" {
         let bv = _val(pr, argx[1], env, depth)
@@ -2267,6 +2371,7 @@ fn _reset() {
     start_env = map_new()
     tbits = map_new()
     pow2of = map_new()
+    quot = map_new()
 }
 
 fn _reg_in(lo: int, hi: int) -> L.IV { return L.ivi(L.port([]), lo, hi) }

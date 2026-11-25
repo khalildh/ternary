@@ -219,8 +219,9 @@ def test_rows_memory(tmp_path):
 SHAPES = [((5, 8, 2, 2, 2, 4, 2, 3), 1, 2, 1), ((6, 8, 3, 4, 2, 1, 2, 4), None, 3, 2)]
 
 
+@pytest.mark.parametrize('entry', ['decode', 'decode_v1'])
 @pytest.mark.parametrize('case', SHAPES, ids=lambda c: '-'.join(map(str, c[0])))
-def test_decode_all_ticks(case, tmp_path):
+def test_decode_all_ticks(case, entry, tmp_path):
     """the S unit's decode in tern (prog_decode.tern): every tick of a step equal to the interpreter and to
     tfs/reglu_tick_ref.decode (each unit's enable and fields, 0 when off)"""
     from tern import intref_hybrid as HY
@@ -228,7 +229,7 @@ def test_decode_all_ticks(case, tmp_path):
     shape, lat, kw, kc = case
     sh = TR.Shape(HY.Cfg(*shape), latent=lat, kw=kw, kc=kc)
     K = dict(T=sh.T, NL=sh.NL, B=sh.B, FB=sh.FB, DW=sh.DW, Us=sh.Us)
-    p = X.compile_tick('tfs/tbuild/prog_decode.tern', 'decode', [('tau', (0, sh.ticks - 1))] +
+    p = X.compile_tick('tfs/tbuild/prog_decode.tern', entry, [('tau', (0, sh.ticks - 1))] +
                        [(k, ('K', v)) for k, v in K.items()], tmp_path, fn=True)
     got = X.fn_lockstep(p, [dict(tau=t) for t in range(sh.ticks)])
     for t, g in enumerate(got):
@@ -291,7 +292,7 @@ def test_unit_sizes(tmp_path):
     out = harness.run_tern('tfs/tbuild/tlower_ucmp.tern', [tmp_path, 3, 2, 2, 19, 12, 39, 8], compiled=True,
                            env={'TERN_PATH': 'examples'})
     rows = [ln.split() for ln in out.strip().splitlines()[1:]]
-    assert [r[0] for r in rows] == ['decode', 'srm_row', 'normalizer', 'U_row']
+    assert [r[0] for r in rows] == ['decode', 'decode_v1', 'srm_row', 'normalizer', 'U_row']
     for name, g, _e, h, _f in rows:
         assert int(g) <= 1.2 * int(h), (name, g, h)
 
