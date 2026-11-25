@@ -1,0 +1,23 @@
+# A module-global counter in a loop of passes (docs/tern_to_reglu.md: global arrays are state registers): each pass
+# adds the memory cell it reads to CNT when it passes a threshold, through a called function under a condition.
+
+let CNT = ints_zeros(2)
+CNT[1] = 7
+
+fn bump(x, t) {
+    if x > t {
+        CNT[0] = CNT[0] + x
+    }
+    CNT[1] = CNT[1] + 1
+}
+
+fn run(n, t, xs) {
+    let i = 0
+    while i < n {
+        invariant 0 <= i & i <= 8
+        decreases n - i
+        bump(xs[i], t)
+        i = i + 1
+    }
+    return CNT[0] * 1000 + CNT[1]
+}

@@ -220,6 +220,7 @@ def run_ticks(prog, args, mem=None, max_ticks=None):
         o = ex.tick()
         o['dom'] = int(ex.regs[ex.ri['dom']])
         o['mem'] = {r['name']: ex.region(r['name']).tolist() for r in prog['regions']}
+        o['glob'] = [int(ex.regs[ex.ri[f'g.{q}.{i}']]) for q, i, _v in prog.get('garr', [])]
         ticks.append(o)
         if o['done'] == 1:
             return ticks, o['result'], ex
@@ -248,6 +249,8 @@ def interp_trace(prog, args, mem=None, timeout=600):
     src.append(f'    print("@", {", ".join(st)})' if st else '    print("@")')
     for r in rg:
         src.append(f'    print("@@", "{r}", {r})')
+    if prog.get('garr'):
+        src.append('    print("@G", ' + ', '.join(f'{q}[{i}]' for q, i, _v in prog['garr']) + ')')
     src.append('    return true')
     src.append('}')
     src.append(f'print("=", {prog["entry"]}({", ".join(call)}))')
@@ -258,9 +261,12 @@ def interp_trace(prog, args, mem=None, timeout=600):
                            timeout=timeout)
     if r.returncode:
         raise RuntimeError(f'interpreter failed:\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}')
-    states, value, mems = [], None, []
+    states, value, mems, globs = [], None, [], []
     for line in r.stdout.splitlines():
         f = line.split()
+        if f and f[0] == '@G':
+            globs.append([int(x) for x in f[1:]])
+            continue
         if f and f[0] == '@':
             states.append([int(x) for x in f[1:]])
             mems.append({})
@@ -271,6 +277,8 @@ def interp_trace(prog, args, mem=None, timeout=600):
             mems[-1][f[1]] = [int(x) for x in re.findall(r'-?\d+', rest)]
         elif f and f[0] == '=':
             value = int(f[1])
+    if prog.get('garr'):
+        return states, value, mems, globs
     if prog['regions']:
         return states, value, mems
     return states, value
@@ -283,7 +291,8 @@ def lockstep(prog, args, mem=None):
     ticks, res, ex = run_ticks(prog, args, mem)
     tr = interp_trace(prog, args, mem)
     states, value = tr[0], tr[1]
-    mems = tr[2] if len(tr) > 2 else None
+    mems = tr[2] if len(tr) > 2 and prog['regions'] else None
+    globs = tr[3] if len(tr) > 3 else None
     assert len(ticks) == len(states) + 1, (len(ticks), len(states))
     assert ticks[0]['go'] == 0 and ticks[0]['done'] == 0
     for k, s in enumerate(states):
@@ -293,6 +302,8 @@ def lockstep(prog, args, mem=None):
         assert ticks[k + 1]['dom'] == 0, (k + 1, ticks[k + 1])
         if mems is not None:
             assert ticks[k]['mem'] == mems[k], (k, ticks[k]['mem'], mems[k])
+        if globs is not None:
+            assert ticks[k]['glob'] == globs[k], ('globals', k, ticks[k]['glob'], globs[k])
     if mems is not None:
         assert ticks[-1]['mem'] == mems[-1], ('final', ticks[-1]['mem'], mems[-1])
     assert res == value, (res, value)

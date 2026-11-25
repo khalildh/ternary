@@ -459,3 +459,13 @@ def test_trainer_unchanged(case, tmp_path):
     src, fn, params = case
     p = X.compile_tick(src, fn, params, tmp_path, fn=True)
     X.fn_lockstep(p, _draws(params, random.Random(fn)))
+
+
+def test_global_counter_ticks(tmp_path):
+    """a module-global array written through a called function under a condition, in a loop of passes: its
+    registers equal the interpreter's array at every tick"""
+    p = X.compile_tick('tfs/tbuild/prog_count.tern', 'run', [('n', (0, 8)), ('t', (0, 100)),
+                                                             ('xs', ('@T', 9, 0, 100))], tmp_path)
+    rng = random.Random(10)
+    for _ in range(6):
+        X.lockstep(p, dict(n=rng.randint(0, 8), t=rng.randint(0, 100)), {'xs': [rng.randint(0, 100) for _ in range(9)]})
