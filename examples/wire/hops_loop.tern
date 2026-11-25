@@ -1,0 +1,310 @@
+# A small-vocabulary looped reasoning model: multi-hop lookup with one looped attention block and no reasoning
+# tokens (docs/hops_loop.md). The input is a shuffled list of assignments as tokens, `a b a b ...` (a -> b; 16 names,
+# the whole vocabulary), and a query (a name and a hop count k); the answer is the name k links away. The model keeps
+# one latent pointer for the query and, every pass, attends from it to the position whose previous token matches it
+# and copies that position's token: one hop per pass, as many passes as hops.
+#
+# Fixed (known algorithms, not learned): each position's key is [its previous token (one-hot), its parity, 1] and its
+# value is its own token (one-hot). Learned (trit matrices): A (V x (V + 2)), the match between the pointer and a key,
+# and Wv (V x V), what the pointer becomes from the copied token.
+#     scores_j = (s A) . key_j,   att = softmax(beta scores),   s' = (att . values) Wv
+# Training (float latents, the forward on their trits, straight-through): either
+#     trace:  a target at every pass (the name t links away; teacher forcing: each pass starts from the true pointer)
+#     final:  only the answer after k passes, k drawn from 1..KMAX (backprop through the passes)
+# Evaluation is exact and integer: one-hot pointer, integer scores, hard attention (the highest score; a tie is an
+# error), the pointer becomes the argmax of the copied token times Wv; accuracy by hop count, 1..12.
+#
+#     uv run python -m tern.compiler examples/wire/hops_loop.tern -o build/hops_loop
+#     ./build/hops_loop MODE STEPS SEED [KMAX]      # MODE trace or final
+let V = 16
+let NK = V + 2
+let LR = 0.05
+let BETA = 4.0
+let GAMMA = 4.0
+
+# ---- data: names 0..V-1 split into two chains (a random permutation cut at a random point) --------------------------
+
+type Task = { toks: list[int], next: list[int] }       # next[n]: n's successor, -1 at a chain's end
+
+fn task(r: int) -> Task {
+    let perm: list[int] = []
+    for i in 0..V { push(perm, i) }
+    for i in 0..V {
+        let j = rand_int(i, V - 1)
+        let t = perm[i]
+        perm[i] = perm[j]
+        perm[j] = t
+    }
+    let cut = rand_int(2, V - 2)
+    let nxt: list[int] = []
+    for i in 0..V { push(nxt, -1) }
+    let edges: list[(int, int)] = []
+    for i in 0..V - 1 {
+        if i + 1 != cut {
+            nxt[perm[i]] = perm[i + 1]
+            push(edges, (perm[i], perm[i + 1]))
+        }
+    }
+    shuffle(edges)
+    let toks: list[int] = []
+    for e in edges {
+        push(toks, e.0)
+        push(toks, e.1)
+    }
+    return Task { toks: toks, next: nxt }
+}
+
+fn hop(t: Task, n: int, k: int) -> int {
+    let x = n
+    for i in 0..k {
+        if x < 0 { return -1 }
+        x = t.next[x]
+    }
+    return x
+}
+
+# keys [L, NK] and values [L, V] of a task (float)
+fn keys(t: Task) -> tensor[float64, 2] {
+    let rows: list[list[float]] = []
+    for j in 0..len(t.toks) {
+        let r: list[float] = []
+        for c in 0..NK { push(r, 0.0) }
+        if j > 0 { r[t.toks[j - 1]] = 1.0 }
+        if j % 2 == 1 { r[V] = 1.0 }
+        r[V + 1] = 1.0
+        push(rows, r)
+    }
+    return tensor(rows, "float64")
+}
+
+fn values(t: Task) -> tensor[float64, 2] {
+    let rows: list[list[float]] = []
+    for j in 0..len(t.toks) {
+        let r: list[float] = []
+        for c in 0..V { push(r, 0.0) }
+        r[t.toks[j]] = 1.0
+        push(rows, r)
+    }
+    return tensor(rows, "float64")
+}
+
+fn onehot(n: int) -> tensor[float64, 2] {
+    let r: list[float] = []
+    for c in 0..V { push(r, 0.0) }
+    r[n] = 1.0
+    return tensor([r], "float64")
+}
+
+# ---- the model ------------------------------------------------------------------------------------------------------
+
+type Model = { la: tensor[float64, 2], lv: tensor[float64, 2], ma: tensor[float64, 2], mv: tensor[float64, 2] }
+
+fn trits(l: tensor[float64, 2]) -> tensor[float64, 2] {
+    let th = 0.5 * tsum(tsum(abs(l))) / float(len(l) * len(l[0]))
+    return cast(gt(l, th), "float64") - cast(lt(l, -th), "float64")
+}
+
+fn softmax_row(x: tensor[float64, 2]) -> tensor[float64, 2] {
+    let e = texp(x - tmax(x))
+    return e / tsum(tsum(e))
+}
+
+# one pass, soft: (scores' softmax, the copied value, the new pointer's logits)
+type Pass = { q: tensor[float64, 2], att: tensor[float64, 2], c: tensor[float64, 2], p: tensor[float64, 2] }
+
+fn pass_soft(A: tensor[float64, 2], Wv: tensor[float64, 2], s: tensor[float64, 2], K: tensor[float64, 2], Vv: tensor[float64, 2]) -> Pass {
+    let q = s @ A
+    let att = softmax_row((q @ transpose(K)) * BETA)
+    let c = att @ Vv
+    let p = softmax_row((c @ Wv) * GAMMA)
+    return Pass { q: q, att: att, c: c, p: p }
+}
+
+# gradients of one pass from dlogits (the gradient at the pass's logits), into gA / gWv; returns d s
+fn pass_back(A: tensor[float64, 2], Wv: tensor[float64, 2], s: tensor[float64, 2], K: tensor[float64, 2], Vv: tensor[float64, 2],
+             ps: Pass, dlog: tensor[float64, 2], g: list[tensor[float64, 2]]) -> tensor[float64, 2] {
+    let dout = dlog * GAMMA
+    g[1] = g[1] + transpose(ps.c) @ dout
+    let dc = dout @ transpose(Wv)
+    let datt = dc @ transpose(Vv)
+    let dsc = ps.att * (datt - tsum(tsum(ps.att * datt))) * BETA
+    let dq = dsc @ K
+    g[0] = g[0] + transpose(s) @ dq
+    return dq @ transpose(A)
+}
+
+fn small(r: int, c: int) -> tensor[float64, 2] {
+    let rows: list[list[float]] = []
+    for i in 0..r {
+        let row: list[float] = []
+        for j in 0..c { push(row, (rand_float() - 0.5) * 0.2) }
+        push(rows, row)
+    }
+    return tensor(rows, "float64")
+}
+
+fn train(mode: str, nsteps: int, seed: int, kmax: int) -> Model {
+    rand_seed(seed)
+    let la = small(V, NK)
+    let lv = small(V, V)
+    let mA = zeros("float64", [V, NK])
+    let mV = zeros("float64", [V, V])
+    let B = 16
+    for it in 0..nsteps {
+        let A = trits(la)
+        let Wv = trits(lv)
+        let g = [zeros("float64", [V, NK]), zeros("float64", [V, V])]
+        let loss = 0.0
+        for bi in 0..B {
+            let t = task(it)
+            let K = keys(t)
+            let Vv = values(t)
+            # a start that has at least one link
+            let n = rand_int(0, V - 1)
+            while t.next[n] < 0 { n = rand_int(0, V - 1) }
+            if mode == "trace" {
+                # each pass from the true pointer, a target per pass, as far as the chain goes (at most kmax)
+                let x = n
+                let k = 0
+                while k < kmax && t.next[x] >= 0 {
+                    let s = onehot(x)
+                    let ps = pass_soft(A, Wv, s, K, Vv)
+                    let y = onehot(t.next[x])
+                    loss = loss - log(tsum(tsum(ps.p * y)) + 0.000000001)
+                    pass_back(A, Wv, s, K, Vv, ps, ps.p - y, g)
+                    x = t.next[x]
+                    k = k + 1
+                }
+            } else {
+                # the answer after k passes only, backprop through the passes (the pointer passed on is the softmax)
+                let k = rand_int(1, kmax)
+                while hop(t, n, k) < 0 { k = k - 1 }
+                let ss = [onehot(n)]
+                let pss: list[Pass] = []
+                for i in 0..k {
+                    let ps = pass_soft(A, Wv, ss[i], K, Vv)
+                    push(pss, ps)
+                    push(ss, ps.p)
+                }
+                let y = onehot(hop(t, n, k))
+                loss = loss - log(tsum(tsum(pss[k - 1].p * y)) + 0.000000001)
+                let dlog = pss[k - 1].p - y
+                let i = k - 1
+                while i >= 0 {
+                    let ds = pass_back(A, Wv, ss[i], K, Vv, pss[i], dlog, g)
+                    if i > 0 {
+                        let p = pss[i - 1].p
+                        dlog = p * (ds - tsum(tsum(p * ds)))
+                    }
+                    i = i - 1
+                }
+            }
+        }
+        mA = mA * 0.9 + g[0] / float(B)
+        mV = mV * 0.9 + g[1] / float(B)
+        la = clamp(la - mA * LR, -1.0, 1.0)
+        lv = clamp(lv - mV * LR, -1.0, 1.0)
+        if (it + 1) % 500 == 0 { print(format("  step {}: loss {}", it + 1, loss / float(B))) }
+    }
+    return Model { la: la, lv: lv, ma: trits(la), mv: trits(lv) }
+}
+
+# ---- exact integer evaluation -----------------------------------------------------------------------------------------
+
+fn argmax_list(xs: list[int]) -> (int, logic) {
+    let b = 0
+    let tie = false
+    for i in 1..len(xs) {
+        if xs[i] > xs[b] {
+            b = i
+            tie = false
+        } else if xs[i] == xs[b] {
+            tie = true
+        }
+    }
+    return (b, tie)
+}
+
+# the integer loop: k passes of hard attention; -1 on a tie
+fn run_int(A: list[list[int]], Wv: list[list[int]], t: Task, n: int, k: int) -> int {
+    let x = n
+    for i in 0..k {
+        # scores_j = A[x] . key_j
+        let sc: list[int] = []
+        for j in 0..len(t.toks) {
+            let v = A[x][V + 1]
+            if j > 0 { v = v + A[x][t.toks[j - 1]] }
+            if j % 2 == 1 { v = v + A[x][V] }
+            push(sc, v)
+        }
+        let (jb, tie) = argmax_list(sc)
+        if tie { return -1 }
+        let (nb, tie2) = argmax_list(Wv[t.toks[jb]])
+        if tie2 { return -1 }
+        x = nb
+    }
+    return x
+}
+
+fn int_rows(m: tensor[float64, 2], r: int, c: int) -> list[list[int]] {
+    let f = to_floats(m)
+    let out: list[list[int]] = []
+    for i in 0..r {
+        let row: list[int] = []
+        for j in 0..c { push(row, int(f[i * c + j])) }
+        push(out, row)
+    }
+    return out
+}
+
+fn column(m: list[list[int]], j: int) -> list[int] {
+    let out: list[int] = []
+    for r in m { push(out, r[j]) }
+    return out
+}
+
+fn main() {
+    let a = args()
+    let mode = a[0]
+    let nsteps = parse_int(a[1])
+    let seed = parse_int(a[2])
+    let kmax = 1
+    if len(a) > 3 { kmax = parse_int(a[3]) }
+    if mode == "final" && len(a) <= 3 { kmax = 4 }
+    let t0 = clock_ns()
+    let md = train(mode, nsteps, seed, kmax)
+    print(format("{} training, kmax {}: {} steps in {} s", mode, kmax, nsteps, (clock_ns() - t0) / 1000000000))
+    let A = int_rows(md.ma, V, NK)
+    let Wv = int_rows(md.mv, V, V)
+    let da = 0
+    let dv = 0
+    let nzt = 0
+    for i in 0..V {
+        da = da + A[i][i]
+        dv = dv + Wv[i][i]
+        for j in 0..NK { nzt = nzt + abs(A[i][j]) }
+        for j in 0..V { nzt = nzt + abs(Wv[i][j]) }
+    }
+    print(format("A diagonal (pointer matches previous token): {} of {}; Wv diagonal: {} of {}; nonzero trits {}", da, V, dv, V, nzt))
+    print(format("A, parity and constant columns: {} / {}", column(A, V), column(A, V + 1)))
+    # evaluation: fresh tasks (seeded apart from training), 1000 queries per hop count
+    rand_seed(999999)
+    let line = "exact accuracy by hops:"
+    for k in [1, 2, 3, 4, 6, 8, 10, 12] {
+        let right = 0
+        let n_ = 0
+        while n_ < 1000 {
+            let t = task(0)
+            let n = rand_int(0, V - 1)
+            let want = hop(t, n, k)
+            if want >= 0 {
+                n_ = n_ + 1
+                if run_int(A, Wv, t, n, k) == want { right = right + 1 }
+            }
+        }
+        line = line + format("  {}: {}%", k, right / 10)
+    }
+    print(line)
+}
+
+main()
