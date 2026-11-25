@@ -83,3 +83,6 @@ uv run python examples/summarize_wikipeople_factorized.py examples/wd50k100_fact
 The [raw Tern ranks](../examples/wd50k100_factorized_counts_results.txt),
 [summary JSON](../examples/wd50k100_factorized_counts_summary.json), and
 [plot](../examples/wd50k100_factorized_counts_summary.png) are committed.
+
+An [all-role follow-up](wd50k100_all_roles.md) masks subject, object, and
+qualifier entity values in the same statements.

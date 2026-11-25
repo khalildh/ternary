@@ -59,6 +59,20 @@ fn read_filters(path: str) -> list[list[int]] {
     }
     return out
 }
+fn read_kinds(path: str) -> list[int] {
+    let lines = split(trim(read_file(path)), "\n")
+    let n = parse_int(lines[0]); assert(len(lines) == n+1, "kind count")
+    let out: list[int] = []
+    for i in 0..n {
+        let kind = lines[i+1]
+        let value = 2
+        if kind == "h" { value = 0 }
+        if kind == "t" { value = 1 }
+        assert(kind == "h" | kind == "t" | kind == "q", "kind value")
+        push(out, value)
+    }
+    return out
+}
 fn global_rank_x2(domain: list[int], target: int, scores: map[int, int],
                   entity_count: int, filtered: list[int]) -> int {
     let own = map_get_or(scores, target, 0)
@@ -109,8 +123,11 @@ fn ranks(query: Fact, domains: map[int, list[int]], prior: map[int, int],
             global_rank_x2(domain, query.value, qualifier_only, entity_count, filtered)]
 }
 
-let argv = args(); assert(len(argv) == 3, "pass DATA_DIR VALUE_COUNT ROLE_COUNT")
+let argv = args(); assert(len(argv) == 3 | len(argv) == 4,
+                          "pass DATA_DIR VALUE_COUNT ROLE_COUNT [kind_gate]")
 let data = argv[0]; let values = parse_int(argv[1]); let roles = parse_int(argv[2])
+let use_gate = len(argv) == 4
+if use_gate { assert(argv[3] == "kind_gate", "unknown mode") }
 let entities = read_entities(data+"/entities.txt")
 let training = read_facts(data+"/train.facts.txt", values)
 let domains: map[int, list[int]] = map_new()
@@ -131,18 +148,39 @@ for fact in training {
 }
 print(format("BUILD train={} pair_features={} role_targets={}",
              len(training), len(map_keys(counts)), len(map_keys(prior))))
+let gate_totals = [0, 0, 0, 0, 0, 0, 0, 0, 0]
+let gate = [1, 1, 1]
 for split_name in ["valid", "test"] {
     let eval = read_facts(data+"/"+split_name+".facts.txt", values)
     let filters = read_filters(data+"/"+split_name+".filter.txt")
     assert(len(eval) == len(filters), "filter alignment")
+    let kinds: list[int] = []
+    if use_gate { kinds = read_kinds(data+"/"+split_name+".kind.txt") }
+    if use_gate { assert(len(kinds) == len(eval), "kind alignment") }
     let start = clock_ns(); let index = 0
     let h1 = [0, 0, 0, 0, 0, 0]; let h10 = [0, 0, 0, 0, 0, 0]
+    let gate_h1 = 0; let gate_h10 = 0; let gate_sum = 0
     for query in eval {
         let result = ranks(query, domains, prior, counts, values, roles,
                            len(entities), filters[index])
         for mode in 0..6 {
             if result[mode] == 2 { h1[mode] = h1[mode]+1 }
             if result[mode] <= 20 { h10[mode] = h10[mode]+1 }
+        }
+        if use_gate {
+            let kind = kinds[index]
+            if split_name == "valid" {
+                for mode in 0..3 {
+                    gate_totals[kind*3+mode] = gate_totals[kind*3+mode]+(2000000/result[3+mode])
+                }
+            } else {
+                let selected = result[3+gate[kind]]
+                if selected == 2 { gate_h1 = gate_h1+1 }
+                if selected <= 20 { gate_h10 = gate_h10+1 }
+                gate_sum = gate_sum+(2000000/selected)
+                print(format("GATE_QUERY index={} kind={} mode={} rank_x2={}",
+                             index, kind, gate[kind], selected))
+            }
         }
         print(format("QUERY split={} index={} arity={} head_rank_x2={} factor_rank_x2={} qualifier_rank_x2={} global_head_rank_x2={} global_factor_rank_x2={} global_qualifier_rank_x2={}",
                      split_name, index, len(query.cues)+1, result[0], result[1], result[2],
@@ -152,4 +190,20 @@ for split_name in ["valid", "test"] {
     print(format("SUMMARY split={} count={} head_h1={} factor_h1={} qualifier_h1={} global_head_h1={} global_factor_h1={} global_qualifier_h1={} head_h10={} factor_h10={} qualifier_h10={} global_head_h10={} global_factor_h10={} global_qualifier_h10={} query_ns={}",
                  split_name, len(eval), h1[0], h1[1], h1[2], h1[3], h1[4], h1[5],
                  h10[0], h10[1], h10[2], h10[3], h10[4], h10[5], clock_ns()-start))
+    if use_gate & split_name == "valid" {
+        for kind in 0..3 {
+            let best = 0
+            for mode in 1..3 {
+                if gate_totals[kind*3+mode] > gate_totals[kind*3+best] { best = mode }
+            }
+            gate[kind] = best
+            print(format("GATE_SELECT kind={} mode={} head_sum={} factor_sum={} qualifier_sum={}",
+                         kind, best, gate_totals[kind*3], gate_totals[kind*3+1],
+                         gate_totals[kind*3+2]))
+        }
+    }
+    if use_gate & split_name == "test" {
+        print(format("GATE_SUMMARY count={} hits1={} hits10={} reciprocal_scaled={}",
+                     len(eval), gate_h1, gate_h10, gate_sum))
+    }
 }

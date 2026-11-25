@@ -1,4 +1,4 @@
-"""Adapt pinned StarE WD50K_100 statements for the Tern tail probe.
+"""Adapt pinned StarE WD50K_100 statements for Tern role masking.
 
 Source lines are subject,predicate,object,qualifier-role,qualifier-value,...
 The train/valid/test split is retained. Python only encodes data and emits
@@ -28,6 +28,8 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("source", type=Path)
     p.add_argument("output", type=Path)
+    p.add_argument("--all-roles", action="store_true",
+                   help="emit one query per subject, object, and qualifier value")
     args = p.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     splits = {name: read(args.source / f"{name}.txt")
@@ -41,18 +43,30 @@ def main():
     encoded = {}
     for name, facts in splits.items():
         rows = []
+        kinds = []
         for fact in facts:
             predicate = fact[1]
-            fields = [(rid[predicate + "_h"], vid[fact[0]])]
-            fields.extend(sorted((rid[role], vid[value]) for role, value
-                                 in zip(fact[3::2], fact[4::2])))
-            row = [rid[predicate + "_t"], vid[fact[2]], len(fields)]
-            for role, value in fields:
-                row.extend((role, value))
-            rows.append(row)
+            full = [(rid[predicate + "_h"], vid[fact[0]]),
+                    (rid[predicate + "_t"], vid[fact[2]])]
+            full.extend(sorted((rid[role], vid[value]) for role, value
+                               in zip(fact[3::2], fact[4::2])))
+            targets = range(len(full)) if args.all_roles else (1,)
+            for target_index in targets:
+                cue_fields = [field for i, field in enumerate(full)
+                              if i != target_index]
+                kind = "h" if target_index == 0 else ("t" if target_index == 1 else "q")
+                # For qualifier targets, the head is the first cue, the tail
+                # second, and the remaining qualifiers retain sorted order.
+                row = [full[target_index][0], full[target_index][1], len(cue_fields)]
+                for role, value in cue_fields:
+                    row.extend((role, value))
+                rows.append(row)
+                kinds.append(kind)
         encoded[name] = rows
         (args.output / f"{name}.facts.txt").write_text(
             str(len(rows)) + "\n" + "\n".join(" ".join(map(str, row)) for row in rows) + "\n")
+        (args.output / f"{name}.kind.txt").write_text(
+            str(len(kinds)) + "\n" + "\n".join(kinds) + "\n")
     (args.output / "entities.txt").write_text(
         str(len(values)) + "\n" + "\n".join(map(str, range(len(values)))) + "\n")
     known = {}
@@ -70,10 +84,11 @@ def main():
                 "source_sha256": {name: hashlib.sha256(
                     (args.source / f"{name}.txt").read_bytes()).hexdigest()
                     for name in splits},
-                "counts": {name: len(facts) for name, facts in splits.items()},
+                "statement_counts": {name: len(facts) for name, facts in splits.items()},
+                "counts": {name: len(encoded[name]) for name in splits},
                 "roles": len(roles), "values": len(values),
                 "entity_candidates": len(values), "minimum_arity": 3,
-                "target": "tail entity"}
+                "target": "all entity roles" if args.all_roles else "tail entity"}
     (args.output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print(json.dumps(manifest))
 
