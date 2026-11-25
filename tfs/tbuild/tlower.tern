@@ -95,6 +95,7 @@ let gvals: map[str, list[F]] = map_new()   # the global arrays' current values (
 let GDOM = 1099511627776                 # a written global cell's domain: [-2^40, 2^40]
 let glines: list[str] = []               # layout lines of the global registers' initial values
 let gregs: list[Reg] = []                # the global registers made so far
+let gwr: map[str, int] = map_new()       # the global arrays written by functions the entry reaches (state)
 let pathstk: list[F] = []               # the call sites' path conditions (an effect in a callee runs under them)
 let cur_eff: list[F] = []                # the effect conditions of the statement being lowered (for its calls)
 let asg_stack: list[map[str, int]] = []   # per call: the tensor variables assign() changed (shared with callers)
@@ -291,6 +292,50 @@ fn _garr_name(pr: Prog, nm: str) -> str {
     if map_has(pr.garr, curmod + nm) { return curmod + nm }
     if map_has(pr.garr, nm) { return nm }
     return ""
+}
+
+# the global arrays written by the functions the entry can call (directly or not): only those are state; another
+# array keeps its initial value in the circuit (nothing in it writes it)
+fn _reach_writes(pr: Prog, entry: str) {
+    gwr = map_new()
+    let seen: map[str, int] = map_new()
+    let todo: list[(str, str)] = [(entry, "")]
+    while len(todo) > 0 {
+        let (nm, mod) = pop(todo)
+        let saved = curmod
+        curmod = mod
+        let fi = -1
+        for i in 0..len(pr.names) {
+            if fi < 0 && (pr.names[i] == curmod + nm || pr.names[i] == nm) { fi = i }
+        }
+        curmod = saved
+        if fi >= 0 && map_has(seen, pr.names[fi]) == false {
+            map_set(seen, pr.names[fi], 1)
+            let saved2 = curmod
+            curmod = pr.fmod[fi]
+            _reach_scan(pr, pr.fns[fi], todo)
+            curmod = saved2
+        }
+    }
+}
+
+fn _reach_scan(pr: Prog, x: SX, todo: list[(str, str)]) {
+    if sexpr.kind(x) == "SetIndex" && sexpr.kind(sexpr.field(x, 0)) == "Name" {
+        let q = _garr_name(pr, sexpr.str_of(sexpr.field(sexpr.field(x, 0), 0)))
+        if q != "" { map_set(gwr, q, 1) }
+    }
+    if sexpr.kind(x) == "Call" {
+        let c = sexpr.field(x, 0)
+        if sexpr.kind(c) == "Name" { push(todo, (sexpr.str_of(sexpr.field(c, 0)), curmod)) }
+        if sexpr.kind(c) == "Field" && sexpr.kind(sexpr.field(c, 0)) == "Name" {
+            push(todo, (sexpr.str_of(sexpr.field(sexpr.field(c, 0), 0)) + "." + sexpr.str_of(sexpr.field(c, 1)), curmod))
+        }
+    }
+    match x {
+        SNode(_, _, _, fs, _) => { for y in fs { _reach_scan(pr, y, todo) } }
+        SList(xs) => { for y in xs { _reach_scan(pr, y, todo) } }
+        _ => ()
+    }
 }
 
 # the global arrays a function's body writes (NAME[i] = v), marked in pr.gw
@@ -2775,6 +2820,7 @@ fn _floor_shift_clamp(pr: Prog, argx: list[SX], env: map[str, Val], depth: int, 
     let ra = sexpr.items(sexpr.field(r, 1))
     if len(ra) != 2 || sexpr.kind(ra[0]) != "Binary" || sexpr.str_of(sexpr.field(ra[0], 0)) != "-" { return None }
     let sv = _val(pr, ra[1], env, depth)
+    if _is_tensor(sv) { return _floor_shift_clamp_t(pr, argx, ra, env, depth, at) }
     if _is_int(sv) == false { return None }
     let sf = _vi(sv, at).f
     if _isc(sf) || sf.lo < rational(1) || sf.hi > rational(62) { return None }
@@ -2797,6 +2843,51 @@ fn _floor_shift_clamp(pr: Prog, argx: list[SX], env: map[str, Val], depth: int, 
     let hi = min(hiv.k, dhi)
     return Some(VT(T { x: PT.clamp_shr(x.x, _mat(sf), lo, hi), dt: x.dt }))
 }
+
+# the idiom with per-row shifts (int_params.tern update / update_m): sh = col(S), half = col(shl(1s, S' - 1)) with S'
+# the same value as S (by structure, over the same bound values), S >= 1: clamp(floor(x / 2^S)) per row
+fn _floor_shift_clamp_t(pr: Prog, argx: list[SX], ra: list[SX], env: map[str, Val], depth: int, at: SX) -> Option[Val] {
+    let sh = _def_of(ra[1])
+    let hf = _def_of(sexpr.field(ra[0], 2))
+    let sin = _strip_col(sh)
+    let hin = _strip_col(hf)
+    if _is_call(hin, "shl") == false { return None }
+    let ha = sexpr.items(sexpr.field(hin, 1))
+    let ones = _val(pr, ha[0], env, depth)
+    if _is_tensor(ones) == false || _all_ones(_as_t(ones, at).x) == false { return None }
+    let ex = ha[1]
+    if sexpr.kind(ex) != "Binary" || sexpr.str_of(sexpr.field(ex, 0)) != "-" || _is_lit1(sexpr.field(ex, 2)) == false { return None }
+    let k1 = _ckey(pr, sexpr.field(ex, 1), env)
+    let k2 = _ckey(pr, sin, env)
+    if k1 == "" || k1 != k2 { return None }
+    let st = _val(pr, sexpr.field(ra[0], 1), env, depth)
+    let shv = _val(pr, ra[1], env, depth)
+    if _is_tensor(st) == false || _is_tensor(shv) == false { return None }
+    let s1 = _as_t(shv, at).x
+    if s1.lo < rational(1) || s1.hi > rational(62) { return None }
+    let x = _as_t(st, at)
+    let lov = _vi(_val(pr, argx[1], env, depth), at).f
+    let hiv = _vi(_val(pr, argx[2], env, depth), at).f
+    if _isc(lov) == false || _isc(hiv) == false || lov.k > 0 || hiv.k < 0 { return None }
+    let (dlo, dhi) = _drange(x.dt)
+    let r = PT.clamp_shr(x.x, s1, max(lov.k, dlo), min(hiv.k, dhi))
+    return Some(VT(T { x: L.bc(r, nd.bshape(x.x.w.s, s1.w.s)), dt: x.dt }))
+}
+
+# a name's definition (the latest in the trace), or the expression itself
+fn _def_of(x: SX) -> SX {
+    if sexpr.kind(x) != "Name" { return x }
+    let di = _def_index(sexpr.str_of(sexpr.field(x, 0)))
+    if di < 0 { return x }
+    return trace[di].1
+}
+
+fn _strip_col(x: SX) -> SX {
+    if (_is_call(x, "col") || _is_call(x, "IT.col")) && len(sexpr.items(sexpr.field(x, 1))) == 1 { return sexpr.items(sexpr.field(x, 1))[0] }
+    return x
+}
+
+fn _is_lit1(x: SX) -> logic { return sexpr.kind(x) == "Literal" && _lit_int(x) == 1 }
 
 # a list literal (nested) whose elements all fold to constants
 fn _lit_consts(pr: Prog, x: SX) -> logic {
@@ -3813,7 +3904,7 @@ fn _gcells(pr: Prog, q: str) -> list[F] {
     }
     let init = map_get_or(pr.garr, q, [0])
     let cells: list[F] = []
-    if map_has(pr.gw, q) == false {
+    if map_has(gwr, q) == false {
         for v in init { push(cells, _k(v)) }
         return cells
     }
@@ -4001,6 +4092,7 @@ fn _fval(env: map[str, Val], nm: str) -> F {
 # Builds the tick of entry(params) into the builder (see the top of the file).
 fn build(pr: Prog, entry: str, specs: list[Spec], budget0: int) -> Tick {
     _reset()
+    _reach_writes(pr, entry)
     let f = _func(pr, entry)
     let stmts = sexpr.items(sexpr.field(sexpr.field(f, 2), 0))
     let wi = -1
@@ -4183,6 +4275,7 @@ fn _strs(xs: list[int]) -> list[str] {
 # intrinsics' lockstep cases and the op-level comparisons with the hand-built ops.
 fn build_fn(pr: Prog, name: str, specs: list[Spec]) -> Tick {
     _reset()
+    _reach_writes(pr, name)
     let f = _func(pr, name)
     let regs: list[Reg] = []
     let dom = _reg_in(0, bit_shl(1, 40))
