@@ -19,6 +19,8 @@ SmolLM2 conversion (`docs/smollm_conversion.md`) only our activation and scale f
   8 levels +0.009 bpb, 4 levels +0.24.
 - **Everything ours at once, with 8 levels and the rotation (`ours_kvq8_hrot`): 1.002 bpb, below next6's 1.078 with
   no training.** With next6's 4 levels it is 1.480.
+- **In next6's own format (int8 matrices with row scales) the weights are lossless (0.9063), and with int8
+  activations, a trit E and rotated 8-level q / k / v it is 0.916** (section "In next6's format").
 
 So a short heal (distillation from Bonsai itself, as SmolLM2's) starting from `ours_kvq8_hrot` would begin below
 next6. The integer forward (integer softmax, norms, SiLU, RoPE tables) is not measured here; see "What this does not
@@ -86,6 +88,25 @@ Variants (the quantizers are `smol.py`'s, so they are the formats SmolLM2 was me
 The costs add up nearly independently: `trow` (+0.079) and `act8_kvq8_hrot` (+0.009) sum to +0.088 against
 `ours_kvq8_hrot`'s +0.096.
 
+### In next6's format: int8 matrices
+
+next6 trains int8 matrices with one scale per row (the int8 copy of its int16 masters), not trit matrices. Bonsai's
+trits times its per-group scales round into that format almost exactly: within a row, each weight is ±s_g or 0, so
+int8 per row keeps every group scale to 1 / 127 of the row's largest. Measured (64 windows, `bonsai.py eval --batch 2
+--mem 6`; `runs/bonsai/eval_w64_int8.log`):
+
+| variant | bpb | KL / token | top-1 |
+|---|---|---|---|
+| float | 0.9063 | 0 | 1.000 |
+| `int8w`: int8 matrices and E, one scale per row | **0.9063** | 0.0000 | 0.995 |
+| next6's format (int8 matrices, trit E, int8 activations) + rotated q / k / v, 8 levels | **0.9163** | 0.070 | 0.879 |
+| the same with an int8 E | 0.9152 | 0.066 | 0.880 |
+| next6's format + rotated q / k / v, next6's 4 levels | 1.1393 | 0.871 | 0.613 |
+
+**So Bonsai-1.7B's weights fit next6's matrix format with no loss, and the whole of next6's format costs +0.010 bpb
+once q / k / v are rotated per head and get 8 levels** (0.916 vs next6's own 1.078). The trit-matrix format
+(`trow`, +0.079) is the lossy one: it drops the per-group scales.
+
 ## What this does not show
 
 - **Not the integer forward.** Matrices, E and activations are in our formats, but the norms, softmax, SiLU and RoPE
@@ -103,6 +124,44 @@ The costs add up nearly independently: `trow` (+0.079) and `act8_kvq8_hrot` (+0.
   don't overclaim the architecture). What is comparable is what each of our formats costs.
 - **One model, 64 windows, no multiple choice.** `bonsai.py eval --tasks VARIANTS` runs modelbench's multiple choice
   (smol.py's scoring) and was not run.
+
+## Bonsai 2.5 27B
+
+`prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit` (released 2026-11-24; built from Qwen3.8-27B): 64 layers, d5120, 48
+gated-DeltaNet linear-attention layers and 16 full-attention layers (one in 4: 24 query / 4 KV heads of 256, an output
+gate, RoPE on 25 % of each head), SwiGLU 17408, 248,320 tokens, an untied head. Its weights are trits times one fp16
+scale per group of 128 inputs (MLX 2-bit affine, bias = −scale), and **every matrix works in a rotated basis**: its
+input is rotated online by a signed, normalized Walsh-Hadamard transform over blocks of 1024 (`hadamard.json`), the
+embedding by the inverse. The trits were found after the rotation: the move that made SmolLM2's conversion heal and
+that rescued the 1.7B's q / k / v levels here, applied to the weights.
+
+Script: `scripts/research_bonsai/bonsai25.py`, in the pack's own pinned environment (`data/bonsai/venv-25`: mlx 0.32.0,
+mlx-lm 0.31.3, mlx-vlm 0.6.3, transformers 5.5.0; the repo's environment is untouched). It loads the language model
+alone through the pack's loader code (`runtime/`, read before use: plain MLX, no I/O beyond the pack; the vision tower
+is skipped, 7.1 of the file's 8.0 GB), activations float16 as the pack's loader sets them. Each window runs alone
+through the pack's text path (a fresh cache, positions from 0), on the same 64 windows: 70,158 bytes, 17,173 tokens
+(4.09 bytes per token). Every file matched `files.json`'s SHA-256. Greedy continuations are sensible ("The capital of
+France is" → " Paris."; the Fibonacci recursion completed).
+
+| variant | bpb | KL / token | top-1 |
+|---|---|---|---|
+| Bonsai 2.5 27B as released (float16 activations) | **0.8080** | 0 | 1.000 |
+| + our int8 activations after every rotation | 0.8079 | 0.0004 | 0.993 |
+| Bonsai 1.7B (above) | 0.9063 | | |
+| SmolLM2-135M float | 0.852 | | |
+| next6 | 1.0783 | | |
+
+- 16× the parameters buys 0.098 bpb over the 1.7B on this text; float SmolLM2-135M is only 0.044 behind it. The text
+  is our held-out mix (web, code, math, books, chat), likely overlapping all three's pretraining; read the gaps with
+  that in mind.
+- **int8 activations cost nothing here, ten times less KL than in the 1.7B** (0.0004 vs 0.0039): after the
+  rotations, per-token absmax int8 loses almost nothing.
+- Not measured on the 27B: our q / k / v levels (only its 16 full-attention layers have them; its DeltaNet layers have
+  no counterpart in our hybrid), one scale per row (re-fitting 27B parameters per forward is hours here), multiple
+  choice.
+- **Memory.** The model needs 9.0 GB at peak (MLX). Loading drove `memory_pressure`'s free figure to 21 % (the file's
+  page cache counted beside MLX's copy), below the 25 % rule, so this run alone used the watchdog at 15 %, with the
+  user's approval and nothing else heavy running; the lowest reading during the evaluation was 25 %.
 
 ## What next
 
