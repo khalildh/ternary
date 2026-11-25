@@ -330,7 +330,7 @@ def _tern_value(n, p, v):
 
 def _parse_value(text):
     """an int or a printed tensor: (dtype or None, shape, flat values)."""
-    if text.startswith('(') or re.match(r'^[A-Za-z_]', text):        # a tuple or a record: the ints in order
+    if text.startswith(('(', '[')) or re.match(r'^[A-Za-z_]', text):   # a tuple, list or record: the ints in order
         flat = re.sub(r'<tensor \w+ \[[\d, ]*\]:', '', text)
         flat = re.sub(r'\b[A-Za-z_]\w*\b', '', flat)
         return 'tuple', (), [int(x) for x in re.findall(r'-?\d+', flat)]

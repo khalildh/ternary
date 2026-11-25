@@ -629,14 +629,14 @@ program digests, except qerr8q, which CSE takes from 1,084 to 1,030 gates.
 
 | function | compiles as written | gates (example shape) | vs hand-built |
 |---|---|---:|---|
-| rdivs, sat32, pow2t, arange, col, pow2, ibitlen, wide, fits | yes | 24 – 1,248 | — |
+| rdivs, sat32, pow2t, arange, col, pow2, ibitlen, wide, fits | yes | 0 – 1,248 | — |
 | satc, addc, count_sat, at_bound, sat_count | yes (SAT is a register) | 0 – 115 | — |
 | silu_bwd, mul_bwd, err_rescale | yes | 1.7 k – 3.2 k | — |
 | inorm (3×8) | yes | 14,754 | — |
 | bitlinear16, residual (2×8 → 6) | yes | 2,894 / 2,954 | — |
 | lin_bwd | yes | 39,265 | — |
-| rope, rope_bwd, swapped, heads, tr, bth, ctx_of (B 2, T 2, H 2, D 8) | yes | 3,312 / 12,007 | — |
-| attend, probs | yes | 25,921 | — |
+| rope, rope_bwd (B 2, T 2, H 2, D 8); swapped, heads, tr, bth, ctx_of inside them | yes | 3,312 / 12,007 | — |
+| attend (probs inside it) | yes | 25,921 | — |
 | loss, iln | yes | 43,151 / 7,356 | — |
 | unheads | yes | 551 | — |
 | embed, head (a < 2^28), silu, glu_bwd, head_bwd | yes | 664 – 19,799 | — |
@@ -653,7 +653,7 @@ program digests, except qerr8q, which CSE takes from 1,084 to 1,030 gates.
 
 | function | compiles as written | gates (one row of 8) | vs hand-built |
 |---|---|---:|---|
-| fdiv, col, pstate_at, rule_cfg, set_rule | yes | ≤ 134 | — |
+| fdiv, col, rule_cfg, set_rule (RULE a register when reachable), pstate_at (inside the entries) | yes | ≤ 134 | — |
 | fold + mult (the normalizer) | yes | 5,793; d128 row: 15,719 | 5,276; 15,116 (+9.8%, +4.0%) |
 | update_m's rule from z on (`prog_srm.tern`, its formulas) | yes | 8,788; d128: 128,668 | 9,361; 140,401 |
 | normalizer + rule (the U row) | yes | 14,581; d128: 144,387 | 14,637; 155,517 |
