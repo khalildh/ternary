@@ -31,6 +31,9 @@ let NONE = 36
 let D = 32
 let F = 64
 let LMAX = 264
+let OBJ_ONLY = [false]
+let FIRST_ONLY = [false]
+let FACT_FIRST = [false]
 
 # ---- data -------------------------------------------------------------------------------------------------------
 
@@ -240,7 +243,10 @@ fn run_p(md: Model, ws: list[tensor[float64, 2]], exs: list[Ex], R: int, gs: lis
     let li = tensor(lasti, "int64")
     let xe = take(md.ps[0], ti)
     if md.nopos == false { xe = xe + take(md.ps[1], pi) }
-    if md.ctx { xe = xe + take(md.ps[3 + 6 * md.nb], bi3) + take(md.ps[3 + 6 * md.nb], bi2) }
+    if md.ctx {
+        xe = xe + take(md.ps[3 + 6 * md.nb], bi3)
+        if len(md.ps) > 4 + 6 * md.nb { xe = xe + take(md.ps[4 + 6 * md.nb], bi2) } else { xe = xe + take(md.ps[3 + 6 * md.nb], bi2) }
+    }
     let x0 = reshape(xe, [B, L, D])
     let h = zeros("float64", [B, L, D])
     let svs: list[list[tensor[float64, 3]]] = []
@@ -286,7 +292,14 @@ fn run_p(md: Model, ws: list[tensor[float64, 2]], exs: list[Ex], R: int, gs: lis
         let dxf = flat(dx0)
         gs[0] = scatter_add(gs[0], ti, dxf)
         gs[1] = scatter_add(gs[1], pi, dxf)
-        if md.ctx { gs[3 + 6 * md.nb] = scatter_add(scatter_add(gs[3 + 6 * md.nb], bi3, dxf), bi2, dxf) }
+        if md.ctx {
+            if len(md.ps) > 4 + 6 * md.nb {
+                gs[3 + 6 * md.nb] = scatter_add(gs[3 + 6 * md.nb], bi3, dxf)
+                gs[4 + 6 * md.nb] = scatter_add(gs[4 + 6 * md.nb], bi2, dxf)
+            } else {
+                gs[3 + 6 * md.nb] = scatter_add(scatter_add(gs[3 + 6 * md.nb], bi3, dxf), bi2, dxf)
+            }
+        }
     }
     return (loss, right)
 }
@@ -417,6 +430,15 @@ fn step_model(seed: int, tern: logic) -> Model {
     return Model { ps: ps, nb: 2, tern: tern, ctx: true, nopos: false }
 }
 
+# the reasoning-token model: as the step model, with separate tables for the tokens 2 and 3 back (one shared table
+# loses their order: "is sam a T" and "sam is a C" would give T and C the same context)
+fn cot_model(seed: int, tern: logic) -> Model {
+    let m0 = step_model(seed, tern)
+    let ps = m0.ps
+    push(ps, randm(VOC + 1, D, 0.5))
+    return Model { ps: ps, nb: 2, tern: tern, ctx: true, nopos: false }
+}
+
 fn step_train(nsteps: int, seed: int, tern: logic, nmax: int) {
     let md = step_model(seed, tern)
     let ad = adam_new(md)
@@ -473,7 +495,11 @@ fn question(n: int, k: int, yes: logic) -> Q {
     let p = ch.rules[0..len(ch.rules)]
     # the question, then the fact last: the fact's category is 2 back from the trace's first "every", as each later
     # step's subject is 2 back from its "every" (the previous object)
-    for w in [1, 5, 2, CAT0 + target, 4, 5, 1, 2, CAT0 + ch.cats[0], 3] { push(p, w) }
+    if FACT_FIRST[0] {
+        for w in [5, 1, 2, CAT0 + ch.cats[0], 3, 1, 5, 2, CAT0 + target, 4] { push(p, w) }
+    } else {
+        for w in [1, 5, 2, CAT0 + target, 4, 5, 1, 2, CAT0 + ch.cats[0], 3] { push(p, w) }
+    }
     let tr: list[int] = []
     let i = 0
     let done = false
@@ -503,7 +529,9 @@ fn cot_batch(n: int, B: int) -> list[Ex] {
     # the decision after a step (6 s: "every", or the answer; half of those at the answer), 15% at a step's subject
     # (6 s + 1), the rest anywhere
     let u = rand_int(0, 99)
+    if OBJ_ONLY[0] { u = 0 }
     let s = rand_int(0, n - 1)
+    if FIRST_ONLY[0] { s = 0 }
     if u < 50 { return cot_batch_j(n, B, 6 * s + 4, false) }
     if u < 75 { return cot_batch_j(n, B, 6 * s, rand_int(0, 1) == 1) }
     if u < 90 { return cot_batch_j(n, B, 6 * s + 1, false) }
@@ -585,8 +613,7 @@ fn cot_text(t: list[int]) -> str {
 }
 
 fn cot_train(nsteps: int, seed: int, tern: logic, nmax: int) {
-    let m0 = step_model(seed, tern)
-    let md = Model { ps: m0.ps, nb: 2, tern: tern, ctx: true, nopos: false }
+    let md = cot_model(seed, tern)
     let ad = adam_new(md)
     let B = 32
     let t0 = clock_ns()
@@ -594,8 +621,10 @@ fn cot_train(nsteps: int, seed: int, tern: logic, nmax: int) {
         let ws = eff_all(md)
         let g = zero_grads(md)
         let cur = min(nmax, 2 + (it * (nmax - 2)) / max((nsteps * 6) / 10, 1))
-        let exs = cot_batch(rand_int(2, cur), B)
+        let nb_ = rand_int(2, cur)
+        let exs = cot_batch(nb_, B)
         let (loss, right) = run(md, ws, exs, 2, g, true)
+        if OBJ_ONLY[0] && it >= nsteps - 300 && it % 20 == 0 { print(format("    n {} len {}: {} / {}", nb_, len(exs[0].toks), right, B)) }
         adam_step(md, ad, g, 0.002, 1.0 / float(B))
         if (it + 1) % 500 == 0 { print(format("  step {}: loss {}, batch {} / {}, chains up to {}", it + 1, loss / float(B), right, B, cur)) }
     }
@@ -632,6 +661,14 @@ fn cot_train(nsteps: int, seed: int, tern: logic, nmax: int) {
 
 fn main() {
     let a = args()
+    if a[0] == "cotobj" {
+        # cotobj STEPS SEED NMAX: train only at the object positions (a diagnostic)
+        OBJ_ONLY[0] = true
+        if len(a) > 4 { FIRST_ONLY[0] = true }
+        if len(a) > 5 { FACT_FIRST[0] = true }
+        cot_train(parse_int(a[1]), parse_int(a[2]), true, parse_int(a[3]))
+        return ()
+    }
     if a[0] == "cot" {
         # cot STEPS SEED NMAX [float]: the model writes its reasoning, then yes / no
         cot_train(parse_int(a[1]), parse_int(a[2]), len(a) < 5, parse_int(a[3]))
@@ -664,6 +701,7 @@ fn main() {
         if len(a) > 1 {
             # gradcheck step: the step model (2 blocks, the context embedding, the vocabulary readout)
             md = step_model(3, false)
+            if a[1] == "cot" { md = cot_model(3, false) }
             ex = step_example(4)
             let ex2 = step_example(4)
             exs = [ex, ex2]
@@ -679,7 +717,7 @@ fn main() {
                 let r = rand_int(0, rows - 1)
                 let c = rand_int(0, cols - 1)
                 if pi == 0 { r = ex.toks[rand_int(0, len(ex.toks) - 1)] }
-                if pi == 3 + 6 * md.nb { r = ex.toks[rand_int(0, len(ex.toks) - 4)] }
+                if pi >= 3 + 6 * md.nb { r = ex.toks[rand_int(0, len(ex.toks) - 4)] }
                 if pi == 1 { r = rand_int(0, len(ex.toks) - 1) }
                 let keep = md.ps[pi]
                 let base = to_floats(keep)
