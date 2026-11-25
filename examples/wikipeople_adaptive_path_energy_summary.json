@@ -283,5 +283,5 @@
     }
   },
   "test_elapsed_seconds_tern": 11.037273,
-  "caution": "All three test splits were examined during model development; these are exploratory results."
+  "caution": "Read the dataset report for test-set development history and protocol limits."
 }

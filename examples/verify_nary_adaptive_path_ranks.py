@@ -76,7 +76,8 @@ def two_hop(graph, start, target_role=None):
     return scores
 
 
-def score_modes(role, cues, candidate, prior, counts, graph, typed):
+def score_modes(role, cues, candidate, prior, counts, graph, typed,
+                pair_counts=None, triple_counts=None):
     p = min(8, prior[(role, candidate)].bit_length())
     h = min(8, counts[(role, cues[0], candidate)].bit_length())
     q = sum(min(8, counts[(role, cue, candidate)].bit_length()) for cue in cues[1:])
@@ -84,7 +85,24 @@ def score_modes(role, cues, candidate, prior, counts, graph, typed):
     t = min(12, typed[candidate].bit_length())
     f = 8 * h + 2 * q + p
     other = 2 * q + p
-    return (f, f + u, f + u - t, other, other + u, other + u - t)
+    base = (f, f + u, f + u - t, other, other + u, other + u - t)
+    if pair_counts is None:
+        return base
+    pair = sum(min(8, pair_counts[(role, tuple(sorted((cue_a, cue_b))), candidate)].bit_length())
+               for i, cue_a in enumerate(cues) for cue_b in cues[i + 1:])
+    paired = (*base, other + pair, other + 2 * pair, other + 4 * pair,
+              other + u + pair, other + u + 2 * pair, other + u + 4 * pair)
+    if triple_counts is None:
+        return paired
+    triple = sum(min(8, triple_counts[(role, tuple(sorted((a, cues[j], cues[k]))),
+                                        candidate)].bit_length())
+                 for i, a in enumerate(cues) for j in range(i + 1, len(cues))
+                 for k in range(j + 1, len(cues)))
+    return (*paired, other + triple, other + 2 * triple, other + 4 * triple,
+            other + 4 * pair + triple, other + 4 * pair + 2 * triple,
+            other + 4 * pair + 4 * triple,
+            other + u + 4 * pair + triple, other + u + 4 * pair + 2 * triple,
+            other + u + 4 * pair + 4 * triple)
 
 
 def main():
@@ -93,6 +111,8 @@ def main():
     parser.add_argument("log", type=Path)
     parser.add_argument("--sample-per-kind", type=int, default=12)
     parser.add_argument("--extra-indices", type=int, nargs="*", default=[])
+    parser.add_argument("--pair", action="store_true", help="verify six added two-cue modes")
+    parser.add_argument("--triple", action="store_true", help="verify nine added three-cue modes")
     args = parser.parse_args()
     manifest = json.loads((args.data / "manifest.json").read_text())
     entity_count = manifest["entity_candidates"]
@@ -104,6 +124,16 @@ def main():
     assert len(train) == len(kinds) and len(test) == len(test_kinds) == len(excluded)
     prior = Counter((role, target) for role, target, _ in train)
     counts = Counter((role, cue, target) for role, target, cues in train for cue in cues)
+    pair_counts = (Counter((role, tuple(sorted((cue_a, cue_b))), target)
+                           for role, target, cues in train
+                           for i, cue_a in enumerate(cues) for cue_b in cues[i + 1:])
+                   if args.pair or args.triple else None)
+    triple_counts = (Counter((role, tuple(sorted((a, cues[j], cues[k]))), target)
+                             for role, target, cues in train
+                             for i, a in enumerate(cues)
+                             for j in range(i + 1, len(cues))
+                             for k in range(j + 1, len(cues)))
+                     if args.triple else None)
     graph, typed = build_graph(train, kinds, entity_count)
     logs = {int(row["index"]): row for row in
             (dict(re.findall(r"(\w+)=([\w]+)", line))
@@ -117,19 +147,25 @@ def main():
         sample.extend(rng.sample(indices[2:], min(args.sample_per_kind - 2, len(indices) - 2)))
     sample = sorted(set(sample) | set(args.extra_indices))
     names = ("f0", "f1", "f1tn", "q0", "q1", "q1tn")
+    if args.pair or args.triple:
+        names += ("p1", "p2", "p4", "up1", "up2", "up4")
+    if args.triple:
+        names += ("t1", "t2", "t4", "pt1", "pt2", "pt4", "upt1", "upt2", "upt4")
     negative_own = 0
     for i in sample:
         role, target, cues = test[i]
         untyped = two_hop(graph, cues[0][1])
         typed_scores = two_hop(typed, cues[0], role)
-        own = score_modes(role, cues, target, prior, counts, untyped, typed_scores)
+        own = score_modes(role, cues, target, prior, counts, untyped, typed_scores,
+                          pair_counts, triple_counts)
         negative_own += own[2] < 0 or own[5] < 0
-        greater = [0] * 6
-        tied = [0] * 6
+        greater = [0] * len(names)
+        tied = [0] * len(names)
         for candidate in range(entity_count):
             if candidate == target or candidate in excluded[i]:
                 continue
-            scores = score_modes(role, cues, candidate, prior, counts, untyped, typed_scores)
+            scores = score_modes(role, cues, candidate, prior, counts, untyped, typed_scores,
+                                 pair_counts, triple_counts)
             for mode, score in enumerate(scores):
                 greater[mode] += score > own[mode]
                 tied[mode] += score == own[mode]
@@ -137,7 +173,7 @@ def main():
             rank = 2 + 2 * greater[mode] + tied[mode]
             assert rank == int(logs[i][name]), (i, name, rank, logs[i][name])
         assert int(logs[i]["selected"]) == int(logs[i][names[int(logs[i]["selected_mode"])]])
-    print(f"verified {len(sample)} all-entity filtered test queries across six modes; "
+    print(f"verified {len(sample)} all-entity filtered test queries across {len(names)} modes; "
           f"{negative_own} sampled targets had a negative signed score")
     if args.extra_indices:
         assert negative_own > 0, "requested negative-score coverage was absent"

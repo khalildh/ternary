@@ -11,7 +11,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 
-MODES = ("f0", "f1", "f1tn", "q0", "q1", "q1tn")
+BASE_MODES = ("f0", "f1", "f1tn", "q0", "q1", "q1tn")
+PAIR_MODES = BASE_MODES + ("p1", "p2", "p4", "up1", "up2", "up4")
+TRIPLE_MODES = PAIR_MODES + ("t1", "t2", "t4", "pt1", "pt2", "pt4",
+                            "upt1", "upt2", "upt4")
 KINDS = ("subject", "object", "qualifier")
 
 
@@ -31,25 +34,25 @@ def metrics(rows, key):
             "hits10": float(np.mean(ranks <= 20))}
 
 
-def selections(rows):
-    by_kind = defaultdict(lambda: [0] * len(MODES))
-    by_role = defaultdict(lambda: [0] * len(MODES))
+def selections(rows, modes):
+    by_kind = defaultdict(lambda: [0] * len(modes))
+    by_role = defaultdict(lambda: [0] * len(modes))
     role_n = Counter()
     for row in rows:
         kind, role = int(row["kind"]), int(row["role"])
         role_n[role] += 1
-        for mode, name in enumerate(MODES):
+        for mode, name in enumerate(modes):
             rr = rounded_quotient(2_000_000, int(row[name]))
             by_kind[kind][mode] += rr
             by_role[role][mode] += rr
-    global_gate = {kind: max(range(len(MODES)), key=lambda mode: by_kind[kind][mode])
+    global_gate = {kind: max(range(len(modes)), key=lambda mode: by_kind[kind][mode])
                    for kind in range(3)}
-    role_gate = {role: max(range(len(MODES)), key=lambda mode: sums[mode])
+    role_gate = {role: max(range(len(modes)), key=lambda mode: sums[mode])
                  for role, sums in by_role.items() if role_n[role] >= 10}
     return global_gate, role_gate
 
 
-def crossfit(rows, statement_count):
+def crossfit(rows, statement_count, modes):
     statement = -1
     for row in rows:
         if row["kind"] == "0":
@@ -62,13 +65,13 @@ def crossfit(rows, statement_count):
     ranks = []
     for held in range(5):
         train = [row for row in rows if fold[row["statement"]] != held]
-        global_gate, role_gate = selections(train)
+        global_gate, role_gate = selections(train, modes)
         for row in rows:
             if fold[row["statement"]] == held:
                 kind, role = int(row["kind"]), int(row["role"])
                 ranks.append((int(row["f0"]),
-                              int(row[MODES[global_gate[kind]]]),
-                              int(row[MODES[role_gate.get(role, global_gate[kind])]])))
+                              int(row[modes[global_gate[kind]]]),
+                              int(row[modes[role_gate.get(role, global_gate[kind])]])))
     assert len(ranks) == len(rows)
     return {"queries": len(rows), "statement_folds": 5, "seed": 20261125,
             "minimum_validation_queries_per_role": 10,
@@ -102,14 +105,19 @@ def main():
     parser.add_argument("data", type=Path)
     parser.add_argument("log", type=Path)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--pair", action="store_true", help="include six two-cue energies")
+    parser.add_argument("--triple", action="store_true", help="include three-cue energies")
+    parser.add_argument("--baseline-log", type=Path,
+                        help="matched prior-model Tern log for factor comparison")
     args = parser.parse_args()
+    modes = TRIPLE_MODES if args.triple else (PAIR_MODES if args.pair else BASE_MODES)
     manifest = json.loads((args.data / "manifest.json").read_text())
     lines = args.log.read_text().splitlines()
     valid = [fields(line) for line in lines if line.startswith("DETAIL split=valid ")]
     test = [fields(line) for line in lines if line.startswith("QUERY ")]
     assert len(valid) == manifest["counts"]["valid"]
     assert len(test) == manifest["counts"]["test"]
-    global_gate, role_gate = selections(valid)
+    global_gate, role_gate = selections(valid, modes)
     logged_gate = {int(row["kind"]): int(row["mode"]) for row in
                    (fields(line) for line in lines if line.startswith("SELECT "))}
     assert logged_gate == global_gate
@@ -119,8 +127,8 @@ def main():
         kind, role = int(row["kind"]), int(row["role"])
         mode = role_gate.get(role, global_gate[kind])
         assert int(row["selected_mode"]) == mode
-        assert row["selected"] == row[MODES[mode]]
-        row["global"] = row[MODES[global_gate[kind]]]
+        assert row["selected"] == row[modes[mode]]
+        row["global"] = row[modes[global_gate[kind]]]
     logged_summary = next(fields(line) for line in lines
                           if line.startswith("SUMMARY split=test "))
     assert sum(int(row["selected"]) == 2 for row in test) == int(logged_summary["hits1"])
@@ -129,12 +137,13 @@ def main():
               for kind, name in enumerate(KINDS)}
     groups["all"] = test
     result = {"dataset": manifest, "raw_log": args.log.name,
-              "validation_global_modes": {KINDS[kind]: MODES[mode]
+              "validation_global_modes": {KINDS[kind]: modes[mode]
                                           for kind, mode in global_gate.items()},
               "validation_role_gate_count": len(role_gate),
-              "validation_crossfit": crossfit(valid, manifest["statement_counts"]["valid"]),
+              "validation_crossfit": crossfit(valid, manifest["statement_counts"]["valid"],
+                                               modes),
               "test": {group: {name: metrics(rows, name)
-                               for name in (*MODES, "global", "selected")}
+                               for name in (*modes, "global", "selected")}
                        for group, rows in groups.items()},
               "test_paired": {
                   "selected_minus_fixed_factor": paired_statement_bootstrap(
@@ -142,7 +151,29 @@ def main():
                   "selected_minus_global_gate": paired_statement_bootstrap(
                       test, manifest["statement_counts"]["test"], "selected", "global")},
               "test_elapsed_seconds_tern": int(logged_summary["elapsed_ns"]) / 1e9,
-              "caution": "All three test splits were examined during model development; these are exploratory results."}
+              "caution": "Read the dataset report for test-set development history and protocol limits."}
+    if args.pair or args.triple:
+        result["validation_crossfit_six_mode_control"] = crossfit(
+            valid, manifest["statement_counts"]["valid"], BASE_MODES)
+    if args.triple:
+        result["validation_crossfit_twelve_mode_control"] = crossfit(
+            valid, manifest["statement_counts"]["valid"], PAIR_MODES)
+    if args.baseline_log:
+        assert args.pair or args.triple, "a matched baseline needs added factors"
+        comparison_modes = PAIR_MODES if args.triple else BASE_MODES
+        label = "twelve" if args.triple else "six"
+        baseline = [fields(line) for line in args.baseline_log.read_text().splitlines()
+                    if line.startswith("QUERY ")]
+        assert len(baseline) == len(test)
+        for row, control in zip(test, baseline):
+            assert row["index"] == control["index"]
+            for name in comparison_modes:
+                assert row[name] == control[name], (row["index"], name)
+            row["baseline_selected"] = control["selected"]
+        result[f"matched_{label}_mode_baseline"] = metrics(test, "baseline_selected")
+        result["test_paired"][f"selected_minus_{label}_mode_baseline"] = (
+            paired_statement_bootstrap(test, manifest["statement_counts"]["test"],
+                                       "selected", "baseline_selected"))
     args.output.write_text(json.dumps(result, indent=2) + "\n")
     fig, ax = plt.subplots(figsize=(7, 3.9))
     for i, (name, label, color) in enumerate((("f0", "fixed factor", "tab:green"),

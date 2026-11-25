@@ -1,5 +1,7 @@
 # FB-AUTO: frozen adaptive n-ary path energy
 
+Follow-up: [sparse two- and three-cue factors](nary_higher_order_counts.md).
+
 This is the first evaluation of the [adaptive sparse path model](nary_adaptive_path_energy.md)
 on a corpus whose test split had not been examined during its development.
 The model's six integer candidate energies, validation-only role selector,

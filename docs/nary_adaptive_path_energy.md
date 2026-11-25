@@ -1,6 +1,7 @@
 # Adaptive sparse path energy across n-ary datasets
 
 Untouched-source follow-up: [frozen FB-AUTO evaluation](fbauto_frozen_nary_paths.md).
+Higher-order follow-up: [sparse two- and three-cue factors](nary_higher_order_counts.md).
 
 The earlier sparse count memory and two-hop graph paths each helped on some
 masked roles and hurt on others. This experiment keeps both as **candidate
