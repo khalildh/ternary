@@ -910,16 +910,23 @@ fn tensor_attempt(c) {
         }
         rule = "binop"
     }
-    if rule == "over" {  # abs / sign / min / max whose argument types were unknown
-        if any_tensor {
-            unify(c.ts[n], tensor_overload(c.ex[1], args, c.pos), c.pos)
+    let data = c.ex[1]
+    if rule == "over" {  # abs / sign / min / max / floordiv whose argument types were unknown
+        if -any_tensor {
+            if any_flex { return false }
+            over_default(c)
             return true
         }
-        if any_flex { return false }
-        over_default(c)
-        return true
+        # a tensor overload (tensor_overload's rule), applied here (as compiler.py, whose solve() drops constraints
+        # added while it runs)
+        if data == "abs" | data == "sign" {
+            rule = "same"
+            if data == "abs" { data = "" } else { data = "nosign" }
+        } else {
+            rule = "binop"
+        }
     }
-    let res = tensor_rule(rule, c.ex[1], c.exi, args, c.pos, c.what)
+    let res = tensor_rule(rule, data, c.exi, args, c.pos, c.what)
     if types.is_none(res) { return false }
     unify(c.ts[n], res, c.pos)
     return true
@@ -1106,7 +1113,12 @@ fn tensor_call(name, args, pos) {
     if name == "scatter_add" { return tensor_deferred(ts, "scatter", "", pos, what) }
     if name == "take_wsum" | name == "scatter_wadd" { return tensor_deferred(ts, "wsum", name, pos, what) }
     if name == "rshr" | name == "shl" { return tensor_deferred(ts, "shift", "", pos, what) }
-    if name == "floordiv" { return tensor_deferred(ts, "binop", "floordiv", pos, what) }
+    if name == "floordiv" {  # on tensors (a scalar operand broadcasts), or on two ints
+        if maybe_tensor(ts) { return tensor_deferred(ts, "binop", "floordiv", pos, what) }
+        if undecided(ts[0], ts[1]) { return tensor_deferred(ts, "over", "floordiv", pos, what) }
+        for i in 0..2 { unify(ts[i], INT, args[i]) }
+        return INT
+    }
     if name == "take" { return tensor_deferred(ts, "take", "", pos, what) }
     if has(REDUCE_NAMES, name) { return tensor_deferred(ts, "reduce", name, pos, what) }
     if name == "tensor_of" { return tensor_deferred(ts, "tensor_of", "", pos, what) }
@@ -1444,6 +1456,11 @@ fn over_default(c) {
     if name == "sign" {
         unify(c.ts[0], INT, pos)
         unify(res, TRIT, pos)
+        return ()
+    }
+    if name == "floordiv" {
+        for i in 0..n { unify(c.ts[i], INT, pos) }
+        unify(res, INT, pos)
         return ()
     }
     if n == 2 { unify(c.ts[0], c.ts[1], pos) }

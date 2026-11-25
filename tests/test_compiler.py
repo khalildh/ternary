@@ -339,6 +339,38 @@ def test_fast_paths(src, tmp_path):
     same(src, tmp_path)
 
 
+FLOORDIV_SRC = """
+fn fd(a, b) { let q = floordiv(a, b); print(a, b, q, a - b * q) }
+fn half(n) { return floordiv(n, 2) }
+let xs = [7, -7, 6, -6, 5, -5, 0, 1, -1, INT_MAX, -INT_MAX, INT_MAX - 1, -INT_MAX + 1, 3486784401, -3486784401]
+let ds = [1, -1, 2, -2, 3, -3, 4, -4, 7, -7, 4096, -4097, INT_MAX, -INT_MAX, INT_MAX - 1, 3486784401]
+for a in xs {
+    for b in ds { fd(a, b) }
+}
+print(floordiv(7, 2), floordiv(-7, 2), floordiv(7, -2), floordiv(-7, -2), half(-7), half(INT_MAX))
+let t = tensor([7, -7, 6, -6], "int64")
+print(to_ints(floordiv(t, 2)), to_ints(floordiv(-7, tensor([2, -2], "int64"))))
+fd(5, 0)
+print("not reached")
+"""
+
+
+@pytest.mark.parametrize("compiler", ["ternc", "python"])
+def test_int_floordiv(compiler, tmp_path, monkeypatch):
+    """floordiv on ints: the floor of a / b (Python's //) with negatives on both sides and the extremes, the
+    remainder a - b * q in [0, b) or (b, 0]; b == 0 is the division error; tensor floordiv still dispatches."""
+    if compiler == "python":
+        monkeypatch.setenv("TERN_COMPILER", "python")
+    want = interpret(FLOORDIV_SRC)
+    assert want[1] == 1 and want[0].endswith("<ints [-4, 3] len 2>\n"), want
+    lines = want[0].splitlines()
+    for line in lines[:-2]:
+        a, b, q, r = map(int, line.split())
+        assert (q, r) == (a // b, a % b)
+    assert lines[-2] == "3 -4 -4 3 -4 3039416364764232200"
+    assert native(FLOORDIV_SRC, tmp_path) == want
+
+
 def test_large_stack_frame(tmp_path):
     """Over 4095 bytes of stack slots: the frame size and the far slots' offsets need `#hi, lsl #12`
     (an add/sub immediate has 12 bits)."""

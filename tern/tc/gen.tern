@@ -2282,6 +2282,19 @@ fn div_var(a, b, quotient) {
     to_cold(start)
 }
 
+# floordiv(a, b) on ints (compiler.py int_floordiv): truncating sdiv, one step down when the remainder is nonzero
+# and its sign differs from b's
+fn int_floordiv(args) {
+    load_args(args)
+    let err = new_label("divz")
+    emits(["cbz x1, " + err, "sdiv x2, x0, x1", "msub x3, x2, x1, x0", "eor x4, x3, x1", "asr x4, x4, #63",
+           "cmp x3, #0", "csel x4, x4, xzr, ne", "add x0, x2, x4"])
+    let start = len(lines)
+    label(err)
+    emit("bl _rt_div")
+    to_cold(start)
+}
+
 fn load_args(args) {
     if len(args) > 8 { fail("the compiler passes at most 8 arguments", args[8]) }
     let complex: list[int] = []
@@ -2431,10 +2444,14 @@ fn call(name, args, fname, node) {
         return ()
     }
     let tensor_arg = false
-    if has(check.OVERLOADS_L, name) | name == "len" {
+    if has(check.OVERLOADS_L, name) | name == "len" | name == "floordiv" {
         for a in args {
             if is_tensor_t(type_(a)) { tensor_arg = true }
         }
+    }
+    if name == "floordiv" & -tensor_arg {
+        int_floordiv(args)
+        return ()
     }
     if set_has(check.TTY_FNS, name) | tensor_arg {
         tensor_builtin(name, args)
