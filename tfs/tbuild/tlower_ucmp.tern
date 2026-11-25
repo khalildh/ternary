@@ -183,6 +183,61 @@ fn hand_norm() -> (int, int, int) {
     return B.finish(nd.cat([nd.flat(G.w), r2lo.w, r2hi.w, nd.flat(c.w)], 0), nd.cat(ws, 0), dir)
 }
 
+# the whole int16 row rule like for like: tlower's compilation of int_params.tern's embed16m (the normalizer,
+# update_m's momentum step, finish16, the step's hashes from (seed, t)) against parts.tern srm_update, the tick's own
+# row rule (normalizer, momentum, rounding, row scale; its hashes from a key) with the key made from (seed, t) by
+# lo.tern's key, as hashes() makes it. Parts: the normalizer, the key + hashes, the rest.
+fn tl_e16m() -> (int, int, int) {
+    let src = read_file("examples/int_params.tern") + "\n" + read_file("tfs/tbuild/params_wrap.tern")
+    let pr = T.parse_prog(src, "examples/int_params.tern")
+    let none: list[int] = []
+    let specs = [T.spec("r2", 2, "int128", [1], 0, -72), T.spec("c", 0, "", none, bit_shl(1, 25), bit_shl(1, 32) - bit_shl(1, 25)),
+                 T.spec("t", 0, "", none, 1, 1000), T.spec("E", 2, "int16", [1, n], 0 - QM, QM),
+                 T.spec("e", 2, "int64", [1], 1, bit_shl(1, 38)), T.spec("G", 2, "int64", [1, n], 1 - bit_shl(1, 31), bit_shl(1, 31) - 1),
+                 T.spec("M", 2, "int16", [1, n], -32767, 32767)]
+    return T.save(T.build_fn(pr, "w_embed16m", specs), dir)
+}
+
+fn tl_hashes() -> (int, int, int) {
+    let src = read_file("examples/int_params.tern") + "\n" + read_file("tfs/tbuild/params_wrap.tern") +
+        "\nfn w_hashes_n(r2, c, t) { return hashes(w_st(r2, c, t), 1, " + str(n) + ") }\n"
+    let pr = T.parse_prog(src, "examples/int_params.tern")
+    let none: list[int] = []
+    let specs = [T.spec("r2", 2, "int128", [1], 0, -72), T.spec("c", 0, "", none, 0, bit_shl(1, 32)), T.spec("t", 0, "", none, 1, 1000)]
+    return T.save(T.build_fn(pr, "w_hashes_n", specs), dir)
+}
+
+fn hand_urow(part: int) -> (int, int, int) {
+    L.reset()
+    let M36 = bit_shl(1, K.LIMB) - 1
+    let Pm = L.ivi(L.port([1, n]), 0 - QM, QM)
+    let G0 = L.ivi(L.port([1, n]), 1 - bit_shl(1, 31), bit_shl(1, 31) - 1)
+    let r2lo = L.ivi(L.port([1]), 0, M36)
+    let r2hi = L.ivi(L.port([1]), 0, M36)
+    let c = L.ivi(L.port([]), bit_shl(1, 25), bit_shl(1, 32) - bit_shl(1, 25))
+    let m = L.ivi(L.port([1, n]), -32767, 32767)
+    let e = L.ivi(L.port([1]), 1, bit_shl(1, 38))
+    let t = L.ivi(L.port([]), 1, 1000)
+    let ins = [Pm, G0, r2lo, r2hi, c, m, e, t]
+    let key = L.key(12345, L.addk(t, 1))
+    let outs: list[L.IV] = []
+    if part == 1 {
+        let (bits, _a, _b) = L.hash(key, nd.reshape(nd.arange(0, n), [1, n]))
+        let terms = []
+        for i in 0..32 { push(terms, (O.mulc(bits[i], bit_shl(1, i)), 1)) }
+        push(outs, L.ivi(O.lin(terms), 0, 4294967295))
+    } else {
+        let o = PT.srm_update(Pm, G0, PT.nst(r2lo, r2hi, c), m, PT.rate(L.constk(65536), L.zeros([]), L.constk(65536)),
+                              PT.scale(0, true, e, K.QMAX16), key)
+        outs = [o.P, o.m, o.e, o.r2lo, o.r2hi, o.c]
+    }
+    let ws: list[nd.W] = []
+    for o in outs { push(ws, nd.flat(o.w)) }
+    let iw: list[nd.W] = []
+    for x in ins { push(iw, nd.flat(x.w)) }
+    return B.finish(nd.cat(iw, 0), nd.cat(ws, 0), dir)
+}
+
 print("unit gates_tlower edges_tlower gates_hand edges_hand")
 let x = tl_decode()
 let y = hand_decode()
@@ -199,3 +254,9 @@ print("U_row", x2.0 + x3.0, x2.2 + x3.2, y2.0 + y3.0, y2.2 + y3.2)
 let x4 = tl_norm_f("normalizer")
 print("normalizer_as_written", x4.0, x4.2, y3.0, y3.2)
 print("U_row_as_written", x2.0 + x4.0, x2.2 + x4.2, y2.0 + y3.0, y2.2 + y3.2)
+let x5 = tl_e16m()
+let y5 = hand_urow(0)
+print("int16_rule", x5.0, x5.2, y5.0, y5.2)
+let x6 = tl_hashes()
+let y6 = hand_urow(1)
+print("hashes", x6.0, x6.2, y6.0, y6.2)

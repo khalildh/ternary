@@ -295,7 +295,7 @@ def test_unit_sizes(tmp_path):
                            env={'TERN_PATH': 'examples'})
     rows = [ln.split() for ln in out.strip().splitlines()[1:]]
     assert [r[0] for r in rows] == ['decode', 'decode_v1', 'srm_row', 'normalizer', 'U_row', 'normalizer_as_written',
-                                    'U_row_as_written']
+                                    'U_row_as_written', 'int16_rule', 'hashes']
     for name, g, _e, h, _f in rows:
         assert int(g) <= 1.2 * int(h), (name, g, h)
 
