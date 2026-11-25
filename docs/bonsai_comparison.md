@@ -107,6 +107,44 @@ int8 per row keeps every group scale to 1 / 127 of the row's largest. Measured (
 once q / k / v are rotated per head and get 8 levels** (0.916 vs next6's own 1.078). The trit-matrix format
 (`trow`, +0.079) is the lossy one: it drops the per-group scales.
 
+## Fitting the integer forward (Bonsai-1.7B)
+
+Before writing the integer Qwen3 forward: do the integer hybrid's proven bounds (`tern/intref_hybrid.py` Cfg) hold at
+Bonsai's shape (D = 2048, SwiGLU F = 6144, V = 151,669, 16 / 8 heads of 128)? The asserts today are D <= 1024 and
+F <= 4160 (FK = 1), V <= 2^17. Measured: the largest |value| at every site the hybrid clamps, float Bonsai on the
+first 16 windows (`scripts/research_bonsai/ranges.py`):
+
+| site | Bonsai max (real) | hybrid format / limit | holds? |
+|---|---|---|---|
+| residual | 7,875 | Q16 int32: 32,768 | yes (4.2x margin) |
+| norm output x^ g | 209 | Q16 int32 | yes |
+| norm gains | 136 (input), 153 (post-attn), 68 (k_norm), 9 (q_norm) | the proofs assume < 16 | no: see lin below |
+| q / k / v raw (W_q, W_k, W_v outputs) | 299 / 196 / 311 | Q12, clamped at 256 | **no** (q, v) |
+| k after k_norm and RoPE | 433 | Q12, clamped at 256 | **no** |
+| gate / up | 76 / 88 | Q12, clamped at 256 | yes |
+| SwiGLU h | 2,016 | Q16 int32 | yes |
+| attention output O | 309 | Q16 int32 | yes |
+| largest weight (any row) | 0.62 | row scale e < 2^29 (row max < 16) | yes |
+
+The bounds, recomputed (forward only):
+
+- **lin** (every matrix): acc rshr(a e, 24) <= 127^2 D sqrt(D) |g| 2^29 / 127: 2^56.5 at D = 2048 with |g| < 16, and
+  **2^59.8 with Bonsai's gains of 153**: under 2^63, so D <= 1024 is not the forward's limit.
+- **W_down at F = 6144**: the static bound (E_MAX = 2^29) is 2^63.6, over. It holds when every row scale
+  e < 2^28.4; Bonsai's largest is 2^24.3. So a per-checkpoint check of max e replaces the static F <= 4160.
+- **The norms**: sum of squares over D of x shifted to 24 bits: 2^59 at D = 2048.
+- **Attention**: q, k, v must be clamped at +-2^21 (512 real) instead of +-2^20 (256 real): the scores q.k isq are
+  then <= 2^60.5 (Bonsai's measured: 2^56.6), O <= 2^37. Head size 128 and GQA 16 / 8 are already within bounds.
+- **The head at V = 151,669**: the forward's logits and loss hold for N <= 14,159 rows per batch (N V <= 2^31).
+- **New in the forward**: Qwen3's per-head RMSNorm on q and k (a 128-wide inorm), and its YaRN RoPE tables (cos and sin
+  times 1.139 in Q14: they fit).
+
+So the forward fits with three changes: the static D / F asserts become a per-checkpoint check (max e, the gains),
+the q / k / v clamp widens to 2^21, and the q / k norm and Qwen's RoPE tables are added. **Training (LoRA) needs more**,
+all in the backward: the head's dX partial sums (127^2 V = 2^31.2 > int32 at V = 151,669), the gain bounds (< 16
+assumed), dK^ with 2^21 keys. These are 16 windows' maxima: other text can go higher, and the hybrid counts every
+clamp, so a run reports any it hits.
+
 ## What this does not show
 
 - **Not the integer forward.** Matrices, E and activations are in our formats, but the norms, softmax, SiLU and RoPE
