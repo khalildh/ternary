@@ -606,3 +606,26 @@ def test_heap(name, tmp_path):
     p = X.compile_tick(HEAP, name, HEAP_CASES[name], tmp_path, fn=True)
     X.fn_lockstep(p, _draws(HEAP_CASES[name], random.Random(name)))
 
+
+def test_trit_update_in_place(tmp_path):
+    """examples/trit_update.tern's update, twice, on W a packed view of a trits value: it writes W, the
+    accumulators st.acc[0], the int128 st.r2[0] and the ints st.s in place; all equal to the interpreter"""
+    src = tmp_path / 'tu.tern'
+    src.write_text((harness.ROOT / 'examples/trit_update.tern').read_text() + '\n' +
+                   (harness.ROOT / 'tfs/tbuild/tu_wrap.tern').read_text())
+    params = [('w', T_('trit', [3, 4])), ('G1', T_('int64', [3, 4], -(2**31), 2**31 - 1)),
+              ('G2', T_('int64', [3, 4], -(2**31), 2**31 - 1)), ('eta', (0, 2**31 - 1)), ('gamma', (0, 65536)),
+              ('seed', ('K', 12345))]
+    p = X.compile_tick(src, 'w_tu2', params, tmp_path / 'out', fn=True)
+    X.fn_lockstep(p, _draws(params, random.Random('tu2'), n=10))
+
+
+def test_train_step(tmp_path):
+    """the trainer's train() (examples/int_tensor_trainer.tern) as written, one step at a tiny shape: the step
+    line, the saved model and every trit-update state equal the interpreter's (tfs/tbuild/train_lockstep.py)"""
+    from tfs.tbuild import train_lockstep as TL
+    m, hp, tok = TL.setup(tmp_path, steps=1)
+    p, regs = TL.compile_train(tmp_path, m, hp, tok)
+    o, dom = TL.run_circuit(p, regs)
+    assert TL.compare(o, dom, *TL.run_interp(tmp_path)) == []
+
