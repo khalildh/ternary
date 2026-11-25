@@ -59,10 +59,15 @@ type Val = VI(V) | VR(int) | VT(T) | VP(list[Val]) | VD(map[str, Val]) | VW(Wd)
 # an int64 array (valid when nx, i.e. the interval fits); unsigned: lo >= 0. src: the key of the value it is
 # floor(src / 2^k) of (so src - this >= 0).
 type Wd = { b: list[L.IV], x: L.IV, nb: logic, nx: logic, s: list[int], lo: rational, hi: rational, src: str }
-type Prog = { names: list[str], fns: list[SX], fmod: list[str], glob: map[str, int], file: str }
+# garr: the module-global int arrays (`let SAT = ints_zeros(1)`) with their initial values; gw: the cells some
+# function writes (those are state: registers); the rest are constants
+type Prog = { names: list[str], fns: list[SX], fmod: list[str], glob: map[str, int], file: str,
+              garr: map[str, list[int]], gw: map[str, int] }
 type Ret = { pc: list[F], v: Val }
 type Frame = { rets: list[Ret] }
-type St = { env: map[str, Val], conj: list[F], dead: logic }
+# ex: the conditions that ended returns before this point exclude (`if c { return }` leaves !c): effects (memory and
+# global writes, checks) are gated by conj and ex; returns are not (their one-hot already excludes earlier returns)
+type St = { env: map[str, Val], conj: list[F], dead: logic, ex: list[F] }
 type Rd = { region: int, ix: SX, n: int, port: L.IV, key: str }       # a read port: n cells from the index
 type Wr = { region: int, ix: SX, n: int, val: L.IV, en: F }          # a write port: n cells, its enable
 type Region = { name: str, size: int, lo: int, hi: int, tens: logic }  # tens: a tensor parameter (else a list)
@@ -84,6 +89,12 @@ let start_env: map[str, Val] = map_new()
 let wline = 0
 let curmod = ""                          # the module prefix of the code being lowered ("" the main file, "IP." ...)
 let trace: list[(str, SX)] = []          # the current function's lets and assignments so far, in order (case splits)
+let gvals: map[str, list[F]] = map_new()   # the global arrays' current values (written ones: registers)
+let GDOM = 1099511627776                 # a written global cell's domain: [-2^40, 2^40]
+let glines: list[str] = []               # layout lines of the global registers' initial values
+let gregs: list[Reg] = []                # the global registers made so far
+let pathstk: list[F] = []               # the call sites' path conditions (an effect in a callee runs under them)
+let cur_eff: list[F] = []                # the effect conditions of the statement being lowered (for its calls)
 let in_case = false                      # lowering under a case of a split (its gates are only for intervals)
 let tquot: map[str, (str, str, L.IV)] = map_new()   # tensor q = floordiv(a, b): q's wires -> (a's, b's, remainder)
 let MAX_CASES = 256                            # the entry loop's source line (for the harness's trace of the interpreter)
@@ -104,8 +115,14 @@ fn parse_prog(src: str, file: str) -> Prog {
     let fns: list[SX] = []
     let fmod: list[str] = []
     let glob: map[str, int] = map_new()
-    let pr = Prog { names: names, fns: fns, fmod: fmod, glob: glob, file: file }
+    let garr: map[str, list[int]] = map_new()
+    let gw: map[str, int] = map_new()
+    let pr = Prog { names: names, fns: fns, fmod: fmod, glob: glob, file: file, garr: garr, gw: gw }
     _load(pr, src, file, "")
+    for i in 0..len(pr.fns) {
+        curmod = pr.fmod[i]
+        _gwrites(pr, pr.fns[i])
+    }
     curmod = ""
     return pr
 }
@@ -140,6 +157,21 @@ fn _load(pr: Prog, src: str, file: str, prefix: str) {
             push(pr.names, prefix + sexpr.str_of(sexpr.field(s, 0)))
             push(pr.fns, s)
             push(pr.fmod, prefix)
+        }
+        if k == "Let" && _int_array(pr, sexpr.field(s, 1)) >= 0 {
+            let n0 = _int_array(pr, sexpr.field(s, 1))
+            let vs: list[int] = []
+            for _i in 0..n0 { push(vs, 0) }
+            map_set(pr.garr, prefix + sexpr.str_of(sexpr.field(s, 0)), vs)
+        }
+        if k == "SetIndex" && sexpr.kind(sexpr.field(s, 0)) == "Name" && map_has(pr.garr, prefix + sexpr.str_of(sexpr.field(sexpr.field(s, 0), 0))) &&
+           _folds(pr, sexpr.field(s, 1)) && _folds(pr, sexpr.field(s, 2)) {
+            # a top-level `NAME[i] = c`: the array's initial value
+            let none: map[str, Val] = map_new()
+            let ix = _expr(pr, sexpr.field(s, 1), none, 0).f.k
+            let vv = _expr(pr, sexpr.field(s, 2), none, 0).f.k
+            let arr = map_get_or(pr.garr, prefix + sexpr.str_of(sexpr.field(sexpr.field(s, 0), 0)), [0])
+            if ix >= 0 && ix < len(arr) { arr[ix] = vv }
         }
         if k == "Let" && _folds(pr, sexpr.field(s, 1)) {
             # top-level constants (an int expression of constants); anything else is the interpreter's
@@ -220,6 +252,37 @@ fn _ct_str(x: SX) -> (logic, str) {
         }
     }
     return (false, "")
+}
+
+# n for `ints_zeros(n)` with n a constant, else -1
+fn _int_array(pr: Prog, x: SX) -> int {
+    if sexpr.kind(x) != "Call" || sexpr.kind(sexpr.field(x, 0)) != "Name" || sexpr.str_of(sexpr.field(sexpr.field(x, 0), 0)) != "ints_zeros" {
+        return -1
+    }
+    let a = sexpr.items(sexpr.field(x, 1))
+    if len(a) != 1 || _folds(pr, a[0]) == false { return -1 }
+    let none: map[str, Val] = map_new()
+    return _expr(pr, a[0], none, 0).f.k
+}
+
+# a global array's qualified name for a name used in the current module ("" if it isn't one)
+fn _garr_name(pr: Prog, nm: str) -> str {
+    if map_has(pr.garr, curmod + nm) { return curmod + nm }
+    if map_has(pr.garr, nm) { return nm }
+    return ""
+}
+
+# the global arrays a function's body writes (NAME[i] = v), marked in pr.gw
+fn _gwrites(pr: Prog, x: SX) {
+    if sexpr.kind(x) == "SetIndex" && sexpr.kind(sexpr.field(x, 0)) == "Name" {
+        let q = _garr_name(pr, sexpr.str_of(sexpr.field(sexpr.field(x, 0), 0)))
+        if q != "" { map_set(pr.gw, q, 1) }
+    }
+    match x {
+        SNode(_, _, _, fs, _) => { for y in fs { _gwrites(pr, y) } }
+        SList(xs) => { for y in xs { _gwrites(pr, y) } }
+        _ => ()
+    }
 }
 
 # the importing file's directory, then TERN_PATH, then the standard library
@@ -681,7 +744,7 @@ fn _with(st: St, cond: F) -> St {
     let cs: list[F] = []
     for x in st.conj { push(cs, x) }
     push(cs, cond)
-    return St { env: _env_copy(st.env), conj: cs, dead: false }
+    return St { env: _env_copy(st.env), conj: cs, dead: false, ex: st.ex }
 }
 
 fn _outer(names: list[str], env: map[str, Val]) -> map[str, Val] {
@@ -709,8 +772,8 @@ fn _scoped(pr: Prog, fr: Frame, b: SX, st: St, depth: int) -> St {
     if k == "" { return st }
     if k == "If" { return _stmt(pr, fr, b, st, depth) }
     let names = map_keys(st.env)
-    let r = _block(pr, fr, b, St { env: _env_copy(st.env), conj: st.conj, dead: st.dead }, depth)
-    return St { env: _outer(names, r.env), conj: r.conj, dead: r.dead }
+    let r = _block(pr, fr, b, St { env: _env_copy(st.env), conj: st.conj, dead: st.dead, ex: st.ex }, depth)
+    return St { env: _outer(names, r.env), conj: r.conj, dead: r.dead, ex: r.ex }
 }
 
 fn _sel_val(c: F, a: Val, b: Val, at: str) -> Val {
@@ -828,6 +891,40 @@ fn _unnarrow(nr: map[str, F], env: map[str, Val], outer: map[str, Val]) {
     }
 }
 
+# the conditions an effect at this point runs under: the path, its exclusions, and the callers' (pathstk)
+fn _local_eff(st: St) -> list[F] {
+    let out: list[F] = []
+    for c in st.conj { push(out, c) }
+    for c in st.ex { push(out, c) }
+    return out
+}
+
+fn _eff(st: St) -> list[F] {
+    let out: list[F] = []
+    for c in pathstk { push(out, c) }
+    for c in st.conj { push(out, c) }
+    for c in st.ex { push(out, c) }
+    return out
+}
+
+fn _ex_with(ex: list[F], c: F) -> list[F] {
+    let out: list[F] = []
+    for x in ex { push(out, x) }
+    if _isc(c) == false || c.k == 0 { push(out, c) }
+    return out
+}
+
+# after an if whose branches both continue: the outer exclusions, and (when a branch returned somewhere inside)
+# the condition that the path did not: c and a's own exclusions, or !c and b's
+fn _ex_merge(outer: list[F], c: F, ea: list[F], eb: list[F]) -> list[F] {
+    if len(ea) == len(outer) && len(eb) == len(outer) { return outer }
+    let xa: list[F] = [c]
+    for i in len(outer)..len(ea) { push(xa, ea[i]) }
+    let xb: list[F] = [_not(c)]
+    for i in len(outer)..len(eb) { push(xb, eb[i]) }
+    return _ex_with(outer, _any([_all(xa), _all(xb)]))
+}
+
 fn _sel_tuple(c: F, xs: list[Val], ys: list[Val], at: str) -> list[Val] {
     if len(xs) != len(ys) { _die(format("{}: tuples of different lengths on the two branches", at)) }
     let out: list[Val] = []
@@ -878,6 +975,7 @@ fn _check(cond: F, conj: list[F]) {
 
 fn _stmt(pr: Prog, fr: Frame, x: SX, st: St, depth: int) -> St {
     let k = sexpr.kind(x)
+    cur_eff = _local_eff(st)
     if k == "Let" | k == "Assign" {
         let name = sexpr.str_of(sexpr.field(x, 0))
         if k == "Assign" && map_has(st.env, name) == false { _die(format("{}: assignment to unknown {}", _at(x), name)) }
@@ -897,7 +995,7 @@ fn _stmt(pr: Prog, fr: Frame, x: SX, st: St, depth: int) -> St {
         let cs: list[F] = []
         for y in st.conj { push(cs, y) }
         push(fr.rets, Ret { pc: cs, v: v })
-        return St { env: st.env, conj: st.conj, dead: true }
+        return St { env: st.env, conj: st.conj, dead: true, ex: st.ex }
     }
     if k == "If" {
         let cond = _expr(pr, sexpr.field(x, 0), st.env, depth).f
@@ -913,9 +1011,9 @@ fn _stmt(pr: Prog, fr: Frame, x: SX, st: St, depth: int) -> St {
         let sb = _with(st, _not(cond))
         let nb = _narrow(pr, sexpr.field(x, 0), true, sb.env)
         let b = _scoped(pr, fr, els, sb, depth)
-        if a.dead && b.dead { return St { env: st.env, conj: st.conj, dead: true } }
-        if a.dead { return St { env: _outer(names, b.env), conj: st.conj, dead: false } }
-        if b.dead { return St { env: _outer(names, a.env), conj: st.conj, dead: false } }
+        if a.dead && b.dead { return St { env: st.env, conj: st.conj, dead: true, ex: st.ex } }
+        if a.dead { return St { env: _outer(names, b.env), conj: st.conj, dead: false, ex: _ex_with(b.ex, _not(cond)) } }
+        if b.dead { return St { env: _outer(names, a.env), conj: st.conj, dead: false, ex: _ex_with(a.ex, cond) } }
         # (a narrowed variable the branch did not assign is the outer value again)
         _unnarrow(na, a.env, st.env)
         _unnarrow(nb, b.env, st.env)
@@ -923,9 +1021,25 @@ fn _stmt(pr: Prog, fr: Frame, x: SX, st: St, depth: int) -> St {
         for (name, v) in map_items(st.env) {
             map_set(env, name, _sel_val(cond, map_get_or(a.env, name, v), map_get_or(b.env, name, v), _at(x)))
         }
-        return St { env: env, conj: st.conj, dead: false }
+        return St { env: env, conj: st.conj, dead: false, ex: _ex_merge(st.ex, cond, a.ex, b.ex) }
     }
     if k == "For" { return _for(pr, fr, x, st, depth) }
+    if k == "SetIndex" && sexpr.kind(sexpr.field(x, 0)) == "Name" && map_has(st.env, sexpr.str_of(sexpr.field(sexpr.field(x, 0), 0))) == false &&
+       _garr_name(pr, sexpr.str_of(sexpr.field(sexpr.field(x, 0), 0))) != "" {
+        # a module-global array (a counter such as int_tensor's SAT): state, written under the effect conditions
+        let q = _garr_name(pr, sexpr.str_of(sexpr.field(sexpr.field(x, 0), 0)))
+        let i = _const_int(pr, sexpr.field(x, 1), st.env, depth, x)
+        let v = _expr(pr, sexpr.field(x, 2), st.env, depth).f
+        let cells = _gcells(pr, q)
+        if i < 0 || i >= len(cells) { _die(format("{}: index {} out of range for {}", _at(x), i, q)) }
+        let cs: list[F] = [en]
+        for c in _eff(st) { push(cs, c) }
+        let nc: list[F] = []
+        for j in 0..len(cells) { push(nc, cells[j]) }
+        nc[i] = _sel(_all(cs), v, cells[i])
+        map_set(gvals, q, nc)
+        return st
+    }
     if k == "SetIndex" {
         let t = sexpr.field(x, 0)
         if _is_region(_val(pr, t, st.env, depth)) == false { _die(format("{}: element assignment only into memory regions", _at(x))) }
@@ -954,8 +1068,8 @@ fn _stmt(pr: Prog, fr: Frame, x: SX, st: St, depth: int) -> St {
     }
     if k == "Call" && sexpr.kind(sexpr.field(x, 0)) == "Name" && sexpr.str_of(sexpr.field(sexpr.field(x, 0), 0)) == "panic" {
         # the interpreter stops: in the circuit, reaching it (the path's conditions, under the enable) counts into dom
-        _check(_k(0), st.conj)
-        return St { env: st.env, conj: st.conj, dead: false }
+        _check(_k(0), _eff(st))
+        return St { env: st.env, conj: st.conj, dead: false, ex: st.ex }
     }
     if k == "Call" {
         let callee = sexpr.field(x, 0)
@@ -989,7 +1103,7 @@ fn _stmt(pr: Prog, fr: Frame, x: SX, st: St, depth: int) -> St {
                 let gated: list[F] = []
                 for i in n0..len(viol) {
                     let cs: list[F] = [en, viol[i]]
-                    for c in st.conj { push(cs, c) }
+                    for c in _eff(st) { push(cs, c) }
                     push(gated, _all(cs))
                 }
                 let keep: list[F] = []
@@ -1000,10 +1114,14 @@ fn _stmt(pr: Prog, fr: Frame, x: SX, st: St, depth: int) -> St {
             }
             for cond in rest {
                 if _isc(cond) && cond.k == 0 { _die(format("{}: an assertion is always false", _at(x))) }
-                _check(cond, st.conj)
+                _check(cond, _eff(st))
             }
             return st
         }
+    }
+    if k == "Call" {
+        _val(pr, x, st.env, depth)               # a call for its effects (its value, if any, unused)
+        return st
     }
     if k == "While" {
         _die(format("{}: a while loop is a run of passes: only the entry function's one top-level while", _at(x)))
@@ -1028,10 +1146,10 @@ fn _for(pr: Prog, fr: Frame, x: SX, st: St, depth: int) -> St {
     let s = st
     for i in a.k..b.k {
         if s.dead { return s }
-        let inner = St { env: _env_copy(s.env), conj: s.conj, dead: false }
+        let inner = St { env: _env_copy(s.env), conj: s.conj, dead: false, ex: s.ex }
         map_set(inner.env, var, VI(_v(_k(i))))
         let r = _block(pr, fr, sexpr.field(x, 3), inner, depth)
-        s = St { env: _outer(names, r.env), conj: r.conj, dead: r.dead }
+        s = St { env: _outer(names, r.env), conj: r.conj, dead: r.dead, ex: r.ex }
     }
     return s
 }
@@ -1083,6 +1201,14 @@ fn _val(pr: Prog, x: SX, env: map[str, Val], depth: int) -> Val {
             let s = sv.x.w.s
             if i < 0 || i >= len(s) { _die(format("{}: shape index {} out of range", _at(x), i)) }
             return VI(_v(_k(s[i])))
+        }
+        if sexpr.kind(t) == "Name" && map_has(env, sexpr.str_of(sexpr.field(t, 0))) == false &&
+           _garr_name(pr, sexpr.str_of(sexpr.field(t, 0))) != "" {
+            let q = _garr_name(pr, sexpr.str_of(sexpr.field(t, 0)))
+            let i = _const_int(pr, sexpr.field(x, 1), env, depth, x)
+            let cells = _gcells(pr, q)
+            if i < 0 || i >= len(cells) { _die(format("{}: index {} out of range for {}", _at(x), i, q)) }
+            return VI(_v(cells[i]))
         }
         let tv = _val(pr, t, env, depth)
         if _is_tensor(tv) { return _tindex(_as_t(tv, x), _const_int(pr, sexpr.field(x, 1), env, depth, x), x) }
@@ -1253,6 +1379,12 @@ fn _is_region(v: Val) -> logic {
         VR(_) => true
         _ => false
     }
+}
+
+fn _const_cells(pr: Prog, q: str) -> list[F] {
+    let out: list[F] = []
+    for v in map_get_or(pr.garr, q, [0]) { push(out, _k(v)) }
+    return out
 }
 
 fn _field(m: map[str, Val], f: str, at: SX) -> Val {
@@ -1520,7 +1652,7 @@ fn _read_n(pr: Prog, r: int, ix: SX, n: int, env: map[str, Val], depth: int, at:
 
 # R[e] = v, assign(R[e..e + n], v): a write port, enabled where the pass runs (go) and the path's conditions hold
 fn _write(pr: Prog, r: int, ix: SX, n: int, v: L.IV, st: St, depth: int, at: SX) {
-    let conj = st.conj
+    let conj = _eff(st)
     _addr(pr, ix, st.env, depth, r, n, at, "written")
     let rg = regions[r]
     if v.lo < rational(rg.lo) || v.hi > rational(rg.hi) {
@@ -1545,12 +1677,24 @@ fn _call(pr: Prog, name: str, args: list[Val], depth: int) -> Val {
     let fr = Frame { rets: none }
     let noconj: list[F] = []
     curmod = pr.fmod[fi]
+    let esaved = cur_eff
+    let psaved = pathstk
+    let np: list[F] = []
+    for c in pathstk { push(np, c) }
+    for c in cur_eff { push(np, c) }
+    pathstk = np
     let tsaved = trace
     let nt: list[(str, SX)] = []
     trace = nt
-    let st = _block(pr, fr, sexpr.field(f, 2), St { env: env, conj: noconj, dead: false }, depth)
+    let st = _block(pr, fr, sexpr.field(f, 2), St { env: env, conj: noconj, dead: false, ex: noconj }, depth)
     trace = tsaved
+    pathstk = psaved
+    cur_eff = esaved
     curmod = saved
+    if len(fr.rets) == 0 {
+        let none: list[Val] = []
+        return VP(none)                          # a function without returns: unit
+    }
     if st.dead == false { _die(format("{} can end without a return", name)) }
     return _rets(fr)
 }
@@ -2882,7 +3026,57 @@ fn _reset() {
     let ntr: list[(str, SX)] = []
     trace = ntr
     in_case = false
+    gvals = map_new()
+    let gl: list[str] = []
+    glines = gl
+    let gr: list[Reg] = []
+    gregs = gr
+    let np: list[F] = []
+    pathstk = np
+    let ne: list[F] = []
+    cur_eff = ne
 }
+
+# a global array's cells: a written one becomes registers (state) the first time the lowering touches it (so an
+# array no reachable code uses costs nothing), an unwritten one is its initial constants
+fn _gcells(pr: Prog, q: str) -> list[F] {
+    match map_get(gvals, q) {
+        Some(c) => { return c }
+        None => ()
+    }
+    let init = map_get_or(pr.garr, q, [0])
+    let cells: list[F] = []
+    if map_has(pr.gw, q) == false {
+        for v in init { push(cells, _k(v)) }
+        return cells
+    }
+    if in_case { _die(format("a case split over the global array {} is not supported", q)) }
+    for i in 0..len(init) {
+        let x = _reg_in(0 - GDOM, GDOM)
+        push(gregs, Reg { name: format("g.{}.{}", q, i), lo: 0 - GDOM, hi: GDOM, chk: 1, ins: _wires(x), outs: _none() })
+        push(cells, _fiv(x))
+        push(glines, format("garr {} {} {}", q, i, init[i]))
+    }
+    map_set(gvals, q, cells)
+    return cells
+}
+
+# their next values (clipped to the domain, counted into dom if outside) as the registers' outputs
+fn _greg_out(regs: list[Reg]) {
+    for r in gregs { push(regs, r) }
+    for i in 0..len(regs) {
+        let r = regs[i]
+        if starts_with(r.name, "g.") {
+            let parts = split(r.name, ".")
+            let q = join(parts[1..len(parts) - 1], ".")
+            let j = parse_int(parts[len(parts) - 1])
+            let cells = map_get_or(gvals, q, [_k(0)])
+            regs[i] = Reg { name: r.name, lo: r.lo, hi: r.hi, chk: r.chk, ins: r.ins,
+                            outs: [_wid(_mat(_assume(cells[j], 0 - GDOM, GDOM)))] }
+        }
+    }
+}
+
 
 fn _reg_in(lo: int, hi: int) -> L.IV { return L.ivi(L.port([]), lo, hi) }
 
@@ -3065,7 +3259,7 @@ fn build(pr: Prog, entry: str, specs: list[Spec], budget0: int) -> Tick {
     let none: list[Ret] = []
     let fr = Frame { rets: none }
     let noconj: list[F] = []
-    let st = St { env: env, conj: noconj, dead: false }
+    let st = St { env: env, conj: noconj, dead: false, ex: noconj }
     for i in 0..wi { st = _stmt(pr, fr, stmts[i], st, 0) }
     if st.dead { _die("the entry function returns before its while") }
     let init = st.env
@@ -3108,7 +3302,7 @@ fn build(pr: Prog, entry: str, specs: list[Spec], budget0: int) -> Tick {
     en = go
     in_body = true
     start_env = _env_copy(cur)
-    let bst = St { env: _env_copy(cur), conj: noconj, dead: false }
+    let bst = St { env: _env_copy(cur), conj: noconj, dead: false, ex: noconj }
     let fb = Frame { rets: none }
     let bres = _block(pr, fb, body, bst, 0)
     if bres.dead || len(fb.rets) > 0 { _die("the loop body returns (end the loop by its condition)") }
@@ -3137,7 +3331,7 @@ fn build(pr: Prog, entry: str, specs: list[Spec], budget0: int) -> Tick {
     # the epilogue on the state the loop ends with
     en = done
     let fe = Frame { rets: none }
-    let est = St { env: _env_copy(cur), conj: noconj, dead: false }
+    let est = St { env: _env_copy(cur), conj: noconj, dead: false, ex: noconj }
     for i in wi + 1..len(stmts) {
         if est.dead == false { est = _stmt(pr, fe, stmts[i], est, 0) }
     }
@@ -3163,6 +3357,7 @@ fn build(pr: Prog, entry: str, specs: list[Spec], budget0: int) -> Tick {
         push(wobs, (format("w.{}", i), _wires(w.val)))
         push(wobs, (format("wen.{}", i), [_wid(_mat(w.en))]))
     }
+    _greg_out(regs)
     # pc' = 1, dom' = dom + the violations
     let dsum = _fiv(dom)
     for v in viol { dsum = _fadd(dsum, v) }
@@ -3234,6 +3429,7 @@ fn build_fn(pr: Prog, name: str, specs: list[Spec]) -> Tick {
         }
     }
     let v = _call(pr, name, args, 0)
+    _greg_out(regs)
     let dsum = _fiv(dom)
     for x in viol { dsum = _fadd(dsum, x) }
     regs[0] = Reg { name: "dom", lo: 0, hi: bit_shl(1, 40), chk: 0, ins: regs[0].ins,
@@ -3277,6 +3473,7 @@ fn save(t: Tick, dir: str) -> (int, int, int) {
     push(lines, format("budget {}", t.budget))
     push(lines, format("while {}", wline))
     push(lines, format("rtype {}", t.rtype))
+    for g in glines { push(lines, g) }
     push(lines, format("size {} {} {}", r.0, r.1, r.2))
     write_file(dir + "/layout.txt", join(lines, "\n") + "\n")
     return r

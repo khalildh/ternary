@@ -80,7 +80,7 @@ def _cli_binary():
 def load(d):
     d = Path(d)
     prog = {k: np.load(d / f'{k}.npy') for k in ORDER}
-    regs, regions, ports, obs, wports = [], [], [], [], []
+    regs, regions, ports, obs, wports, garr = [], [], [], [], [], []
     for line in (d / 'layout.txt').read_text().splitlines():
         f = line.split(' ')
         if f[0] == 'reg':
@@ -96,13 +96,15 @@ def load(d):
             obs.append((f[1], int(f[2])))
         elif f[0] == 'rtype':
             prog['rtype'] = f[1:]
+        elif f[0] == 'garr':
+            garr.append((f[1], int(f[2]), int(f[3])))
         elif f[0] == 'state':
             prog['state'] = f[1:] if len(f) > 1 and f[1] else []
         elif f[0] in ('budget', 'while'):
             prog[f[0]] = int(f[1])
         elif f[0] == 'size':
             prog['gates'], prog['wires'], prog['edges'] = map(int, f[1:4])
-    prog.update(regs=regs, regions=regions, ports=ports, obs=obs, wports=wports)
+    prog.update(regs=regs, regions=regions, ports=ports, obs=obs, wports=wports, garr=garr)
     return prog
 
 
@@ -168,6 +170,8 @@ class TickExec:
         for r in regs:                              # every checked register starts inside its domain
             a = self.ri[r['name']]
             self.regs[a:a + r['size']] = min(max(0, r['lo']), r['hi'])
+        for q, i, v in p.get('garr', []):            # the module-global arrays' initial values
+            self.regs[self.ri[f'g.{q}.{i}']] = v
         self.out = np.zeros(len(p['yw']), np.int64)
         self.faults = np.zeros(len(FAULTS), np.int64)
 
@@ -395,11 +399,16 @@ def fn_lockstep(prog, cases):
         o = ex.tick()
         assert not ex.faults.any(), dict(zip(FAULTS, ex.faults.tolist()))
         assert int(ex.regs[ex.ri['dom']]) == 0, ('dom', args)
-        got.append(_combine(prog['rtype'], np.asarray(o['result'], np.int64).reshape(-1).tolist()))
+        got.append(_combine(prog['rtype'], np.asarray(o['result'], np.int64).reshape(-1).tolist()) +
+                   [int(ex.regs[ex.ri[f'g.{q}.{i}']]) for q, i, _v in prog.get('garr', [])])
     src = prog['src'].read_text() + '\n'
     for args in cases:
         call = ', '.join(_tern_value(n, p, args.get(n)) for n, p in prog['params'])
+        for q, i, v in prog.get('garr', []):            # (each case from the arrays' initial values)
+            src += f'{q}[{i}] = {v}\n'
         src += f'print("=", {prog["entry"]}({call}))\n'
+        if prog.get('garr'):
+            src += 'print("=G", ' + ', '.join(f'{q}[{i}]' for q, i, _v in prog['garr']) + ')\n'
     with tempfile.TemporaryDirectory(prefix='tlower_') as d:
         f = Path(d) / prog['src'].name
         f.write_text(src)
@@ -408,9 +417,10 @@ def fn_lockstep(prog, cases):
     if r.returncode:
         raise RuntimeError(f'interpreter failed:\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}')
     lines = [ln[2:] for ln in r.stdout.splitlines() if ln.startswith('= ')]
+    glines = [[int(x) for x in ln.split()[1:]] for ln in r.stdout.splitlines() if ln.startswith('=G ')]
     assert len(lines) == len(cases), (len(lines), len(cases))
     rt = prog['rtype']
-    for args, g, line in zip(cases, got, lines):
+    for kc, (args, g, line) in enumerate(zip(cases, got, lines)):
         dt, shape, want = _parse_value(line)
         if rt[0].startswith('tuple('):
             assert dt == 'tuple', (dt, rt)
@@ -421,5 +431,9 @@ def fn_lockstep(prog, cases):
             assert shape == tuple(int(x) for x in rt[2].split('x') if x), (shape, rt)
         else:
             assert dt is None, (dt, rt)
-        assert g == want, (prog['entry'], args, g, want)
-    return got
+        ng = len(prog.get('garr', []))
+        if ng:
+            assert g[len(g) - ng:] == glines[kc], ('globals', prog['entry'], args, g[len(g) - ng:], glines[kc])
+        assert g[:len(g) - ng] == want, (prog['entry'], args, g, want)
+    ng = len(prog.get('garr', []))
+    return [g[:len(g) - ng] for g in got]

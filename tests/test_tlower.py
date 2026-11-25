@@ -428,6 +428,15 @@ TRAINER = [  # (file, function, params): trainer functions that compile unchange
     ('examples/int_tensor.tern', 'sat32', [('x', T_('int64', [2, 3], -2**62, 2**62))]),
     ('examples/int_tensor.tern', 'pow2t', [('s', T_('int64', [4], 0, 62))]),
     ('examples/int_params.tern', 'fdiv', [('a', (0, 2**32)), ('b', ('K', 128))]),
+    ('examples/int_tensor.tern', 'satc', [('v', T_('int64', [2, 3], -2**34, 2**34))]),
+    ('examples/int_tensor.tern', 'addc', [('a', T_('int32', [2, 3])), ('b', T_('int32', [2, 3]))]),
+    ('examples/int_tensor.tern', 'sat_count', []),
+    ('examples/int_tensor.tern', 'silu_bwd', [('x', T_('int16', [2, 4], -8, 8)), ('dy', T_('int32', [2, 4])),
+                                              ('dtable', T_('int16', [65536]))]),
+    ('examples/int_tensor.tern', 'mul_bwd', [('a', T_('int16', [2, 4])), ('b', T_('int16', [2, 4])),
+                                             ('dy', T_('int32', [2, 4])), ('fa', ('K', 11)), ('fb', ('K', 11))]),
+    ('examples/int_tensor.tern', 'err_rescale', [('acc', T_('int32', [2, 3], -16256, 16256)),
+                                                 ('m', T_('int64', [2], 0, 2**31 - 1)), ('ws', (1, 2**24))]),
     ('examples/int_tensor.tern', 'qerr8', [('e', T_('int32', [3, 4], -(2**31 - 1), 2**31 - 1)), ('seed', ('K', 12345)),
                                            ('ctr', (0, 2**32 - 1))]),
     ('examples/int_tensor.tern', 'qerr8w', [('e', T_('int32', [3, 4], -(2**31 - 1), 2**31 - 1)),
@@ -444,8 +453,9 @@ TRAINER = [  # (file, function, params): trainer functions that compile unchange
 
 @pytest.mark.parametrize('case', TRAINER, ids=lambda c: c[1])
 def test_trainer_unchanged(case, tmp_path):
-    """the trainer's own tern functions, unchanged (finish16: data-dependent ifs over tensor maxima, a panic as a dom
-    check, trit-tensor &), equal to the interpreter"""
+    """the trainer's own tern functions, unchanged, equal to the interpreter (value and the module-global saturation
+    counter SAT, a register: satc / addc / silu_bwd / mul_bwd / err_rescale count into it, sat_count reads and resets
+    it; finish16: data-dependent ifs over tensor maxima, a panic as a dom check, trit-tensor &)"""
     src, fn, params = case
     p = X.compile_tick(src, fn, params, tmp_path, fn=True)
     X.fn_lockstep(p, _draws(params, random.Random(fn)))
