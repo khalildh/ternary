@@ -7,6 +7,11 @@ from pathlib import Path
 
 
 SOURCE_COMMIT = "2fecf70ecc312ded4cc3f2539e34b41436a2a5a0"
+SOURCE_SHA256 = {
+    "train": "89e882954c4da0366a1f05089451a2651f23a7a2be029a36ec06163b9fa7b1e7",
+    "valid": "a8ed3b053c3a346cbc641f35e90a39984926472fcfe620b91ea4def0a15582c5",
+    "test": "1148386d8514b39f0f73bcbd27874c37e2410046cade5de6370caaf360ffc4a9",
+}
 
 
 def main():
@@ -22,6 +27,7 @@ def main():
     for split in ("train", "valid", "test"):
         path = args.source / f"{split}.txt"
         source_hashes[split] = hashlib.sha256(path.read_bytes()).hexdigest()
+        assert source_hashes[split] == SOURCE_SHA256[split], split
         all_rows[split] = [line.split("\t") for line in path.read_text().splitlines()]
     entities = sorted({value for rows in all_rows.values() for row in rows for value in row[1:]})
     entity_id = {value: index for index, value in enumerate(entities)}
