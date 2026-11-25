@@ -581,3 +581,53 @@ fn show(s: Set, rule: fn(Feat) -> int, t: int, p: int, K: int, from: int, to: in
         print(line)
     }
 }
+
+# ---- the features as a vector (inputs of digits_net.tern) --------------------------------------------
+
+# The quantities the T1 rule compares, as small integers (percentages / 4, so 0..25; counts as they are), in the
+# order of FNAMES. Ends absent: their positions read 0.
+let FNAMES = ["holes", "hole_h", "hole_y", "ends", "top_y", "top_x", "bot_y", "bot_x", "top_w", "low_w",
+              "upper_l", "lowmid_r", "base_w", "low_two", "top_two", "aspect", "mid_l", "mass"]
+
+fn q(x: int) -> int { return fdiv(x + 2, 4) }
+
+fn fvec(f: Feat) -> list[int] {
+    let h = max(f.bottom - f.top + 1, 1)
+    let w = max(f.right - f.left + 1, 1)
+    let nh = min(len(f.holes), 2)
+    let hh = 0
+    let hy = 0
+    if nh >= 1 {
+        let ho = f.holes[0]
+        hh = fdiv(100 * (ho.bottom - ho.top + 1), h)
+        hy = fdiv(100 * (ho.rsum - ho.area * f.top), ho.area * h)
+    }
+    let e = end_pos(f)
+    let ne = min(len(e), 4)
+    let ty = 0
+    let tx = 0
+    let by = 0
+    let bx = 0
+    if ne > 0 {
+        ty = e[0].0
+        tx = e[0].1
+        by = e[len(e) - 1].0
+        bx = e[len(e) - 1].1
+    }
+    let l2 = 0
+    let ln = 0
+    for r in f.top + fdiv(h, 2)..f.bottom + 1 {
+        ln = ln + 1
+        if f.runs[r] >= 2 { l2 = l2 + 1 }
+    }
+    let t2 = 0
+    let tn = 0
+    for r in f.top..f.top + max(fdiv(h, 4), 1) {
+        tn = tn + 1
+        if f.runs[r] >= 2 { t2 = t2 + 1 }
+    }
+    return [nh, q(hh), q(hy), ne, q(ty), q(tx), q(by), q(bx), q(band(f, 0, 20)[2]), q(band(f, 50, 100)[2]),
+            q(band(f, 20, 45)[0]), q(band(f, 55, 75)[1]), q(band(f, 85, 100)[2]), q(fdiv(100 * l2, max(ln, 1))),
+            q(fdiv(100 * t2, max(tn, 1))), min(fdiv(10 * w, h), 25), q(band(f, 35, 60)[0]),
+            q(fdiv(100 * f.mass, w * h))]
+}
