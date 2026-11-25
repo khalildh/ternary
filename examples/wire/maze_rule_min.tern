@@ -1,10 +1,8 @@
 # A candidate maze rule (docs/looped_wire.md "Minimum circuits"): maze_rule.tern with its small pieces replaced by
 # the minimum circuits examples/wire/minsearch.tern found (class A: one hidden layer of trit-weight ReGLU units),
 # written with reglu / relu, which lower.tern compiles to one unit each. The originals stay as *_ref. The theorems
-# min_* prove each piece equal to its original on the inputs the block gives it (halt on every n >= 0); changed is
-# compared on all 189 of its inputs by test_looped.tern (its pieces multiply, and the prover cannot refute facts
-# like dp^2 + 1 <= 0 on its paths). maze_rule.tern's own theorems therefore hold for this rule on those inputs;
-# they are not repeated here, because through the multiplying pieces the prover cannot close them. Not the rule
+# min_* prove each piece equal to its original on the inputs the block gives it (halt on every n >= 0), so
+# maze_rule.tern's own theorems hold for this rule on those inputs. Not the rule
 # the block uses: `maze_loop verify examples/wire/maze_rule_min.tern` builds a block from it and checks it against
 # maze_rule.tern.
 #
@@ -163,40 +161,26 @@ theorem min_next_d(x) {
     requires x >= 0 & x <= 3
     ensures next_d(x) == next_d_ref(x)
 }
-theorem min_link_4_off(np) {
-    requires np == 0 | np == 1 | np == 2 | np == 3 | np == 4
-    ensures link(0, np, 4) == link_ref(0, np, 4)
+theorem min_link_4(npath, np) {
+    requires npath >= 0 & npath <= 1 & np >= 0 & np <= 4
+    ensures link(npath, np, 4) == link_ref(npath, np, 4)
 }
-theorem min_link_4_on(np) {
-    requires np == 0 | np == 1 | np == 2 | np == 3 | np == 4
-    ensures link(1, np, 4) == link_ref(1, np, 4)
+theorem min_link_3(npath, np) {
+    requires npath >= 0 & npath <= 1 & np >= 0 & np <= 4
+    ensures link(npath, np, 3) == link_ref(npath, np, 3)
 }
-theorem min_link_3_off(np) {
-    requires np == 0 | np == 1 | np == 2 | np == 3 | np == 4
-    ensures link(0, np, 3) == link_ref(0, np, 3)
+theorem min_link_2(npath, np) {
+    requires npath >= 0 & npath <= 1 & np >= 0 & np <= 4
+    ensures link(npath, np, 2) == link_ref(npath, np, 2)
 }
-theorem min_link_3_on(np) {
-    requires np == 0 | np == 1 | np == 2 | np == 3 | np == 4
-    ensures link(1, np, 3) == link_ref(1, np, 3)
+theorem min_link_1(npath, np) {
+    requires npath >= 0 & npath <= 1 & np >= 0 & np <= 4
+    ensures link(npath, np, 1) == link_ref(npath, np, 1)
 }
-theorem min_link_2_off(np) {
-    requires np == 0 | np == 1 | np == 2 | np == 3 | np == 4
-    ensures link(0, np, 2) == link_ref(0, np, 2)
+theorem min_changed(dd, dp, dpath) {
+    requires dd >= -3 & dd <= 3 & dp >= -4 & dp <= 4 & dpath >= -1 & dpath <= 1
+    ensures changed(dd, dp, dpath) == changed_ref(dd, dp, dpath)
 }
-theorem min_link_2_on(np) {
-    requires np == 0 | np == 1 | np == 2 | np == 3 | np == 4
-    ensures link(1, np, 2) == link_ref(1, np, 2)
-}
-theorem min_link_1_off(np) {
-    requires np == 0 | np == 1 | np == 2 | np == 3 | np == 4
-    ensures link(0, np, 1) == link_ref(0, np, 1)
-}
-theorem min_link_1_on(np) {
-    requires np == 0 | np == 1 | np == 2 | np == 3 | np == 4
-    ensures link(1, np, 1) == link_ref(1, np, 1)
-}
-# (changed has no theorem: its pieces multiply, and the prover cannot refute facts like dp^2 + 1 <= 0 that its
-# paths leave; examples/wire/test_looped.tern compares it with changed_ref on all 189 inputs)
 theorem min_halt(n) {
     requires n >= 0
     ensures halt(n) == halt_ref(n)
