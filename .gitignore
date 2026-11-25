@@ -34,3 +34,4 @@ examples/wire/search_block
 examples/wire/minsearch_cli
 examples/wire/digits
 examples/wire/hops_loop
+examples/wire/deduce_loop

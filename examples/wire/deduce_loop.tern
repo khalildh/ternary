@@ -1,0 +1,391 @@
+# A small looped language model that reasons in words (docs/deduce_loop.md): chained deduction in the style of
+# ProntoQA / ProsQA, posed in a ~40-word vocabulary, read by a looped transformer with no reasoning tokens.
+#
+#     every wumpus is a dumpus . every lorpus is a tumpus . every dumpus is a rompus . ... sam is a wumpus .
+#     is sam a rompus ?                                                    -> yes (two steps: wumpus, dumpus, rompus)
+#
+# The rules are shuffled, with a distractor chain whose categories are asked about for the "no" answers, so the model
+# has to read who is what, follow the chain from the fact for k steps and ignore the rest. Nothing is fixed: token and
+# position embeddings, attention and MLP are learned.
+#
+# The model: x0 = E[tok] + P[pos]; h_0 = 0; R passes of one shared block (or R different blocks: the untied baseline)
+#     u = h + x0 (the input injected every pass);  a = attention(rms(u));  u2 = u + a;  h' = h + a + mlp(rms(u2))
+# and the answer read at the "?" position: logits = h_R[-1] Wout. Block matrices are trits times their mean magnitude
+# (absmean, float latents, straight-through); embeddings and the readout are float. Adam. Hand-written backprop,
+# checked against finite differences by `gradcheck`.
+#
+#     uv run python -m tern.compiler examples/wire/deduce_loop.tern -o build/deduce_loop
+#     ./build/deduce_loop gradcheck                     # analytic vs numeric gradients (float weights)
+#     ./build/deduce_loop train ARM KTRAIN STEPS SEED   # ARM: loop (shared block, R drawn per batch), untied (R blocks)
+#     ./build/deduce_loop show                          # a few generated examples
+# Evaluation: fresh examples by depth k = 1..12, the looped model with R = k + 2 passes (and others), exact accuracy.
+
+let WORDS = ["every", "is", "a", ".", "?", "sam", "yes", "no",
+             "wumpus", "dumpus", "rompus", "yimpus", "lempus", "tumpus", "zumpus", "numpus", "gorpus", "sterpus",
+             "vumpus", "jompus", "brimpus", "shumpus", "lorpus", "grimpus", "impus", "fompus", "kerpus", "bompus",
+             "quimpus", "dripus", "fizpus", "hompus", "glimpus", "plorpus", "snipus", "torpus"]
+let NCAT = 28
+let CAT0 = 8
+let VOC = 36
+let D = 32
+let F = 64
+let LMAX = 200
+
+# ---- data -------------------------------------------------------------------------------------------------------
+
+type Ex = { toks: list[int], ans: int, depth: int }
+
+fn shuffled(n: int) -> list[int] {
+    let p: list[int] = []
+    for i in 0..n { push(p, i) }
+    for i in 0..n {
+        let j = rand_int(i, n - 1)
+        let t = p[i]
+        p[i] = p[j]
+        p[j] = t
+    }
+    return p
+}
+
+# depth k: the true chain has k + 1 + extra categories (the fact names its first), the distractor chain as many;
+# a "yes" asks for the chain's k-th category after the fact's, a "no" for one of the distractor chain's
+fn example(k: int) -> Ex { return example_n(k, k + 1 + rand_int(0, 2)) }
+
+# the same with chains of n categories (n >= k + 1): examples with equal n have equal lengths
+fn example_n(k: int, n: int) -> Ex {
+    let cats = shuffled(NCAT)
+    let rules: list[(int, int)] = []
+    for i in 0..n - 1 { push(rules, (cats[i], cats[i + 1])) }
+    for i in 0..n - 1 { push(rules, (cats[n + i], cats[n + i + 1])) }
+    shuffle(rules)
+    let toks: list[int] = []
+    for r in rules {
+        for w in [0, CAT0 + r.0, 1, 2, CAT0 + r.1, 3] { push(toks, w) }
+    }
+    for w in [5, 1, 2, CAT0 + cats[0], 3] { push(toks, w) }
+    let ans = rand_int(0, 1)
+    let target = cats[k]
+    if ans == 0 { target = cats[n + rand_int(0, n - 1)] }
+    for w in [1, 5, 2, CAT0 + target, 4] { push(toks, w) }
+    return Ex { toks: toks, ans: ans, depth: k }
+}
+
+fn text(e: Ex) -> str {
+    let s = ""
+    for t in e.toks { s = s + WORDS[t] + " " }
+    return s + "-> " + WORDS[7 - e.ans]
+}
+
+# ---- parameters: one flat list, P[0] E (VOC x D), P[1] positions (LMAX x D), P[2] readout (D x 2), then six per block
+# (wq, wk, wv, wo: D x D; w1: D x F; w2: F x D) at 3 + 6 b ... 8 + 6 b. Gradients have the same layout. ----------
+
+type Model = { ps: list[tensor[float64, 2]], nb: int, tern: logic }
+
+fn randm(r: int, c: int, s: float) -> tensor[float64, 2] {
+    let rows: list[list[float]] = []
+    for i in 0..r {
+        let row: list[float] = []
+        for j in 0..c { push(row, (rand_float() * 2.0 - 1.0) * s) }
+        push(rows, row)
+    }
+    return tensor(rows, "float64")
+}
+
+fn new_model(nblocks: int, tern: logic, seed: int) -> Model {
+    rand_seed(seed)
+    let s = 1.0 / sqrt(float(D))
+    let ps = [randm(VOC, D, 0.5), randm(LMAX, D, 0.1), randm(D, 2, 0.1)]
+    for i in 0..nblocks {
+        for x in [randm(D, D, s), randm(D, D, s), randm(D, D, s), randm(D, D, s), randm(D, F, s), randm(F, D, 1.0 / sqrt(float(F)))] {
+            push(ps, x)
+        }
+    }
+    return Model { ps: ps, nb: nblocks, tern: tern }
+}
+
+# the weight the forward uses: trits times the latent's mean magnitude (or the latent itself)
+fn eff(l: tensor[float64, 2], tern: logic) -> tensor[float64, 2] {
+    if tern == false { return l }
+    let al = tsum(tsum(abs(l))) / float(len(l) * len(l[0])) + 0.0000001
+    let t = cast(gt(l, al * 0.5), "float64") - cast(lt(l, al * -0.5), "float64")
+    return t * al
+}
+
+# the forward's weights: block b's six at 6 b .. 6 b + 5
+fn eff_all(md: Model) -> list[tensor[float64, 2]] {
+    let ws: list[tensor[float64, 2]] = []
+    for i in 3..len(md.ps) { push(ws, eff(md.ps[i], md.tern)) }
+    return ws
+}
+
+# ---- forward / backward -----------------------------------------------------------------------------------------
+
+fn col3(x: tensor[float64, 2]) -> tensor[float64, 3] { return reshape(x, [len(x), -1, 1]) }
+
+fn flat(x: tensor[float64, 3]) -> tensor[float64, 2] { return reshape(x, [-1, shape(x)[2]]) }
+
+fn rms(u: tensor[float64, 3]) -> (tensor[float64, 3], tensor[float64, 3]) {
+    let r = col3(tsqrt(tsum(u * u) / float(D) + 0.000001))
+    return (u / r, r)
+}
+
+fn rms_back(n: tensor[float64, 3], r: tensor[float64, 3], dn: tensor[float64, 3]) -> tensor[float64, 3] {
+    return (dn - n * col3(tsum(dn * n) / float(D))) / r
+}
+
+fn softmax3(s: tensor[float64, 3]) -> tensor[float64, 3] {
+    let e = texp(s - col3(tmax(s)))
+    return e / col3(tsum(e))
+}
+
+fn softmax2(s: tensor[float64, 2]) -> tensor[float64, 2] {
+    let e = texp(s - reshape(tmax(s), [-1, 1]))
+    return e / reshape(tsum(e), [-1, 1])
+}
+
+fn tr(x: tensor[float64, 3]) -> tensor[float64, 3] { return transpose(x, [0, 2, 1]) }
+
+# a batch [B, L, D]; saved per pass: u, n, r, q, k, v, att, a, n2, r2, z, g
+fn block_fwd(ws: list[tensor[float64, 2]], b: int, h: tensor[float64, 3], x0: tensor[float64, 3]) -> (tensor[float64, 3], list[tensor[float64, 3]]) {
+    let o6 = 6 * b
+    let u = h + x0
+    let (n, r) = rms(u)
+    let q = n @ ws[o6]
+    let k = n @ ws[o6 + 1]
+    let v = n @ ws[o6 + 2]
+    let att = softmax3((q @ tr(k)) / sqrt(float(D)))
+    let a = att @ v
+    let o = a @ ws[o6 + 3]
+    let u2 = u + o
+    let (n2, r2) = rms(u2)
+    let z = n2 @ ws[o6 + 4]
+    let g = max(z, 0.0)
+    let m = g @ ws[o6 + 5]
+    return (h + o + m, [u, n, r, q, k, v, att, a, n2, r2, z, g])
+}
+
+fn zero_grads(md: Model) -> list[tensor[float64, 2]] {
+    let gs: list[tensor[float64, 2]] = []
+    for p in md.ps { push(gs, p * 0.0) }
+    return gs
+}
+
+# backward of one pass of block b: dh' in, (dh, its part of dx0) out; weight gradients added into gs[3 + 6 b ..]
+fn block_back(ws: list[tensor[float64, 2]], b: int, sv: list[tensor[float64, 3]], dh1: tensor[float64, 3], gs: list[tensor[float64, 2]]) -> (tensor[float64, 3], tensor[float64, 3]) {
+    let o6 = 6 * b
+    let gi = 3 + o6
+    let n = sv[1]
+    let att = sv[6]
+    gs[gi + 5] = gs[gi + 5] + transpose(flat(sv[11])) @ flat(dh1)
+    let dz = (dh1 @ transpose(ws[o6 + 5])) * cast(gt(sv[10], 0.0), "float64")
+    gs[gi + 4] = gs[gi + 4] + transpose(flat(sv[8])) @ flat(dz)
+    let du2 = rms_back(sv[8], sv[9], dz @ transpose(ws[o6 + 4]))
+    let dout = dh1 + du2
+    gs[gi + 3] = gs[gi + 3] + transpose(flat(sv[7])) @ flat(dout)
+    let da = dout @ transpose(ws[o6 + 3])
+    let datt = da @ tr(sv[5])
+    let dv = tr(att) @ da
+    let ds = att * (datt - col3(tsum(att * datt))) / sqrt(float(D))
+    let dq = ds @ sv[4]
+    let dk = tr(ds) @ sv[3]
+    let nf = transpose(flat(n))
+    gs[gi] = gs[gi] + nf @ flat(dq)
+    gs[gi + 1] = gs[gi + 1] + nf @ flat(dk)
+    gs[gi + 2] = gs[gi + 2] + nf @ flat(dv)
+    let dn = dq @ transpose(ws[o6]) + dk @ transpose(ws[o6 + 1]) + dv @ transpose(ws[o6 + 2])
+    let du = du2 + rms_back(n, sv[2], dn)
+    return (dh1 + du, du)
+}
+
+# a batch of examples of equal length, R passes (pass t uses block min(t, nb - 1)): (summed loss, right answers)
+fn run(md: Model, ws: list[tensor[float64, 2]], exs: list[Ex], R: int, gs: list[tensor[float64, 2]], back: logic) -> (float, int) {
+    let B = len(exs)
+    let L = len(exs[0].toks)
+    let flat_toks: list[int] = []
+    let pos: list[int] = []
+    let lasti: list[int] = []
+    for i in 0..B {
+        for j in 0..L {
+            push(flat_toks, exs[i].toks[j])
+            push(pos, j)
+        }
+        push(lasti, i * L + L - 1)
+    }
+    let ti = tensor(flat_toks, "int64")
+    let pi = tensor(pos, "int64")
+    let li = tensor(lasti, "int64")
+    let x0 = reshape(take(md.ps[0], ti) + take(md.ps[1], pi), [B, L, D])
+    let h = zeros("float64", [B, L, D])
+    let svs: list[list[tensor[float64, 3]]] = []
+    for t in 0..R {
+        let (h1, sv) = block_fwd(ws, min(t, md.nb - 1), h, x0)
+        push(svs, sv)
+        h = h1
+    }
+    let last = take(flat(h), li)
+    let pr = softmax2(last @ md.ps[2])
+    let pf = to_floats(pr)
+    let loss = 0.0
+    let right = 0
+    let dl: list[list[float]] = []
+    for i in 0..B {
+        let y = exs[i].ans
+        loss = loss - log(pf[2 * i + y] + 0.000000001)
+        if (pf[2 * i + 1] > pf[2 * i]) == (y == 1) { right = right + 1 }
+        let row = [pf[2 * i], pf[2 * i + 1]]
+        row[y] = row[y] - 1.0
+        push(dl, row)
+    }
+    if back {
+        let dlog = tensor(dl, "float64")
+        gs[2] = gs[2] + transpose(last) @ dlog
+        let dlast = dlog @ transpose(md.ps[2])
+        let dh = reshape(scatter_add(zeros("float64", [B * L, D]), li, dlast), [B, L, D])
+        let dx0 = zeros("float64", [B, L, D])
+        let t = R - 1
+        while t >= 0 {
+            let (dhp, du) = block_back(ws, min(t, md.nb - 1), svs[t], dh, gs)
+            dh = dhp
+            dx0 = dx0 + du
+            t = t - 1
+        }
+        let dxf = flat(dx0)
+        gs[0] = scatter_add(gs[0], ti, dxf)
+        gs[1] = scatter_add(gs[1], pi, dxf)
+    }
+    return (loss, right)
+}
+
+# ---- Adam -------------------------------------------------------------------------------------------------------
+
+type Adam = { m: list[tensor[float64, 2]], v: list[tensor[float64, 2]], t: list[int] }
+
+fn adam_new(md: Model) -> Adam { return Adam { m: zero_grads(md), v: zero_grads(md), t: [0] } }
+
+fn adam_step(md: Model, ad: Adam, gs: list[tensor[float64, 2]], lr: float, scale: float) {
+    ad.t[0] = ad.t[0] + 1
+    let t = float(ad.t[0])
+    for i in 0..len(md.ps) {
+        let gi = gs[i] * scale
+        ad.m[i] = ad.m[i] * 0.9 + gi * 0.1
+        ad.v[i] = ad.v[i] * 0.999 + gi * gi * 0.001
+        let mh = ad.m[i] / (1.0 - pow(0.9, t))
+        let vh = ad.v[i] / (1.0 - pow(0.999, t))
+        md.ps[i] = md.ps[i] - mh * lr / (tsqrt(vh) + 0.00000001)
+    }
+}
+
+# ---- training and evaluation ------------------------------------------------------------------------------------
+
+# n queries of depth k (chains of k + 2), in batches of 50
+fn accuracy(md: Model, k: int, R: int, n: int) -> int {
+    let ws = eff_all(md)
+    let g = zero_grads(md)
+    let right = 0
+    let done = 0
+    while done < n {
+        let exs: list[Ex] = []
+        for i in 0..50 { push(exs, example_n(k, k + 2)) }
+        let (_l, r) = run(md, ws, exs, R, g, false)
+        right = right + r
+        done = done + 50
+    }
+    return right
+}
+
+fn main() {
+    let a = args()
+    if a[0] == "show" {
+        rand_seed(1)
+        for k in [1, 2, 4] { print(text(example(k))) }
+        return ()
+    }
+    if a[0] == "gradcheck" {
+        let md = new_model(1, false, 3)
+        rand_seed(5)
+        let ex = example_n(2, 4)
+        let exs = [ex, example_n(1, 4)]
+        let g = zero_grads(md)
+        let R = 3
+        run(md, eff_all(md), exs, R, g, true)
+        let worst = 0.0
+        for pi in 0..9 {
+            let rows = len(md.ps[pi])
+            let cols = len(md.ps[pi][0])
+            for trial in 0..3 {
+                let r = rand_int(0, rows - 1)
+                let c = rand_int(0, cols - 1)
+                if pi == 0 { r = ex.toks[rand_int(0, len(ex.toks) - 1)] }
+                if pi == 1 { r = rand_int(0, len(ex.toks) - 1) }
+                let keep = md.ps[pi]
+                let base = to_floats(keep)
+                let eps = 0.0001
+                let up = base[0..len(base)]
+                up[r * cols + c] = up[r * cols + c] + eps
+                let dn = base[0..len(base)]
+                dn[r * cols + c] = dn[r * cols + c] - eps
+                md.ps[pi] = reshape(tensor_of(up), [rows, cols])
+                let (lu, _a) = run(md, eff_all(md), exs, R, zero_grads(md), false)
+                md.ps[pi] = reshape(tensor_of(dn), [rows, cols])
+                let (ld, _b) = run(md, eff_all(md), exs, R, zero_grads(md), false)
+                md.ps[pi] = keep
+                let num = (lu - ld) / (2.0 * eps)
+                let ana = to_floats(g[pi])[r * cols + c]
+                let rel = abs(num - ana) / (abs(num) + abs(ana) + 0.00000001)
+                if rel > worst { worst = rel }
+                print(format("  param {} [{}, {}]: numeric {}, analytic {}", pi, r, c, num, ana))
+            }
+        }
+        print(format("worst relative error {}", worst))
+        return ()
+    }
+    if a[0] == "train" {
+        let arm = a[1]
+        let ktrain = parse_int(a[2])
+        let nsteps = parse_int(a[3])
+        let seed = parse_int(a[4])
+        let rtrain = ktrain + 2
+        # a trailing "f" on the arm (loopf, untiedf): float weights instead of trits
+        let tern = true
+        if arm == "loopf" || arm == "untiedf" { tern = false }
+        if arm == "loopf" { arm = "loop" }
+        if arm == "untiedf" { arm = "untied" }
+        let nb = 1
+        if arm == "untied" { nb = rtrain }
+        let md = new_model(nb, tern, seed)
+        let ad = adam_new(md)
+        let B = 32
+        let t0 = clock_ns()
+        for it in 0..nsteps {
+            let ws = eff_all(md)
+            let g = zero_grads(md)
+            # the looped arm draws the number of passes per batch (at least the depth curriculum needs: k + 1)
+            let kmax = min(ktrain, 1 + (it * ktrain) / max(nsteps / 2, 1))
+            let R = rtrain
+            if arm == "loop" { R = rand_int(kmax + 1, rtrain + 2) }
+            let n = kmax + 1 + rand_int(0, 2)
+            let exs: list[Ex] = []
+            for bi in 0..B { push(exs, example_n(rand_int(1, kmax), n)) }
+            let (loss, right) = run(md, ws, exs, R, g, true)
+            adam_step(md, ad, g, 0.002, 1.0 / float(B))
+            if (it + 1) % 250 == 0 {
+                print(format("  step {}: loss {}, batch {} / {}, k <= {}", it + 1, loss / float(B), right, B, kmax))
+            }
+        }
+        print(format("{} {} (trained on k <= {}, R = {}), {} steps in {} s, seed {}", arm, md.tern, ktrain, rtrain, nsteps,
+                     (clock_ns() - t0) / 1000000000, seed))
+        rand_seed(777000 + seed)
+        let line = "accuracy by depth k (500 each):"
+        for k in [1, 2, 3, 4, 6, 8, 10] {
+            if arm == "untied" {
+                line = line + format("  {}: {}", k, accuracy(md, k, rtrain, 500) / 5)
+            } else {
+                line = line + format("  {}: {} (R={}) {} (R={})", k, accuracy(md, k, rtrain, 500) / 5, rtrain,
+                                     accuracy(md, k, k + 2, 500) / 5, k + 2)
+            }
+        }
+        print(line)
+    }
+}
+
+main()
