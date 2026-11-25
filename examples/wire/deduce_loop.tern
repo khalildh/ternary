@@ -23,10 +23,11 @@
 let WORDS = ["every", "is", "a", ".", "?", "sam", "yes", "no",
              "wumpus", "dumpus", "rompus", "yimpus", "lempus", "tumpus", "zumpus", "numpus", "gorpus", "sterpus",
              "vumpus", "jompus", "brimpus", "shumpus", "lorpus", "grimpus", "impus", "fompus", "kerpus", "bompus",
-             "quimpus", "dripus", "fizpus", "hompus", "glimpus", "plorpus", "snipus", "torpus"]
+             "quimpus", "dripus", "fizpus", "hompus", "glimpus", "plorpus", "snipus", "torpus", "none"]
 let NCAT = 28
 let CAT0 = 8
-let VOC = 36
+let VOC = 37
+let NONE = 36
 let D = 32
 let F = 64
 let LMAX = 200
@@ -79,7 +80,10 @@ fn text(e: Ex) -> str {
 # ---- parameters: one flat list, P[0] E (VOC x D), P[1] positions (LMAX x D), P[2] readout (D x 2), then six per block
 # (wq, wk, wv, wo: D x D; w1: D x F; w2: F x D) at 3 + 6 b ... 8 + 6 b. Gradients have the same layout. ----------
 
-type Model = { ps: list[tensor[float64, 2]], nb: int, tern: logic }
+# ctx: the step model's extra input, one embedding table C (P[3 + 6 nb], (VOC + 1) x D; row VOC before the start)
+# added for the tokens 2 and 3 positions back: a fixed local-context feature, so a rule's object ("every X is a Y":
+# Y, 3 after X) carries its subject and the query's last word ("every C is a": a, 2 after C) its category
+type Model = { ps: list[tensor[float64, 2]], nb: int, tern: logic, ctx: logic }
 
 fn randm(r: int, c: int, s: float) -> tensor[float64, 2] {
     let rows: list[list[float]] = []
@@ -91,16 +95,19 @@ fn randm(r: int, c: int, s: float) -> tensor[float64, 2] {
     return tensor(rows, "float64")
 }
 
-fn new_model(nblocks: int, tern: logic, seed: int) -> Model {
+fn new_model(nblocks: int, tern: logic, seed: int) -> Model { return new_model_out(nblocks, tern, seed, 2) }
+
+# nout: the readout's classes (2: yes / no; VOC: the next word)
+fn new_model_out(nblocks: int, tern: logic, seed: int, nout: int) -> Model {
     rand_seed(seed)
     let s = 1.0 / sqrt(float(D))
-    let ps = [randm(VOC, D, 0.5), randm(LMAX, D, 0.1), randm(D, 2, 0.1)]
+    let ps = [randm(VOC, D, 0.5), randm(LMAX, D, 0.1), randm(D, nout, 0.1)]
     for i in 0..nblocks {
         for x in [randm(D, D, s), randm(D, D, s), randm(D, D, s), randm(D, D, s), randm(D, F, s), randm(F, D, 1.0 / sqrt(float(F)))] {
             push(ps, x)
         }
     }
-    return Model { ps: ps, nb: nblocks, tern: tern }
+    return Model { ps: ps, nb: nblocks, tern: tern, ctx: false }
 }
 
 # the weight the forward uses: trits times the latent's mean magnitude (or the latent itself)
@@ -114,7 +121,7 @@ fn eff(l: tensor[float64, 2], tern: logic) -> tensor[float64, 2] {
 # the forward's weights: block b's six at 6 b .. 6 b + 5
 fn eff_all(md: Model) -> list[tensor[float64, 2]] {
     let ws: list[tensor[float64, 2]] = []
-    for i in 3..len(md.ps) { push(ws, eff(md.ps[i], md.tern)) }
+    for i in 3..3 + 6 * md.nb { push(ws, eff(md.ps[i], md.tern)) }
     return ws
 }
 
@@ -199,6 +206,12 @@ fn block_back(ws: list[tensor[float64, 2]], b: int, sv: list[tensor[float64, 3]]
 
 # a batch of examples of equal length, R passes (pass t uses block min(t, nb - 1)): (summed loss, right answers)
 fn run(md: Model, ws: list[tensor[float64, 2]], exs: list[Ex], R: int, gs: list[tensor[float64, 2]], back: logic) -> (float, int) {
+    let unused: list[int] = []
+    return run_p(md, ws, exs, R, gs, back, unused)
+}
+
+# the same, the predicted classes pushed onto preds_out
+fn run_p(md: Model, ws: list[tensor[float64, 2]], exs: list[Ex], R: int, gs: list[tensor[float64, 2]], back: logic, preds_out: list[int]) -> (float, int) {
     let B = len(exs)
     let L = len(exs[0].toks)
     let flat_toks: list[int] = []
@@ -213,8 +226,20 @@ fn run(md: Model, ws: list[tensor[float64, 2]], exs: list[Ex], R: int, gs: list[
     }
     let ti = tensor(flat_toks, "int64")
     let pi = tensor(pos, "int64")
+    let back3: list[int] = []
+    let back2: list[int] = []
+    for i in 0..B {
+        for j in 0..L {
+            if j >= 3 { push(back3, exs[i].toks[j - 3]) } else { push(back3, VOC) }
+            if j >= 2 { push(back2, exs[i].toks[j - 2]) } else { push(back2, VOC) }
+        }
+    }
+    let bi3 = tensor(back3, "int64")
+    let bi2 = tensor(back2, "int64")
     let li = tensor(lasti, "int64")
-    let x0 = reshape(take(md.ps[0], ti) + take(md.ps[1], pi), [B, L, D])
+    let xe = take(md.ps[0], ti) + take(md.ps[1], pi)
+    if md.ctx { xe = xe + take(md.ps[3 + 6 * md.nb], bi3) + take(md.ps[3 + 6 * md.nb], bi2) }
+    let x0 = reshape(xe, [B, L, D])
     let h = zeros("float64", [B, L, D])
     let svs: list[list[tensor[float64, 3]]] = []
     for t in 0..R {
@@ -227,12 +252,19 @@ fn run(md: Model, ws: list[tensor[float64, 2]], exs: list[Ex], R: int, gs: list[
     let pf = to_floats(pr)
     let loss = 0.0
     let right = 0
+    let NO = shape(md.ps[2])[1]
     let dl: list[list[float]] = []
     for i in 0..B {
         let y = exs[i].ans
-        loss = loss - log(pf[2 * i + y] + 0.000000001)
-        if (pf[2 * i + 1] > pf[2 * i]) == (y == 1) { right = right + 1 }
-        let row = [pf[2 * i], pf[2 * i + 1]]
+        loss = loss - log(pf[NO * i + y] + 0.000000001)
+        let row: list[float] = []
+        let best = 0
+        for c in 0..NO {
+            push(row, pf[NO * i + c])
+            if pf[NO * i + c] > pf[NO * i + best] { best = c }
+        }
+        if best == y { right = right + 1 }
+        push(preds_out, best)
         row[y] = row[y] - 1.0
         push(dl, row)
     }
@@ -252,6 +284,7 @@ fn run(md: Model, ws: list[tensor[float64, 2]], exs: list[Ex], R: int, gs: list[
         let dxf = flat(dx0)
         gs[0] = scatter_add(gs[0], ti, dxf)
         gs[1] = scatter_add(gs[1], pi, dxf)
+        if md.ctx { gs[3 + 6 * md.nb] = scatter_add(scatter_add(gs[3 + 6 * md.nb], bi3, dxf), bi2, dxf) }
     }
     return (loss, right)
 }
@@ -293,8 +326,142 @@ fn accuracy(md: Model, k: int, R: int, n: int) -> int {
     return right
 }
 
+# ---- the step model: complete "every C is a" from the rules (the next category, or "none" at a chain's end) ----------
+#
+# One step of the deduction is next-word prediction in context: given the shuffled rules of two chains of n categories
+# and the query "every C is a", the next word is C's successor, or "none" if no rule starts at C. A 2-layer transformer
+# (untied blocks) is trained on that with plain cross-entropy over the vocabulary. The reasoning is the loop around it:
+# for "is sam a T ?" start at the fact's category and apply the step until it reaches T (yes) or says "none" (no),
+# each pass writing one word, so a step that is right is right at any depth.
+
+type Chains = { rules: list[int], cats: list[int], n: int }
+
+fn chains(n: int) -> Chains {
+    let cats = shuffled(NCAT)
+    let rules: list[(int, int)] = []
+    for i in 0..n - 1 { push(rules, (cats[i], cats[i + 1])) }
+    for i in 0..n - 1 { push(rules, (cats[n + i], cats[n + i + 1])) }
+    shuffle(rules)
+    let toks: list[int] = []
+    for r in rules {
+        for w in [0, CAT0 + r.0, 1, 2, CAT0 + r.1, 3] { push(toks, w) }
+    }
+    return Chains { rules: toks, cats: cats, n: n }
+}
+
+fn succ(ch: Chains, c: int) -> int {
+    for i in 0..2 * ch.n {
+        if ch.cats[i] == c {
+            if i == ch.n - 1 || i == 2 * ch.n - 1 { return NONE }
+            return CAT0 + ch.cats[i + 1]
+        }
+    }
+    return NONE
+}
+
+fn query(ch: Chains, c: int) -> list[int] {
+    let t = ch.rules[0..len(ch.rules)]
+    for w in [0, CAT0 + c, 1, 2] { push(t, w) }
+    return t
+}
+
+fn step_example(n: int) -> Ex {
+    let ch = chains(n)
+    let c = ch.cats[rand_int(0, 2 * n - 1)]
+    return Ex { toks: query(ch, c), ans: succ(ch, c), depth: 1 }
+}
+
+# the reasoning loop on m questions of depth k (chains of k + 2; half yes, half no): (right answers, steps all right)
+fn reason(md: Model, k: int, m: int) -> (int, int) {
+    let ws = eff_all(md)
+    let g = zero_grads(md)
+    let right = 0
+    let clean = 0
+    for q in 0..m {
+        let ch = chains(k + 2)
+        let yes = q % 2 == 0
+        let target = ch.cats[k]
+        if yes == false { target = ch.cats[k + 2 + rand_int(0, k + 1)] }
+        let c = ch.cats[0]
+        let said = false
+        let ok = true
+        let steps = 0
+        let done = false
+        while done == false && steps < 2 * (k + 2) {
+            let preds: list[int] = []
+            run_p(md, ws, [Ex { toks: query(ch, c), ans: 0, depth: 0 }], 2, g, false, preds)
+            if preds[0] != succ(ch, c) { ok = false }
+            steps = steps + 1
+            if preds[0] == NONE || preds[0] < CAT0 {
+                done = true
+            } else {
+                c = preds[0] - CAT0
+                if c == target {
+                    said = true
+                    done = true
+                }
+            }
+        }
+        if said == yes { right = right + 1 }
+        if ok { clean = clean + 1 }
+    }
+    return (right, clean)
+}
+
+fn step_model(seed: int, tern: logic) -> Model {
+    let m0 = new_model_out(2, tern, seed, VOC)
+    let ps = m0.ps
+    push(ps, randm(VOC + 1, D, 0.5))
+    return Model { ps: ps, nb: 2, tern: tern, ctx: true }
+}
+
+fn step_train(nsteps: int, seed: int, tern: logic, nmax: int) {
+    let md = step_model(seed, tern)
+    let ad = adam_new(md)
+    let B = 32
+    let t0 = clock_ns()
+    for it in 0..nsteps {
+        let ws = eff_all(md)
+        let g = zero_grads(md)
+        # a curriculum on the number of rules: chains of 2 categories first, up to nmax by 60% of the steps, all
+        # smaller sizes kept in the mix
+        let cur = min(nmax, 2 + (it * (nmax - 2)) / max((nsteps * 6) / 10, 1))
+        let n = rand_int(2, cur)
+        let exs: list[Ex] = []
+        for bi in 0..B { push(exs, step_example(n)) }
+        let (loss, right) = run(md, ws, exs, 2, g, true)
+        adam_step(md, ad, g, 0.002, 1.0 / float(B))
+        if (it + 1) % 500 == 0 { print(format("  step {}: loss {}, batch {} / {}, chains up to {}", it + 1, loss / float(B), right, B, cur)) }
+    }
+    print(format("step model (2 blocks, trits {}): {} steps in {} s, seed {}", tern, nsteps, (clock_ns() - t0) / 1000000000, seed))
+    rand_seed(888000 + seed)
+    let sr = 0
+    let sn = 0
+    for t in 0..20 {
+        let exs: list[Ex] = []
+        let n = rand_int(2, 14)
+        for i in 0..50 { push(exs, step_example(n)) }
+        let (_l, r) = run(md, eff_all(md), exs, 2, zero_grads(md), false)
+        sr = sr + r
+        sn = sn + 50
+    }
+    print(format("one step (next category or none), fresh rules: {} / {}", sr, sn))
+    let line = "deduction by depth (200 questions each, half yes): "
+    for k in [1, 2, 3, 4, 6, 8, 10, 12] {
+        let (r, c) = reason(md, k, 200)
+        line = line + format(" {}: {}% ({}% all steps right)", k, r / 2, c / 2)
+    }
+    print(line)
+}
+
 fn main() {
     let a = args()
+    if a[0] == "step" {
+        # step STEPS SEED [float]: the step model and the reasoning loop around it
+        # step STEPS SEED NMAX [float]
+        step_train(parse_int(a[1]), parse_int(a[2]), len(a) < 5, parse_int(a[3]))
+        return ()
+    }
     if a[0] == "show" {
         rand_seed(1)
         for k in [1, 2, 4] { print(text(example(k))) }
@@ -305,17 +472,25 @@ fn main() {
         rand_seed(5)
         let ex = example_n(2, 4)
         let exs = [ex, example_n(1, 4)]
+        if len(a) > 1 {
+            # gradcheck step: the step model (2 blocks, the context embedding, the vocabulary readout)
+            md = step_model(3, false)
+            ex = step_example(4)
+            let ex2 = step_example(4)
+            exs = [ex, ex2]
+        }
         let g = zero_grads(md)
         let R = 3
         run(md, eff_all(md), exs, R, g, true)
         let worst = 0.0
-        for pi in 0..9 {
+        for pi in 0..len(md.ps) {
             let rows = len(md.ps[pi])
             let cols = len(md.ps[pi][0])
             for trial in 0..3 {
                 let r = rand_int(0, rows - 1)
                 let c = rand_int(0, cols - 1)
                 if pi == 0 { r = ex.toks[rand_int(0, len(ex.toks) - 1)] }
+                if pi == 3 + 6 * md.nb { r = ex.toks[rand_int(0, len(ex.toks) - 4)] }
                 if pi == 1 { r = rand_int(0, len(ex.toks) - 1) }
                 let keep = md.ps[pi]
                 let base = to_floats(keep)
