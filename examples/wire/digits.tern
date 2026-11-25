@@ -1,0 +1,61 @@
+# Handwritten digits with written rules (docs/written_digits.md): the command line over digits_lib.tern.
+#
+#     uv run python -m tern.compiler examples/wire/digits.tern   # run from the repository root (reads data/mnist)
+#     ./examples/wire/digits t0 [N]          # T0 (written without looking at data) on train[:N] and the test set
+#     ./examples/wire/digits dev             # T1 on the development and validation parts of train
+#     ./examples/wire/digits t1              # T1 on the test set (read once T1 was frozen)
+#     ./examples/wire/digits show RULE TRUE PRED [K]   # misclassified training images as ASCII
+#     ./examples/wire/digits ends            # skeleton endpoints per class
+import digits_lib
+from digits_lib import Set, Feat
+
+fn main() {
+    let a = args()
+    let n = 10000
+    if len(a) > 1 && a[0] == "t0" { n = parse_int(a[1]) }
+    let train = digits_lib.read_set("train")
+    let test = digits_lib.read_set("t10k")
+    if len(a) > 0 && a[0] == "show" {
+        # show RULE TRUE PRED [K]: training images 0..50000 (the development part)
+        let rule = digits_lib.t0
+        if a[1] == "t1" { rule = digits_lib.t1 }
+        let K = 6
+        if len(a) > 4 { K = parse_int(a[4]) }
+        digits_lib.show(train, rule, parse_int(a[2]), parse_int(a[3]), K, 0, 50000)
+        return ()
+    }
+    if a[0] == "ends" {
+        # how many skeleton endpoints each class has, train[:5000]
+        let m: list[list[int]] = []
+        for i in 0..10 { push(m, [0, 0, 0, 0, 0, 0]) }
+        for k in 0..5000 {
+            let e = min(len(digits_lib.features(digits_lib.grid(train, k)).ends), 5)
+            m[train.lab[k]][e] = m[train.lab[k]][e] + 1
+        }
+        print("endpoints   0     1     2     3     4     5+")
+        for i in 0..10 {
+            let row = format("digit {}     ", i)
+            for e in 0..6 { row = row + digits_lib.pad(m[i][e], 6) }
+            print(row)
+        }
+        return ()
+    }
+    if a[0] == "dev" {
+        # T1 while it is revised: the images looked at (train[:50000], shown by `show`) and the validation part
+        # (train[50000:]: never shown, but thresholds were compared on its score, so it is not a clean held-out set)
+        digits_lib.report("T1 on train[:20000] (development)", digits_lib.confusion_range(train, 0, 20000, digits_lib.t1))
+        digits_lib.report("T1 on train[50000:] (validation)", digits_lib.confusion_range(train, 50000, 60000, digits_lib.t1))
+        return ()
+    }
+    if a[0] == "t1" {
+        # the test set, read once T1 was frozen
+        digits_lib.report("T1 on test (10,000)", digits_lib.confusion(test, test.n, digits_lib.t1))
+        return ()
+    }
+    if len(a) == 0 || a[0] == "t0" {
+        digits_lib.report(format("T0 on train[:{}]", n), digits_lib.confusion(train, n, digits_lib.t0))
+        digits_lib.report("T0 on test (10,000)", digits_lib.confusion(test, test.n, digits_lib.t0))
+    }
+}
+
+main()

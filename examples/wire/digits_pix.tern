@@ -1,0 +1,208 @@
+# Handwritten digits from pixels, learned and read back (docs/written_digits.md): a ternary MLP on the 784 pixels,
+# trained with integer backprop and the latent-free trit update, then rebuilt as a wire circuit (every unit
+# (trits . wires) * relu(trits . wires)) and decompiled into tern by decompile.tern on the data domain (all 70,000
+# MNIST images), checked exact on every image. The pixel counterpart of digits_net.tern (written features).
+#
+#     uv run python -m tern.compiler examples/wire/digits_pix.tern -o build/digits_pix   # run from the repository root
+#     ./build/digits_pix train H STEPS SEED OUT     # train, report validation (train[50000:]), save OUT_w1.npy / _w2.npy
+#     ./build/digits_pix test OUT                   # the test set (read once)
+#     ./build/digits_pix decompile OUT [SRC]        # the net as a wire circuit, decompiled; lift check on every image
+#
+# The net (integers throughout; x: pixels 0..127, wt1: 784 x H trits, wt2: H x 10 trits):
+#     p = x wt1,  c = H p - rowsum(p)  (the centered pre-activation, affine),  h = relu(c),  z = h wt2
+# Training: straight-through backprop of the multiclass hinge sum_{j != y} relu(z_j - z_y + m) (m = rowsum(h) / 8),
+# the gradients fed to trit_update (as evo_boost_deep.tern's backprop baseline, with a ReLU for its trit activation).
+# Split: train[:50000] for training, train[50000:] for validation, the test set read once.
+import trit_update as U
+import wire
+import decompile as dc
+import digits_lib
+from wire import Circuit
+
+let ETA = 10000
+let GAMMA = 10
+let B = 128
+let NTR = 50000
+let CLS = trange(10)
+
+fn bits(x) {
+    let n = 0
+    let v = x
+    while v > 0 {
+        v = bit_shr(v, 1)
+        n = n + 1
+    }
+    return n
+}
+
+fn fit30(G) {
+    let s = max(0, bits(tmax(tmax(abs(G)))) - 30)
+    if s == 0 { return G }
+    return rshr(G, s)
+}
+
+fn mask(m) { return cast(m, "int64") }
+
+fn col(z, onehot) { return reshape(tsum(z * onehot), [len(z), 1]) }
+
+# pixels 0..127 (the byte halved), images from..to as rows
+fn pixels(s: digits_lib.Set, from: int, to: int) -> tensor[int64, 2] {
+    let px = tensor_of(s.px[from * 784..to * 784])
+    return reshape(floordiv(px, 2), [to - from, 784])
+}
+
+fn labels(s: digits_lib.Set, from: int, to: int) -> tensor[int64, 1] { return tensor_of(s.lab[from..to]) }
+
+fn forward(x, wt1, wt2, H) {
+    let p = x @ wt1
+    let c = p * H - reshape(tsum(p), [len(p), 1])
+    let h = max(c, 0)
+    return (c, h, h @ wt2)
+}
+
+fn correct(x, y, wt1, wt2, H) -> int {
+    let (_c, _h, z) = forward(x, wt1, wt2, H)
+    return tsum(cast(eq(targmax(z), y), "int64"))
+}
+
+fn predict(x, wt1, wt2, H) -> ints {
+    let (_c, _h, z) = forward(x, wt1, wt2, H)
+    return to_ints(targmax(z))
+}
+
+fn steps(r, a) {                 # +1 / -1 with probability a / 2^33 each, else 0
+    return cast(lt(r, a / 2), "int64") * 2 - cast(lt(r, a), "int64")
+}
+
+fn train(X, Y, XV, YV, H: int, nsteps: int, seed: int) -> (tensor[ptrit, 2], tensor[ptrit, 2]) {
+    let A0 = 2863311531          # 2/3 nonzero at init
+    let wt1 = cast(steps(rand32([784, H], seed, 0), A0), "ptrit")
+    let wt2 = cast(steps(rand32([H, 10], seed + 10, 0), A0), "ptrit")
+    let S1 = U.state_frac(wt1, seed + 3, 5)
+    let S2 = U.state_frac(wt2, seed + 13, 5)
+    let N = len(X)
+    for t in 0..nsteps {
+        let r = rand32([B], seed + 2, t)
+        let b = r - floordiv(r, N) * N
+        let x = take(X, b)
+        let y = take(Y, b)
+        let oy = cast(eq(reshape(y, [B, 1]), CLS), "int64")
+        let (c, h, z) = forward(x, wt1, wt2, H)
+        let m = rshr(reshape(tsum(h), [B, 1]), 3)
+        let zy = col(z, oy)
+        let act = mask(gt(z - zy + m, 0)) * (1 - oy)
+        let gz = act - oy * reshape(tsum(act), [B, 1])
+        let G2 = fit30(transpose(h) @ gz)
+        let gc = (gz @ transpose(cast(wt2, "int64"))) * mask(gt(c, 0))
+        let gp = gc * H - reshape(tsum(gc), [B, 1])
+        let G1 = fit30(transpose(x) @ gp)
+        U.update(wt1, S1, G1, ETA, GAMMA)
+        U.update(wt2, S2, G2, ETA, GAMMA)
+        if (t + 1) % 1000 == 0 {
+            let loss = tsum(tsum(max(z - zy + m, 0) * (1 - oy)))
+            print(format("  step {}: batch hinge {}, validation {} / {}", t + 1, loss, correct(XV, YV, wt1, wt2, H), len(YV)))
+        }
+    }
+    return (wt1, wt2)
+}
+
+# ---- the net as a wire circuit ------------------------------------------------------------------------------------
+
+# inputs x0..x783; p_k = sum of trits . x (plain sums); s = sum_k p_k; c_k = H p_k - s; h_k = relu(c_k);
+# z_j = sum_k wt2[k, j] h_k. Integer coefficients (H) become wire's balanced-ternary ladders, which the decompiler
+# folds back.
+fn circuit(wt1, wt2, H: int) -> (Circuit, list[int]) {
+    let c = wire.w_new()
+    let xs: list[int] = []
+    for i in 0..784 { push(xs, wire.w_input(c)) }
+    let w1 = to_ints(cast(wt1, "int64"))
+    let w2 = to_ints(cast(wt2, "int64"))
+    let ps: list[int] = []
+    for k in 0..H {
+        let terms: list[(int, int)] = []
+        for i in 0..784 {
+            let t = w1[i * H + k]
+            if t != 0 { push(terms, (xs[i], t)) }
+        }
+        push(ps, wire.w_lin(c, terms, 0))
+    }
+    let s = wire.w_sum(c, ps)
+    let hs: list[int] = []
+    for k in 0..H { push(hs, wire.w_relu(c, wire.w_lin(c, [(ps[k], H), (s, -1)], 0))) }
+    let outs: list[int] = []
+    for j in 0..10 {
+        let terms: list[(int, int)] = []
+        for k in 0..H {
+            let t = w2[k * 10 + j]
+            if t != 0 { push(terms, (hs[k], t)) }
+        }
+        push(outs, wire.w_lin(c, terms, 0))
+    }
+    return (c, outs)
+}
+
+fn load_net(out: str) -> (tensor[ptrit, 2], tensor[ptrit, 2]) {
+    let wt1 = cast(load_tensor(out + "_w1.npy", "trit", 2), "ptrit")
+    let wt2 = cast(load_tensor(out + "_w2.npy", "trit", 2), "ptrit")
+    return (wt1, wt2)
+}
+
+fn main() {
+    let a = args()
+    let tr = digits_lib.read_set("train")
+    if a[0] == "train" {
+        let H = parse_int(a[1])
+        let nsteps = parse_int(a[2])
+        let seed = parse_int(a[3])
+        let X = pixels(tr, 0, NTR)
+        let Y = labels(tr, 0, NTR)
+        let XV = pixels(tr, NTR, 60000)
+        let YV = labels(tr, NTR, 60000)
+        let t0 = clock_ns()
+        let (wt1, wt2) = train(X, Y, XV, YV, H, nsteps, seed)
+        print(format("trained in {} s: train[:50000] {} / 50000, validation {} / 10000", (clock_ns() - t0) / 1000000000,
+                     correct(X, Y, wt1, wt2, H), correct(XV, YV, wt1, wt2, H)))
+        save_tensor(a[4] + "_w1.npy", cast(wt1, "trit"))
+        save_tensor(a[4] + "_w2.npy", cast(wt2, "trit"))
+        return ()
+    }
+    let (wt1, wt2) = load_net(a[1])
+    let H = shape(wt1)[1]
+    let te = digits_lib.read_set("t10k")
+    if a[0] == "test" {
+        let pred = predict(pixels(te, 0, 10000), wt1, wt2, H)
+        let m: list[list[int]] = []
+        for i in 0..10 { push(m, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) }
+        for k in 0..10000 { m[te.lab[k]][pred[k]] = m[te.lab[k]][pred[k]] + 1 }
+        digits_lib.report("pixel net on test (10,000)", m)
+        return ()
+    }
+    if a[0] == "decompile" {
+        let (c, outs) = circuit(wt1, wt2, H)
+        let net = wire.w_compile(c)
+        let st = wire.w_stats(net)
+        print(format("circuit: {} layers, {} units, {} nonzero weights", st.0, st.1, st.2))
+        # the domain: every image (train and test), as pixel vectors
+        let pts: list[list[int]] = []
+        for s in [tr, te] {
+            let v = to_ints(floordiv(tensor_of(s.px), 2))
+            for k in 0..s.n {
+                let row: list[int] = []
+                for i in k * 784..(k + 1) * 784 { push(row, v[i]) }
+                push(pts, row)
+            }
+        }
+        let ins: list[dc.InSpec] = []
+        for i in 0..784 { push(ins, dc.dc_in(format("x{}", i), 0, 127)) }
+        let raw = dc.dc_from_net(net, outs)
+        let o = dc.dc_opts_points(pts)
+        let t0 = clock_ns()
+        let d = dc.dc_decompile(raw, ins, "digit_scores", o)
+        print(format("decompiled in {} s: {} lines, {} operators, {} characters", (clock_ns() - t0) / 1000000000, d.lines,
+                     d.ops, len(d.source)))
+        print(format("lifted forms equal the net on {} / {} images", dc.dc_lift_check(raw, ins, pts, o), len(pts)))
+        if len(a) > 2 { write_file(a[2], d.source) }
+    }
+}
+
+main()

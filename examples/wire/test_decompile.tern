@@ -74,7 +74,7 @@ fn test_lift_agrees_with_perturbed_net() {
 fn test_interval_mode_matches_exact_mode_on_compiled_nets() {
     let cs = cases.case_compare()
     let raw = dc.dc_from_net(w_compile(cs.c), cs.outs)
-    let o = Opts { exact_limit: 0, table_limit: 256, tables: true }
+    let o = Opts { exact_limit: 0, table_limit: 256, tables: true, points: [] }
     let a = dc.dc_decompile(raw, cs.ins, "f", o).source
     let b = dc.dc_decompile(raw, cs.ins, "f", dc.dc_opts()).source
     assert_eq(a, b)
@@ -85,4 +85,16 @@ fn test_plain_layers() {
     let raw = dc.dc_from_layers(4, [1, 2], [(0, 1)], [([[0, 1, -1, 0]], [[1, 0, 0, 0]], [3])], [3])
     let d = dc.dc_decompile(raw, [dc.dc_in("x", 0, 3), dc.dc_in("y", 0, 3)], "f", dc.dc_opts())
     has_line(d.source, "return x - y")
+}
+
+fn test_data_domain() {
+    # select (a > 4 ? 10 : 12) on data points only: where every point has a > 4 the code is the constant arm,
+    # where the points straddle 4 it is the select; and the lifted forms agree with the net on the points
+    let cs = cases.case_select()
+    let raw = dc.dc_from_net(w_compile(cs.c), cs.outs)
+    let hi = [[6], [9], [17]]
+    has_line(dc.dc_decompile(raw, cs.ins, "f", dc.dc_opts_points(hi)).source, "return 10")
+    let mixed = [[-3], [4], [5], [11]]
+    has_line(dc.dc_decompile(raw, cs.ins, "f", dc.dc_opts_points(mixed)).source, "return match a > 4 { true => 10, _ => 12 }")
+    assert_eq(dc.dc_lift_check(raw, cs.ins, mixed, dc.dc_opts_points(mixed)), 4)
 }
