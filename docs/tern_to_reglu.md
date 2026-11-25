@@ -460,14 +460,93 @@ checks against the reference the gate tick equals at every tick.
   with + by ripple adds, division by restoring streams, isqrt digit by digit, and shifts as reindexing. With that,
   `int_params.tern`'s normalizer becomes compilable as it is written.
 
+### The normalizer: int128 as bit vectors
+
+**Representation.** An int128 tensor's elements can pass 2^62, so tlower keeps them as bit vectors: per element its
+bits, LSB first, each a 0 / 1 array over the tensor's shape. This is the representation the hand-built normalizer
+uses (`msq_bits`, `ripple`, `rms_stream`). The ops:
+
+| int128 op | lowering |
+|---|---|
+| `cast(x, "int128")` of an int64 value ≥ 0 | its bits (ubits) |
+| `tsum(cast(x * x, "int128"))` | limbs: \|x\| = h·2^k + l, the int64 sums of h·h, h·l and l·l, combined in bits |
+| `+`, `-` | ripple carry / borrow. a − b needs a ≥ b: proved by the intervals, or because b = ⌊a / 2^k⌋ of the same a |
+| `shl` / `floordiv` by 2^k | free: the bits move |
+| `floordiv` by a constant or an int64 array | restoring division from the top bit, the remainder an int64 array |
+| `shl` by a small variable | the shift's one-hot and-ed with the bits |
+| `isqrt` | digit by digit |
+| `min(x, 2^m − 1)` | the top bits' OR selects |
+| `cast` down | the bits' weighted sum, when the interval fits |
+
+Parameters and results that are int128 are 36-bit limbs, as the tick's memory keeps r2. Negative int128 values are
+refused. The front end also gained modules (`import … as`, qualified calls and constants), records and list literals.
+
+**The program.** `prog_norm.tern` imports `examples/int_params.tern` and compiles:
+- update_m's mean square, as written;
+- `IP.fold`, as written;
+- `IP.mult`, in a form written to the bound.
+
+The bias weight after a fold is assumed to lie in [2^25, 2^32]. That is an assert (counted into dom), the same
+assume the hand-built `rms_stream` makes.
+
+**`IP.mult` itself is refused** (`test_mult_as_written_refused`). At these bounds (rms < 2^43.5) its `if tmax(rms) > 2^46` folds to the
+int64 branch. That branch forms q·2^j, 2^62 − q·r1 and r1·2^−j, which fit only through relations between
+r1 and j = bitlen(r1 − 1) − 32 that intervals don't see. `mult_b` is mult's own int128 branch,
+⌊2^(S+24) / max(rms, 1)⌋, with K < 2^31 stated by a `min` that never acts. It equals `IP.mult` in the interpreter
+(`test_mult_b_equals_mult`). The general fix would be relational intervals: case splits on a small-range variable
+such as j. It is not built.
+
+| | result |
+|---|---|
+| values | the circuit equals the interpreter, and both equal `intref_params.Normalizer` (msq, fold, mult) on 60 rows: gradients up to ±(2^31 − 1), r2 up to 2^72 − 1, every c |
+| size, row of 8 | **5,216 gates vs the hand-built normalizer's 5,276** |
+| size, d128 row of 128 | **15,144 vs 15,116** |
+
+**The bit cache, and the trainer's floor-shift idiom.** Two changes recover the rule's overhead:
+- **A bit cache on tensors.** A tensor ≥ 0 is decomposed into bits once, and every ⌊x / 2^k⌋ after that is a sum of
+  its bits. This saves 272 gates on a row of 8.
+- **The floor-shift idiom.** `clamp(rshr(x − 2^(S−1), S), lo, hi)` is the tern trainer's way of writing
+  clamp(⌊x / 2^S⌋), where 2^(S−1) is made by `shl(1, S − 1)`. tlower lowers it as one restoring division of |x|
+  with only as many quotient bits as the clamp keeps (`parts.tern clamp_shr`, the hand-built tick's).
+
+With both, the whole U row, normalizer plus rule, is smaller than the hand-built one:
+
+| U row (normalizer + rule) | tlower | hand-built |
+|---|---:|---:|
+| row of 8 | **14,004** | 14,637 |
+| d128 row of 128 | **143,812** | 155,517 |
+
+### Int `floordiv` in tern, and path narrowing
+
+`floordiv(a, b)` on ints is a language change, on its own branch `tern-int-floordiv`: the interpreter, compiler.py
+and ternc stay byte-identical, with LANGUAGE.md updated and differential tests added. The targeted tests pass; the
+full check awaits the user's approval. It is merged into `tern-to-reglu`.
+
+In tlower:
+- `floordiv(a, c)` is one restoring division, and `a − c·floordiv(a, c)` is that division's remainder, in
+  [0, c − 1], with no multiply.
+- **Path narrowing.** In an `if`'s branch, an int variable compared with a constant in the condition is clipped to the
+  interval the branch runs under. That is the identity wherever the branch's results are used, and the select drops
+  the other lanes.
+
+| S unit's decode | tiny shape | d128 |
+|---|---:|---:|
+| hand-built `decode_gates` | 207 | 302 |
+| before (rounding division + narrowing asserts, no path narrowing) | 227 | 326 |
+| the same source with path narrowing | 145 | 289 |
+| **written with `floordiv`** | **111** | **252** |
+
+floordiv saves 34–37 gates against the assert version under the same compiler. Both versions equal the interpreter
+and the Python reference at every tick, at two shapes.
+
 ### The plan, updated
 
 | step | what | check |
 |---|---|---|
-| next | wide-int lowering (int128 as bits: ripple add / sub, shifts, restoring division, isqrt, compare, `cast` back) | the normalizer of `int_params.tern` / `srm_row` whole: equal to the reference, size within 20–30% of `msq_bits` + `rms_stream` + `ks_const` |
-| next | records, `import`, lists as constant parameters, a tensor bit cache | compile `int_tensor.tern` functions as they are |
+| done | wide ints, the normalizer, records / modules, the bit cache, int `floordiv`, path narrowing | above |
+| next | relational intervals (case splits on a small-range variable) | `int_params.mult`'s int64 branch and `int_tensor.iln` as written |
 | next | the tick's units as one program: S + U from tern in the tick form, the remaining units ported from `reglu_tick_ref.py` | lockstep with the reference at the tiny shapes, size per span against `tick.tern` |
-| proposal | int `floordiv` / `divmod` in tern (interpreter, both compilers, LANGUAGE.md) | removes the decode's remainder asserts |
+| pending | land `tern-int-floordiv` (full check after the user's OK) | — |
 
 ## Files
 
