@@ -1,6 +1,7 @@
 """Max |value| of Bonsai-1.7B at every site the integer hybrid clamps, on the first 16 eval windows (float forward).
 
     uv run python scripts/research_bonsai/ranges.py   (docs/bonsai_comparison.md "Fitting the integer forward")
+"""
 import math, sys
 import mlx.core as mx, numpy as np
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
