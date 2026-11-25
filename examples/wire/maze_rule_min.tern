@@ -1,8 +1,8 @@
 # A candidate maze rule (docs/looped_wire.md "Minimum circuits"): maze_rule.tern with its small pieces replaced by
 # the minimum circuits examples/wire/minsearch.tern found (class A: one hidden layer of trit-weight ReGLU units),
 # written with reglu / relu, which lower.tern compiles to one unit each. The originals stay as *_ref. The theorems
-# min_* prove each piece equal to its original on the inputs the block gives it (halt on every n >= 0), so
-# maze_rule.tern's own theorems hold for this rule on those inputs. Not the rule
+# min_* prove each piece equal to its original on the inputs the block gives it (halt on every n >= 0), and
+# maze_rule.tern's own theorems are proved again for this rule below. Not the rule
 # the block uses: `maze_loop verify examples/wire/maze_rule_min.tern` builds a block from it and checks it against
 # maze_rule.tern.
 #
@@ -205,6 +205,68 @@ fn in04(x) {
         return 1
     }
     return 0
+}
+
+# maze_rule.tern's theorems, proved again for these pieces (changed_cell on the deltas' ranges: outside them the
+# minimum changed differs from the original, and the prover finds the counterexample)
+theorem wall_d(d, dd, dl, dr, du) {
+    ensures step_d(1, d, dd, dl, dr, du) == 0
+}
+
+theorem wall_p(d, p, dd, dl, dr, du) {
+    ensures step_p(1, d, p, dd, dl, dr, du) == 0
+}
+
+theorem wall_path(d, path, ld, ll, lr, lu) {
+    ensures step_path(1, d, path, ld, ll, lr, lu) == 0
+}
+
+theorem visited_d(kind, d, dd, dl, dr, du) {
+    requires kind != 1 & d >= 1 & d <= 3
+    ensures step_d(kind, d, dd, dl, dr, du) == d
+}
+
+theorem visited_p(kind, d, p, dd, dl, dr, du) {
+    requires kind != 1 & d >= 1 & d <= 3
+    ensures step_p(kind, d, p, dd, dl, dr, du) == p
+}
+
+theorem together(kind, dd, dl, dr, du) {
+    requires kind != 1 & dd >= 0 & dd <= 3 & dl >= 0 & dl <= 3 & dr >= 0 & dr <= 3 & du >= 0 & du <= 3
+    ensures nz(step_d(kind, 0, dd, dl, dr, du)) == nz(step_p(kind, 0, 0, dd, dl, dr, du))
+}
+
+theorem path_kept(kind, d, ld, ll, lr, lu) {
+    requires kind != 1
+    ensures step_path(kind, d, 1, ld, ll, lr, lu) == 1
+}
+
+theorem range_d(kind, d, dd, dl, dr, du) {
+    requires d >= 0 & d <= 3 & dd >= 0 & dd <= 3 & dl >= 0 & dl <= 3 & dr >= 0 & dr <= 3 & du >= 0 & du <= 3
+    ensures in03(step_d(kind, d, dd, dl, dr, du)) == 1
+}
+
+theorem range_p(kind, d, p, dd, dl, dr, du) {
+    requires p >= 0 & p <= 4
+    ensures in04(step_p(kind, d, p, dd, dl, dr, du)) == 1
+}
+
+theorem unchanged_cell() {
+    ensures changed(0, 0, 0) == 0
+}
+
+theorem changed_cell(dd, dp, dpath) {
+    requires (dd != 0 | dp != 0 | dpath != 0) & dd >= -3 & dd <= 3 & dp >= -4 & dp <= 4 & dpath >= -1 & dpath <= 1
+    ensures changed(dd, dp, dpath) == 1
+}
+
+theorem halts_when_settled() {
+    ensures halt(0) == 1
+}
+
+theorem runs_while_changing(n) {
+    requires n > 0
+    ensures halt(n) == 0
 }
 
 # A small self-check of the rule alone (the looped block runs it on mazes: maze_loop.tern).
