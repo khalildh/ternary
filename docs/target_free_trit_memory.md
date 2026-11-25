@@ -52,3 +52,6 @@ uv run python examples/plot_target_free_trit.py
 ```
 
 Python invokes the Tern compiler and plots saved results; all learning, storage, inference, and scoring run in Tern. The run contains 26 learned models and 348 query batches over two seeds. This establishes exact recovery for the tested rule family and cue bounds, not arbitrary trit relationships, efficient unrestricted return-all, or language generalization.
+
+A [CLEVR-CoGenT scene probe](clevr_cogent_relation_memory.md) tests nine-role
+categorical relation tuples and learned spatial composition on held-out scenes.

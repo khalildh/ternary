@@ -1,0 +1,353 @@
+# Learned scene relation composition and nine-role associative retrieval.
+# Data adapter is prepare_clevr_cogent_memory.py. All learning, withholding,
+# cue generation, decoding, and scoring below run in Tern.
+# TERN_COMPILER=python uv run python -m tern.compiler \
+#   examples/clevr_cogent_relation_memory.tern --run -- DATA_DIR SEED
+
+type Scene = { objects: list[list[int]], facts: list[int] }
+
+fn pow2(n: int) -> int { let x = 1; for _ in 0..n { x = x * 2 }; return x }
+fn modpos(a: int, b: int) -> int { let r = a % b; if r < 0 { return r + b }; return r }
+fn divfloor(a: int, b: int) -> int { return (a - modpos(a, b)) / b }
+fn zero_list(n: int) -> list[int] {
+    let out: list[int] = []
+    for _ in 0..n { push(out, 0) }
+    return out
+}
+fn hasbit(mask: int, r: int) -> logic { return bit_and(mask, pow2(r)) != 0 }
+fn fact_id(i: int, r: int, j: int, n: int) -> int { return (i * n + j) * 4 + r }
+fn parse_scenes(path: str) -> list[Scene] {
+    let lines = split(trim(read_file(path)), "\n")
+    let cursor = 0
+    let count = parse_int(lines[cursor]); cursor = cursor + 1
+    let scenes: list[Scene] = []
+    for _ in 0..count {
+        let n = parse_int(lines[cursor]); cursor = cursor + 1
+        let objects: list[list[int]] = []
+        for _ in 0..n {
+            let parts = split(lines[cursor], " "); cursor = cursor + 1
+            assert(len(parts) == 4, "object attributes")
+            push(objects, [parse_int(parts[0]), parse_int(parts[1]),
+                           parse_int(parts[2]), parse_int(parts[3])])
+        }
+        let edge_count = parse_int(lines[cursor]); cursor = cursor + 1
+        let facts: list[int] = []
+        for _ in 0..edge_count {
+            let parts = split(lines[cursor], " "); cursor = cursor + 1
+            assert(len(parts) == 3, "relation edge")
+            let i = parse_int(parts[0]); let r = parse_int(parts[1]); let j = parse_int(parts[2])
+            assert(i >= 0 & i < n & j >= 0 & j < n & i != j & r >= 0 & r < 4, "fact range")
+            push(facts, fact_id(i, r, j, n))
+        }
+        push(scenes, Scene { objects: objects, facts: facts })
+    }
+    assert(cursor == len(lines), "scene file length")
+    return scenes
+}
+
+fn edge_masks(s: Scene) -> list[int] {
+    let n = len(s.objects)
+    let masks = zero_list(n * n)
+    for fact in s.facts {
+        let pair = divfloor(fact, 4)
+        let r = modpos(fact, 4)
+        masks[pair] = bit_or(masks[pair], pow2(r))
+    }
+    return masks
+}
+
+# Search all 4x4x4 relation implications. A rule r1(i,j) & r2(j,k)
+# => r3(i,k) is retained only if it holds for every training antecedent and
+# has at least 64 independent antecedent instances.
+fn learn_rules(training: list[Scene]) -> list[int] {
+    let antecedents = zero_list(16)
+    let support = zero_list(64)
+    for scene in training {
+        let n = len(scene.objects)
+        let edge = edge_masks(scene)
+        for i in 0..n {
+            for j in 0..n {
+                if i != j {
+                    for k in 0..n {
+                        if k != i & k != j {
+                            for a in 0..4 {
+                                if hasbit(edge[i*n+j], a) {
+                                    for b in 0..4 {
+                                        if hasbit(edge[j*n+k], b) {
+                                            antecedents[a*4+b] = antecedents[a*4+b] + 1
+                                            for c in 0..4 {
+                                                if hasbit(edge[i*n+k], c) {
+                                                    support[(a*4+b)*4+c] = support[(a*4+b)*4+c] + 1
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let rules = zero_list(16)
+    for a in 0..4 {
+        for b in 0..4 {
+            let key = a * 4 + b
+            for c in 0..4 {
+                if antecedents[key] >= 64 & support[key*4+c] == antecedents[key] {
+                    rules[key] = bit_or(rules[key], pow2(c))
+                    print(format("RULE first={} second={} implied={} support={}",
+                                 a, b, c, antecedents[key]))
+                }
+            }
+        }
+    }
+    return rules
+}
+
+fn tuple_id(objects: list[list[int]], i: int, r: int, j: int) -> int {
+    let digits = [objects[i][0], objects[i][1], objects[i][2], objects[i][3],
+                  r, objects[j][0], objects[j][1], objects[j][2], objects[j][3]]
+    let bases = [2, 8, 2, 3, 4, 2, 8, 2, 3]
+    let id = 0
+    for role in 0..9 { id = id * bases[role] + digits[role] }
+    return id
+}
+
+fn tuple_digits(id0: int) -> list[int] {
+    let bases = [2, 8, 2, 3, 4, 2, 8, 2, 3]
+    let out = zero_list(9)
+    let id = id0
+    for rev in 0..9 {
+        let role = 8 - rev
+        out[role] = modpos(id, bases[role])
+        id = divfloor(id, bases[role])
+    }
+    assert(id == 0, format("tuple id range source={} residue={}", id0, id))
+    return out
+}
+
+fn tuple_set(objects: list[list[int]], edge: list[int]) -> set[int] {
+    let n = len(objects)
+    let out: set[int] = set_new()
+    for i in 0..n {
+        for j in 0..n {
+            if i != j {
+                for r in 0..4 {
+                    if hasbit(edge[i*n+j], r) { set_add(out, tuple_id(objects, i, r, j)) }
+                }
+            }
+        }
+    }
+    return out
+}
+
+fn compatible(id: int, cue: list[int], budget: int) -> logic {
+    let digits = tuple_digits(id)
+    let errors = 0
+    for role in 0..9 {
+        if cue[role] >= 0 & cue[role] != digits[role] { errors = errors + 1 }
+    }
+    return errors <= budget
+}
+
+# [TP, FP, FN, source recovered, observed outputs, inferred outputs]
+fn answer_counts(candidate: set[int], observed: set[int], gold: set[int],
+                 cue: list[int], budget: int, source: int) -> list[int] {
+    let out = zero_list(6)
+    for id in set_items(candidate) {
+        if compatible(id, cue, budget) {
+            if set_has(gold, id) { out[0] = out[0] + 1 } else { out[1] = out[1] + 1 }
+            if set_has(observed, id) { out[4] = out[4] + 1 } else { out[5] = out[5] + 1 }
+            if id == source { out[3] = 1 }
+        }
+    }
+    for id in set_items(gold) {
+        if compatible(id, cue, budget) & -set_has(candidate, id) { out[2] = out[2] + 1 }
+    }
+    return out
+}
+
+fn add_counts(total: list[int], row: list[int]) {
+    for i in 0..6 { total[i] = total[i] + row[i] }
+    total[6] = total[6] + 1
+}
+
+let argv = args()
+assert(len(argv) == 2, "pass DATA_DIR and SEED")
+let data = argv[0]
+let seed = parse_int(argv[1])
+let started = clock_ns()
+let training = parse_scenes(data + "/trainA.scene.txt")
+let rules = learn_rules(training)
+let seen_shape_color: set[int] = set_new()
+for scene in training {
+    for obj in scene.objects { set_add(seen_shape_color, obj[3]*8 + obj[1]) }
+}
+let count_rules = 0
+for mask in rules { for r in 0..4 { if hasbit(mask, r) { count_rules = count_rules + 1 } } }
+print(format("TRAIN scenes={} rules={} elapsed_ns={}", len(training), count_rules, clock_ns() - started))
+
+for split in ["valA", "valB"] {
+    let scenes = parse_scenes(data + "/" + split + ".scene.txt")
+    let split_offset = 0
+    if split == "valB" { split_offset = 100000 }
+    rand_seed(seed + split_offset)
+    let facts_total = 0
+    let facts_observed = 0
+    let facts_withheld = 0
+    let facts_recovered = 0
+    let facts_false = 0
+    let novel_withheld = 0
+    let novel_recovered = 0
+    let exact_observed = 0
+    let exact_predicted = 0
+    let clean2_base = zero_list(7); let clean2_model = zero_list(7)
+    let clean4_base = zero_list(7); let clean4_model = zero_list(7)
+    let noisy4_base = zero_list(7); let noisy4_model = zero_list(7)
+    let clean2_base_ns = 0; let clean4_base_ns = 0; let noisy4_base_ns = 0
+    let clean2_model_ns = 0; let clean4_model_ns = 0; let noisy4_model_ns = 0
+    let build_elapsed_ns = 0
+    let example_done = false
+    let scene_index = 0
+    for scene in scenes {
+        let build_started = clock_ns()
+        let n = len(scene.objects)
+        let gold_mask = edge_masks(scene)
+        let observed_mask = zero_list(n*n)
+        let withheld_mask = zero_list(n*n)
+        for i in 0..n {
+            for j in i + 1..n {
+                let omit = rand_int(0, 3) == 0
+                for source in [i, j] {
+                    let target = j
+                    if source == j { target = i }
+                    let pair = source*n+target
+                    if omit { withheld_mask[pair] = gold_mask[pair] } else { observed_mask[pair] = gold_mask[pair] }
+                }
+            }
+        }
+        let predicted_mask = zero_list(n*n)
+        for pair in 0..n*n { predicted_mask[pair] = observed_mask[pair] }
+        # One round of two-hop inference uses only observed facts, so it
+        # cannot chain its own guesses and cannot read withheld labels.
+        for i in 0..n {
+            for k in 0..n {
+                if i != k {
+                    for j in 0..n {
+                        if j != i & j != k {
+                            for a in 0..4 {
+                                if hasbit(observed_mask[i*n+j], a) {
+                                    for b in 0..4 {
+                                        if hasbit(observed_mask[j*n+k], b) {
+                                            predicted_mask[i*n+k] = bit_or(predicted_mask[i*n+k],
+                                                                          rules[a*4+b])
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let heldout: list[int] = []
+        for i in 0..n {
+            for j in 0..n {
+                if i != j {
+                    for r in 0..4 {
+                        let present = hasbit(gold_mask[i*n+j], r)
+                        if present { facts_total = facts_total + 1 }
+                        if hasbit(observed_mask[i*n+j], r) { facts_observed = facts_observed + 1 }
+                        if hasbit(withheld_mask[i*n+j], r) {
+                            facts_withheld = facts_withheld + 1
+                            push(heldout, tuple_id(scene.objects, i, r, j))
+                            if hasbit(predicted_mask[i*n+j], r) { facts_recovered = facts_recovered + 1 }
+                            let novel_i = -set_has(seen_shape_color, scene.objects[i][3]*8 + scene.objects[i][1])
+                            let novel_j = -set_has(seen_shape_color, scene.objects[j][3]*8 + scene.objects[j][1])
+                            if novel_i | novel_j {
+                                novel_withheld = novel_withheld + 1
+                                if hasbit(predicted_mask[i*n+j], r) { novel_recovered = novel_recovered + 1 }
+                            }
+                        }
+                        if hasbit(predicted_mask[i*n+j], r) & -present { facts_false = facts_false + 1 }
+                    }
+                }
+            }
+        }
+        let observed = tuple_set(scene.objects, observed_mask)
+        let predicted = tuple_set(scene.objects, predicted_mask)
+        let gold = tuple_set(scene.objects, gold_mask)
+        exact_observed = exact_observed + len(set_items(observed))
+        exact_predicted = exact_predicted + len(set_items(predicted))
+        build_elapsed_ns = build_elapsed_ns + clock_ns() - build_started
+        shuffle(heldout)
+        for q in 0..min(8, len(heldout)) {
+            let source = heldout[q]
+            assert(set_has(gold, source), "withheld source absent from scene truth")
+            let original = tuple_digits(source)
+            for condition in 0..3 {
+                let missing = 2
+                let budget = 0
+                if condition >= 1 { missing = 4 }
+                if condition == 2 { budget = 1 }
+                let roles = [0, 1, 2, 3, 4, 5, 6, 7, 8]
+                shuffle(roles)
+                let cue = zero_list(9)
+                for role in 0..9 { cue[role] = original[role] }
+                for index in 0..missing { cue[roles[index]] = -1 }
+                if budget == 1 {
+                    let role = roles[missing]
+                    let bases = [2, 8, 2, 3, 4, 2, 8, 2, 3]
+                    cue[role] = modpos(cue[role] + 1 + rand_int(0, bases[role]-2), bases[role])
+                }
+                assert(compatible(source, cue, budget), "source outside cue error budget")
+                let qstart = clock_ns()
+                let base = answer_counts(observed, observed, gold, cue, budget, source)
+                let baseline_elapsed = clock_ns() - qstart
+                let model_started = clock_ns()
+                let model = answer_counts(predicted, observed, gold, cue, budget, source)
+                let model_elapsed = clock_ns() - model_started
+                if condition == 0 {
+                    add_counts(clean2_base, base); add_counts(clean2_model, model)
+                    clean2_base_ns = clean2_base_ns + baseline_elapsed
+                    clean2_model_ns = clean2_model_ns + model_elapsed
+                }
+                if condition == 1 {
+                    add_counts(clean4_base, base); add_counts(clean4_model, model)
+                    clean4_base_ns = clean4_base_ns + baseline_elapsed
+                    clean4_model_ns = clean4_model_ns + model_elapsed
+                }
+                if condition == 2 {
+                    add_counts(noisy4_base, base); add_counts(noisy4_model, model)
+                    noisy4_base_ns = noisy4_base_ns + baseline_elapsed
+                    noisy4_model_ns = noisy4_model_ns + model_elapsed
+                }
+                if split == "valB" & -example_done & condition == 2 & base[3] == 0 & model[3] == 1 {
+                    print(format("EXAMPLE split={} scene={} cue={} source={} gold_answers={} observed_answers={} model_answers={} source_recovered={}",
+                                 split, scene_index, cue, original, base[0]+base[2], base[0]+base[1],
+                                 model[0]+model[1], model[3]))
+                    example_done = true
+                }
+            }
+        }
+        scene_index = scene_index + 1
+    }
+    print(format("FACTS split={} seed={} scenes={} total={} observed={} withheld={} recovered={} false={} novel_withheld={} novel_recovered={} observed_tuples={} predicted_tuples={} rules={} build_elapsed_ns={}",
+                 split, seed, len(scenes), facts_total, facts_observed, facts_withheld,
+                 facts_recovered, facts_false, novel_withheld, novel_recovered,
+                 exact_observed, exact_predicted, count_rules, build_elapsed_ns))
+    for condition in ["clean2", "clean4", "noisy4"] {
+        let base = clean2_base; let model = clean2_model
+        if condition == "clean4" { base = clean4_base; model = clean4_model }
+        if condition == "noisy4" { base = noisy4_base; model = noisy4_model }
+        let baseline_ns = clean2_base_ns; let model_ns = clean2_model_ns
+        if condition == "clean4" { baseline_ns = clean4_base_ns; model_ns = clean4_model_ns }
+        if condition == "noisy4" { baseline_ns = noisy4_base_ns; model_ns = noisy4_model_ns }
+        print(format("QUERY split={} seed={} condition={} baseline_tp={} baseline_fp={} baseline_fn={} baseline_source={} model_tp={} model_fp={} model_fn={} model_source={} observed_outputs={} inferred_outputs={} queries={} baseline_query_ns={} model_query_ns={}",
+                     split, seed, condition, base[0], base[1], base[2], base[3],
+                     model[0], model[1], model[2], model[3], model[4], model[5],
+                     model[6], baseline_ns, model_ns))
+    }
+}
