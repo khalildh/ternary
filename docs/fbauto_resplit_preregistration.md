@@ -17,6 +17,16 @@ train, validation, and test statements. The committed split seeds are
 and 2,180 test statements. No score on these new test splits was seen when
 this protocol was written.
 
+The [independent split audit](../examples/audit_fbauto_resplits.py) verifies
+disjoint partitions, exact source-union preservation, and identical
+per-relation split counts. Its [counts](../examples/fbauto_resplit_statement_audit.json)
+show that each resplit test set contains 424–439 statements from the
+previously examined official test set; the rest were in the old training or
+validation partitions. The new *assignments* were unseen when this plan was
+frozen, but this is not an untouched external corpus. A result here will be
+reported as a local resplit comparison, not an independent published
+benchmark claim.
+
 The Tern model is the frozen
 [`nary_pair_walk_energy.tern`](../examples/nary_pair_walk_energy.tern)
 (Git blob `a5853b28a5fee3fa0ef0a9674a3f905868f06e1f`), with the unchanged
