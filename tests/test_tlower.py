@@ -647,3 +647,14 @@ def test_counted_kernel_refused(tmp_path):
     with pytest.raises(RuntimeError, match='isat_count'):
         X.compile_tick(src, 'f', [('x', (0, 10))], tmp_path / 'o', fn=True)
 
+
+@pytest.mark.skipif(not __import__('os').environ.get('TLOWER_SLOW'), reason='~10 min: TLOWER_SLOW=1')
+def test_train_tick(tmp_path):
+    """train() in the tick form, one step per tick: after every step the model, the trit-update states and the step
+    line equal the Python reference's (stepped as many times), and the saves at the end the interpreter's"""
+    from tfs.tbuild import train_lockstep as TL
+    m, hp, tok = TL.setup(tmp_path, steps=2)
+    p, regs = TL.compile_train_tick(tmp_path, m, hp, tok)
+    t, bad = TL.tick_lockstep(tmp_path, m, hp, tok, p, regs)
+    assert t == 2 and bad == []
+

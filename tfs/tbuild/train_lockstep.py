@@ -131,7 +131,7 @@ def compare(o, dom, steps, model, states):
             _, i, j = k.split('.')
             prints.setdefault(int(i), {})[int(j)] = int(np.asarray(v).reshape(-1)[0])
     got_steps = [[prints[i][j] for j in sorted(prints[i])] for i in sorted(prints) if len(prints[i]) == 6]
-    if got_steps != steps:
+    if steps is not None and got_steps != steps:
         bad.append(f'steps {got_steps} vs {steps}')
     saves = {}
     for k, v in o.items():
@@ -174,7 +174,11 @@ def compile_train_tick(out, m, hp, tok, state_file=None):
               ('dsilu', ('C', 'int64', [65536], [int(x) for x in BW.DSILU])),
               ('out_model', ('S',)), ('out_state', ('S',))]
     regs['train_path'] = np.asarray(tok, np.int64)
-    extra = [f'budget={hp.steps + 1}'] + ([f'state={state_file}'] if state_file else [])
+    if state_file is None:
+        # the embedding's row scales as the step keeps them (the model's declared domain): ES and TM's copy
+        state_file = Path(out) / 'state.doms'
+        state_file.write_text(f'ES {ESCALE[0]} {ESCALE[1]}\nTM.ES {ESCALE[0]} {ESCALE[1]}\n')
+    extra = [f'budget={hp.steps + 1}', f'state={state_file}']
     tp = 'examples' if not os.environ.get('TL_TRAINER') else str(TRAINER.parent) + ':examples'
     p = X.compile_tick(TRAINER, 'train', params, Path(out) / 'tlt', fn=False, timeout=7200,
                        env=dict(os.environ, TERN_PATH=tp), extra=extra)
@@ -185,7 +189,8 @@ def model_regs(ex, m):
     """the model as the circuit's state registers hold it (the npz's keys)"""
     def r(name):
         return np.asarray(ex.regs[ex.ri[name]:ex.ri[name] + ex.rsize[name]], np.int64)
-    out = {'embed.q': r('s.M.%emb_a'), 'embed.scale': r('s.M.%emb_b'), 'norm': r('s.M.norm')}
+    # (the embedding the step trains is E8 / ES: put into the model once, at the end)
+    out = {'embed.q': r('s.E8'), 'embed.scale': r('s.ES'), 'norm': r('s.M.norm')}
     for i in range(int(m['n_layers'])):
         for k in NORMS:
             out[f'layers.{i}.{k}'] = r(f's.M.layers[{i}].{k}')
@@ -231,7 +236,7 @@ def tick_lockstep(out, m, hp, tok, p, regs):
         if o['done'] == 1:
             dom = int(ex.regs[ex.ri['dom']])
             steps, model, states = run_interp(out)
-            for b in compare(o, dom, [], model, states):
+            for b in compare(o, dom, None, model, states):     # (the step lines: per tick above)
                 bad.append('end: ' + b)
             return t, bad
     bad.append('no done tick')
