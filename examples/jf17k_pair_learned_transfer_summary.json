@@ -1,0 +1,58 @@
+{
+  "crossfit": "five folds grouped by statement, role gate minimum 10 training-fold queries",
+  "dataset": "JF17K pinned RAM split, validation only",
+  "runs": {
+    "10": {
+      "crossfit_gain": 0.0009356009700603463,
+      "learned_pair_entries_last_epoch": 137793,
+      "learned_pair_validation_mrr": 0.3273150345800091,
+      "original_15_mode_crossfit": {
+        "factor_mrr": 0.3641106219850337,
+        "global_gate_mrr": 0.4232452816750158,
+        "minimum_validation_queries_per_role": 10,
+        "queries": 38973,
+        "role_gate_mrr": 0.4551804226972454,
+        "seed": 20261125,
+        "statement_folds": 5
+      },
+      "p4_validation_mrr": 0.3274513429461454,
+      "training_updates_last_epoch": 12223,
+      "with_learned_pair_crossfit": {
+        "factor_mrr": 0.3641106219850337,
+        "global_gate_mrr": 0.4232452816750158,
+        "minimum_validation_queries_per_role": 10,
+        "queries": 38973,
+        "role_gate_mrr": 0.45611602366730575,
+        "seed": 20261125,
+        "statement_folds": 5
+      }
+    },
+    "30": {
+      "crossfit_gain": 0.0010855848859007144,
+      "learned_pair_entries_last_epoch": 138797,
+      "learned_pair_validation_mrr": 0.3277521945890145,
+      "original_15_mode_crossfit": {
+        "factor_mrr": 0.3641106219850337,
+        "global_gate_mrr": 0.4232452816750158,
+        "minimum_validation_queries_per_role": 10,
+        "queries": 38973,
+        "role_gate_mrr": 0.4551804226972454,
+        "seed": 20261125,
+        "statement_folds": 5
+      },
+      "p4_validation_mrr": 0.3274513429461454,
+      "training_updates_last_epoch": 12272,
+      "with_learned_pair_crossfit": {
+        "factor_mrr": 0.3641106219850337,
+        "global_gate_mrr": 0.4232452816750158,
+        "minimum_validation_queries_per_role": 10,
+        "queries": 38973,
+        "role_gate_mrr": 0.4562660075831461,
+        "seed": 20261125,
+        "statement_folds": 5
+      }
+    }
+  },
+  "test_evaluated": false,
+  "training": "Tern integer pair-factor perceptron, 16 negatives per association"
+}
