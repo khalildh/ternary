@@ -518,9 +518,9 @@ With both, the whole U row, normalizer plus rule, is smaller than the hand-built
 
 ### Int `floordiv` in tern, and path narrowing
 
-`floordiv(a, b)` on ints is a language change, on its own branch `tern-int-floordiv`: the interpreter, compiler.py
-and ternc stay byte-identical, with LANGUAGE.md updated and differential tests added. The targeted tests pass; the
-full check awaits the user's approval. It is merged into `tern-to-reglu`.
+`floordiv(a, b)` on ints is a language change, landed on main as PR #446: the interpreter, compiler.py and ternc
+stay byte-identical, with LANGUAGE.md updated and differential tests added. It was accepted on the targeted tests;
+the full check was not run, at the user's instruction.
 
 In tlower:
 - `floordiv(a, c)` is one restoring division, and `a − c·floordiv(a, c)` is that division's remainder, in
@@ -539,14 +539,72 @@ In tlower:
 floordiv saves 34–37 gates against the assert version under the same compiler. Both versions equal the interpreter
 and the Python reference at every tick, at two shapes.
 
+### Relational bounds by case splits
+
+**The problem.** Some ops are bounded only through relations between their operands:
+- in `int_params.mult`, j = bitlen(r1 − 1) − 32 and q = ⌊2^62 / r1⌋, so q·2^j < 2^31 even though q < 2^62 and j ≤ 12;
+- in `iln`, k = bitlen(S) − 1, so S·2^(30−k) < 2^31.
+
+**The rule.** When an op's interval, computed from its operands, passes 3·2^61, tlower looks for a small-range variable
+s in the code before it. s must be defined as `bitlen(base ± c) ± c′`, and the op must depend on it.
+- **Cases.** Every value v of s's proved interval is a case. More than 256 values is refused; a subset is never
+  taken.
+- **Each case.** s is v, and the base is narrowed by bitlen's inverse. An empty base means no element is in that case.
+  The function's lets after the base are lowered again, and then the op.
+- **The result.** The op's interval is the hull of the cases' intervals.
+
+**Soundness.** The split is sound for elementwise code: each element of the result depends on one element of s, and
+that element is in one case. So a case run refuses ops that mix elements: reductions, products, gathers, reshapes and
+transposes.
+
+**Gates.** The cases' gates only give intervals: nothing reads them, `builder.finish` drops them, and every memo is
+restored afterwards. The op itself is emitted once, with the plain lowering's gates and the hull as its interval: one
+uniform circuit with no per-case copies.
+
+**Related changes:**
+- `a − q·b` with q = `floordiv(a, b)` of tensors is the division's remainder.
+- A 63-bit quotient (a / 1 with a up to 2^62) is taken apart, because lo.tern's restoring division can't form its top
+  trial divisor.
+- Top-level env flags (`let GPU = env(...) == ...`) are decided at compile time.
+- `&` and `|` work on trit tensors.
+- A `panic` is a dom check.
+- Tensor literals can be built from wires.
+
+**Results:**
+
+| | result |
+|---|---|
+| `int_params.mult` as written | circuit = interpreter = `intref_params.Normalizer` = the int128 form, on 83 rows across every bit length of r2 (so j > 0 and j ≤ 0) plus the edges |
+| `int_tensor.iln` unchanged, over 0 < S < 2^62 | circuit = interpreter = `intref_train.iln` on 61 inputs, every bit length |
+| regression | the program digests of the 50 programs that compiled before are unchanged (`scripts/research_tlower/digests.py`) |
+| normalizer, mult as written | 5,793 gates vs the hand-built 5,276 (+9.8%); d128 row: 15,721 vs 15,116 (+4.0%) |
+| the whole U row, mult as written | 14,581 vs 14,637; d128 row: 144,389 vs 155,517 |
+
+### The trainer's own source, unchanged
+
+**Compiles, equal to the interpreter** (`test_trainer_unchanged`): `rdivs`, `sat32`, `pow2t`, `iln` (int_tensor.tern), and `fdiv`, `fold`, `mult`, `finish16` (int_params.tern).
+
+**Still refused:**
+
+| function | why | kind |
+|---|---|---|
+| `qerr8`, `qerr3` | r·m with r < 2^32 and m up to 2^31 really reaches 2^63 | source: the tick's reference first shifts the errors to 30 bits |
+| `qerr8w` | the same r·m. m ≤ 2^30 follows from k = max(0, bitlen(max\|e a\|) − 30), but the base of that bitlen is an inline expression over a reduction | compiler: a split on a scalar s defined over a reduction of an expression |
+| `inorm`, `norm_bwd` (row-wise) | s = max(bitlen(max\|x\| per row) − 24, 0) is per row, so x's narrowing is row-aligned, and `col(s)` reshapes s | compiler: a case split that tracks which axis of each value follows s (reshapes like col, reductions over other axes) |
+| `satc`, `silu_bwd`, `mul_bwd`, `err_rescale` | `if at_bound(y) { count_sat(...) }`: a saturation counter in a module global (ints), a side effect outside the math | source / design: a statistic, not part of the step; the tick doesn't count it. It could become a counter register |
+| `idot` | ∑ rshr(a·b, s) over a whole matrix: bounded only by the caller's choice of s | caller: the bound comes from where s is computed |
+| `bitlinear16`, `rope`, `attend`, `loss`, `lin_bwd`, ... | parameters that are records holding `ptrit` matrices and lists (`TLin`, `Ctx`, `TModel`) | compiler: record parameters, ptrit, list fields |
+
 ### The plan, updated
 
 | step | what | check |
 |---|---|---|
 | done | wide ints, the normalizer, records / modules, the bit cache, int `floordiv`, path narrowing | above |
-| next | relational intervals (case splits on a small-range variable) | `int_params.mult`'s int64 branch and `int_tensor.iln` as written |
+| done | relational intervals by case splits (elementwise) | `mult`, `iln` as written |
+| next | axis-aligned case splits (a per-row s, reductions over the other axes), splits over reductions of expressions | `inorm`, `norm_bwd`, `qerr8w` as written |
+| next | record parameters with tensors / ptrit / lists | `bitlinear16`, `rope`, `attend`, `loss`, `lin_bwd` |
 | next | the tick's units as one program: S + U from tern in the tick form, the remaining units ported from `reglu_tick_ref.py` | lockstep with the reference at the tiny shapes, size per span against `tick.tern` |
-| pending | land `tern-int-floordiv` (full check after the user's OK) | — |
+| done | int `floordiv` on main (PR #446) | — |
 
 ## Files
 
