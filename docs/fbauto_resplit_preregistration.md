@@ -102,3 +102,10 @@ response. The comparison can still report the predetermined per-seed
 criterion, but it must be labeled a **protocol-deviated local resplit
 comparison**, not a fully blinded preregistered test. No subsequent model
 choice should use these interim RAM values.
+
+The [live-input audit](../examples/fbauto_resplit_live_ram_input_audit.json)
+on 2026-11-25 checked that each running RAM job's `data/FB-AUTO` symlink
+resolved to its intended resplit. All train, validation, test, entity, and
+relation file hashes matched the committed split manifests, and the
+device-only runner hash matched its recorded provenance. The audit did not
+inspect model predictions or scores.
