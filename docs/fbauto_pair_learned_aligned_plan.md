@@ -47,3 +47,13 @@ replayed training and matched full-vocabulary scores and ranks on 36 sampled
 queries per split, including 18 learned-mode selections each. The local
 resplit comparison shows a consistent but small gain; it does not establish
 an improvement on an independent benchmark corpus.
+
+The [arity audit](../examples/fbauto_pair_aligned_arity_audit.json) explains
+the scale of the gain. Each split has 1,528 binary, 176 four-role, and 6,860
+five-role masked queries. **No binary selected rank changed**, because a
+one-cue query has no cue pair to train. Average-tie MRR gain on five-role
+queries was `+0.00342`, `+0.00369`, and `+0.00204` across the splits; their
+frozen MRR was already about `0.95`. The four-role gains were `+0.00152`,
+`+0.00299`, and `+0.01010` on a much smaller slice. This learner strengthens
+higher-order cue interactions but leaves the weaker binary portion of the
+benchmark unchanged.
