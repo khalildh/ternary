@@ -661,3 +661,16 @@ def test_train_tick(tmp_path):
     t, bad = TL.tick_lockstep(tmp_path, m, hp, tok, p, regs)
     assert t == 2 and bad == []
 
+
+
+@pytest.mark.skipif(not __import__('os').environ.get('TLOWER_SLOW'), reason='~3 min: TLOWER_SLOW=1')
+def test_hybrid_step(tmp_path):
+    """the integer hybrid's CPU step (examples/hybrid_int_model.tern, through tfs/tbuild/hyb_wrap.tern) at a
+    one-layer shape: the whole state after the step equals the interpreter's and tern/intref_hybrid.py's"""
+    from tfs.tbuild import hyb_lockstep as HL
+    prog = HL.compile_step(tmp_path)
+    cases = [HL.case(s) for s in (0, 1)]
+    got = [HL.circuit(prog, c[2]) for c in cases]
+    assert got == HL.interpreter(prog, [c[2] for c in cases], tmp_path.resolve())
+    for (cfg, par, args), g in zip(cases, got):
+        assert [HL.flat(w) for w in HL.reference(cfg, par, args)] == g
