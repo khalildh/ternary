@@ -25,6 +25,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("log", type=Path)
     parser.add_argument("manifest", type=Path)
+    parser.add_argument("--modes", nargs="+", default=MODES)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     manifest = json.loads(args.manifest.read_text())
@@ -37,7 +38,7 @@ def main():
         else:
             continue
         row = fields(line)
-        best = min(row[name] for name in MODES)
+        best = min(row[name] for name in args.modes)
         splits[split]["queries"] += 1
         splits[split]["oracle_rr"] += 2 / best
         splits[split]["oracle_hits1"] += best == 2
@@ -48,6 +49,7 @@ def main():
         "dataset": manifest["dataset"],
         "source_commit": manifest["source_commit"],
         "source_log": str(args.log),
+        "modes": args.modes,
         "caution": "Uses the true target to select a mode per query; not a deployable model.",
     }
     for split in ("valid", "test"):

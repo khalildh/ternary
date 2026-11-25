@@ -1,0 +1,37 @@
+{
+  "dataset": "JF17K",
+  "source_commit": "fb4de01ef1a8d26ce372e9c73b932b9928b6876b",
+  "source_log": "examples/jf17k_pair_walk_multicue_cross_results.txt.gz",
+  "modes": [
+    "f0",
+    "f1",
+    "f1tn",
+    "q0",
+    "q1",
+    "q1tn",
+    "p1",
+    "p2",
+    "p4",
+    "up1",
+    "up2",
+    "up4",
+    "w1",
+    "w2",
+    "qw1",
+    "mcs",
+    "cross"
+  ],
+  "caution": "Uses the true target to select a mode per query; not a deployable model.",
+  "valid": {
+    "queries": 38973,
+    "oracle_mrr": 0.4870257542728767,
+    "oracle_hits1": 0.39281040720498805
+  },
+  "test": {
+    "queries": 67573,
+    "oracle_mrr": 0.5459190635770077,
+    "oracle_hits1": 0.4643422668817427,
+    "selected_mrr": 0.5191004847706812,
+    "selected_hits1": 0.4370680597279979
+  }
+}
