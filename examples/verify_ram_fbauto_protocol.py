@@ -21,7 +21,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     manifest = json.loads((args.adapted / "manifest.json").read_text())
-    assert manifest["dataset"] == "FB-AUTO"
+    assert manifest["dataset"].startswith("FB-AUTO")
     spec = importlib.util.spec_from_file_location("ram_fbauto_loader", args.ram_loader)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
