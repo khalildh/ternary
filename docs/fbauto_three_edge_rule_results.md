@@ -55,6 +55,12 @@ does not establish context-length-independent query cost or arbitrary-role
 scaling. An exact observed-link set is retained for the score. It must not
 be confused with inferred links.
 
+A native Tern run over all 1,562 validation and 1,528 test binary queries on
+resplit 903101 took **2.20 seconds** and reached **48,037,888 bytes maximum
+resident set size** (about 45.8 MiB), measured by macOS `/usr/bin/time -l`.
+That includes graph and rule construction, input parsing, and both splits;
+it is not an isolated per-query timing or serialized-model byte count.
+
 The [corrected rank summary](../examples/fbauto_three_edge_rule_corrected_summary.json),
 [ablation summary](../examples/fbauto_three_edge_ablations.json),
 [72 sampled independent full-rank replays](../examples/fbauto_three_edge_rule_corrected_verify.json),
