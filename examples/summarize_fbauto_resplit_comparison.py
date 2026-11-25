@@ -1,6 +1,7 @@
 """Summarize preregistered FB-AUTO resplit runs after RAM has terminated."""
 
 import argparse
+import gzip
 import json
 import re
 from pathlib import Path
@@ -10,8 +11,19 @@ def fields(line: str) -> dict[str, str]:
     return dict(token.split("=", 1) for token in line.split() if "=" in token)
 
 
+def read_text(path: Path) -> str:
+    if path.suffix == ".gz":
+        with gzip.open(path, "rt") as handle:
+            return handle.read()
+    return path.read_text()
+
+
+def choose(*paths: Path) -> Path:
+    return next(path for path in paths if path.exists())
+
+
 def tern_metrics(path: Path, expected: int) -> dict:
-    lines = path.read_text().splitlines()
+    lines = read_text(path).splitlines()
     rows = [fields(line) for line in lines if line.startswith("QUERY ")]
     assert len(rows) == expected, (path, len(rows), expected)
     assert [int(row["index"]) for row in rows] == list(range(expected))
@@ -27,7 +39,7 @@ def tern_metrics(path: Path, expected: int) -> dict:
 
 
 def ram_metrics(path: Path) -> dict:
-    text = path.read_text()
+    text = read_text(path)
     assert "++++++++++++ Early Stopping +++++++++++++" in text, "RAM run incomplete"
     epoch = re.search(r"Best epoch (\d+)", text)
     mrr = re.search(r"Mean reciprocal rank: ([0-9.]+)", text)
@@ -48,15 +60,21 @@ if __name__ == "__main__":
     args = parser.parse_args()
     runs = {}
     for seed in args.seeds:
-        manifest = json.loads((args.run_dir / f"tern_fbauto_resplit_{seed}" /
-                               "resplit_manifest.json").read_text())
+        manifest_path = choose(args.run_dir / f"fbauto_resplit_{seed}_manifest.json",
+                               args.run_dir / f"tern_fbauto_resplit_{seed}" /
+                               "resplit_manifest.json")
+        manifest = json.loads(manifest_path.read_text())
         audit = json.loads((args.run_dir / f"fbauto_resplit_{seed}_protocol_audit.json").read_text())
         assert manifest["seed"] == seed
         expected = audit["splits"]["test"]["masked_queries"]
         assert audit["splits"]["valid"]["masked_queries"] == 8895
         assert expected == 8564
-        tern = tern_metrics(args.run_dir / f"fbauto_resplit_{seed}_tern.log", expected)
-        ram = ram_metrics(args.run_dir / f"fbauto_resplit_{seed}_ram.log")
+        tern_path = choose(args.run_dir / f"fbauto_resplit_{seed}_tern.log.gz",
+                           args.run_dir / f"fbauto_resplit_{seed}_tern.log")
+        ram_path = choose(args.run_dir / f"fbauto_resplit_{seed}_ram.log.gz",
+                          args.run_dir / f"fbauto_resplit_{seed}_ram.log")
+        tern = tern_metrics(tern_path, expected)
+        ram = ram_metrics(ram_path)
         runs[str(seed)] = {
             "split_sha256": manifest["split_sha256"],
             "tern": tern,
