@@ -1,0 +1,285 @@
+# Handwritten digits with a looped block (docs/written_digits.md): an encoder reads the pixels once into a trit vector
+# e, one weight-shared block updates a trit state h for T passes, a readout scores the classes. Everything is integer
+# with trit weights, so the step is a wire circuit and decompile.tern can read it back once (not unrolled), checked
+# on every (h, e) the net visits on the 70,000 MNIST images: equal there, the loop equals the net by induction.
+#
+#     uv run python -m tern.compiler examples/wire/digits_loop.tern -o build/digits_loop   # run from the repository root
+#     ./build/digits_loop train D M T K STEPS SEED OUT  # train; validation (train[50000:]); save OUT_*.npy
+#     ./build/digits_loop passes OUT                   # validation accuracy when the loop stops after 0..T+3 passes
+#     ./build/digits_loop test OUT                     # the test set (read once)
+#     ./build/digits_loop decompile OUT [SRC]          # the step as tern, checked on every visited (h, e)
+#
+# The net (x: pixels 0..127; trit matrices We 784 x D, Wh / We2 D x M, Wo M x D, Wr D x 10):
+#     p = x We,  e = sign(D p - rowsum(p))                         the encoder (a centered sign: trits)
+#     h_0 = e;  h_{t+1} = clamp(K h_t + relu(h_t Wh + e We2) Wo, -1, 1)   T passes of one block (K: how strongly the
+#                                                                         state holds; the block must outvote it)
+#     z = h_T Wr
+# On integers sign(v) = clamp(v, -1, 1) = relu(v + 1) - relu(v) - 1, so every piece is a wire circuit.
+# Training: straight-through backprop through the T passes (a sign / clamp passes the gradient inside a window) of the
+# multiclass hinge, the gradients fed to trit_update. Split: train[:50000] for training, train[50000:] validation.
+import trit_update as U
+import wire
+import decompile as dc
+import digits_lib
+from wire import Circuit
+
+let ETA = 10000
+let GAMMA = 10
+let B = 128
+let NTR = 50000
+let CLS = trange(10)
+let WIN = 2                      # the clamp passes the gradient where |pre-activation| <= WIN
+
+fn bits(x) {
+    let n = 0
+    let v = x
+    while v > 0 {
+        v = bit_shr(v, 1)
+        n = n + 1
+    }
+    return n
+}
+
+fn fitb(G, nb) {
+    let s = max(0, bits(tmax(tmax(abs(G)))) - nb)
+    if s == 0 { return G }
+    return rshr(G, s)
+}
+
+fn mask(m) { return cast(m, "int64") }
+
+fn col(z, onehot) { return reshape(tsum(z * onehot), [len(z), 1]) }
+
+fn pixels(s: digits_lib.Set, from: int, to: int) -> tensor[int64, 2] {
+    return reshape(floordiv(tensor_of(s.px[from * 784..to * 784]), 2), [to - from, 784])
+}
+
+fn labels(s: digits_lib.Set, from: int, to: int) -> tensor[int64, 1] { return tensor_of(s.lab[from..to]) }
+
+fn sgn(v) { return clamp(v, -1, 1) }
+
+type Model = { we: tensor[ptrit, 2], wh: tensor[ptrit, 2], we2: tensor[ptrit, 2], wo: tensor[ptrit, 2], wr: tensor[ptrit, 2], d: int, t: int, k: int }
+
+fn encode(md: Model, x) {
+    let p = x @ md.we
+    let c = p * md.d - reshape(tsum(p), [len(p), 1])
+    return (c, sgn(c))
+}
+
+# one pass: (u, pre, new h)
+fn step(md: Model, h, ee) {
+    let u = h @ md.wh + ee
+    let pre = h * md.k + max(u, 0) @ md.wo
+    return (u, pre, sgn(pre))
+}
+
+# the scores after n passes
+fn scores(md: Model, x, n: int) {
+    let (_c, e) = encode(md, x)
+    let ee = e @ md.we2
+    let h = e
+    for t in 0..n {
+        let (_u, _pre, h1) = step(md, h, ee)
+        h = h1
+    }
+    return h @ md.wr
+}
+
+fn correct(md: Model, x, y, n: int) -> int { return tsum(cast(eq(targmax(scores(md, x, n)), y), "int64")) }
+
+fn steps(r, a) {                 # +1 / -1 with probability a / 2^33 each, else 0
+    return cast(lt(r, a / 2), "int64") * 2 - cast(lt(r, a), "int64")
+}
+
+fn mk(r: int, c: int, seed: int) -> tensor[ptrit, 2] { return cast(steps(rand32([r, c], seed, 0), 2863311531), "ptrit") }
+
+fn init(D: int, M: int, T: int, K: int, seed: int) -> Model {
+    return Model { we: mk(784, D, seed), wh: mk(D, M, seed + 10), we2: mk(D, M, seed + 20), wo: mk(M, D, seed + 30), wr: mk(D, 10, seed + 40), d: D, t: T, k: K }
+}
+
+fn train(md: Model, X, Y, XV, YV, nsteps: int, seed: int) {
+    let mats = [md.we, md.wh, md.we2, md.wo, md.wr]
+    let st: list[U.TState] = []
+    for k in 0..5 { push(st, U.state_frac(mats[k], seed + 10 * k + 3, 5)) }
+    let N = len(X)
+    let T = md.t
+    for it in 0..nsteps {
+        let r = rand32([B], seed + 2, it)
+        let b = r - floordiv(r, N) * N
+        let x = take(X, b)
+        let y = take(Y, b)
+        let oy = cast(eq(reshape(y, [B, 1]), CLS), "int64")
+        # forward, keeping each pass
+        let (c, e) = encode(md, x)
+        let ee = e @ md.we2
+        let hs = [e]
+        let us = []
+        let pres = []
+        for t in 0..T {
+            let (u, pre, h1) = step(md, hs[t], ee)
+            push(us, u)
+            push(pres, pre)
+            push(hs, h1)
+        }
+        let z = hs[T] @ md.wr
+        let m = rshr(reshape(tsum(abs(hs[T])), [B, 1]), 3) + 1
+        let zy = col(z, oy)
+        let act = mask(gt(z - zy + m, 0)) * (1 - oy)
+        let gz = act - oy * reshape(tsum(act), [B, 1])
+        let G = [zeros("int64", [784, md.d]), zeros("int64", [md.d, len(us[0][0])]), zeros("int64", [md.d, len(us[0][0])]),
+                 zeros("int64", [len(us[0][0]), md.d]), transpose(hs[T]) @ gz]
+        # back through the passes
+        let gh = gz @ transpose(cast(md.wr, "int64"))
+        let gee = zeros("int64", [B, len(us[0][0])])
+        let t = T - 1
+        while t >= 0 {
+            let mp = tsum(tsum(abs(pres[t]))) / (B * md.d) + WIN
+            let gpre = gh * mask(le(abs(pres[t]), mp))
+            let a = max(us[t], 0)
+            G[3] = G[3] + transpose(a) @ gpre
+            let gu = (gpre @ transpose(cast(md.wo, "int64"))) * mask(gt(us[t], 0))
+            G[1] = G[1] + transpose(hs[t]) @ gu
+            gee = gee + gu
+            gh = fitb(gpre * md.k + gu @ transpose(cast(md.wh, "int64")), 24)
+            t = t - 1
+        }
+        G[2] = transpose(e) @ gee
+        let ge = gee @ transpose(cast(md.we2, "int64")) + gh
+        let mc = tsum(tsum(abs(c))) / (B * md.d) + 1
+        let gc = ge * mask(le(abs(c), mc))
+        let gp = gc * md.d - reshape(tsum(gc), [B, 1])
+        G[0] = transpose(x) @ gp
+        for k in 0..5 { U.update(mats[k], st[k], fitb(G[k], 30), ETA, GAMMA) }
+        if (it + 1) % 1000 == 0 {
+            print(format("  step {}: validation {} / {}", it + 1, correct(md, XV, YV, T), len(YV)))
+        }
+    }
+}
+
+fn save(md: Model, out: str) {
+    let names = ["we", "wh", "we2", "wo", "wr"]
+    let mats = [md.we, md.wh, md.we2, md.wo, md.wr]
+    for k in 0..5 { save_tensor(format("{}_{}.npy", out, names[k]), cast(mats[k], "trit")) }
+    write_file(out + "_t.txt", format("{} {}\n", md.t, md.k))
+}
+
+fn ld(out: str, nm: str) -> tensor[ptrit, 2] { return cast(load_tensor(format("{}_{}.npy", out, nm), "trit", 2), "ptrit") }
+
+fn load(out: str) -> Model {
+    let we = ld(out, "we")
+    return Model { we: we, wh: ld(out, "wh"), we2: ld(out, "we2"), wo: ld(out, "wo"), wr: ld(out, "wr"), d: shape(we)[1],
+                   t: parse_int(split(trim(read_file(out + "_t.txt")), " ")[0]), k: parse_int(split(trim(read_file(out + "_t.txt")), " ")[1]) }
+}
+
+# ---- the step as a wire circuit: inputs h (D trits) and e (D trits), outputs the new h ----------------------------
+
+fn step_circuit(md: Model) -> (Circuit, list[int]) {
+    let c = wire.w_new()
+    let D = md.d
+    let hs: list[int] = []
+    for i in 0..D { push(hs, wire.w_input(c)) }
+    let es: list[int] = []
+    for i in 0..D { push(es, wire.w_input(c)) }
+    let wh = to_ints(cast(md.wh, "int64"))
+    let we2 = to_ints(cast(md.we2, "int64"))
+    let wo = to_ints(cast(md.wo, "int64"))
+    let M = shape(md.wh)[1]
+    let as: list[int] = []
+    for j in 0..M {
+        let terms: list[(int, int)] = []
+        for i in 0..D {
+            if wh[i * M + j] != 0 { push(terms, (hs[i], wh[i * M + j])) }
+            if we2[i * M + j] != 0 { push(terms, (es[i], we2[i * M + j])) }
+        }
+        push(as, wire.w_relu(c, wire.w_lin(c, terms, 0)))
+    }
+    let outs: list[int] = []
+    let one = wire.w_const(c, 1)
+    let mone = wire.w_const(c, -1)
+    for i in 0..D {
+        let terms: list[(int, int)] = [(hs[i], md.k)]
+        for j in 0..M {
+            if wo[j * D + i] != 0 { push(terms, (as[j], wo[j * D + i])) }
+        }
+        let pre = wire.w_lin(c, terms, 0)
+        push(outs, wire.w_min(c, wire.w_max(c, pre, mone), one))
+    }
+    return (c, outs)
+}
+
+fn main() {
+    let a = args()
+    let tr = digits_lib.read_set("train")
+    let XV = pixels(tr, NTR, 60000)
+    let YV = labels(tr, NTR, 60000)
+    if a[0] == "train" {
+        let D = parse_int(a[1])
+        let M = parse_int(a[2])
+        let T = parse_int(a[3])
+        let K = parse_int(a[4])
+        let nsteps = parse_int(a[5])
+        let seed = parse_int(a[6])
+        let md = init(D, M, T, K, seed)
+        let t0 = clock_ns()
+        train(md, pixels(tr, 0, NTR), labels(tr, 0, NTR), XV, YV, nsteps, seed)
+        print(format("D={} M={} T={} K={}: trained in {} s, validation {} / 10000", D, M, T, K, (clock_ns() - t0) / 1000000000,
+                     correct(md, XV, YV, T)))
+        save(md, a[7])
+        return ()
+    }
+    let md = load(a[1])
+    if a[0] == "passes" {
+        for n in 0..md.t + 4 { print(format("  {} passes: validation {} / 10000", n, correct(md, XV, YV, n))) }
+        return ()
+    }
+    if a[0] == "test" {
+        let te = digits_lib.read_set("t10k")
+        print(format("test: {} / 10000 after {} passes", correct(md, pixels(te, 0, 10000), labels(te, 0, 10000), md.t), md.t))
+        return ()
+    }
+    if a[0] == "decompile" {
+        # the domain: every (h_t, e) of every pass on every image (train and test), duplicates removed
+        let te = digits_lib.read_set("t10k")
+        let seen: map[str, int] = map_new()
+        let pts: list[list[int]] = []
+        for xs in [pixels(tr, 0, 60000), pixels(te, 0, 10000)] {
+            let (_c, e) = encode(md, xs)
+            let ee = e @ md.we2
+            let h = e
+            let ei = to_ints(e)
+            for t in 0..md.t {
+                let hi = to_ints(h)
+                for k in 0..len(xs) {
+                    let p: list[int] = []
+                    for i in 0..md.d { push(p, hi[k * md.d + i]) }
+                    for i in 0..md.d { push(p, ei[k * md.d + i]) }
+                    let key = format("{}", p)
+                    if map_has(seen, key) == false {
+                        map_set(seen, key, 1)
+                        push(pts, p)
+                    }
+                }
+                let (_u, _pre, h1) = step(md, h, ee)
+                h = h1
+            }
+        }
+        print(format("domain: {} distinct (h, e) points over {} passes of 70,000 images", len(pts), md.t))
+        let (c, outs) = step_circuit(md)
+        let net = wire.w_compile(c)
+        let ws = wire.w_stats(net)
+        print(format("step circuit: {} layers, {} units, {} nonzero weights", ws.0, ws.1, ws.2))
+        let ins: list[dc.InSpec] = []
+        for i in 0..md.d { push(ins, dc.dc_in(format("h{}", i), -1, 1)) }
+        for i in 0..md.d { push(ins, dc.dc_in(format("e{}", i), -1, 1)) }
+        let raw = dc.dc_from_net(net, outs)
+        let o = dc.dc_opts_points(pts)
+        let t0 = clock_ns()
+        let d = dc.dc_decompile(raw, ins, "step", o)
+        print(d.source)
+        print(format("decompiled in {} s: {} lines, {} operators", (clock_ns() - t0) / 1000000000, d.lines, d.ops))
+        print(format("lifted forms equal the step on {} / {} points", dc.dc_lift_check(raw, ins, pts, o), len(pts)))
+        if len(a) > 2 { write_file(a[2], d.source) }
+    }
+}
+
+main()

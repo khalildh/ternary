@@ -82,6 +82,9 @@ Two main goals; prefer work that moves them, and connect side experiments to the
   `examples/wire/` — tern programs as exact ternary-weight nets, no training (`docs/wire.md`); looped wire: tern step
   rules compiled into one looped trit-weight transformer block, Maze-Hard (`lower.tern`, `looped.tern`, `maze_*.tern`,
   `minsearch.tern`, `search_block.tern`; `docs/looped_wire.md`).
+  Written digits (MNIST): written rules over exact features `examples/wire/digits.tern` + `digits_lib.tern`, trit nets
+  decompiled on all 70,000 images (`digits_net.tern` features, `digits_pix.tern` pixels), a looped MLP
+  `digits_loop.tern`, a looped cell rule that learns the flood fill `digits_fill.tern` (`docs/written_digits.md`).
   `examples/tensor_logic/` — tensor logic: `equations { ... }` (tensor equations, Prolog facts/rules/queries,
   backward chaining, sparse relations, `grad`; `tern/equations.py`, lowered at parse time to tensor builtins),
   `tern/std/tlogic.tern` (Tucker, embeddings); `docs/tensor_logic.md`, LANGUAGE.md §33.

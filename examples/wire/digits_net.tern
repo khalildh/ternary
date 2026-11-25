@@ -1,0 +1,315 @@
+# Handwritten digits, learned and read back (docs/written_digits.md): a small ternary ReGLU net (wire's form: every
+# unit out = (trits . wires) * relu(trits . wires)) trained on the written features of digits_lib.fvec, then
+# decompiled into tern by decompile.tern on the data domain (the feature vectors of all 70,000 MNIST images), so the
+# learned rule can be read next to the written one (T1).
+#
+#     uv run python -m tern.compiler examples/wire/digits_net.tern -o build/digits_net   # run from the repository root
+#     ./build/digits_net train H NPTS EVALS SEED [OUT]   # train (H hidden units, NPTS training images, EVALS weight
+#                                                        # trials), report train / validation, save the net to OUT
+#     ./build/digits_net test NET                         # the saved net on the test set (read once)
+#     ./build/digits_net decompile NET [SRC]              # the net as tern: lift checks on every image, source to SRC
+#
+# Training is latent-free greedy coordinate descent on the trits (as trit_train.tern), on a multiclass hinge loss:
+# for each image, sum over the wrong classes j of relu(s_j - s_true + MARGIN). The output layer starts as a plain sum
+# (its gates read the constant 1). Three constant cells 3, 9, 27 let a trit-weight sum carry a bias up to +-40;
+# every nonzero weight costs LAMBDA in the loss, so the net stays sparse enough to read.
+# Split: train[:50000] for training (the first NPTS images), train[50000:] for validation, the test set read once.
+import wire
+import trit_train as tt
+import decompile as dc
+import digits_lib
+from wire import Net, Layer
+from digits_lib import Set
+
+let KS = [3, 9, 27]
+let MARGIN = 8
+let DENSITY = 5          # the starting nonzero weights, percent
+let LAMBDA = 30          # the loss of one nonzero weight (the hinge of about 4 points at the margin)
+let NCLS = 10
+
+type Data = { x: list[list[int]], y: list[int] }
+
+fn data_of(s: Set, from: int, to: int) -> Data {
+    let xs: list[list[int]] = []
+    let ys: list[int] = []
+    for k in from..to {
+        let v = digits_lib.fvec(digits_lib.features(digits_lib.grid(s, k)))
+        push(xs, v)
+        push(ys, s.lab[k])
+    }
+    return Data { x: xs, y: ys }
+}
+
+fn nin() -> int { return len(digits_lib.FNAMES) }
+
+# the net's constant cells: wire 0 the constant 1, then the wires after the inputs hold KS (as constant cells, so
+# that the decompiler folds them into numbers)
+fn _with_consts(net: Net) -> Net {
+    let ins: list[int] = []
+    for i in 0..nin() { push(ins, 1 + i) }
+    let cw = [0]
+    let cv = [1]
+    for i in 0..len(KS) {
+        push(cw, 1 + nin() + i)
+        push(cv, KS[i])
+    }
+    return Net { n: net.n, layers: net.layers, inputs: tensor(ins, "int64"), cwires: tensor(cw, "int64"), cvals: tensor(cv, "int64") }
+}
+
+# selection of the output wires, and the one-hot labels: [NCLS, n wires], [NCLS, points]
+fn sel_of(n: int, outs: list[int]) -> tensor[int64, 2] {
+    let rows: list[list[int]] = []
+    for k in 0..NCLS {
+        let r: list[int] = []
+        for j in 0..n { push(r, 0) }
+        r[outs[k]] = 1
+        push(rows, r)
+    }
+    return tensor(rows, "int64")
+}
+
+fn onehot(y: list[int]) -> tensor[int64, 2] {
+    let rows: list[list[int]] = []
+    for k in 0..NCLS {
+        let r: list[int] = []
+        for c in y {
+            if c == k { push(r, 1) } else { push(r, 0) }
+        }
+        push(rows, r)
+    }
+    return tensor(rows, "int64")
+}
+
+# (hinge loss, wrong points): a point is wrong when a wrong class scores at least the true one
+fn loss_of(v: tensor[int64, 2], sel: tensor[int64, 2], Y: tensor[int64, 2]) -> (int, int) {
+    let S = clamp(sel @ v, -1000000000, 1000000000)
+    let one = zeros("int64", [1, NCLS]) + 1
+    let sy = one @ (S * Y)
+    let d = S - sy
+    let h = tsum(tsum(max(d + MARGIN, 0) * (1 - Y)))
+    let bad = one @ (cast(ge(d, 0), "int64") * (1 - Y))
+    return (h, tsum(tsum(cast(gt(bad, 0), "int64"))))
+}
+
+fn _get(net: Net, d: int, m: int, r: int, j: int) -> int {
+    if m == 0 { return int(net.layers[d].wl[r][j]) }
+    return int(net.layers[d].wg[r][j])
+}
+
+fn _set(net: Net, d: int, m: int, r: int, j: int, x: int) {
+    if m == 0 {
+        net.layers[d].wl[r][j] = sign(x)
+    } else {
+        net.layers[d].wg[r][j] = sign(x)
+    }
+}
+
+fn new_net(h: int, seed: int) -> (Net, list[int]) {
+    let (net0, outs) = tt.tt_new_net(nin() + len(KS), [h], NCLS, DENSITY, seed)
+    let net = _with_consts(net0)
+    let last = len(net.layers) - 1
+    for r in 0..NCLS {
+        for j in 0..net.n { _set(net, last, 1, r, j, 0) }
+        _set(net, last, 1, r, 0, 1)
+    }
+    return (net, outs)
+}
+
+# greedy coordinate descent (equal loss accepted 10% of the time); returns the best net
+fn train(net0: Net, outs: list[int], dt: Data, evals: int, seed: int) -> Net {
+    rand_seed(seed)
+    let net = tt.tt_copy(net0)
+    let sel = sel_of(net.n, outs)
+    let Y = onehot(dt.y)
+    let v0 = tt.tt_start(net, dt.x)
+    let cache = tt.tt_cache(net, v0)
+    let nl = len(net.layers)
+    let nz = wire.w_stats(net).2
+    let cur = loss_of(cache[nl], sel, Y).0 + LAMBDA * nz
+    let best = tt.tt_copy(net)
+    let best_loss = cur
+    let av = tt.tt_avail(net)
+    let pos: list[(int, int, int, int)] = []
+    for d in 0..nl {
+        for r in 0..len(net.layers[d].idx) {
+            for j in av[d] {
+                push(pos, (d, 0, r, j))
+                push(pos, (d, 1, r, j))
+            }
+        }
+    }
+    let n = 0
+    let sweep = 0
+    while n < evals {
+        shuffle(pos)
+        let improved = false
+        for p in pos {
+            if n >= evals { break }
+            let (d, m, r, j) = p
+            let old = _get(net, d, m, r, j)
+            let keep = old
+            for x in [-1, 0, 1] {
+                if x != old {
+                    _set(net, d, m, r, j, x)
+                    let nz1 = nz + abs(x) - abs(old)
+                    let l = loss_of(tt.tt_run_from(net, cache, d), sel, Y).0 + LAMBDA * nz1
+                    n = n + 1
+                    let take = l < cur
+                    if l == cur { take = rand_int(0, 99) < 10 }
+                    if take {
+                        if l < cur { improved = true }
+                        cur = l
+                        keep = x
+                        nz = nz1
+                    }
+                    _set(net, d, m, r, j, keep)
+                    if take { cache = tt.tt_cache(net, v0) }
+                }
+            }
+            if cur < best_loss {
+                best_loss = cur
+                best = tt.tt_copy(net)
+            }
+        }
+        sweep = sweep + 1
+        let lw = loss_of(tt.tt_cache(best, v0)[nl], sel, Y)
+        print(format("  sweep {}: {} trials, hinge {}, wrong {} / {}, {} weights", sweep, n, lw.0, lw.1, len(dt.y), wire.w_stats(best).2))
+        if improved == false {
+            net = tt.tt_perturb(best, 3, rand_int(0, 1000000))
+            cache = tt.tt_cache(net, v0)
+            nz = wire.w_stats(net).2
+            cur = loss_of(cache[nl], sel, Y).0 + LAMBDA * nz
+        }
+    }
+    return best
+}
+
+# predicted classes (the first highest score)
+fn predict(net: Net, outs: list[int], xs: list[list[int]]) -> list[int] {
+    let v = tt.tt_cache(net, tt.tt_start(net, xs))[len(net.layers)]
+    let S: list[ints] = []
+    for k in 0..NCLS { push(S, to_ints(v[outs[k]])) }
+    let out: list[int] = []
+    for p in 0..len(xs) {
+        let b = 0
+        for k in 1..NCLS {
+            if S[k][p] > S[b][p] { b = k }
+        }
+        push(out, b)
+    }
+    return out
+}
+
+fn confusion(pred: list[int], y: list[int]) -> list[list[int]] {
+    let m: list[list[int]] = []
+    for i in 0..NCLS {
+        let row: list[int] = []
+        for j in 0..NCLS { push(row, 0) }
+        push(m, row)
+    }
+    for p in 0..len(y) { m[y[p]][pred[p]] = m[y[p]][pred[p]] + 1 }
+    return m
+}
+
+# ---- saving: the layers as text, one line per unit: idx, then the left and gate trits over all wires ----
+
+fn save(net: Net, outs: list[int], path: str) {
+    let lines: list[str] = [format("{} {} {}", net.n, len(net.layers), nin())]
+    let o = ""
+    for w in outs { o = o + format("{} ", w) }
+    push(lines, o)
+    for l in net.layers {
+        push(lines, format("{}", len(l.idx)))
+        for r in 0..len(l.idx) {
+            let s = format("{} ", l.idx[r])
+            for j in 0..net.n { s = s + format("{} ", int(l.wl[r][j])) }
+            for j in 0..net.n { s = s + format("{} ", int(l.wg[r][j])) }
+            push(lines, s)
+        }
+    }
+    write_file(path, join(lines, "\n") + "\n")
+}
+
+fn _nums(s: str) -> list[int] {
+    let out: list[int] = []
+    for t in split(trim(s), " ") {
+        if t != "" { push(out, parse_int(t)) }
+    }
+    return out
+}
+
+fn load(path: str) -> (Net, list[int]) {
+    let ls = split(read_file(path), "\n")
+    let h = _nums(ls[0])
+    let n = h[0]
+    let outs = _nums(ls[1])
+    let at = 2
+    let layers: list[Layer] = []
+    for d in 0..h[1] {
+        let rows = parse_int(trim(ls[at]))
+        at = at + 1
+        let wl: list[list[int]] = []
+        let wg: list[list[int]] = []
+        let idx: list[int] = []
+        for r in 0..rows {
+            let xs = _nums(ls[at])
+            at = at + 1
+            push(idx, xs[0])
+            push(wl, xs[1..n + 1])
+            push(wg, xs[n + 1..2 * n + 1])
+        }
+        push(layers, Layer { wl: tensor(wl, "trit"), wg: tensor(wg, "trit"), idx: tensor(idx, "int64") })
+    }
+    return (_with_consts(Net { n: n, layers: layers, inputs: tensor([0], "int64"), cwires: tensor([0], "int64"), cvals: tensor([1], "int64") }), outs)
+}
+
+fn in_specs() -> list[dc.InSpec] {
+    let ins: list[dc.InSpec] = []
+    for nm in digits_lib.FNAMES { push(ins, dc.dc_in(nm, 0, 25)) }
+    return ins
+}
+
+fn main() {
+    let a = args()
+    let train_set = digits_lib.read_set("train")
+    if a[0] == "train" {
+        let h = parse_int(a[1])
+        let npts = parse_int(a[2])
+        let evals = parse_int(a[3])
+        let seed = parse_int(a[4])
+        let dt = data_of(train_set, 0, npts)
+        let va = data_of(train_set, 50000, 60000)
+        let (net0, outs) = new_net(h, seed)
+        let net = train(net0, outs, dt, evals, seed)
+        let st = wire.w_stats(net)
+        print(format("net: {} layers, {} units, {} nonzero weights", st.0, st.1, st.2))
+        digits_lib.report(format("net on train[:{}] (fitted)", npts), confusion(predict(net, outs, dt.x), dt.y))
+        digits_lib.report("net on train[50000:] (validation)", confusion(predict(net, outs, va.x), va.y))
+        if len(a) > 5 { save(net, outs, a[5]) }
+        return ()
+    }
+    let (net, outs) = load(a[1])
+    if a[0] == "test" {
+        let te = data_of(digits_lib.read_set("t10k"), 0, 10000)
+        digits_lib.report("net on test (10,000)", confusion(predict(net, outs, te.x), te.y))
+        return ()
+    }
+    if a[0] == "decompile" {
+        # the domain: every image's feature vector, train and test (no labels used)
+        let te = data_of(digits_lib.read_set("t10k"), 0, 10000)
+        let tr = data_of(train_set, 0, 60000)
+        let pts: list[list[int]] = []
+        for x in tr.x { push(pts, x) }
+        for x in te.x { push(pts, x) }
+        let raw = dc.dc_from_net(net, outs)
+        let ins = in_specs()
+        let o = dc.dc_opts_points(pts)
+        let d = dc.dc_decompile(raw, ins, "digit_scores", o)
+        print(d.source)
+        print(format("decompiled: {} lines, {} operators", d.lines, d.ops))
+        print(format("lifted forms equal the net on {} / {} images", dc.dc_lift_check(raw, ins, pts, o), len(pts)))
+        if len(a) > 2 { write_file(a[2], d.source) }
+    }
+}
+
+main()
