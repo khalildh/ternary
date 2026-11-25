@@ -1,0 +1,79 @@
+# The maze block's variants side by side (docs/looped_wire.md): the block as lower.tern builds it from a rule file,
+# with or without hash-consing (lower.lw_set_cse), with or without minimum pieces found by minsearch.minimize
+# (lower.lw_set_overrides: a piece too big for the search keeps its normal lowering), each checked against
+# maze_rule.tern on every input of each update's cone (maze_block.verify).
+#
+#     uv run python -m tern.compiler examples/wire/maze_variants.tern
+#     ./examples/wire/maze_variants [plain|cse] [RULE] [min]   # e.g. cse examples/wire/maze_rule.tern min
+import lower
+import maze_block
+import maze_rule
+import minsearch
+from minsearch import MinSpec
+
+fn link_at(b: int) -> fn(list[int]) -> int {
+    fn f(x: list[int]) -> int { return maze_rule.link(x[0], x[1], b) }
+    return f
+}
+
+fn one(g: fn(int) -> int) -> fn(list[int]) -> int {
+    fn f(x: list[int]) -> int { return g(x[0]) }
+    return f
+}
+
+fn grid(n: int, lo: list[int], hi: list[int]) -> list[list[int]] {
+    let out: list[list[int]] = [[]]
+    for i in 0..n {
+        let nx: list[list[int]] = []
+        for p in out {
+            for v in lo[i]..hi[i] + 1 { push(nx, concat(p, [v])) }
+        }
+        out = nx
+    }
+    return out
+}
+
+# the overrides: each small piece minimized (cached), as tern source with reglu
+fn min_overrides() -> str {
+    let src = read_file(maze_block.RULE)
+    let none: list[list[int]] = []
+    let parts: list[str] = []
+    fn take(m: MinSpec) {
+        let r = minsearch.minimize(m)
+        print(format("  {}: {}", m.name, minsearch.min_line(r)))
+        if r.ok { push(parts, r.source + "\n") }
+    }
+    take(MinSpec { name: "next_d", params: ["x"], f: one(maze_rule.next_d), fsrc: "", finite: grid(1, [0], [3]),
+                   requires: "", kmax: 3 })
+    take(MinSpec { name: "halt", params: ["n"], f: one(maze_rule.halt), fsrc: minsearch.fn_text(src, "halt"), finite: none,
+                   requires: "n >= 0", kmax: 3 })
+    take(MinSpec { name: "changed", params: ["dd", "dp", "dpath"], f: changed3, fsrc: "",
+                   finite: grid(3, [-3, -4, -1], [3, 4, 1]), requires: "", kmax: 3 })
+    let heads: list[str] = []
+    for b in [4, 3, 2, 1] {
+        let nm = format("link_at{}", b)
+        let n0 = len(parts)
+        take(MinSpec { name: nm, params: ["npath", "np"], f: link_at(b), fsrc: "", finite: grid(2, [0, 0], [1, 4]),
+                       requires: "", kmax: 3 })
+        if len(parts) > n0 { push(heads, format("    if back == {} {{\n        return {}(npath, np)\n    }}\n", b, nm)) }
+    }
+    if len(heads) == 4 {
+        let last = "    return link_at1(npath, np)\n"
+        push(parts, "fn link(npath, np, back) {\n" + heads[0] + heads[1] + heads[2] + last + "}\n")
+    }
+    return join(parts, "")
+}
+
+fn changed3(x: list[int]) -> int { return maze_rule.changed(x[0], x[1], x[2]) }
+
+let a = args()
+if len(a) > 0 && a[0] == "cse" { lower.lw_set_cse(true) }
+let rule = maze_block.RULE
+if len(a) > 1 { rule = a[1] }
+if len(a) > 2 && a[2] == "min" {
+    print("minimum pieces (minsearch.minimize):")
+    lower.lw_set_overrides(min_overrides())
+}
+let bt = maze_block.build(read_file(rule))
+print(maze_block.stats_line(bt))
+maze_block.verify(bt)

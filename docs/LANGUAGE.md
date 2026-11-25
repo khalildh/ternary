@@ -3748,8 +3748,42 @@ tightens an end, an empty interval drops the path, a one-point interval (or one 
 decided by Fourier-Motzkin over the integers, and comparisons of two variables give equalities (`a != b` where the
 facts force `a == b` drops the path). A comparison is about wrapped values, so a side like `i + 1` counts as the integer i + 1 only
 once the facts show it can't wrap (`i < n` gives `i + 1 <= n` because n <= INT_MAX). That's why a loop counter
-usually needs `invariant 0 <= i` as well. What can't be shown leaves the path possible, which can make a true
-theorem unprovable, never a false one proved.
+usually needs `invariant 0 <= i` as well. A variable fixed to one value is substituted into the other facts, and a
+comparison of `c * v + k` with a constant then bounds v too, when v's interval keeps `c * v + k` from wrapping
+(`np + npath - 3 > 0` with `npath == 1` and `np <= 4` gives `np >= 3`). A fact whose two sides, by interval
+arithmetic over the variables' intervals, can't satisfy it drops the path (`x * x + 1 <= 0` with x in -4..4: the
+left side is 1..17). The point-by-point check skips points where a fact about those variables is false. What
+can't be shown leaves the path possible, which can make a true theorem unprovable, never a false one proved.
+
+```tern
+fn gate(l, g) {
+    if g > 0 {
+        return l * g
+    }
+    return 0
+}
+fn picks(on, p) {
+    if on == 1 && p == 3 {
+        return 1
+    }
+    return 0
+}
+fn never(x) {
+    if x * x + 1 <= 0 {
+        return 1
+    }
+    return 0
+}
+theorem one_unit(on, p) {
+    requires on >= 0 & on <= 1 & p >= 0 & p <= 4
+    ensures gate(4 - p, on + p - 3) == picks(on, p)
+}
+theorem squares(x) {
+    requires x >= -4 & x <= 4
+    ensures never(x) == 0
+}
+print(gate(1, 4 - 3), picks(1, 3), never(2))   # expect: 1 1 0
+```
 
 ```tern
 fn sum_to(n) {

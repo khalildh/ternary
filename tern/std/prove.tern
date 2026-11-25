@@ -269,6 +269,8 @@ fn _cmp(op, a, b) {
 # contradicting order, a false comparison of constants, or linear facts with no integer solution.
 fn feasible(conds) {
     if is_none(intervals(conds)) { return false }
+    if is_none(intervals_x(conds)) { return false }
+    if _refuted_by_ranges(conds) { return false }
     if is_none(equalities(conds)) { return false }
     for (op, a, b) in conds {   # a != b where the facts force a == b
         if op == "!=" {
@@ -433,6 +435,205 @@ fn _box_of(box, v) {
         if x == v { return Some((lo, hi)) }
     }
     return None
+}
+
+# intervals, with the bounds that comparisons of c v + k with a constant give (np - 2 > 0 gives np >= 3): such a
+# comparison is about the integer c v + k only when it can't wrap, so it is used only for a variable whose
+# interval (from the other facts) keeps |c v + k| small. Two rounds, so a derived bound can enable another.
+fn intervals_x(conds) {
+    let cs = conds
+    for round in 0..2 {
+        let ob = intervals(cs)
+        if is_none(ob) { return None }
+        let box = unwrap(ob)
+        let more = []
+        for (op, a, b) in _pin_subst(cs, box) {
+            for (lin, k, o) in [(a, _const(b), op), (b, _const(a), _mirror(op))] {
+                match (_one_var(lin), k) {
+                    (Some((v, c, k0)), Some(kk)) => {
+                        if c != 1 | k0 != 0 {
+                            match _box_of(box, v) {
+                                Some((lo, hi)) => {
+                                    if max(abs(lo), abs(hi)) <= SMALL & abs(c) <= SMALL & abs(k0) <= SMALL & abs(kk) <= SMALL {
+                                        for f in _var_bound(o, v, c, kk - k0) { push(more, f) }
+                                    }
+                                }
+                                None => ()
+                            }
+                        }
+                    }
+                    _ => ()
+                }
+            }
+        }
+        if len(more) == 0 { return intervals(cs) }
+        cs = concat(cs, more)
+    }
+    return intervals(cs)
+}
+
+# the facts with every variable whose interval is one point replaced by that constant (npath == 1 turns
+# np + npath - 3 > 0 into np - 2 > 0)
+fn _pin_subst(conds, box) {
+    let out = []
+    for (op, a, b) in conds {
+        let x = a
+        let y = b
+        for (v, lo, hi) in box {
+            if lo == hi {
+                x = sym.poly_subst(x, v, _pc(lo))
+                y = sym.poly_subst(y, v, _pc(lo))
+            }
+        }
+        push(out, (op, x, y))
+    }
+    return out
+}
+
+# Some((v, c, k)) when p is c v + k for one variable v (c != 0)
+fn _one_var(p) {
+    let v = -1
+    let c = 0
+    let k = 0
+    for t in 0..len(p.keys) {
+        let m = p.monos[t]
+        if len(m) == 0 {
+            k = p.coefs[t]
+        } else {
+            if len(m) != 1 { return None }
+            if v >= 0 { return None }
+            v = m[0]
+            c = p.coefs[t]
+        }
+    }
+    if v < 0 { return None }
+    return Some((v, c, k))
+}
+
+fn _floor_div(a, b) {
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+
+fn _ceil_div2(a, b) { return -_floor_div(-a, b) }
+
+# the facts about v from the integer comparison c v op r (c != 0; no wrapping), as conditions on v alone
+fn _var_bound(op0, v, c0, r0) {
+    let op = op0
+    let c = c0
+    let r = r0
+    if c < 0 {
+        c = -c
+        r = -r
+        op = _mirror(op)
+    }
+    let x = sym.poly_var(v)
+    if op == "<" { return [("<=", x, _pc(_ceil_div2(r, c) - 1))] }
+    if op == "<=" { return [("<=", x, _pc(_floor_div(r, c)))] }
+    if op == ">" { return [(">=", x, _pc(_floor_div(r, c) + 1))] }
+    if op == ">=" { return [(">=", x, _pc(_ceil_div2(r, c)))] }
+    if op == "==" {
+        if _floor_div(r, c) * c == r { return [("==", x, _pc(_floor_div(r, c)))] }
+        return [(">=", x, _pc(1)), ("<=", x, _pc(0))]       # no integer: an empty interval
+    }
+    if _floor_div(r, c) * c == r { return [("!=", x, _pc(_floor_div(r, c)))] }
+    return []
+}
+
+# Some((lo, hi)): the values of p where every variable stays in its interval, by interval arithmetic, when all its
+# variables have intervals and every number on the way stays within SMALL (so nothing wraps and the bound is about
+# the integers); None otherwise.
+fn _poly_range(p, box) {
+    let lo = 0
+    let hi = 0
+    for t in 0..len(p.keys) {
+        let c = p.coefs[t]
+        if abs(c) > SMALL { return None }
+        let tl = 1
+        let th = 1
+        let m = p.monos[t]
+        let i = 0
+        while i < len(m) {
+            let v = m[i]
+            let e = 0
+            while i < len(m) && m[i] == v {
+                e = e + 1
+                i = i + 1
+            }
+            let ob = _box_of(box, v)
+            if is_none(ob) { return None }
+            let (vl, vh) = unwrap(ob)
+            if max(abs(vl), abs(vh)) > SMALL { return None }
+            let opr = _pow_range(vl, vh, e)
+            if is_none(opr) { return None }
+            let (pl, ph) = unwrap(opr)
+            let om = _mul_range(tl, th, pl, ph)
+            if is_none(om) { return None }
+            let (a, b) = unwrap(om)
+            tl = a
+            th = b
+        }
+        let oc = _mul_range(tl, th, c, c)
+        if is_none(oc) { return None }
+        let (a, b) = unwrap(oc)
+        lo = lo + a
+        hi = hi + b
+        if abs(lo) > SMALL | abs(hi) > SMALL { return None }
+    }
+    return Some((lo, hi))
+}
+
+fn _mul_ok(a, b) {
+    if a == 0 || b == 0 { return true }
+    return abs(a) <= SMALL / abs(b)
+}
+
+fn _mul_range(a, b, c, d) {
+    if _mul_ok(a, c) == false | _mul_ok(a, d) == false | _mul_ok(b, c) == false | _mul_ok(b, d) == false { return None }
+    let xs = [a * c, a * d, b * c, b * d]
+    return Some((min(min(xs[0], xs[1]), min(xs[2], xs[3])), max(max(xs[0], xs[1]), max(xs[2], xs[3]))))
+}
+
+# the range of v^e for v in lo..hi
+fn _pow_range(lo, hi, e) {
+    let a = 1
+    let b = 1
+    for _ in 0..e {
+        let om = _mul_range(a, b, lo, hi)
+        if is_none(om) { return None }
+        let (x, y) = unwrap(om)
+        a = x
+        b = y
+    }
+    if _fdiv2(e) * 2 == e & lo < 0 & hi > 0 { a = 0 }     # an even power of a range around 0 starts at 0
+    if _fdiv2(e) * 2 == e & a < 0 { a = 0 }
+    return Some((a, b))
+}
+
+fn _fdiv2(e) { return _floor_div(e, 2) }
+
+# Is some fact impossible everywhere in the variables' intervals? Its two sides' integer ranges (_poly_range)
+# leave no values that satisfy it (x^2 + 1 <= 0 with x in -4..4: 1..17 is never <= 0; a variable pinned to a
+# constant is a one-point interval).
+fn _refuted_by_ranges(conds) {
+    let ob = intervals_x(conds)
+    if is_none(ob) { return true }
+    let box = unwrap(ob)
+    for (op, a, b) in _pin_subst(conds, box) {
+        match (_poly_range(a, box), _poly_range(b, box)) {
+            (Some((al, ah)), Some((bl, bh))) => {
+                if op == "<" & al >= bh { return true }
+                if op == "<=" & al > bh { return true }
+                if op == ">" & ah <= bl { return true }
+                if op == ">=" & ah < bl { return true }
+                if op == "==" & (ah < bl | bh < al) { return true }
+                if op == "!=" & al == ah & bl == bh & al == bl { return true }
+            }
+            _ => ()
+        }
+    }
+    return false
 }
 
 # ------------------------------------------------------------------ linear arithmetic (Fourier-Motzkin)
@@ -807,7 +1008,7 @@ fn _math_zero(conds, ld) {
 # [(v, k)] for the variables among vs that the conditions fix to one value k: an interval of one point, or an
 # end of v's interval that the linear facts show is also its other end (v <= 0 with -v <= 0).
 fn pinned(conds, vs) {
-    let box = unwrap_or(intervals(conds), [])
+    let box = unwrap_or(intervals_x(conds), [])
     let out = []
     let cons = []
     let have_cons = false
@@ -873,7 +1074,7 @@ fn zero_on(d0, conds, limit) {
         if _is_zero(d) { return true }
         if math_zero(conds, d) { return true }
     }
-    let box = unwrap_or(intervals(conds), [])
+    let box = unwrap_or(intervals_x(conds), [])
     let names = _sorted_ids(_vars_of(d))
     let los = []
     let his = []
@@ -899,11 +1100,24 @@ fn zero_on(d0, conds, limit) {
     for lo in los {
         push(pt, lo)
     }
+    # the facts about these variables alone: a point where one is false is not on the path
+    let local = []
+    for (op, a, b) in _pin_subst(conds, box) {
+        let inside = true
+        for v in concat(_vars_of(a), _vars_of(b)) {
+            if has(names, v) == false { inside = false }
+        }
+        if inside & (len(_vars_of(a)) + len(_vars_of(b)) > 0) { push(local, (op, a, b)) }
+    }
     while true {   # every point, the last variable fastest
         for i in 0..len(names) {
             env[names[i]] = pt[i]
         }
-        if sym.poly_eval(d, env) != 0 { return false }
+        let on = true
+        for (op, a, b) in local {
+            if _cmp(op, sym.poly_eval(a, env), sym.poly_eval(b, env)) == false { on = false }
+        }
+        if on & sym.poly_eval(d, env) != 0 { return false }
         let i = len(names) - 1
         while i >= 0 {
             if pt[i] < his[i] {
