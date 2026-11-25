@@ -1,6 +1,9 @@
 # From tern programs to ReGLU gates
 
-Status: **phase 1: assessment, plan and a small end-to-end proof.** Branch `tern-to-reglu`, which contains
+Status: **phases 1–2 done, phase 3 in part** (sections 5 and 6).
+- Phase 1: the assessment, the plan, and a small end-to-end proof.
+- Phase 2: tensor values.
+- Phase 3: memory writes, the S unit's decode, and the U row rule after the normalizer. Branch `tern-to-reglu`, which contains
 `looped-wire` (lower.tern) and `reglu-tern-builder` (tfs/tbuild, with `reglu-incircuit-learn`'s executor).
 
 The goal is to make tern the single source of truth for the ReGLU gates:
@@ -314,6 +317,157 @@ Rough sizes, in lines of tern, and what checks each step:
   range (the benign page), and their assumes must be gated by the enable. tlower already gates checks by
   pc / go / done.
 
+## 5. Phase 2: tensor values
+
+### The mapping
+
+A tensor value is a lo.tern `IV` (a wire array with one interval) together with its tern dtype. Each tern tensor
+builtin is one lo.tern op, the op the hand-built tick calls, followed by the dtype's rule from `tern/tensor.py`:
+
+| tern | lo.tern |
+|---|---|
+| `+ - *`, unary `-` (scalar operands cast into the dtype first) | `add` `sub` `mul` / `mulc` `neg` |
+| `abs`, `sign`, `min`, `max`, `clamp` | `absval` `sign` `minimum` `maximum` `clip` |
+| `floordiv` by a constant (either sign) / by a tensor (a ≥ 0, b ≥ 1) | `fdiv_c` / `udivq` |
+| `rshr`, `shl` by a constant / by a tensor or an int wire | `rshr_c`, `mulc` / `rshr_v`, `shl_v` |
+| `isqrt`, `bitlen`, `iexp` | `isqrt`, `bitlen(absval)`, `iexp_neg(neg)` |
+| `lt le gt ge eq ne` (scalars compared exactly, not cast) | `gt2` `ge2` `eq` `bnot`, broadcast |
+| `where` (mask nonzero) | `select` (`bnot(eq(m, 0))` unless the mask is 0 / 1) |
+| `cast` to an integer dtype | `clip`, only where the interval passes the range |
+| `tsum`, `tmax`, `tmin` (rank 1 gives an int) | `sumax`, `maxax` |
+| `@`: (m, k)@(k, n), (m, k)@(k), (k)@(k, n), (k)@(k), batched | `matmul` |
+| `take`: a constant rank-1 table / rows by a wire index | `table` / `onehot` + `mul` |
+| `rand32(shape, seed, ctr)`, constant seed | `key`, `hash`, `hval` |
+| `reshape`, `transpose`, `t[i]`, `t[a..b]`, `shape(t)[i]`, `len`, `tensor(...)`, `zeros` | views and constants: no gates |
+
+### The dtype rules, and why they stay exact
+
+- **Narrow dtypes saturate.** int8 / int16 / int32 / trit saturate after every op, so each result is clipped to its
+  dtype. The clip costs gates only where the proved interval passes the range.
+- **int64 can't wrap.** int64 wraps in tern, but no interval within 3·2^61 reaches 2^63, so it never does here.
+- **Out-of-domain inputs count into `dom`.** For `isqrt` of a value that might be negative, or `iexp` of one that
+  might be positive (the interpreter would stop), the compiler emits an assume: a clip, with the violation counted
+  into dom.
+
+The front end also gained:
+- vector registers;
+- compile-time constant parameters;
+- `fn` mode, which compiles a plain function as one tick (its value is the observer "result");
+- tensor returns and tensor selects across branches.
+
+### Results
+
+| | result |
+|---|---|
+| exactness | 41 cases (`prog_tensor_ops.tern`, one per builtin, plus scalar `/` `%`, a softmax row and qerr8's quantizer), each equal to the interpreter on 42 draws: random values, all-low and all-high corners | 
+| sensitivity | one saturation bound off by one (`clip(lo − 1, hi)`) fails the int8 cases |
+| size | `tlower_tcmp.tern`, 31 rows: **equal gates** to the hand-built lo.tern calls on 29. rshr by a tensor is +1.0%: shr_v's interval passes int32 after the half is added, so the compiler emits a clip that never acts. The softmax row is +0.6%: it doesn't know x − tmax(x) ≤ 0, so `iexp`'s assume costs a clip |
+
+### Compiling the trainer's own source
+
+`examples/int_tensor.tern` itself does not compile yet, and the reasons are findings, not bugs:
+
+- **`iln`** forms `shl(S, max(30 − k, 0))` with k = bitlen(S) − 1. Its interval is 2^70, so the build refuses it:
+  the fact that S·2^(30−k) < 2^31 is relational. The next step, `rshr(u * -18698223, 30)`, would need u < 2^31,
+  which is relational again.
+- **`qerr8` at full int32 errors** forms r·m with r < 2^32 and m < 2^31. That is up to 2^63, genuinely past the
+  circuit's bound, and the build refuses it (`test_trainer_bound_refused`). With |e| ≤ 10^6 the same code compiles
+  (1,084 gates) and is equal to the interpreter. The tick's reference (`reglu_tick_ref.rows_q8`) first shifts the
+  errors to 30 bits: that formulation is the one a tick source must use.
+- **Missing constructs:** records (`Norm`, `Loss`), modules (`import`), lists as parameters, and `if GPU` branches on
+  run-time flags. The int128 sums of the parameter rule are the subject of section 6.
+
+So the tick's source should be written to the circuit's bound, as `reglu_tick_ref.py` is. Where a value's bound is
+relational, it states the bound with an assert, which is an assume counted into dom (section 6) or a `clamp`.
+
+## 6. Phase 3: memory, and the S and U units
+
+### Memory
+
+- **Regions.** A region can be an int64 tensor parameter (`P=@T:SIZE:LO:HI`).
+- **Reads.** `R[a..a + n]` is a block read port of n cells, n a constant; `R[a]` reads one cell.
+- **Writes.** `R[a] = v` and `assign(R[a..a + n], v)` are write ports.
+  - The enable is `go` and-ed with the path's conditions, so a write under an untaken `if` is dropped, as in the
+    interpreter.
+  - The value's interval must lie inside the region's declared range.
+- **Addresses.** Write addresses come from registers too, so like reads they must be functions of the pass's
+  starting state. The tick computes them on the next state for the next tick.
+- **Ordering.** The interpreter writes in place. A read of a region after a write to it in the same pass is
+  therefore refused, so the interpreter's reads see the pass's starting memory, as the executor's do. Two writes that
+  overlap within one tick are the executor's overlap fault.
+- **Lockstep.** The lockstep now compares every region after every tick, as well as the state.
+
+`prog_rows.tern` is the unit form: counters in the loop's state select the rows. Sweep 0 writes each row's sum of
+squares into S; sweep 1 reads all of S as one block and steps each row of P. It compiles to 754 gates with 3 read
+ports (4, 6 and 4 cells) and 2 write ports, and six random runs of 14 ticks are equal to the interpreter in state and
+memory at every tick.
+
+**Not built:**
+- the executor's zero-page register. The source expresses a reset by a select, or by a region row that is never
+  written; the register is an optimization of the latter;
+- data-dependent addresses: a two-tick pipeline, as before.
+
+### The S unit: the schedule decode
+
+`prog_decode.tern` writes `reglu_tick_ref.decode` in tern. For tick τ it gives each unit's enable and its (token,
+layer, …) fields, 0 when the unit is off, which is what `decode_gates` emits.
+
+tern has no floor division on ints, so the source uses `fdiv(a, b) = (2a − b + 1) / (2b)` (floor for a ≥ 0). The
+compiler turns that into one restoring division. The remainders are stated with
+`assert(0 <= r & r < TL, ...)`, which is the new **narrowing assert**: it clips r to the interval and counts a
+violation into dom under the enable and the path. The other conjuncts of an assert are checks.
+
+| | result |
+|---|---|
+| values | every tick of a step equal to the interpreter **and** to `reglu_tick_ref.decode`, at two tiny shapes (109 and 137 ticks) |
+| size, tiny shape (T 3, NL 2, B 2) | **227 gates vs decode_gates' 207** for the same fields (+9.7%) |
+| size, d128 (T 40, NL 4, B 16) | **326 vs 302** (+7.9%) |
+
+The overhead is the three remainder clips. A `floordiv` on ints in tern (or a divmod), with its remainder's interval
+from the division itself, would remove them. That is a language change, so it is a proposal.
+
+### The U unit: the row rule after the normalizer
+
+`prog_srm.tern` is `srm_row` from z on, written with the tern trainer's own formulas (`examples/int_params.tern`
+`update_m` and `finish16`) on one row:
+
+- the normalized gradient z = sat32(⌊g·K / 2^S⌋), with a variable S;
+- the 7/8 momentum, with 3 hash bits;
+- the step;
+- the int16 master row rounded by the hash's low 16 or 17 bits;
+- the row scale's doubling and halving.
+
+| | result |
+|---|---|
+| values | the circuit equals the interpreter, and the interpreter equals `reglu_tick_ref.srm_row`'s arithmetic (given K, S), on 80 random rows at the full input intervals, the halving and doubling paths included |
+| size, row of 8 | **10,734 gates vs 9,361** for `srm_update`'s lines from z on (+14.7%) |
+| size, d128 row of 128 | **152,934 vs 140,401** (+8.9%) |
+
+The hash is a 32-bit port in both, so the hand version decomposes it once. Most of the overhead is h mod 2^16 / 2^17,
+which the tern formulas take by variable shifts of h. A bit cache on tensors (the scalar one exists) would make those
+free. These are not checks against the gate tick itself: the gate tick's U unit includes the normalizer. They are
+checks against the reference the gate tick equals at every tick.
+
+**The normalizer is the next gap.**
+- In tern it is int128:
+  - msq is ⌊(Σ g²)·2^8 / n⌋, up to 2^70;
+  - r2 is up to 2^72, kept as two 36-bit limbs in the tick's memory;
+  - rms is isqrt(⌊r2·2^32 / c⌋·2^8);
+  - and from rms come K and S.
+- The hand-built tick does this bit-serially: `msq_bits`, ripple adders, `rms_stream` and `ks_const`.
+- The compiler needs **wide-int lowering**: int128 values carried as bit vectors (the scalar `V.bits` idea on tensors),
+  with + by ripple adds, division by restoring streams, isqrt digit by digit, and shifts as reindexing. With that,
+  `int_params.tern`'s normalizer becomes compilable as it is written.
+
+### The plan, updated
+
+| step | what | check |
+|---|---|---|
+| next | wide-int lowering (int128 as bits: ripple add / sub, shifts, restoring division, isqrt, compare, `cast` back) | the normalizer of `int_params.tern` / `srm_row` whole: equal to the reference, size within 20–30% of `msq_bits` + `rms_stream` + `ks_const` |
+| next | records, `import`, lists as constant parameters, a tensor bit cache | compile `int_tensor.tern` functions as they are |
+| next | the tick's units as one program: S + U from tern in the tick form, the remaining units ported from `reglu_tick_ref.py` | lockstep with the reference at the tiny shapes, size per span against `tick.tern` |
+| proposal | int `floordiv` / `divmod` in tern (interpreter, both compilers, LANGUAGE.md) | removes the decode's remainder asserts |
+
 ## Files
 
 - `tfs/tbuild/tlower.tern`: the compiler (front end plus the tbuild backend).
@@ -322,4 +476,8 @@ Rough sizes, in lines of tern, and what checks each step:
   spawns tern and loads C.
 - `tfs/tbuild/tlower_cmp.tern`: the op-level size comparison.
 - `tfs/tbuild/prog_prng_walk.tern`, `tfs/tbuild/prog_sum_until.tern`: the proof programs.
+- `tfs/tbuild/prog_tensor_ops.tern`, `tfs/tbuild/tlower_tcmp.tern`: the tensor intrinsics' cases and their sizes.
+- `tfs/tbuild/prog_rows.tern`: memory reads and writes in the unit form.
+- `tfs/tbuild/prog_decode.tern`, `tfs/tbuild/prog_srm.tern`, `tfs/tbuild/tlower_ucmp.tern`: the S unit's decode, the
+  U row rule, and their sizes against tick.tern.
 - `tests/test_tlower.py`.
