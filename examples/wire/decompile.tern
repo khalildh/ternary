@@ -84,7 +84,12 @@ type Raw = {
     outs: list[int],
 }
 
-type Opts = { exact_limit: int, table_limit: int, tables: logic }
+# points: a data domain (each point one value per input). When it is not empty, ranges are decided
+# exactly on those points only (mode 2) and the emitted code is claimed equal to the net on them,
+# not on the declared ranges' box: for nets whose inputs are real data (features of images), where
+# the box is far too large to enumerate. Semantic re-expression and tables, which need the box,
+# are off in that mode.
+type Opts = { exact_limit: int, table_limit: int, tables: logic, points: list[list[int]] }
 
 type Decomp = {
     fname: str,
@@ -97,7 +102,12 @@ type Decomp = {
     exact: logic,
 }
 
-fn dc_opts() -> Opts { return Opts { exact_limit: DC_EXACT, table_limit: 256, tables: true } }
+fn dc_opts() -> Opts { return Opts { exact_limit: DC_EXACT, table_limit: 256, tables: true, points: [] } }
+
+# Options for a data domain: the decompiled code is exact on these points (see Opts).
+fn dc_opts_points(pts: list[list[int]]) -> Opts {
+    return Opts { exact_limit: DC_EXACT, table_limit: 256, tables: false, points: pts }
+}
 
 fn dc_in(name: str, lo: int, hi: int) -> InSpec { return InSpec { name: name, lo: lo, hi: hi, vals: [] } }
 
@@ -273,13 +283,20 @@ fn _iv_mul(a: int, b: int) -> int {
 fn _clampbig(x: int) -> int { return max(-DC_BIG, min(DC_BIG, x)) }
 
 # The atom state for declared inputs: atoms 0 .. len(ins)-1 are the inputs.
-fn dc_state(ins: list[InSpec], exact_limit: int) -> DState {
+fn dc_state(ins: list[InSpec], exact_limit: int) -> DState { return dc_state_pts(ins, exact_limit, []) }
+
+# The same on a data domain (pts not empty): every input's vector is its column of pts.
+fn dc_state_pts(ins: list[InSpec], exact_limit: int, pts: list[list[int]]) -> DState {
     let D = DState {
         kind: [], l: [], g: [], lo: [], hi: [], glo: [], ghi: [], sup: [], vec: [],
         keys: map_new(), ins: ins, mode: [0, 1], cost: [], flags: [], vw: [],
     }
     let npts = dc_domain_size(ins)
-    if npts <= exact_limit {
+    if len(pts) > 0 {
+        npts = len(pts)
+        D.mode[0] = 2
+        D.mode[1] = npts
+    } else if npts <= exact_limit {
         D.mode[0] = 1
         D.mode[1] = npts
     }
@@ -297,7 +314,11 @@ fn dc_state(ins: list[InSpec], exact_limit: int) -> DState {
         push(D.cost, 0)
         push(D.flags, 0)
         push(D.vw, -1)
-        if D.mode[0] == 1 {
+        if D.mode[0] == 2 {
+            let col: list[int] = []
+            for p in pts { push(col, p[i]) }
+            push(D.vec, tensor(col, "int64"))
+        } else if D.mode[0] == 1 {
             let r = _in_size(s)
             let after = npts / (before * r)
             let vals = tensor(_in_values(s), "int64")
@@ -339,7 +360,7 @@ fn a_sup(D: DState, x: Aff) -> int {
 # family of relu atoms over one argument h (with any multiple of h among the other terms)
 # is evaluated exactly as a function of h.
 fn a_range(D: DState, x: Aff) -> (int, int) {
-    if D.mode[0] == 1 {
+    if D.mode[0] >= 1 {
         let v = a_vec(D, x)
         return (tmin(v), tmax(v))
     }
@@ -471,7 +492,7 @@ fn _new_atom(D: DState, kind: int, l: Aff, g: Aff, key: str) -> int {
     let hi = 0
     let glo = 0
     let ghi = 0
-    if D.mode[0] == 1 {
+    if D.mode[0] >= 1 {
         let v = zeros("int64", [1])
         if kind == 1 | kind == 3 {
             let gv = a_vec(D, g)
@@ -1693,12 +1714,12 @@ fn _indent_lines(s: str) -> int { return len(split(s, "\n")) }
 # Stages 1 and 2: the atoms and the outputs as affine forms over them.
 fn dc_analyze(raw: Raw, ins: list[InSpec], opts: Opts) -> (DState, Lift) {
     assert(len(ins) == len(raw.inputs), "decompile: one InSpec per net input")
-    let D1 = dc_state(ins, opts.exact_limit)
+    let D1 = dc_state_pts(ins, opts.exact_limit, opts.points)
     let zero: list[int] = []
     for w in 0..raw.n { push(zero, 0) }
     let lf1 = dc_lift(D1, raw, zero)
     let named = dc_names(D1, raw, lf1)
-    let D = dc_state(ins, opts.exact_limit)
+    let D = dc_state_pts(ins, opts.exact_limit, opts.points)
     let lf = dc_lift(D, raw, named)
     return (D, lf)
 }
@@ -1812,13 +1833,13 @@ fn _render_all(D: DState, lf: Lift, ins: list[InSpec], opts: Opts, fname: str) -
 # again (up to 3 times), so idioms can see through it.
 fn dc_decompile(raw: Raw, ins: list[InSpec], fname: str, opts: Opts) -> Decomp {
     assert(len(ins) == len(raw.inputs), "decompile: one InSpec per net input")
-    let D1 = dc_state(ins, opts.exact_limit)
+    let D1 = dc_state_pts(ins, opts.exact_limit, opts.points)
     let zero: list[int] = []
     for w in 0..raw.n { push(zero, 0) }
     let named = dc_names(D1, raw, dc_lift(D1, raw, zero))
     let it = 0
     while it < 3 {
-        let D = dc_state(ins, opts.exact_limit)
+        let D = dc_state_pts(ins, opts.exact_limit, opts.points)
         let lf = dc_lift(D, raw, named)
         let rr = _render_all(D, lf, ins, opts, fname)
         let changed = false
@@ -1833,7 +1854,7 @@ fn dc_decompile(raw: Raw, ins: list[InSpec], fname: str, opts: Opts) -> Decomp {
         if changed == false { return _emit(D, rr, ins, fname) }
         it = it + 1
     }
-    let D = dc_state(ins, opts.exact_limit)
+    let D = dc_state_pts(ins, opts.exact_limit, opts.points)
     let lf = dc_lift(D, raw, named)
     return _emit(D, _render_all(D, lf, ins, opts, fname), ins, fname)
 }
