@@ -28,3 +28,6 @@ examples/modelbench_int
 examples/hybrid_int_train
 examples/trit_tree/tree_lm
 examples/wire/maze_loop
+examples/wire/maze_variants
+examples/wire/minsearch
+examples/wire/search_block

@@ -77,6 +77,12 @@ fn _func(pr: Prog, name: str) -> SX {
 
 fn _at(x: SX) -> str { return format("{}:{}:{}", "", sexpr.line(x), sexpr.col(x)) }
 
+# Hash-consing (lw_set_cse(true)): a unit identical to one already built (the same terms) is shared, so a
+# comparison that several functions make on the same values is computed once. Off by default.
+let CSE = [false]
+
+fn lw_set_cse(on: logic) { CSE[0] = on }
+
 # ---- linear forms --------------------------------------------------------------------------------
 
 # sum of coef * wire + k; the terms sorted by wire, one per wire, no zero coefficients
@@ -159,10 +165,21 @@ fn _flat(c: Circuit, a: Lin) -> Lin {
             let sg = 1
             if k < 0 { sg = -1 }
             push(ts, (w, sg))
-            for j in 1..m { push(ts, (_copy_of(c, w), sg)) }
+            for j in 1..m { push(ts, (_copy_n(c, w, j), sg)) }
         }
     }
     return Lin { t: ts, k: a.k }
+}
+
+# the j-th copy of w, built once per circuit (kept in the circuit's shared table): every form that needs 2 w, 3 w ..
+# reads the same copies
+fn _copy_n(c: Circuit, w: int, j: int) -> int {
+    let key = format("copy|{}|{}", w, j)
+    let x = map_get_or(c.shared, key, -1)
+    if x >= 0 { return x }
+    let y = _copy_of(c, w)
+    map_set(c.shared, key, y)
+    return y
 }
 
 fn _copy_of(c: Circuit, w: int) -> int {
@@ -179,6 +196,7 @@ fn _rg(c: Circuit, left: Lin, gate: Lin) -> Lin {
     if _isc(left) && left.k == 0 { return _lc(0) }
     let l = _flat(c, left)
     let g = _flat(c, gate)
+    if CSE[0] { return Lin { t: [(wire.w_reglu_shared(c, l.t, l.k, g.t, g.k), 1)], k: 0 } }
     return Lin { t: [(wire.w_reglu(c, l.t, l.k, g.t, g.k), 1)], k: 0 }
 }
 
