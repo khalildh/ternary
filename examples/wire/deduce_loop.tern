@@ -586,8 +586,10 @@ fn cot_eval(md: Model, k: int, m: int) -> (int, int) {
         for i in 0..m {
             push(cur[i], preds[i])
             if fin[i] == false {
+                # the answer: a yes / no written after a "." (a "yes" after "is a" is the goal rule's object)
+                let after_dot = len(out[i]) > 0 && out[i][len(out[i]) - 1] == 3
                 push(out[i], preds[i])
-                if preds[i] == 6 || preds[i] == 7 {
+                if (preds[i] == 6 || preds[i] == 7) && after_dot {
                     fin[i] = true
                     left = left - 1
                 }
