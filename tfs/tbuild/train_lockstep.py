@@ -99,7 +99,18 @@ def run_interp(out):
     return steps, dict(np.load(out / 'model_out.npz')), intops_step.load_ragged(out / 'state_out.npy')
 
 
+def check_timing(p, state_prefixes=()):
+    """the compared outputs (step lines, saves, the compared state) must not depend on clock_ns"""
+    t = X.timing_outputs(p)
+    bad = sorted(n for n in t if n.startswith('print.0.') or n.startswith('save.') or
+                 any(n.startswith(q) for q in state_prefixes))
+    if bad:
+        raise RuntimeError(f'compared outputs depend on clock_ns: {bad[:10]}')
+    return t
+
+
 def run_circuit(p, regs):
+    check_timing(p)
     ex = X.TickExec(p)
     for k, v in regs.items():
         ex.set_reg(k, v)
@@ -152,3 +163,77 @@ if __name__ == '__main__':
     o, dom = run_circuit(p, regs)
     ref = run_interp(out)
     print(compare(o, dom, *ref) or 'exact')
+
+
+# ---- the tick form: one training step per tick, the state in registers ---------------------------
+
+def compile_train_tick(out, m, hp, tok, state_file=None):
+    desc, regs = describe(out, m)
+    params = [('M', ('IM', str(desc))), ('cfg', ('L', [int(x) for x in S.hp_vector(hp)])),
+              ('train_path', ('T', 'int64', [len(tok)], 0, m['embed.q'].shape[0] - 1)), ('valid_path', ('S',)),
+              ('dsilu', ('C', 'int64', [65536], [int(x) for x in BW.DSILU])),
+              ('out_model', ('S',)), ('out_state', ('S',))]
+    regs['train_path'] = np.asarray(tok, np.int64)
+    extra = [f'budget={hp.steps + 1}'] + ([f'state={state_file}'] if state_file else [])
+    tp = 'examples' if not os.environ.get('TL_TRAINER') else str(TRAINER.parent) + ':examples'
+    p = X.compile_tick(TRAINER, 'train', params, Path(out) / 'tlt', fn=False, timeout=7200,
+                       env=dict(os.environ, TERN_PATH=tp), extra=extra)
+    return p, regs
+
+
+def model_regs(ex, m):
+    """the model as the circuit's state registers hold it (the npz's keys)"""
+    def r(name):
+        return np.asarray(ex.regs[ex.ri[name]:ex.ri[name] + ex.rsize[name]], np.int64)
+    out = {'embed.q': r('s.M.%emb_a'), 'embed.scale': r('s.M.%emb_b'), 'norm': r('s.M.norm')}
+    for i in range(int(m['n_layers'])):
+        for k in NORMS:
+            out[f'layers.{i}.{k}'] = r(f's.M.layers[{i}].{k}')
+        for k in LINS:
+            out[f'layers.{i}.{k}.codes'] = r(f's.M.layers[{i}].{k}.w')
+            out[f'layers.{i}.{k}.scale'] = r(f's.M.layers[{i}].{k}.scale')
+    return out
+
+
+def tick_lockstep(out, m, hp, tok, p, regs):
+    """runs the ticks; after every step the model, the trit-update states and the step line against the Python
+    reference stepped as many times (tern/intref_trainstep.py, bit-identical to the interpreter by
+    tests/test_train_int_tensor.py), and at the end the saves against the interpreter's files"""
+    check_timing(p, ('s.M.', 's.states'))
+    ex = X.TickExec(p)
+    for k, v in regs.items():
+        ex.set_reg(k, v)
+    tr = S.Trainer(m, hp, Path(out) / 'tok.bin', Path(out) / 'tok.bin')
+    bad, t = [], 0
+    for _tick in range(hp.steps + 3):
+        o = ex.tick()
+        assert not ex.faults.any(), dict(zip(X.FAULTS, ex.faults.tolist()))
+        if o['go'] == 1:
+            t += 1
+            r = tr.step()
+            want = [t, r['loss_sum'], r['tokens'], r['flips'], r['sat'], r['changed']]
+            got = [int(np.asarray(o[f'print.0.{j}']).reshape(-1)[0]) for j in range(6)]
+            if got != want:
+                bad.append(f'step {t}: {got} vs {want}')
+            ref = tr.model_dict()
+            for key, a in model_regs(ex, m).items():
+                if not np.array_equal(a, np.asarray(ref[key], np.int64).reshape(-1)):
+                    bad.append(f'step {t}: model {key}')
+            for i in range(int(m['n_layers'])):
+                for jj, k in enumerate(LINS):
+                    s0 = tr.states[i, k]
+                    site = 7 * i + jj
+                    acc = np.asarray(ex.regs[ex.ri[f's.states[{site}].acc[0]']:ex.ri[f's.states[{site}].acc[0]'] +
+                                             ex.rsize[f's.states[{site}].acc[0]']])
+                    sv = [int(ex.regs[ex.ri[f's.states[{site}].s[{q}]']]) for q in range(5)]
+                    if not np.array_equal(acc, s0.acc.reshape(-1)) or sv != [s0.t, s0.flips, s0.rms_q, s0.K, s0.S]:
+                        bad.append(f'step {t}: state {i}.{k}')
+        if o['done'] == 1:
+            dom = int(ex.regs[ex.ri['dom']])
+            steps, model, states = run_interp(out)
+            for b in compare(o, dom, [], model, states):
+                bad.append('end: ' + b)
+            return t, bad
+    bad.append('no done tick')
+    return t, bad
+

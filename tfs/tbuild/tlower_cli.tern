@@ -20,7 +20,9 @@ let fnmode = false
 for i in 3..len(a) {
     let kv = split(a[i], "=")
     let v = kv[1]
-    if kv[0] == "budget" {
+    if kv[0] == "state" {
+        T.set_state_doms(v)
+    } else if kv[0] == "budget" {
         budget = parse_int(v)
     } else if kv[0] == "fn" {
         fnmode = v == "1"

@@ -52,13 +52,14 @@ def _param_arg(n, p):
     return f'{n}={p[0]}:{p[1]}'
 
 
-def compile_tick(src, entry, params, out_dir, compiled=True, timeout=900, fn=False, env=None):
+def compile_tick(src, entry, params, out_dir, compiled=True, timeout=900, fn=False, env=None, extra=()):
     """params: [(name, (lo, hi))] for ints, [(name, ('@', size, lo, hi))] for regions, [(name, ('T', dtype, shape
     [, lo, hi]))] for tensors, in the entry's order. fn: entry is a plain function (one tick, its value)."""
     Path(out_dir).mkdir(parents=True, exist_ok=True)
     args = [str(src), entry, str(out_dir)] + [_param_arg(n, p) for n, p in params]
     if fn:
         args.append('fn=1')
+    args += list(extra)
     if compiled:
         cmd = [str(_cli_binary()), *args]
     else:
@@ -423,6 +424,9 @@ def _combine(rt, flat):
 def fn_lockstep(prog, cases):
     """A function compiled with fn=True against the interpreter, on each argument dict of cases: equal value (dtype,
     shape, elements), dom 0, no executor fault. One interpreter run for all cases. Returns the values (flat)."""
+    bad = {n for n in timing_outputs(prog) if n == 'result' or n.startswith('g.')}
+    if bad:
+        raise RuntimeError(f'compared outputs depend on clock_ns: {sorted(bad)}')
     got = []
     for args in cases:
         ex = TickExec(prog)
@@ -469,3 +473,31 @@ def fn_lockstep(prog, cases):
         assert g[:len(g) - ng] == want, (prog['entry'], args, g, want)
     ng = len(prog.get('garr', []))
     return [g[:len(g) - ng] for g in got]
+
+
+def timing_outputs(prog, prefixes=('clock.',)):
+    """The outputs (registers' next values and observers) that depend on an input register whose name starts with
+    one of prefixes (clock_ns's inputs): by reachability over the program's gates. A compared output in it is
+    refused by the locksteps (its value would depend on the time)."""
+    fw, ow, lp, li, gp, gi, yw = (prog[k] for k in ('fw', 'ow', 'lp', 'li', 'gp', 'gi', 'yw'))
+    tainted = set()
+    at = 0
+    for r in prog['regs']:
+        if any(r['name'].startswith(q) for q in prefixes):
+            tainted.update(int(w) for w in fw[at:at + r['inp']])
+        at += r['inp']
+    for i in range(len(ow)):
+        if tainted and (any(int(w) in tainted for w in li[lp[i]:lp[i + 1]]) or
+                        any(int(w) in tainted for w in gi[gp[i]:gp[i + 1]])):
+            tainted.add(int(ow[i]))
+    names, at = set(), 0
+    for r in prog['regs']:
+        if any(int(w) in tainted for w in yw[at:at + r['out']]):
+            names.add(r['name'])
+        at += r['out']
+    for name, n in prog['obs']:
+        if any(int(w) in tainted for w in yw[at:at + n]):
+            names.add(name)
+        at += n
+    return names
+

@@ -629,3 +629,21 @@ def test_train_step(tmp_path):
     o, dom = TL.run_circuit(p, regs)
     assert TL.compare(o, dom, *TL.run_interp(tmp_path)) == []
 
+
+def test_clock_refused(tmp_path):
+    """clock_ns is an opaque input: a compared value that depends on it (here through a branch) is refused, not
+    folded; one that only feeds an uncompared timer leaves the comparison alone"""
+    p = X.compile_tick(HEAP, 'timed_branch', [('x', (0, 100))], tmp_path / 'a', fn=True)
+    with pytest.raises(RuntimeError, match='depend on clock_ns'):
+        X.fn_lockstep(p, [{'x': 3}])
+    q = X.compile_tick(HEAP, 'timed', [('x', (0, 100))], tmp_path / 'b', fn=True)
+    X.fn_lockstep(q, [{'x': 3}, {'x': 50}])
+
+
+def test_counted_kernel_refused(tmp_path):
+    """isat_count is 0 only because every builtin that counts into its counter is refused"""
+    src = tmp_path / 'k.tern'
+    src.write_text('fn f(x) { return iadd(x, x) }\n')
+    with pytest.raises(RuntimeError, match='isat_count'):
+        X.compile_tick(src, 'f', [('x', (0, 10))], tmp_path / 'o', fn=True)
+

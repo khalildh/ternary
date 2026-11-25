@@ -966,7 +966,11 @@ fn _hver_of(id: int) -> int {
     return map_get_or(hver, id, 0)
 }
 
+let hfirst: map[int, int] = map_new()         # (a tick's pass) a variable cell's first use: 1 read, 2 write
+let htrack = false
+
 fn _hget(id: int) -> Val {
+    if htrack && map_has(hfirst, id) == false && map_has(vcells, id) { map_set(hfirst, id, 1) }
     match map_get(hview, id) {
         Some(hv) => {
             if hv.kind == "sel" {
@@ -1039,6 +1043,7 @@ fn _hwrite(id: int, v: Val, cs: list[F], at: SX) {
         _cfail(format("{}: a write to shared storage in a case run", _at(at)))
         return ()
     }
+    if htrack && map_has(hfirst, id) == false && map_has(vcells, id) && len(cs) == 0 { map_set(hfirst, id, 2) }
     let old = _hget(id)
     let nv = v
     match map_get(hdom, id) {
@@ -1162,7 +1167,7 @@ fn _hnarrow_val(v: Val, nv: Val) -> Val {
 # the conditions a write at this point runs under: the enable, the path, its exclusions and the callers' paths
 fn _hconds(st: St) -> list[F] {
     let out: list[F] = []
-    if _isc(en) == false || en.k != 1 { push(out, en) }
+    if heap_en && (_isc(en) == false || en.k != 1) { push(out, en) }
     for c in _eff(st) {
         if _isc(c) == false || c.k != 1 { push(out, c) }
     }
@@ -1265,7 +1270,7 @@ fn _bindvar(st: St, name: str, v: Val, at: SX, asg: logic) {
     if len(dscopes) > 0 && map_has(dscopes[len(dscopes) - 1], "%scope") {
         let id = hnext
         hnext = hnext + 1
-        map_set(heap, id, v)
+        map_set(heap, id, _box(v))                    # (a tensor, list or int128 in its own cell: a reference)
         map_set(hver, id, 0)
         map_set(vcells, id, 1)
         map_set(st.env, name, VH(id))
@@ -1349,7 +1354,12 @@ let BUILTINS_M = ["u16_len", "load_u16", "iembed_get", "iembed_put", "iset_scale
                   "clock_ns", "isat_count", "print", "gpu_batch_begin", "gpu_batch_end"]
 let LAYER_NORMS = ["attn_norm", "attn_subln", "mlp_norm", "mlp_subln"]
 let LAYER_LINEARS = ["q", "k", "v", "o", "gate", "up", "down"]
-let fobs: list[(str, list[int])] = []           # the function's outputs besides its value: saves and prints
+let fobs: list[(str, list[int])] = []
+let nclocks = 0
+let clockregs: list[Reg] = []
+# builtins that count into isat_count's counter (tern/intref_bwd.py SAT): refused, which keeps it 0
+let COUNTED = ["iembed", "inorm", "irescale", "irope", "iattend", "isilu", "imul", "iadd", "ihead", "iupd_embed",
+               "iupd_gain", "iupd_scale", "trit_update_fused", "idot"]           # the function's outputs besides its value: saves and prints
 let nsaves = 0
 let nprints = 0
 let SCALE_MAX = 16777215
@@ -1366,7 +1376,20 @@ fn _obs_val(name: str, v: Val) {
 }
 
 fn _mbuiltin(pr: Prog, f: str, argx: list[SX], env: map[str, Val], depth: int, at: SX) -> Val {
-    if f == "clock_ns" || f == "isat_count" { return VI(_v(_k(0))) }       # (timing: no value here; no int kernels)
+    if f == "clock_ns" {
+        # an opaque input (any value): what depends on it is found in the compiled graph, and a compared output
+        # that does is refused (tlower_exec.timing_outputs)
+        let x = _reg_in(0, bit_shl(1, 40))
+        let nm = format("clock.{}", nclocks)
+        nclocks = nclocks + 1
+        push(clockregs, Reg { name: nm, lo: 0, hi: bit_shl(1, 40), chk: 1, ins: _wires(x), outs: _none() })
+        return VI(_v(_fiv(x)))
+    }
+    if f == "isat_count" {
+        # the runtime's saturation counter: only the builtin int kernels and the GPU primitives count into it, and
+        # every one of them is refused here, so in a program that compiles it is 0 at every call
+        return VI(_v(_k(0)))
+    }
     if f == "gpu_batch_begin" || f == "gpu_batch_end" { _die(format("{}: a GPU batch in the circuit", _at(at))) }
     if f == "print" {
         # its int arguments, an output (the strings are text)
@@ -1384,8 +1407,19 @@ fn _mbuiltin(pr: Prog, f: str, argx: list[SX], env: map[str, Val], depth: int, a
     if f == "u16_len" { return VI(_v(_k(_as_t(_val(pr, argx[0], env, depth), at).x.w.s[0]))) }
     if f == "load_u16" {
         let t = _as_t(_val(pr, argx[0], env, depth), at)
-        let a = _const_int(pr, argx[1], env, depth, at)
         let n = _const_int(pr, argx[2], env, depth, at)
+        let av = _expr(pr, argx[1], env, depth).f
+        if _isc(av) == false {
+            # a window at a start that is a wire: the windows at each possible start, the one-hot's choice
+            if av.lo < _z() || av.hi + rational(n) > rational(t.x.w.s[0]) {
+                _die(format("{}: load_u16's start interval [{}, {}] with {} tokens past {}", _at(at), av.lo, av.hi, n, t.x.w.s[0]))
+            }
+            let oh = L.onehot(_mat(av))
+            let terms = []
+            for e in oh { push(terms, (L.mul(L.bc(e.1, [n]), L.sl(t.x, 0, e.0, e.0 + n, 1)), 1)) }
+            return VT(T { x: L.iv(L.lin(terms).w, t.x.lo, t.x.hi), dt: "int64" })
+        }
+        let a = av.k
         if a < 0 || a + n > t.x.w.s[0] { _die(format("{}: load_u16 of {}..{} past {} tokens", _at(at), a, a + n, t.x.w.s[0])) }
         return VT(T { x: L.sl(t.x, 0, a, a + n, 1), dt: "int64" })
     }
@@ -1469,7 +1503,7 @@ fn _fmax(a: F, c: int) -> F {
 # the conditions of the statement being lowered (an effect inside an expression: its call's)
 fn _ecur() -> list[F] {
     let out: list[F] = []
-    if _isc(en) == false || en.k != 1 { push(out, en) }
+    if heap_en && (_isc(en) == false || en.k != 1) { push(out, en) }
     for c in pathstk {
         if _isc(c) == false || c.k != 1 { push(out, c) }
     }
@@ -1522,7 +1556,15 @@ fn _vkind(v: Val) -> str {
 
 # q = a / b (an int quotient by an int wire, rounded to nearest) times the same b: a - sign(a) (R - b + 1) / 2
 let qrel: map[str, (F, F, L.IV)] = map_new()
+let qfrel: map[str, (F, F, L.IV)] = map_new()     # q = floordiv(a, b), a >= 0, b a wire: q b = a - r
 fn _qprod(q: F, b: F) -> Option[F] {
+    match map_get(qfrel, _key(q)) {
+        Some(e) => {
+            let (a, b0, r) = e
+            if _key(b0) == _key(b) { return Some(_fiv(L.sub(_mat(a), r))) }
+        }
+        None => ()
+    }
     return match map_get(qrel, _key(q)) {
         Some(e) => {
             let (a, b0, r) = e
@@ -3017,6 +3059,9 @@ fn _valc(pr: Prog, x: SX, env: map[str, Val], depth: int) -> Val {
             return r
         }
         if has(BUILTINS_M, fname) { return _mbuiltin(pr, fname, argx, env, depth, x) }
+        if (has(COUNTED, fname) || starts_with(fname, "tgpu_")) && _func_i_or(pr, fname) < 0 {
+            _die(format("{}: {} is a runtime kernel (it counts into isat_count's counter): not supported", _at(x), fname))
+        }
         if fname == "ints_zeros" && len(argx) == 1 {
             # a local ints array: a list of n int cells (shared, as tern's ints are)
             let n = _const_int(pr, argx[0], env, depth, x)
@@ -3173,7 +3218,25 @@ fn _expr_d1(pr: Prog, x: SX, env: map[str, Val], depth: int, n: int) -> V {
 # floordiv(a, c) on ints (tern's floor division), c a constant: one restoring division; for a >= 0 its remainder is
 # kept, so that a - c floordiv(a, c) is that remainder, in [0, c - 1] (no multiply, and the interval known)
 fn _sfloordiv(a: F, b: F, at: SX) -> F {
-    if _isc(b) == false { _die(format("{}: floordiv of ints by a constant only", _at(at))) }
+    if _isc(b) == false {
+        # by an int wire b >= 1 (a smaller b: outside the compiled domain, into dom): floor(a / b), with q b = a - r
+        let bf = b
+        if bf.lo < rational(1) {
+            if bf.hi < rational(1) { _die(format("{}: floordiv by a value that is never >= 1", _at(at))) }
+            bf = _assume(bf, 1, big.int_of(big.bmin(bf.hi, rational(INT_MAX))))
+        }
+        let am = _mat(a)
+        if a.lo >= _z() {
+            let (q, r) = L.udiv(am, _mat(bf), -1)
+            let qf = _fiv(q)
+            map_set(qfrel, _key(qf), (a, bf, r))
+            return qf
+        }
+        let aa = L.absval(am)
+        let (qn, _r2) = L.udiv(L.add(aa, L.addk(_mat(bf), -1)), _mat(bf), -1)
+        let (qp, _r3) = L.udiv(aa, _mat(bf), -1)
+        return _fiv(L.select(L.ge(L.neg(am), 1), L.neg(qn), qp))
+    }
     let c = b.k
     if c == 0 { _die(format("{}: division by zero", _at(at))) }
     if _isc(a) { return _k(floordiv(a.k, c)) }
@@ -5926,6 +5989,11 @@ type Tick = { regs: list[Reg], obs: list[(str, list[int])], ports: list[(list[in
               budget: int, rtype: str, wports: list[(int, str, str, str)] }
 
 fn _reset() {
+    nclocks = 0
+    clockregs = []
+    qfrel = map_new()
+    heap_en = true
+    sreport = []
     qrel = map_new()
     pure_fns = map_new()
     fobs = []
@@ -5999,6 +6067,7 @@ fn _gcells(pr: Prog, q: str) -> list[F] {
 
 # their next values (clipped to the domain, counted into dom if outside) as the registers' outputs
 fn _greg_out(regs: list[Reg]) {
+    for r in clockregs { push(regs, r) }
     for r in gregs { push(regs, r) }
     for i in 0..len(regs) {
         let r = regs[i]
@@ -6491,6 +6560,7 @@ fn build_fn(pr: Prog, name: str, specs: list[Spec]) -> Tick {
 # Saves the program arrays into dir (builder.finish) and dir/layout.txt: the registers, ports, observers and
 # regions in the order of the program's inputs (fw) and outputs (yw). Returns (gates, wires, edges).
 fn save(t: Tick, dir: str) -> (int, int, int) {
+    write_file(dir + "/state_report.txt", join(sreport, "\n") + "\n")
     let ins: list[int] = []
     let outs: list[int] = []
     for r in t.regs {
@@ -6556,7 +6626,449 @@ fn spec_c(name: str, dt: str, shape: list[int], vals: list[int]) -> Spec {
 
 fn compile(pr: Prog, entry: str, specs: list[Spec], budget: int, fnmode: logic) -> Tick {
     if fnmode { return build_fn(pr, entry, specs) }
+    let f = _func(pr, entry)
+    if _has_func(sexpr.field(f, 2)) {
+        # (constants of the state the pass writes become registers: built again until none is left)
+        # (and a leaf whose value leaves its domain widens it: to the hull, or, growing by the same step d twice,
+        # to its initial interval plus d per pass for the budget's passes)
+        let steps: map[str, (rational, rational)] = map_new()
+        for _round in 0..12 {
+            let t = build_heap(pr, entry, specs, budget)
+            if len(map_keys(force_new)) == 0 && len(map_keys(widen)) == 0 { return t }
+            for (k2, _o) in map_items(force_new) { map_set(force_state, k2, 1) }
+            for (k2, w) in map_items(widen) {
+                let (dlo, dhi, elo, ehi, ilo, ihi) = w
+                let up = big.bmax(ehi - dhi, _z())
+                let down = big.bmax(dlo - elo, _z())
+                let (pu, pd) = map_get_or(steps, k2, (rational(-1), rational(-1)))
+                let nhi = big.bmax(dhi, ehi)
+                let nlo = big.bmin(dlo, elo)
+                if up > _z() && pu == up { nhi = big.bmax(nhi, ihi + up * rational(budget + 1)) }
+                if down > _z() && pd == down { nlo = big.bmin(nlo, ilo - down * rational(budget + 1)) }
+                map_set(steps, k2, (up, down))
+                if _over(nlo, nhi) && map_has(wide_paths, k2) == false {
+                    _die(format("the loop's state {} needs the domain [{}, {}] (its pass takes [{}, {}] to [{}, {}]), past 3 * 2^61: give it one (state=FILE)",
+                                k2, nlo, nhi, dlo, dhi, elo, ehi))
+                }
+                map_set(sdoms, k2, (nlo, nhi))
+            }
+            force_new = map_new()
+            widen = map_new()
+        }
+        _die("the loop's state: its domains still widen after 12 builds")
+    }
     return build(pr, entry, specs, budget)
+}
+
+# ---- the tick of a function with closures (the trainer's train()) ---------------------------------
+#
+# The prologue (every tick, counted only on the first) makes the loop's initial state: its variables (cells, as the
+# function has closures) and every object they reach. That state, a graph of cells, is the tick's: reached from the
+# function's variables in order, each leaf (a tensor, an int, an int128) is a register, and cells reached twice (a
+# packed view, a reference held in two places) are one register. Each tick runs one pass of the loop on it: the
+# leaves are the registers (the prologue's values on the first tick), and at the pass's end the same walk must reach
+# the same structure, its leaves the registers' next values (where the pass ran). A leaf's domain: the model's
+# declared one, the dtype's for small dtypes, a state file's line, or the prologue's value's interval; a next value
+# outside it counts into dom (and is in the report). The epilogue runs on the pass-start state where done.
+type StNode = { path: str, kind: str, cell: int, val: Val, lo: rational, hi: rational, alias: int }
+
+let sdoms: map[str, (rational, rational)] = map_new()    # (state file) a path's domain
+# heap writes gated by the enable (off in a tick's prologue: its heap is the first tick's state, chosen by pc)
+let heap_en = true
+let sreport: list[str] = []
+let swalk_start = false
+let force_state: map[str, int] = map_new()      # state leaves that are registers although constant at the entry
+let force_new: map[str, int] = map_new()
+let widen: map[str, (rational, rational, rational, rational, rational, rational)] = map_new()   # domain, end, initial
+let wide_paths: map[str, int] = map_new()        # the int128 leaves (their domains may pass 3 * 2^61)
+
+fn set_state_doms(path: str) {
+    if path == "" { return () }
+    for line in split(read_file(path), "\n") {
+        let w = split(line, " ")
+        if len(w) >= 3 {
+            let hi = rational(0)
+            if starts_with(w[2], "p") { hi = big.pow2(parse_int(substr(w[2], 1, len(w[2])))) - rational(1) } else { hi = rational(parse_int(w[2])) }
+            map_set(sdoms, w[0], (rational(parse_int(w[1])), hi))
+        }
+    }
+}
+
+# the state's walk: from v at path, its cells and leaves in order (seen: cell -> its node, the second reach an alias)
+fn _swalk(v: Val, path: str, out: list[StNode], seen: map[int, int]) {
+    match v {
+        VH(id) => {
+            if map_has(hview, id) {
+                let hv = map_get_or(hview, id, HView { kind: "", base: 0, b2: 0, c: _k(0), node: SNil, envs: map_new(), v1: 0, v2: 0, cache: VR(0), kk: 0 })
+                if hv.kind == "mink" || hv.kind == "maxk" {
+                    # (a branch's clip of a cell: the identity where the code runs on; the state is the cell)
+                    _swalk(VH(hv.base), path, out, seen)
+                    return ()
+                }
+                if hv.kind == "sel" {
+                    # (a reference chosen by a condition: at a pass's end, its value is the state)
+                    if swalk_start { _die(format("the loop's state {} is a select of two cells at the loop's entry", path)) }
+                    if map_has(seen, id) {
+                        push(out, StNode { path: path, kind: "alias", cell: id, val: VR(0), lo: _z(), hi: _z(), alias: map_get_or(seen, id, 0) })
+                        return ()
+                    }
+                    map_set(seen, id, len(out))
+                    push(out, StNode { path: path, kind: "cell", cell: id, val: VR(0), lo: _z(), hi: _z(), alias: -1 })
+                    _swalk(_hget(id), path, out, seen)
+                    return ()
+                }
+                _die(format("the loop's state {} is a view (reshape, transpose, slice) of a cell", path))
+            }
+            if map_has(seen, id) {
+                push(out, StNode { path: path, kind: "alias", cell: id, val: VR(0), lo: _z(), hi: _z(), alias: map_get_or(seen, id, 0) })
+                return ()
+            }
+            map_set(seen, id, len(out))
+            push(out, StNode { path: path, kind: "cell", cell: id, val: VR(0), lo: _z(), hi: _z(), alias: -1 })
+            _swalk(_hget(id), path, out, seen)
+        }
+        VP(xs) => {
+            push(out, StNode { path: path, kind: format("list {}", len(xs)), cell: -1, val: VR(0), lo: _z(), hi: _z(), alias: -1 })
+            for i in 0..len(xs) { _swalk(xs[i], format("{}[{}]", path, i), out, seen) }
+        }
+        VD(m) => {
+            let ks = map_keys(m)
+            sort(ks)
+            push(out, StNode { path: path, kind: "rec " + join(ks, ","), cell: -1, val: VR(0), lo: _z(), hi: _z(), alias: -1 })
+            for k2 in ks { _swalk(map_get_or(m, k2, VR(0)), path + "." + k2, out, seen) }
+        }
+        VT(t) => { push(out, StNode { path: path, kind: format("tensor {} {}", t.dt, join(_strs(t.x.w.s), "x")), cell: -1, val: v, lo: t.x.lo, hi: t.x.hi, alias: -1 }) }
+        VI(a) => { push(out, StNode { path: path, kind: "int", cell: -1, val: v, lo: a.f.lo, hi: a.f.hi, alias: -1 }) }
+        VW(w) => { push(out, StNode { path: path, kind: format("wide {}", join(_strs(w.s), "x")), cell: -1, val: v, lo: w.lo, hi: w.hi, alias: -1 }) }
+        VR(_) => { push(out, StNode { path: path, kind: "region", cell: -1, val: v, lo: _z(), hi: _z(), alias: -1 }) }
+    }
+}
+
+fn _sroots(env: map[str, Val]) -> list[str] {
+    let ks: list[str] = []
+    for k2 in map_keys(env) {
+        if starts_with(k2, "%") == false { push(ks, k2) }
+    }
+    sort(ks)
+    return ks
+}
+
+fn _swalk_env(env: map[str, Val], roots: list[str]) -> list[StNode] {
+    let out: list[StNode] = []
+    let seen: map[int, int] = map_new()
+    for r in roots { _swalk(map_get_or(env, r, VR(-1)), r, out, seen) }
+    return out
+}
+
+# the start nodes of the live roots only (their alias indices as the end walk numbers them)
+fn _swalk_env_like(nodes: list[StNode], live: list[str]) -> list[StNode] {
+    let out: list[StNode] = []
+    for n in nodes {
+        if _root_of(n.path, live) { push(out, n) }
+    }
+    return out
+}
+
+fn _root_of(path: str, live: list[str]) -> logic {
+    for r in live {
+        if path == r || starts_with(path, r + ".") || starts_with(path, r + "[") { return true }
+    }
+    return false
+}
+
+fn _leaf(n: StNode) -> logic { return starts_with(n.kind, "tensor") || n.kind == "int" || starts_with(n.kind, "wide") }
+
+fn _all_const_val(v: Val) -> logic {
+    return match v {
+        VT(t) => _all_consts(t.x)
+        VI(a) => _isc(a.f)
+        _ => false
+    }
+}
+
+# a leaf's domain (lo, hi) and where it comes from
+fn _sdom(n: StNode, cellid: int) -> (rational, rational) {
+    match map_get(sdoms, n.path) {
+        Some(d) => { return d }
+        None => ()
+    }
+    match map_get(hdom, cellid) {
+        Some(d) => { return (rational(d.0), rational(d.1)) }
+        None => ()
+    }
+    match n.val {
+        VT(t) => {
+            if t.dt == "trit" || t.dt == "ptrit" || t.dt == "int8" || t.dt == "int16" || t.dt == "int32" {
+                let (dlo, dhi) = _drange(t.dt)
+                return (rational(dlo), rational(dhi))
+            }
+        }
+        _ => ()
+    }
+    return (n.lo, n.hi)
+}
+
+fn build_heap(pr: Prog, entry: str, specs: list[Spec], budget0: int) -> Tick {
+    _reset()
+    hpr = pr
+    _reach_writes(pr, entry)
+    let f = _func(pr, entry)
+    let stmts = sexpr.items(sexpr.field(sexpr.field(f, 2), 0))
+    let wi = -1
+    for i in 0..len(stmts) {
+        if sexpr.kind(stmts[i]) == "While" {
+            if wi >= 0 { _die("the entry function has more than one while") }
+            wi = i
+        }
+    }
+    if wi < 0 { _die("the entry function has no top-level while") }
+    let wh = stmts[wi]
+    wline = sexpr.line(wh)
+    let regs: list[Reg] = []
+    let pc = _reg_in(0, 1)
+    let dom = _reg_in(0, bit_shl(1, 40))
+    push(regs, Reg { name: "pc", lo: 0, hi: 1, chk: 1, ins: _wires(pc), outs: _none() })
+    push(regs, Reg { name: "dom", lo: 0, hi: bit_shl(1, 40), chk: 0, ins: _wires(dom), outs: _none() })
+    let env: map[str, Val] = map_new()
+    _params(f, specs, regs, env)
+    let fpc = _fiv(pc)
+    en = _not(fpc)
+    # (the function's scope: its variables cells, as in a call)
+    let sc: map[str, Val] = map_new()
+    map_set(sc, "%scope", VI(_v(_k(1))))
+    push(dscopes, sc)
+    let none: list[Ret] = []
+    let fr = Frame { rets: none }
+    let noconj: list[F] = []
+    let pst = St { env: env, conj: noconj, dead: false, ex: noconj }
+    let params = sexpr.items(sexpr.field(f, 1))
+    for i in 0..len(params) {
+        let pn = sexpr.str_of(params[i])
+        let pv = map_get_or(env, pn, VR(0))
+        map_remove(env, pn)
+        _bindvar(pst, pn, pv, f, false)
+    }
+    let st = pst
+    # (the heap's writes are not gated by the enable here: the pass's end state is chosen by go, the outputs
+    # read where go / done hold, and the prologue's heap is the first tick's state, chosen by pc)
+    heap_en = false
+    for i in 0..wi { st = _stmt(pr, fr, stmts[i], st, 0) }
+    if st.dead { _die("the entry function returns before its while") }
+    # the state: the walk of the loop-entry variables
+    let roots = _sroots(st.env)
+    swalk_start = true
+    let nodes = _swalk_env(st.env, roots)
+    swalk_start = false
+    let start: map[int, Val] = map_new()           # cell -> its pass-start value
+    let sregs: list[(int, int, Val)] = []          # (node, register index, start value) per leaf register
+    let sdomv: list[(rational, rational)] = []     # its domain
+    let regpath: list[str] = []
+    for ni in 0..len(nodes) {
+        let n = nodes[ni]
+        if _leaf(n) && (_all_const_val(n.val) == false || map_has(force_state, n.path)) {
+            # the cell holding this leaf: the node before it (a cell node), if any
+            let cellid = -1
+            if ni > 0 && nodes[ni - 1].kind == "cell" { cellid = nodes[ni - 1].cell }
+            let (lo0, hi0) = _sdom(n, cellid)
+            let lo = big.bmin(lo0, n.lo)                     # (the domain holds the initial value)
+            let hi = big.bmax(hi0, n.hi)
+            let nm = "s." + n.path
+            let sv = match n.val {
+                VT(t) => {
+                    let x = L.ivi(L.port(t.x.w.s), big.int_of(lo), big.int_of(hi))
+                    push(regs, Reg { name: nm, lo: big.int_of(lo), hi: big.int_of(hi), chk: 1, ins: _wires(x), outs: _none() })
+                    let ini = L.bc(_tassume(t.x, lo, hi), t.x.w.s)
+                    VT(T { x: L.iv(L.select(_mat(fpc), x, ini).w, lo, hi), dt: t.dt })
+                }
+                VI(a) => {
+                    let x = _reg_in(big.int_of(lo), big.int_of(hi))
+                    push(regs, Reg { name: nm, lo: big.int_of(lo), hi: big.int_of(hi), chk: 1, ins: _wires(x), outs: _none() })
+                    let i0 = _assume(a.f, big.int_of(lo), big.int_of(hi))
+                    VI(_v(_fact(_sel(fpc, _fiv(x), i0), lo, hi)))
+                }
+                VW(w) => {
+                    map_set(wide_paths, n.path, 1)
+                    let (wx, wires) = _wparam(w.s, 0, hi)
+                    push(regs, Reg { name: nm, lo: 0, hi: bit_shl(1, LIMB) - 1, chk: 1, ins: wires, outs: _none() })
+                    VW(_wsel(fpc, wx, w))
+                }
+                _ => VR(0)
+            }
+            push(sregs, (ni, len(regs) - 1, sv))
+            push(sdomv, (lo, hi))
+            push(regpath, n.path)
+            if cellid >= 0 { map_set(heap, cellid, sv) } else { map_set(st.env, n.path, sv) }
+        }
+    }
+    # the pass
+    let hsnap: map[int, Val] = map_new()
+    for (k2, v2) in map_items(heap) { map_set(hsnap, k2, v2) }
+    let cur = _env_copy(st.env)
+    let cond = _expr(pr, sexpr.field(wh, 0), cur, 0).f
+    let go = _all([fpc, cond])
+    let done = _all([fpc, _not(cond)])
+    en = go
+    in_body = true
+    start_env = _env_copy(cur)
+    let bst = St { env: _env_copy(cur), conj: noconj, dead: false, ex: noconj }
+    # (the pass's results count only where it runs: its variables clipped to the loop's condition, in their cells)
+    let ndoms: map[str, (int, int)] = map_new()
+    let cxs: list[SX] = []
+    _operands(sexpr.field(wh, 0), true, cxs)
+    for c in cxs { _dom1e(pr, c, bst.env, ndoms) }
+    for (nm, d) in map_items(ndoms) {
+        let cv = map_get_or(bst.env, nm, VR(0))
+        if _is_vcell(cv) && _is_int(cv) {
+            let tmp: map[str, Val] = map_new()
+            map_set(tmp, nm, _dr(cv))
+            let one: map[str, (int, int)] = map_new()
+            map_set(one, nm, d)
+            _clip_doms(one, tmp)
+            map_set(heap, _hid(cv), map_get_or(tmp, nm, _dr(cv)))
+        }
+    }
+    let fb = Frame { rets: none }
+    hfirst = map_new()
+    htrack = true
+    let bres = _block(pr, fb, sexpr.field(wh, 1), bst, 0)
+    htrack = false
+    if bres.dead || len(fb.rets) > 0 { _die("the loop body returns (end the loop by its condition)") }
+    in_body = false
+    # the state at the pass's end: the same walk, the same structure; a variable the pass assigns before it reads
+    # it (unconditionally) is not state (its value at the pass's start is never used)
+    let live: list[str] = []
+    for r in roots {
+        let rv = map_get_or(cur, r, VR(0))
+        if _is_vcell(rv) == false || map_get_or(hfirst, _hid(rv), 1) == 1 { push(live, r) }
+    }
+    for r in roots {
+        let rv = map_get_or(cur, r, VR(0))
+        push(sreport, format("# root {} vcell {} first {}", r, _is_vcell(rv), map_get_or(hfirst, _hid(rv), 0)))
+    }
+    let ends0 = _swalk_env(bres.env, live)
+    # (the start's walk of the live variables alone, on the pass-start heap)
+    let hend = heap
+    heap = hsnap
+    let nodes0 = _swalk_env(cur, live)
+    heap = hend
+    let ends: list[StNode] = []
+    for e in ends0 { push(ends, e) }
+    if len(ends) != len(nodes0) {
+        let q0 = 0
+        while q0 < len(ends) && q0 < len(nodes0) && ends[q0].path == nodes0[q0].path && ends[q0].kind == nodes0[q0].kind { q0 = q0 + 1 }
+        let pa = "-"
+        let pb = "-"
+        if q0 < len(nodes0) { pa = nodes0[q0].path + " (" + nodes0[q0].kind + ")" }
+        if q0 < len(ends) { pb = ends[q0].path + " (" + ends[q0].kind + ")" }
+        let ids: list[str] = []
+        for e in ends {
+            if e.path == "E8" || e.path == "TM.E8" || e.path == "ES" || e.path == "TM.ES" { push(ids, format("{}:{}:{}", e.path, e.kind, e.cell)) }
+        }
+        for e in nodes0 {
+            if e.path == "E8" || e.path == "TM.E8" { push(ids, format("start {}:{}:{}", e.path, e.kind, e.cell)) }
+        }
+        _die(format("the loop's state changes its structure in a pass ({} nodes at the start, {} at the end): {} at the start, {} at the end {}",
+                    len(nodes0), len(ends), pa, pb, join(ids, " ")))
+    }
+    # (the nodes of the dead variables: their registers keep their values)
+    let nidx: list[int] = []
+    let bypath: map[str, int] = map_new()
+    for ni in 0..len(nodes) {
+        if _leaf(nodes[ni]) { map_set(bypath, nodes[ni].path, ni) }
+    }
+    for q in 0..len(nodes0) { push(nidx, map_get_or(bypath, nodes0[q].path, -1)) }
+    let n2e: map[int, int] = map_new()
+    for q in 0..len(nidx) {
+        if nidx[q] >= 0 { map_set(n2e, nidx[q], q) }
+    }
+    for q in 0..len(nodes0) {
+        let a = nodes0[q]
+        let b = ends[q]
+        if a.path != b.path || a.kind != b.kind || (a.kind == "alias" && a.alias != b.alias) {
+            _die(format("the loop's state changes in a pass: {} ({}) at the start, {} ({}) at the end", a.path, a.kind, b.path, b.kind))
+        }
+        if _leaf(a) && _all_const_val(a.val) && map_has(force_state, a.path) == false && _vkey(a.val) != _vkey(b.val) {
+            map_set(force_new, a.path, 1)            # (a constant the pass writes: a register in the next build)
+        }
+    }
+    for si2 in 0..len(sregs) {
+        let (ni, ri, sv) = sregs[si2]
+        let r = regs[ri]
+        if map_has(n2e, ni) == false {
+            regs[ri] = Reg { name: r.name, lo: r.lo, hi: r.hi, chk: r.chk, ins: r.ins, outs: r.ins }
+            continue
+        }
+        let ev = ends[map_get_or(n2e, ni, 0)].val
+        let (lo, hi) = sdomv[si2]
+        let (elo, ehi) = (ends[map_get_or(n2e, ni, 0)].lo, ends[map_get_or(n2e, ni, 0)].hi)
+        if elo < lo || ehi > hi {
+            push(sreport, format("{} {} {} {} {}", nodes[ni].path, lo, hi, elo, ehi))
+            map_set(widen, nodes[ni].path, (lo, hi, elo, ehi, nodes[ni].lo, nodes[ni].hi))
+        }
+        let outs = match (ev, sv) {
+            (VT(t), VT(s0)) => _wires(L.select(_mat(go), _tassume(L.bc(t.x, s0.x.w.s), lo, hi), s0.x))
+            (VI(a), VI(s0)) => [_wid(_mat(_sel(go, _assume(a.f, r.lo, r.hi), s0.f)))]
+            (VW(w), VW(s0)) => {
+                let (_t, ws) = _wide_result(_wsel(go, _wdom(w, hi), s0))
+                ws
+            }
+            _ => _die_ints(format("the loop's state {} changes its kind in a pass", nodes[ni].path))
+        }
+        regs[ri] = Reg { name: r.name, lo: r.lo, hi: r.hi, chk: r.chk, ins: r.ins, outs: outs }
+    }
+    let budget = budget0
+    if budget < 0 { _die("no pass budget: give budget=N") }
+    # the epilogue on the pass-start state, where done
+    heap = hsnap
+    en = done
+    let fe = Frame { rets: none }
+    let est = St { env: _env_copy(cur), conj: noconj, dead: false, ex: noconj }
+    for i in wi + 1..len(stmts) {
+        if est.dead == false { est = _stmt(pr, fe, stmts[i], est, 0) }
+    }
+    pop(dscopes)
+    heap_en = true
+    let rv = VP([])
+    if len(fe.rets) > 0 { rv = _rets(fe) }
+    _greg_out(regs)
+    let dsum = _fiv(dom)
+    for v in viol { dsum = _fadd(dsum, v) }
+    regs[0] = Reg { name: "pc", lo: 0, hi: 1, chk: 1, ins: regs[0].ins, outs: [_wid(_mat(_k(1)))] }
+    regs[1] = Reg { name: "dom", lo: 0, hi: bit_shl(1, 40), chk: 0, ins: regs[1].ins,
+                    outs: [_wid(_mat(_fact(dsum, rational(0), rational(bit_shl(1, 40)))))] }
+    let obs: list[(str, list[int])] = []
+    push(obs, ("done", [_wid(_mat(done))]))
+    push(obs, ("go", [_wid(_mat(go))]))
+    let (rt, rw) = _result(rv)
+    push(obs, ("result", rw))
+    for o in fobs { push(obs, o) }
+    let nports: list[(list[int], int, str)] = []
+    let nw: list[(int, str, str, str)] = []
+    let stn: list[str] = []
+    return Tick { regs: regs, obs: obs, ports: nports, state: stn, budget: budget, rtype: rt, wports: nw }
+}
+
+# an int128 value kept in [0, hi]: past hi counts into dom (the borrow of hi - w), its bits past hi's dropped
+fn _wdom(w: Wd, hi: rational) -> Wd {
+    if w.hi <= hi { return w }
+    let hb = big.bitlen(hi)
+    let hbits: list[L.IV] = []
+    for i in 0..hb {
+        let bit = 0
+        if big.fmod(big.shr(hi, i), rational(2)) == rational(1) { bit = 1 }
+        push(hbits, L.constk(bit))
+    }
+    let hw = _wfrom_bits(hbits, [], hi, hi, "")
+    _note_viol(_wborrow(hw, w))
+    let bs = _wbits(w)
+    let keep: list[L.IV] = []
+    for i in 0..min(hb, len(bs)) { push(keep, bs[i]) }
+    return _wfrom_bits(keep, w.s, _z(), hi, "")
+}
+
+fn _die_ints(msg: str) -> list[int] {
+    panic("tlower: " + msg)
+    return []
 }
 
 fn drange(dt: str) -> (int, int) { return _drange(dt) }

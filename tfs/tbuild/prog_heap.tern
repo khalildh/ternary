@@ -55,3 +55,17 @@ fn closures(x: tensor[int64, 1], n) {
     for i in 0..n { twice(i) }
     return (total, acc)
 }
+
+# clock_ns is an opaque input: a value that depends on it may be kept (a timer), not compared
+fn timed(x) {
+    let t0 = clock_ns()
+    let y = x * 3
+    let dt = clock_ns() - t0
+    let spent = [dt]
+    return y
+}
+fn timed_branch(x) {
+    let t0 = clock_ns()
+    if t0 > 5 { return x + 1 }
+    return x
+}
