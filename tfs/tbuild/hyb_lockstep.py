@@ -30,12 +30,13 @@ MATS = ['E', '0.qkv', '0.o', '0.xy', '0.C']
 GAINS = ['0.ga', '0.gm', 'gf']
 
 
-def params():
+def params(cfg=None):
     """The entry's parameters: the shape, every matrix (int16 master, row scales), the gains, the batch, the lr."""
-    V, D, NL, H, F, KVQ, B, T = CFG
+    cfg = cfg or CFG
+    V, D, NL, H, F, KVQ, B, T = cfg
     def m(n, r, c):
         return [(n, ('T', 'int16', [r, c], -QMAX16, QMAX16)), (n + 'e', ('T', 'int64', [r], 1, E_MAX))]
-    ps = [('cv', ('L', CFG))]
+    ps = [('cv', ('L', cfg))]
     ps += m('E', V, D) + [('ga', ('T', 'int64', [D], *GAIN))] + m('qkv', 3 * D, D) + m('o', D, D)
     ps += [('gm', ('T', 'int64', [D], *GAIN))] + m('xy', 2 * F, D) + m('C', D, F * F)
     ps += [('gf', ('T', 'int64', [D], *GAIN)), ('tok', ('T', 'int64', [B * T], 0, V - 1)),
@@ -43,8 +44,9 @@ def params():
     return ps
 
 
-def compile_step(out):
-    return X.compile_tick(WRAP, 'hstep', params(), Path(out) / 'hyb', fn=True, timeout=7200,
+def compile_step(out, entry='hstep', cfg=None):
+    """hstep (or hfwd: the forward and loss, hbwd: with the backward) compiled in fn mode"""
+    return X.compile_tick(WRAP, entry, params(cfg), Path(out) / entry, fn=True, timeout=7200,
                           env=dict(os.environ, TERN_PATH='examples'))
 
 

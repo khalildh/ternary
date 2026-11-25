@@ -15,7 +15,8 @@ fn tl_domain(t, lo, hi) {
 fn hi62(r2) { return cast(floordiv(r2, 4611686018427387904), "int64") }
 fn lo62(r2) { return cast(r2 - shl(floordiv(r2, 4611686018427387904), 62), "int64") }
 
-fn hstep(cv, E, Ee, ga, qkv, qkve, o, oe, gm, xy, xye, C, Ce, gf, tok, tgt, lr) {
+# the model, its context and the norms' declared units
+fn hsetup(cv, E, Ee, ga, qkv, qkve, o, oe, gm, xy, xye, C, Ce, gf) {
     let c = HM.cfg_of(tensor(cv, "int64"))
     let mats = [HM.mat_of(E, Ee, HM.rseed(0, 0)), HM.mat_of(qkv, qkve, HM.rseed(0, HM.rule_k(c, "qkv", 0))),
                 HM.mat_of(o, oe, HM.rseed(0, HM.rule_k(c, "o", 0))), HM.mat_of(xy, xye, HM.rseed(0, HM.rule_k(c, "xy", 0))),
@@ -30,6 +31,32 @@ fn hstep(cv, E, Ee, ga, qkv, qkve, o, oe, gm, xy, xye, C, Ce, gf, tok, tgt, lr) 
         tl_domain(X.MA[l], 0, 2147483647)
     }
     tl_domain(X.FA, 0, 2147483647)
+    return (c, P, X)
+}
+
+# the forward and loss only, and with the backward (the gradients): for the sizes per part
+fn hfwd(cv, E, Ee, ga, qkv, qkve, o, oe, gm, xy, xye, C, Ce, gf, tok, tgt, lr) {
+    let su = hsetup(cv, E, Ee, ga, qkv, qkve, o, oe, gm, xy, xye, C, Ce, gf)
+    let P = su.1
+    let X = su.2
+    HM.cpu_forward(X, P, tok, tgt)
+    return tsum(X.LOSS)
+}
+fn hbwd(cv, E, Ee, ga, qkv, qkve, o, oe, gm, xy, xye, C, Ce, gf, tok, tgt, lr) {
+    let su = hsetup(cv, E, Ee, ga, qkv, qkve, o, oe, gm, xy, xye, C, Ce, gf)
+    let P = su.1
+    let X = su.2
+    let Bw = HM.bwd_bufs(X)
+    HM.cpu_forward(X, P, tok, tgt)
+    HM.cpu_backward(X, P, Bw, tok, 1, 0)
+    return (tsum(X.LOSS), P.mats[0].G, P.mats[1].G, P.mats[2].G, P.mats[3].G, P.mats[4].G, P.gains[0].G, P.gains[1].G,
+            P.gains[2].G)
+}
+
+fn hstep(cv, E, Ee, ga, qkv, qkve, o, oe, gm, xy, xye, C, Ce, gf, tok, tgt, lr) {
+    let su = hsetup(cv, E, Ee, ga, qkv, qkve, o, oe, gm, xy, xye, C, Ce, gf)
+    let P = su.1
+    let X = su.2
     let Bw = HM.bwd_bufs(X)
     HM.cpu_forward(X, P, tok, tgt)
     HM.cpu_backward(X, P, Bw, tok, 1, 0)

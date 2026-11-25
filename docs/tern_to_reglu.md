@@ -846,6 +846,32 @@ One training step of the integer hybrid, compiled as the trainer has it: `HM.cpu
 - **Result:** on random parameters and batches (several seeds), the circuit equals the interpreter, and both equal
   the reference.
 
+**Size per part** (`scripts/research_tlower/hyb_sizes.py`). The entries are `hfwd` (forward and loss), `hbwd`
+(with the backward) and `hstep`. Gates are live gates; each row changes one dimension from the first:
+
+| shape (V D NL H F KVQ B T) | forward + loss | backward | update | step |
+|---|---:|---:|---:|---:|
+| 8 8 1 2 2 1 1 2 | 116,278 | 509,440 | 819,986 | 1,445,704 |
+| D 16 | 212,142 | 1,148,082 | 2,227,353 | 3,587,577 |
+| F 4 | 125,966 | 595,030 | 1,008,463 | 1,729,459 |
+| T 4 | 232,602 | 816,568 | 822,034 | 1,871,204 |
+| V 16 | 137,760 | 569,798 | 946,602 | 1,654,160 |
+
+- **The update.** ≈ 217 k + 1.57 k per weight. It fits 384 weights (the first row), 1,280 (D 16) and 512 (F 4,
+  within 1.3%). Each weight pays for its rand32 rounding bits and the srm rule; each tensor pays for the
+  normalizer's int128 search.
+- **Forward and backward.** These grow with the tokens (T 2 → 4: +106%, +60%) and with the widths. At these widths
+  the cost is mostly per activation element (the stochastic int8 quantizers' rand32, about 650 gates each), not
+  the matmuls' products (one or two gates each).
+
+**d128** (D 128, 4 layers, B 16, T 40: N = 640; F 8, V 1024 assumed; about 430 k weights):
+- the update: ~0.7 G;
+- the matmuls: ~6 gates per token-weight, ~1.7 G with the head;
+- the quantizers: ~1.7 M activation elements per step at ~1 k gates each, ~1.7 G.
+
+That is a few times 10^9 per step, about 500 times the tick's ~8 M. So the step has to be split across ticks by
+counters, as for train(): rows or tiles one per tick, their state in memory regions.
+
 What tlower needed for it. Each item is checked, or refused when it can't be:
 
 | what | how | refused |
@@ -911,6 +937,7 @@ it, since the digests and the earlier locksteps are unchanged by the fix.
 - `tfs/tbuild/prog_rows.tern`: memory reads and writes in the unit form.
 - `tfs/tbuild/prog_decode.tern`, `tfs/tbuild/prog_srm.tern`, `tfs/tbuild/tlower_ucmp.tern`: the S unit's decode, the
   U row rule, and their sizes against tick.tern.
-- `tfs/tbuild/hyb_wrap.tern`, `tfs/tbuild/hyb_lockstep.py`: the hybrid trainer's CPU step as one entry, and its
-  lockstep against the interpreter and `tern/intref_hybrid.py`.
+- `tfs/tbuild/hyb_wrap.tern`, `tfs/tbuild/hyb_lockstep.py`, `scripts/research_tlower/hyb_sizes.py`: the hybrid
+  trainer's CPU step as one entry (and its forward and backward parts), its lockstep against the interpreter and
+  `tern/intref_hybrid.py`, its sizes.
 - `tests/test_tlower.py`.
