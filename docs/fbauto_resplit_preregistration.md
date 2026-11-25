@@ -1,0 +1,71 @@
+# Preregistered FB-AUTO resplit comparison
+
+The official FB-AUTO test set has already been inspected during this project.
+This plan freezes the Tern model and comparison protocol **before evaluating
+new random splits** of the pinned FB-AUTO corpus. The goal is a fair local
+comparison with RAM on the same train/validation/test statements, rather than
+another comparison to a published number on an examined test set.
+
+## Fixed data and model
+
+The source is RAM commit `fb4de01ef1a8d26ce372e9c73b932b9928b6876b`.
+The [splitter](../examples/prepare_fbauto_fresh_split.py) verifies the three
+official source SHA-256 hashes, pools all 11,213 unique statements, shuffles
+**within each relation**, and preserves that relation's original number of
+train, validation, and test statements. The committed split seeds are
+**903101, 903102, and 903103**. Each has 6,778 training, 2,255 validation,
+and 2,180 test statements. No score on these new test splits was seen when
+this protocol was written.
+
+The Tern model is the frozen
+[`nary_pair_walk_energy.tern`](../examples/nary_pair_walk_energy.tern)
+(Git blob `a5853b28a5fee3fa0ef0a9674a3f905868f06e1f`), with the unchanged
+15 integer candidate energies and validation-only kind/role mode selection.
+The adapter is
+[`prepare_fbauto_nary.py`](../examples/prepare_fbauto_nary.py)
+(Git blob `36b2e3299dfa0293744ad2764a9003d599bf9ad2`). It ranks the full
+3,388-entity vocabulary for every masked position. The exact filtered set
+comes from all three partitions, matching RAM's evaluator. Both average and
+worst tied ranks will be reported.
+
+The baseline is the pinned RAM PyTorch model and its README hyperparameters:
+200 maximum epochs, batch size 64, learning rate 0.005, decay 0.995, K=10,
+role dimension 50, entity multiplicity 2, dropout 0.2/0.4, evaluation each
+epoch, and early-stopping patience 10. RAM's own seed is 1. The
+[device helper](../examples/prepare_ram_mps_runner.py) changes only the
+hard-coded CUDA device to MPS (or CPU fallback); the original `main.py`
+SHA-256 is checked first. RAM's original loop prints test scores each epoch,
+but chooses the returned checkpoint solely by validation MRR. We will not
+inspect the new split's test logs until each run ends.
+
+The primary criterion is full filtered all-position test MRR. A decisive
+result for the Tern model requires its **worst-tie MRR to exceed RAM's MRR on
+each of the three splits**. Validation MRR, Hits@1/10, cost, and per-arity
+scores are secondary. The result is a new resplit benchmark variant; it
+cannot retroactively make the earlier official-test result independent.
+
+## Planned commands
+
+For each seed, make the split and Tern adapter, run the frozen Tern program,
+and run RAM's device-only runner with that split placed at
+`data/FB-AUTO/` under a separate temporary working directory. The reference
+Tern commands are:
+
+```sh
+python3 examples/prepare_fbauto_fresh_split.py \
+  /tmp/tern_fbauto_source /tmp/tern_fbauto_resplit_903101 --seed 903101
+python3 examples/prepare_fbauto_nary.py \
+  /tmp/tern_fbauto_resplit_903101 /tmp/tern_fbauto_resplit_903101_nary \
+  --dataset-name FB-AUTO-resplit-903101
+TERN_COMPILER=python uv run python -m tern.compiler \
+  examples/nary_pair_walk_energy.tern --run -- \
+  /tmp/tern_fbauto_resplit_903101_nary 3388 21 3388 \
+  > /tmp/fbauto_resplit_903101_tern.log
+```
+
+The same commands apply to seeds 903102 and 903103. The RAM runner is prepared
+with `python3 examples/prepare_ram_mps_runner.py /tmp/tern_ram_reference`.
+The pinned README command is run from a temporary directory containing the
+new split at `data/FB-AUTO/`, with `main_mps.py` as the script. Split hashes,
+model hashes, full logs, protocol checks, and summary code will be committed
+with the results.
