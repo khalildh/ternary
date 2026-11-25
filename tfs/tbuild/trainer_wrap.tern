@@ -40,3 +40,13 @@ fn w_head_bwd(E8, ES, q, a, dl) {
 }
 fn w_idot24(a, b) { return idot(a, b, 24) }
 fn w_idot16(a, b) { return idot(a, b, 16) }
+fn w_dot_into(a, b) {
+    let D = [0, 0]
+    dot_into(D, 1, a, b, 24)
+    return D[1]
+}
+fn w_dot16_into(a, b) {
+    let D = [0, 0]
+    dot16_into(D, 0, a, b, 16)
+    return D[0]
+}

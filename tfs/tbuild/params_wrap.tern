@@ -16,3 +16,11 @@ fn w_embed16(r2, c, t, E, e, G, lr, lrwd, nolag, gmul) {
     return (st.r2, st.c, p16, e2, clips)
 }
 fn w_hashes(r2, c, t) { return hashes(w_st(r2, c, t), 2, 4) }
+fn w_embed8(r2, c, t, E, e, G, lr, lrwd, nolag, gmul) {
+    let (st, p8, e2, clips) = embed(w_st(r2, c, t), E, e, G, lr, lrwd, nolag, gmul)
+    return (st.r2, st.c, p8, e2, clips)
+}
+fn w_embed16m(r2, c, t, E, e, G, M) {
+    let (st, p16, e2, clips) = embed16m(w_st(r2, c, t), E, e, G, [65536, 0, 1, 65536], M)
+    return (st.r2, st.c, p16, e2, clips, M)
+}

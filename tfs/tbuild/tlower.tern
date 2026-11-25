@@ -97,6 +97,8 @@ let glines: list[str] = []               # layout lines of the global registers'
 let gregs: list[Reg] = []                # the global registers made so far
 let pathstk: list[F] = []               # the call sites' path conditions (an effect in a callee runs under them)
 let cur_eff: list[F] = []                # the effect conditions of the statement being lowered (for its calls)
+let asg_stack: list[map[str, int]] = []   # per call: the tensor variables assign() changed (shared with callers)
+let call_updates: list[(int, Val)] = []  # the last call's parameters (index, new value) changed in place
 let in_case = false                      # lowering under a case of a split (its gates are only for intervals)
 let tquot: map[str, (str, str, L.IV)] = map_new()   # tensor q = floordiv(a, b): q's wires -> (a's, b's, remainder)
 let MAX_CASES = 256                            # the entry loop's source line (for the harness's trace of the interpreter)
@@ -856,14 +858,54 @@ fn _narrow(pr: Prog, c: SX, negate: logic, env: map[str, Val]) -> map[str, F] {
         if op == ">=" { nop = "<" }
         if op == "==" { return _narrow_ne(pr, c, env) }
         if nop == "" { return out }
+        let nc = SNode("Binary", sexpr.line(c), sexpr.col(c), [SStr(nop), sexpr.field(c, 1), sexpr.field(c, 2)], [])
+        _narrow_tmax(pr, nc, env)
         let doms: map[str, (int, int)] = map_new()
-        _dom1e(pr, SNode("Binary", sexpr.line(c), sexpr.col(c), [SStr(nop), sexpr.field(c, 1), sexpr.field(c, 2)], []), env, doms)
+        _dom1e(pr, nc, env, doms)
         return _clip_doms(doms, env)
     }
     _operands(c, true, xs)
     let doms: map[str, (int, int)] = map_new()
-    for e in xs { _dom1e(pr, e, env, doms) }
+    for e in xs {
+        _narrow_tmax(pr, e, env)
+        _dom1e(pr, e, env, doms)
+    }
     return _clip_doms(doms, env)
+}
+
+# `tmax(X) < c` (or tmax(tmax(X)), <=) bounds every element of the tensor X from above, `tmin(X) >= c` from below:
+# X clipped to it in the branch (the identity where the branch runs)
+fn _narrow_tmax(pr: Prog, c: SX, env: map[str, Val]) {
+    if sexpr.kind(c) != "Binary" { return () }
+    let op = sexpr.str_of(sexpr.field(c, 0))
+    let a = sexpr.field(c, 1)
+    let f = ""
+    while _is_call(a, "tmax") || _is_call(a, "tmin") {
+        let nf = "tmax"
+        if _is_call(a, "tmin") { nf = "tmin" }
+        if f != "" && f != nf { return () }
+        f = nf
+        a = sexpr.items(sexpr.field(a, 1))[0]
+    }
+    if f == "" || sexpr.kind(a) != "Name" { return () }
+    let nm = sexpr.str_of(sexpr.field(a, 0))
+    let v = map_get_or(env, nm, VR(0))
+    if _is_tensor(v) == false { return () }
+    let bv = _val(pr, sexpr.field(c, 2), env, 0)
+    if _is_int(bv) == false { return () }
+    let k = _vi(bv, c).f
+    if _isc(k) == false { return () }
+    let t = _as_t(v, c)
+    if f == "tmax" && (op == "<" || op == "<=") {
+        let hi = k.k
+        if op == "<" { hi = hi - 1 }
+        if t.x.hi > rational(hi) { map_set(env, nm, VT(T { x: L.mink(t.x, hi), dt: t.dt })) }
+    }
+    if f == "tmin" && (op == ">" || op == ">=") {
+        let lo = k.k
+        if op == ">" { lo = lo + 1 }
+        if t.x.lo < rational(lo) { map_set(env, nm, VT(T { x: L.maxk(t.x, lo), dt: t.dt })) }
+    }
 }
 
 # the else of `if v == c`: v != c narrows v when c is an end of v's interval (v >= 0 and v != 0 gives v >= 1)
@@ -973,6 +1015,20 @@ fn _die_rec(msg: str) -> map[str, Val] {
     return map_new()
 }
 
+# a call's parameters changed in place: the caller's variables passed for them take the new values
+fn _apply_updates(argx: list[SX], env: map[str, Val]) {
+    let ups = call_updates
+    let none: list[(int, Val)] = []
+    call_updates = none
+    for (i, v) in ups {
+        if i < len(argx) && sexpr.kind(argx[i]) == "Name" && map_has(env, sexpr.str_of(sexpr.field(argx[i], 0))) {
+            let nm = sexpr.str_of(sexpr.field(argx[i], 0))
+            map_set(env, nm, v)
+            if len(asg_stack) > 0 { map_set(asg_stack[len(asg_stack) - 1], nm, 1) }
+        }
+    }
+}
+
 fn _field_or(m: map[str, Val], k: str) -> Val { return map_get_or(m, k, VR(0)) }
 
 fn _same_region(i: int, j: int, at: str) -> Val {
@@ -1060,12 +1116,46 @@ fn _stmt(pr: Prog, fr: Frame, x: SX, st: St, depth: int) -> St {
         map_set(gvals, q, nc)
         return st
     }
+    if k == "SetIndex" && sexpr.kind(sexpr.field(x, 0)) == "Name" && _is_list(map_get_or(st.env, sexpr.str_of(sexpr.field(sexpr.field(x, 0), 0)), VR(0))) {
+        # l[i] = v on a list variable (a constant i): the list value with that element (under the path), shared with
+        # the caller when l is a parameter (tern's lists are shared)
+        let nm = sexpr.str_of(sexpr.field(sexpr.field(x, 0), 0))
+        let items = _list_items(map_get_or(st.env, nm, VR(0)), x)
+        let i = _const_int(pr, sexpr.field(x, 1), st.env, depth, x)
+        if i < 0 || i >= len(items) { _die(format("{}: index {} out of range for a list of {}", _at(x), i, len(items))) }
+        let v = _val(pr, sexpr.field(x, 2), st.env, depth)
+        let cs = _local_eff(st)
+        if len(cs) > 0 { v = _sel_val(_all(cs), v, items[i], _at(x)) }
+        let nl: list[Val] = []
+        for y in items { push(nl, y) }
+        nl[i] = v
+        map_set(st.env, nm, VP(nl))
+        if len(asg_stack) > 0 { map_set(asg_stack[len(asg_stack) - 1], nm, 1) }
+        return st
+    }
     if k == "SetIndex" {
         let t = sexpr.field(x, 0)
         if _is_region(_val(pr, t, st.env, depth)) == false { _die(format("{}: element assignment only into memory regions", _at(x))) }
         let r = _region_of(pr, t, st.env, depth, x)
         let v = _expr(pr, sexpr.field(x, 2), st.env, depth).f
         _write(pr, r, sexpr.field(x, 1), 1, _mat(v), st, depth, x)
+        return st
+    }
+    if k == "Call" && _is_call(x, "assign") && sexpr.kind(sexpr.items(sexpr.field(x, 1))[0]) == "Name" &&
+       _is_tensor(map_get_or(st.env, sexpr.str_of(sexpr.field(sexpr.items(sexpr.field(x, 1))[0], 0)), VR(0))) {
+        # assign(t, v) into a tensor variable: its value becomes v (in t's dtype and shape); a parameter's new
+        # value goes back to the caller's variable, as tern's tensors are shared (in place)
+        let argx = sexpr.items(sexpr.field(x, 1))
+        let nm = sexpr.str_of(sexpr.field(argx[0], 0))
+        let t = _as_t(map_get_or(st.env, nm, VR(0)), x)
+        let src = _operand(_val(pr, argx[1], st.env, depth), t.dt, false, x)
+        let nv = L.bc(src, t.x.w.s)
+        # (under the path: the old value where the branch doesn't run)
+        let cs = _local_eff(st)
+        let newv = VT(T { x: nv, dt: t.dt })
+        if len(cs) > 0 { newv = VT(_tsel(_all(cs), T { x: nv, dt: t.dt }, t, _at(x))) }
+        map_set(st.env, nm, newv)
+        if len(asg_stack) > 0 { map_set(asg_stack[len(asg_stack) - 1], nm, 1) }
         return st
     }
     if k == "Call" && sexpr.kind(sexpr.field(x, 0)) == "Name" && sexpr.str_of(sexpr.field(sexpr.field(x, 0), 0)) == "assign" {
@@ -1089,7 +1179,7 @@ fn _stmt(pr: Prog, fr: Frame, x: SX, st: St, depth: int) -> St {
     if k == "Call" && sexpr.kind(sexpr.field(x, 0)) == "Name" && sexpr.str_of(sexpr.field(sexpr.field(x, 0), 0)) == "panic" {
         # the interpreter stops: in the circuit, reaching it (the path's conditions, under the enable) counts into dom
         _check(_k(0), _eff(st))
-        return St { env: st.env, conj: st.conj, dead: false, ex: st.ex }
+        return St { env: st.env, conj: st.conj, dead: true, ex: st.ex }
     }
     if k == "Call" {
         let callee = sexpr.field(x, 0)
@@ -1639,7 +1729,9 @@ fn _valc(pr: Prog, x: SX, env: map[str, Val], depth: int) -> Val {
             let args: list[Val] = []
             for a in sexpr.items(sexpr.field(x, 1)) { push(args, _val(pr, a, env, depth)) }
             let qn = sexpr.str_of(sexpr.field(sexpr.field(callee, 0), 0)) + "." + sexpr.str_of(sexpr.field(callee, 1))
-            return _call(pr, qn, args, depth + 1)
+            let r = _call(pr, qn, args, depth + 1)
+            _apply_updates(sexpr.items(sexpr.field(x, 1)), env)
+            return r
         }
         if sexpr.kind(callee) != "Name" { _die(format("{}: only calls of named functions", _at(x))) }
         let fname = sexpr.str_of(sexpr.field(callee, 0))
@@ -1670,7 +1762,9 @@ fn _valc(pr: Prog, x: SX, env: map[str, Val], depth: int) -> Val {
         }
         let args: list[Val] = []
         for a in argx { push(args, _val(pr, a, env, depth)) }
-        return _call(pr, fname, args, depth + 1)
+        let r = _call(pr, fname, args, depth + 1)
+        _apply_updates(argx, env)
+        return r
     }
     return VI(_v(_k(_die(format("{}: {} is not supported", _at(x), k)))))
 }
@@ -1992,11 +2086,20 @@ fn _call(pr: Prog, name: str, args: list[Val], depth: int) -> Val {
     let tsaved = trace
     let nt: list[(str, SX)] = []
     trace = nt
+    let af: map[str, int] = map_new()
+    push(asg_stack, af)
     let st = _block(pr, fr, sexpr.field(f, 2), St { env: env, conj: noconj, dead: false, ex: noconj }, depth)
+    let afin = pop(asg_stack)
+    let ups: list[(int, Val)] = []
+    for i in 0..len(params) {
+        let pn = sexpr.str_of(params[i])
+        if map_has(afin, pn) { push(ups, (i, map_get_or(st.env, pn, VR(0)))) }
+    }
     trace = tsaved
     pathstk = psaved
     cur_eff = esaved
     curmod = saved
+    call_updates = ups
     if len(fr.rets) == 0 {
         let none: list[Val] = []
         return VP(none)                          # a function without returns: unit
@@ -2736,6 +2839,13 @@ fn _tcall_floordiv_t(a: L.IV, b: L.IV, dt: str) -> Val {
 
 # r broadcast to the shape of a and b together (lo.tern's min / max / lin can return one operand as it is)
 fn _bcs(r: L.IV, a: L.IV, b: L.IV) -> L.IV { return L.bc(r, nd.bshape(nd.bshape(a.w.s, b.w.s), r.w.s)) }
+
+fn _is_list(v: Val) -> logic {
+    return match v {
+        VP(_) => true
+        _ => false
+    }
+}
 
 fn _list_items(v: Val, at: SX) -> list[Val] {
     return match v {
