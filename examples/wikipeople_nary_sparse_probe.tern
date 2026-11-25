@@ -1,0 +1,166 @@
+# Integer sparse associative tail prediction on official WikiPeople-n splits.
+# TERN_COMPILER=python uv run python -m tern.compiler \
+#   examples/wikipeople_nary_sparse_probe.tern --run -- DATA_DIR
+# This is a diagnostic retrieval baseline, not a trained high-order factor.
+
+type Fact = { target_role: int, target_value: int, cues: list[int] }
+
+fn read_facts(path: str, value_count: int) -> list[Fact] {
+    let lines = split(trim(read_file(path)), "\n")
+    let count = parse_int(lines[0])
+    assert(len(lines) == count + 1, "fact count")
+    let facts: list[Fact] = []
+    for index in 0..count {
+        let parts = split(lines[index+1], " ")
+        let target_role = parse_int(parts[0])
+        let target_value = parse_int(parts[1])
+        let cue_count = parse_int(parts[2])
+        assert(len(parts) == 3 + 2*cue_count, "fact width")
+        let cues: list[int] = []
+        for i in 0..cue_count {
+            let role = parse_int(parts[3+2*i])
+            let value = parse_int(parts[4+2*i])
+            push(cues, role*value_count+value)
+        }
+        push(facts, Fact { target_role: target_role, target_value: target_value,
+                           cues: cues })
+    }
+    return facts
+}
+
+fn key(role: int, value: int, value_count: int) -> int {
+    return role*value_count+value
+}
+
+# Twice the mean rank, so all model operations and the saved result are integer.
+# Exact ties receive their average rank. Unseen targets rank after the domain.
+fn rank_x2(domain: list[int], target: int, scores: map[int, int]) -> int {
+    if -has(domain, target) { return 2*(len(domain)+1) }
+    let own = map_get_or(scores, target, 0)
+    let greater = 0
+    let equal_other = 0
+    for value in domain {
+        if value != target {
+            let score = map_get_or(scores, value, 0)
+            if score > own { greater = greater + 1 }
+            if score == own { equal_other = equal_other + 1 }
+        }
+    }
+    return 2 + 2*greater + equal_other
+}
+
+let argv = args()
+assert(len(argv) == 2, "pass DATA_DIR and value count from manifest")
+let data = argv[0]
+let value_count = parse_int(argv[1])
+let training = read_facts(data + "/train.facts.txt", value_count)
+let postings: map[int, list[int]] = map_new()
+let domains: map[int, list[int]] = map_new()
+let frequency: map[int, int] = map_new()
+let start = clock_ns()
+for index in 0..len(training) {
+    let fact = training[index]
+    let target_key = key(fact.target_role, fact.target_value, value_count)
+    let before = map_get_or(frequency, target_key, 0)
+    if before == 0 {
+        let domain = map_get_or(domains, fact.target_role, [])
+        push(domain, fact.target_value)
+        map_set(domains, fact.target_role, domain)
+    }
+    map_set(frequency, target_key, before+1)
+    for cue in fact.cues {
+        let rows = map_get_or(postings, cue, [])
+        push(rows, index)
+        map_set(postings, cue, rows)
+    }
+}
+print(format("BUILD train={} postings={} role_target_pairs={} build_ns={}",
+             len(training), len(map_keys(postings)), len(map_keys(frequency)),
+             clock_ns()-start))
+
+for split_name in ["valid", "test"] {
+    let eval = read_facts(data + "/" + split_name + ".facts.txt", value_count)
+    let unseen = 0
+    let base_h1 = 0; let base_h10 = 0
+    let head_h1 = 0; let head_h10 = 0
+    let sparse_h1 = 0; let sparse_h10 = 0
+    let joint_h1 = 0; let joint_h10 = 0
+    let query_ns = 0
+    let candidates_total = 0
+    let index = 0
+    for query in eval {
+        let qstart = clock_ns()
+        let domain = map_get_or(domains, query.target_role, [])
+        let target = query.target_value
+        let base_scores: map[int, int] = map_new()
+        for value in domain {
+            map_set(base_scores, value,
+                    map_get_or(frequency, key(query.target_role, value, value_count), 0))
+        }
+        let matches: map[int, int] = map_new()
+        let head_best: map[int, int] = map_new()
+        let head_rows: set[int] = set_new()
+        for row in map_get_or(postings, query.cues[0], []) {
+            if training[row].target_role == query.target_role {
+                set_add(head_rows, row)
+                map_set(head_best, training[row].target_value, 1)
+            }
+        }
+        for cue in query.cues {
+            for row in map_get_or(postings, cue, []) {
+                if training[row].target_role == query.target_role {
+                    map_set(matches, row, map_get_or(matches, row, 0)+1)
+                }
+            }
+        }
+        let best: map[int, int] = map_new()
+        let joint_best: map[int, int] = map_new()
+        for row in map_keys(matches) {
+            let value = training[row].target_value
+            let overlap = map_get_or(matches, row, 0)
+            if overlap > map_get_or(best, value, 0) {
+                map_set(best, value, overlap)
+            }
+            # Qualifier credit must come from a row with the same head,
+            # not merely from another fact with the same target value.
+            if set_has(head_rows, row) {
+                if overlap > map_get_or(joint_best, value, 0) {
+                    map_set(joint_best, value, overlap)
+                }
+            }
+        }
+        let sparse_scores: map[int, int] = map_new()
+        let head_scores: map[int, int] = map_new()
+        let joint_scores: map[int, int] = map_new()
+        for value in domain {
+            let overlap = map_get_or(best, value, 0)
+            let count = map_get_or(base_scores, value, 0)
+            map_set(sparse_scores, value, overlap*(len(training)+1)+count)
+            map_set(head_scores, value, map_get_or(head_best, value, 0)*(len(training)+1)+count)
+            let joint = map_get_or(joint_best, value, 0)
+            map_set(joint_scores, value, joint*(len(training)+1)+count)
+        }
+        let base_rank = rank_x2(domain, target, base_scores)
+        let head_rank = rank_x2(domain, target, head_scores)
+        let sparse_rank = rank_x2(domain, target, sparse_scores)
+        let joint_rank = rank_x2(domain, target, joint_scores)
+        if -has(domain, target) { unseen = unseen + 1 }
+        if base_rank == 2 { base_h1 = base_h1 + 1 }
+        if base_rank <= 20 { base_h10 = base_h10 + 1 }
+        if head_rank == 2 { head_h1 = head_h1 + 1 }
+        if head_rank <= 20 { head_h10 = head_h10 + 1 }
+        if sparse_rank == 2 { sparse_h1 = sparse_h1 + 1 }
+        if sparse_rank <= 20 { sparse_h10 = sparse_h10 + 1 }
+        if joint_rank == 2 { joint_h1 = joint_h1 + 1 }
+        if joint_rank <= 20 { joint_h10 = joint_h10 + 1 }
+        candidates_total = candidates_total + len(map_keys(best))
+        query_ns = query_ns + clock_ns()-qstart
+        print(format("QUERY split={} index={} arity={} domain={} seen={} candidates={} base_rank_x2={} head_rank_x2={} sparse_rank_x2={} joint_rank_x2={}",
+                     split_name, index, len(query.cues)+1, len(domain), has(domain,target),
+                     len(map_keys(best)), base_rank, head_rank, sparse_rank, joint_rank))
+        index = index + 1
+    }
+    print(format("SUMMARY split={} count={} unseen={} base_hits1={} base_hits10={} head_hits1={} head_hits10={} sparse_hits1={} sparse_hits10={} joint_hits1={} joint_hits10={} candidates_total={} query_ns={}",
+                 split_name, len(eval), unseen, base_h1, base_h10, head_h1, head_h10, sparse_h1,
+                 sparse_h10, joint_h1, joint_h10, candidates_total, query_ns))
+}
