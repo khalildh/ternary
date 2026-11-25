@@ -95,7 +95,7 @@ fn params(st: TState, eta, gamma) {
         if S < 0 {
             S = 0
         } else {
-            K = cast(floordiv(shl(wide(eta), S + 8), rms), "int64")[0]
+            K = cast(min(floordiv(shl(wide(eta), S + 8), rms), HI32), "int64")[0]   # (< 2^31 by the loop: a bound, not a clip)
         }
     }
     let s = st.s
