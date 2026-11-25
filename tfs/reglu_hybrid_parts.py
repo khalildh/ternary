@@ -146,7 +146,7 @@ def rshr_split(L, u, Rt, sh, prod_bits=62):
     return L.shr_v(L.add(A_, q1), sh12.reshape(-1, 1))
 
 
-def lin_dx(L, dY, e, W8, seed, ctr, cube_sqd=0):
+def lin_dx(L, dY, e, W8, seed, ctr, cube_sqd=0, key=None):
     """intref_hybrid.lin_dx: w = dY e, per row k = max(0, bitlen(max |w|) - 30), q8 = iqerr8(rshr(w, k)),
     c = ((m' << 8) + 63) // 127 (the cube: (m' sqd + 127 2^5) // (127 2^6)), dX = satc(rshr((q8 W8) c, 40 - k))."""
     N, n = dY.shape
@@ -154,7 +154,7 @@ def lin_dx(L, dY, e, W8, seed, ctr, cube_sqd=0):
     m = L.maxax(L.absval(w))
     k = L.relu(L.addk(L.bitlen(m), -30))
     w2 = L.fact(L.rshr_v(w, k.reshape(N, 1)), -(1 << 30), 1 << 30)      # |w| < 2^(k + 30)
-    q, m2 = P.iqerr8(L, w2, seed, ctr)
+    q, m2 = P.iqerr8(L, w2, seed, ctr, key=key)
     if cube_sqd:
         c = L.udiv_c(L.addk(L.mulc(m2, cube_sqd), 127 * 32), 127 * 64)[0]
     else:
@@ -195,6 +195,22 @@ def lin_dw(L, dY, a, X8, A, seed, ctr, cube_sqd=0):
     return L.satc(L.rdivs(zr, 127))
 
 
+def xh_mu(L, xh, mu):
+    """rshr(xh mu, 28) per row (xh (N, F), mu (N,)). The plain product where its interval stays inside the lowering's
+    bound (F <= 4: the programs of #413 / #416 unchanged); else on mu's 12-bit split, mu = mh 2^12 + ml with
+    0 <= ml < 2^12: floor((xh mh 2^12 + xh ml + 2^27) / 2^28) = floor((xh mh + floor((xh ml + 2^27) / 2^12)) / 2^16),
+    so no wire nears 2^62 (|xh| <= 2^28, |mh| <= |mu| / 2^12). At F = 8 the plain product's interval is 2^62.99:
+    |s| <= F 2^28 2^24 and the shift 28 - k can be 21."""
+    xa, ma = max(-xh.lo, xh.hi), max(-mu.lo, mu.hi)
+    if xa * ma + (1 << 27) <= 3 << 61:
+        return L.rshr_c(L.mul(xh, col(mu, xh.shape)), 28)
+    mh = L.shr_c(mu, 12)
+    ml = L.fact(L.sub(mu, L.mulc(mh, 1 << 12)), 0, (1 << 12) - 1)
+    a = L.mul(xh, col(mh, xh.shape))
+    b = L.shr_c(L.addk(L.mul(xh, col(ml, xh.shape)), 1 << 27), 12)
+    return L.shr_c(L.add(a, b), 16)
+
+
 def l2_bwd(L, g, Ph, n):
     """intref_hybrid._l2_bwd for one half: Rn = 2^62 // n, xh = rshr(p Rn, 34) (on Rn's 12-bit split: |p| <= n, so
     |p (Rn >> 12)| <= 2^50), k = max(0, bitlen(max |g|) - 24), mu = rshr(sum xh rshr(g, k), 28 - k), u = g - rshr(xh mu,
@@ -209,7 +225,7 @@ def l2_bwd(L, g, Ph, n):
     gk = L.fact(L.rshr_v(g, kk.reshape(N, 1)), -(1 << 24), 1 << 24)
     s = L.sumax(L.mul(xh, gk))
     mu = L.rshr_v(s, L.lin((kconst(L, kk.shape, 28), 1), (kk, -1)))
-    u = L.sub(g, L.rshr_c(L.mul(xh, col(mu, xh.shape)), 28))
+    u = L.sub(g, xh_mu(L, xh, mu))
     t2 = L.relu(L.add(L.addk(L.bitlen(L.maxax(L.absval(u))), -62), L.bitlen(Rn)))
     Rt = L.shr_v(Rn, t2)
     sh = L.lin((kconst(L, t2.shape, 46), 1), (t2, -1))
@@ -262,7 +278,7 @@ def clip_gmul(L, N, Gm, Gg):
     return L.select(over, q, L.const(1 << 16)), S2
 
 
-def srm_update(L, Pm, G, nst, m, lr, lrwd, gmul, seed, t, f=None, e=None, qmax=QMAX16):
+def srm_update(L, Pm, G, nst, m, lr, lrwd, gmul, seed, t, f=None, e=None, qmax=QMAX16, key=None):
     """intref_params.update, rule "srm", lag = False (the integer hybrid's rule), eta = 2^16.
     Pm, G, m: (groups, n) (one group for a fixed-point tensor, rows for a matrix with row scales e); nst: dict r2lo,
     r2hi (groups,), c (scalar); lr, lrwd, gmul, t: wires. Returns (P', m', e', nst', diag)."""
@@ -283,7 +299,7 @@ def srm_update(L, Pm, G, nst, m, lr, lrwd, gmul, seed, t, f=None, e=None, qmax=Q
     K, S = stack(Ks), stack(Ss)
     z = P.clamp_shr(L, L.mul(G, col(K, (g, n))), col(S, (g, n)), -(1 << 31), I32M)
     zq = L.clip(L.shr_c(L.addk(z, 16), 5), -32767, 32767)
-    key = L.key(seed, t)
+    key = L.key(seed, t) if key is None else key       # (key: the step's key as a wire, e.g. offset to a row)
     h = L.hash(key, np.arange(g * n).reshape(g, n))
     bits = h[0]
     h3 = IV(L.o.lin((bits[16], 1), (L.o.mulc(bits[17], 2), 1), (L.o.mulc(bits[18], 4), 1)), 0, 7)

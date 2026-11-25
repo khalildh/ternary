@@ -1,0 +1,3 @@
+{"gates": 7992703}
+{"phase": "fill", "step": 0, "batch_equal": [true, true, true], "bit_identical": true, "s": 79.0}
+{"phase": "train", "step": 0, "t": 6001, "gmul": 53672, "ticks": 6381, "trainer_differ": [], "regions_differ": [], "next_batch_equal": true, "state_sha": "daa3d670220f6e2275608b841812c152d693f7a438d76febd20306cb10258862", "ledger_sha": "daa3d670220f6e2275608b841812c152d693f7a438d76febd20306cb10258862", "configs": [[1, false], [4, false], [4, true]], "executor_s": [307.7, 475.9, 126.7], "state_equals_ledger": true}

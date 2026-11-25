@@ -1,0 +1,5 @@
+{"gates": 7975998, "build_s": 15.3}
+{"phase": "1 answer (live slot 0 = step_06000) vs the shipped program", "case": ["nested", 0, 12, 0], "mode": "inline", "microticks": 313, "block_ticks": 208, "tokens": 52, "unified_s": 1.05, "skip": true, "logits_sha256": "0971e3be5eacfffd", "answer": [80], "halt": 1, "fault": 0, "dom": 0, "ok": true, "forbidden_shipped": 0}
+{"phase": "2 train one step of the candidate (version 2)", "t": 6001, "gmul": 11930, "regions_differ": [], "trainer_differ": [], "live_unchanged": true}
+{"phase": "3 the judge copies the candidate into live slot 1 and flips the pointer", "pointer": 1}
+{"phase": "4 answer again (pinned live slot 1 = the trained weights) vs compile_graph with them", "case": ["nested", 0, 12, 0], "mode": "inline", "microticks": 313, "block_ticks": 208, "tokens": 52, "unified_s": 1.131, "skip": true, "logits_sha256": "96714df59b665f5e", "answer": [80], "halt": 1, "fault": 0, "dom": 0, "ok": true, "forbidden_shipped": 0, "pinned_version": 1, "logits_differ_from_phase_1": true, "live_slots_differ": true}

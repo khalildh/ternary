@@ -1,0 +1,313 @@
+# tfs/reglu_learn.py's Ops: vectorized gate constructors on wire arrays. A form is a list of (W, +-1); every helper
+# emits gates of the one kind (sum L) relu(sum G) through builder.gate, in the Python order.
+
+import nd
+import builder as B
+import big
+
+let C1 = 2146121005                # 0x7FEB352D
+let C2 = 2221713035                # 0x846CA68B
+let M32 = 4294967295
+
+fn bitlen(v) {
+    let x = abs(v)
+    let n = 0
+    while x > 0 {
+        x = bit_shr(x, 1)
+        n = n + 1
+    }
+    return n
+}
+
+fn one() {
+    return nd.scalar(B.ONE)
+}
+
+fn zero() {
+    return nd.scalar(B.ZERO)
+}
+
+fn k(v) {
+    return B.kw(v)
+}
+
+fn karr(vals) {
+    return B.const_arr(vals)
+}
+
+fn zeros_like(x) {
+    return nd.full(x.s, B.ZERO)
+}
+
+fn gate(L, G) {
+    return B.gate(L, G)
+}
+
+fn lin(terms) {
+    return B.gate(terms, [(one(), 1)])
+}
+
+fn relu(terms) {
+    return B.gate([(one(), 1)], terms)
+}
+
+fn mulc(x, c) {
+    if c == 0 { return zeros_like(x) }
+    if c == 1 { return x }
+    let s = 1
+    if c < 0 { s = -1 }
+    return B.gate([(x, s)], [(k(abs(c)), 1)])
+}
+
+fn cat2(a, b) {
+    let o = []
+    for x in a {
+        push(o, x)
+    }
+    for x in b {
+        push(o, x)
+    }
+    return o
+}
+
+# the constant d 2^i (a cell: it must fit tern's int)
+fn kshl(d, i) {
+    if bitlen(d) + i <= 62 { return k(bit_shl(d, i)) }
+    return k(big.int_of(rational(d) * big.pow2(i)))
+}
+
+fn add1(terms, t) {
+    let o = []
+    for x in terms {
+        push(o, x)
+    }
+    push(o, t)
+    return o
+}
+
+# [sum terms >= thr] as a form r1 - r2: relu(x - thr + 1) - relu(x - thr)
+fn ge(terms, thr) {
+    let r1 = relu(add1(terms, (k(1 - thr), 1)))
+    let r2 = relu(add1(terms, (k(0 - thr), 1)))
+    return [(r1, 1), (r2, -1)]
+}
+
+fn mulpos(a, b) {
+    return B.gate([(a, 1)], [(b, 1)])
+}
+
+fn maximum(a, b) {
+    return lin([(b, 1), (relu([(a, 1), (b, -1)]), 1)])
+}
+
+fn absval(x) {
+    return lin([(relu([(x, 1)]), 1), (relu([(x, -1)]), 1)])
+}
+
+# sum over an axis of a form whose arrays share one shape: one gate per output
+fn sumaxis(terms, axis) {
+    let arrs = []
+    for t in terms {
+        push(arrs, nd.moveaxis(t.0, axis, -1))
+    }
+    let s = nd.bshape_all(arrs)
+    let kk = s[len(s) - 1]
+    let shape = s[0..len(s) - 1]
+    let rows = nd.size(shape)
+    let left = []
+    let lc = []
+    for i in 0..len(arrs) {
+        let a = nd.bc(arrs[i], s)
+        for j in 0..kk {
+            push(left, nd.sl(nd.reshape(a, [rows, kk]), 1, j, j + 1, 1).d)
+            push(lc, terms[i].1)
+        }
+    }
+    let right = [nd.full([rows], B.ONE).d]
+    return nd.mk(B.gate_cols(left, lc, right, [1], rows), shape)
+}
+
+# x in [0, 2^nbits): (bits LSB first, mods[k] = x mod 2^k, mods[nbits] = x)
+fn ubits(x, nbits) {
+    let bits = []
+    let mods = []
+    for i in 0..nbits + 1 {
+        push(mods, x)
+    }
+    for i in 0..nbits {
+        push(bits, x)
+    }
+    let rem = x
+    let kb = nbits - 1
+    while kb >= 0 {
+        let p = bit_shl(1, kb)
+        let r1 = relu([(rem, 1), (k(1 - p), 1)])
+        let r2 = relu([(rem, 1), (k(0 - p), 1)])
+        let bit = lin([(r1, 1), (r2, -1)])
+        bits[kb] = bit
+        if kb > 0 {
+            rem = lin([(rem, 1), (mulc(bit, p), -1)])
+        } else {
+            rem = lin([(rem, 1), (bit, -1)])
+        }
+        mods[kb] = rem
+        kb = kb - 1
+    }
+    return (bits, mods)
+}
+
+# floor(x / 2^s) for 0 <= x <= bound
+fn ushr(x, s, bound) {
+    let nb = max(bitlen(bound), s)
+    if s == 0 { return x }
+    let rem = x
+    let terms = []
+    let kb = nb - 1
+    while kb >= s {
+        let p = bit_shl(1, kb)
+        let bf = ge([(rem, 1)], p)
+        if kb == s {
+            for t in bf {
+                push(terms, t)
+            }
+        } else {
+            push(terms, (B.gate(bf, [(k(bit_shl(1, kb - s)), 1)]), 1))
+            rem = lin([(rem, 1), (B.gate(bf, [(k(p), 1)]), -1)])
+        }
+        kb = kb - 1
+    }
+    if len(terms) > 0 { return lin(terms) }
+    return zeros_like(x)
+}
+
+fn sshr(x, s, bound) {
+    if s == 0 { return x }
+    let off = bit_shl(bit_shr(bound, s) + 1, s)
+    let q = ushr(lin([(x, 1), (k(off), 1)]), s, 2 * off)
+    return lin([(q, 1), (k(0 - bit_shr(off, s)), 1)])
+}
+
+fn rshr(x, s, bound) {
+    if s == 0 { return x }
+    let h = bit_shl(1, s - 1)
+    return sshr(lin([(x, 1), (k(h), 1)]), s, bound + h)
+}
+
+fn clip(x, lo, hi) {
+    return lin([(k(lo), 1), (relu([(x, 1), (k(0 - lo), 1)]), 1), (relu([(x, 1), (k(0 - hi), 1)]), -1)])
+}
+
+# floor(num / den) and the remainder for num >= 0, den >= 1, quotient < 2^qbits; dens[i] = den 2^i. Restoring
+# division: (q, rem, quotient-bit forms)
+fn udiv(num, dens, qbits) {
+    let Rm = num
+    let terms = []
+    let qforms = []
+    for i in 0..qbits {
+        push(qforms, [])
+    }
+    let i = qbits - 1
+    while i >= 0 {
+        let D = dens[i]
+        let f = ge([(Rm, 1), (D, -1)], 0)
+        qforms[i] = f
+        Rm = lin([(Rm, 1), (B.gate([(D, 1)], f), -1)])
+        if i == 0 {
+            for t in f {
+                push(terms, t)
+            }
+        } else {
+            push(terms, (B.gate(f, [(k(bit_shl(1, i)), 1)]), 1))
+        }
+        i = i - 1
+    }
+    return (lin(terms), Rm, qforms)
+}
+
+fn udivc(num, d, qbits) {
+    let dens = []
+    for i in 0..qbits {
+        push(dens, kshl(d, i))
+    }
+    return udiv(num, dens, qbits)
+}
+
+# ---------------------------------------------------------- lowbias32 on bits
+
+fn xor(a, b) {
+    return B.gate([(a, 1), (b, 1)], [(k(2), 1), (a, -1), (b, -1)])
+}
+
+fn xorshift(bits, s) {
+    let o = []
+    for i in 0..32 {
+        if i + s < 32 {
+            push(o, xor(bits[i], bits[i + s]))
+        } else {
+            push(o, bits[i])
+        }
+    }
+    return o
+}
+
+fn mulmod(bits, C) {
+    let terms = []
+    let tot = 0
+    for i in 0..32 {
+        let c = bit_and(bit_shl(C, i), M32)
+        tot = tot + c
+        if c != 0 { push(terms, (mulc(bits[i], c), 1)) }
+    }
+    let v = lin(terms)
+    let (out, mods) = ubits(v, bitlen(tot))
+    return (out[0..32], mods)
+}
+
+fn lowbias32(bits) {
+    let x = xorshift(bits, 16)
+    let (x1, _m1) = mulmod(x, C1)
+    let x2 = xorshift(x1, 15)
+    let (x3, mods) = mulmod(x2, C2)
+    let x4 = xorshift(x3, 16)
+    return (x4, mods[32], mods[16])
+}
+
+fn value32(bits, m32, m16) {
+    let terms = [(m32, 1), (m16, -1)]
+    for i in 0..16 {
+        push(terms, (mulc(bits[i], bit_shl(1, i)), 1))
+    }
+    return lin(terms)
+}
+
+fn flipc(bits, c) {
+    let o = []
+    for i in 0..len(bits) {
+        if bit_and(bit_shr(c, i), 1) != 0 {
+            push(o, lin([(one(), 1), (bits[i], -1)]))
+        } else {
+            push(o, bits[i])
+        }
+    }
+    return o
+}
+
+# prng_key(seed, ctr) = lowbias32(seed_lo ^ lowbias32(ctr)) ^ seed_hi, ctr a wire in [0, 2^32); seed >= 0
+fn key(seed, ctr) {
+    let (cb, _m) = ubits(ctr, 32)
+    let (h, _a, _b) = lowbias32(cb)
+    let (h2, _c, _d) = lowbias32(flipc(h, bit_and(seed, M32)))
+    let kb = flipc(h2, bit_shr(seed, 32))
+    let terms = []
+    for i in 0..32 {
+        push(terms, (mulc(kb[i], bit_shl(1, i)), 1))
+    }
+    return lin(terms)
+}
+
+# lowbias32((idx + key) mod 2^32) for constant indices idx (a W of values)
+fn rnd(key, idx) {
+    let x = lin([(key, 1), (karr(idx), 1)])
+    let (bits, _m) = ubits(x, 33)
+    return lowbias32(bits[0..32])
+}

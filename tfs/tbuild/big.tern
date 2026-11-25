@@ -1,0 +1,111 @@
+# Exact integers past tern's 40-trit int, for the builder's intervals: integer-valued rationals (the Python builder's
+# bounds are Python ints; a bound or a check can pass 2^63, e.g. the product of two bounds before it is refused).
+
+fn _pows() {
+    let p = [rational(1)]
+    let i = 1
+    while i < 260 {
+        push(p, p[i - 1] * rational(2))
+        i = i + 1
+    }
+    return p
+}
+
+let P2 = _pows()
+let ZERO = rational(0)
+let ONE = rational(1)
+let SMALL = rational(bit_shl(1, 60))
+let LIM = rational(3) * P2[61]             # the builder's |interval| bound, 3 << 61
+let I64 = P2[63]                           # int64: [-2^63, 2^63)
+
+fn b(n) {
+    return rational(n)
+}
+
+fn pow2(k) {
+    return P2[k]
+}
+
+fn bmin(a, c) {
+    if c < a { return c }
+    return a
+}
+
+fn bmax(a, c) {
+    if c > a { return c }
+    return a
+}
+
+fn babs(a) {
+    if a < ZERO { return ZERO - a }
+    return a
+}
+
+# floor of a rational
+fn floor(q) {
+    if q < SMALL && q > ZERO - SMALL {
+        let n = int(q)
+        if rational(n) > q { return rational(n - 1) }
+        return rational(n)
+    }
+    let c = rational(float(q))
+    return c + floor(q - c)
+}
+
+# floor(a / d), d != 0 (Python's //)
+fn fdiv(a, d) {
+    return floor(a / d)
+}
+
+# Python's %: a - d floor(a / d)
+fn fmod(a, d) {
+    return a - d * floor(a / d)
+}
+
+fn shl(a, k) {
+    return a * P2[k]
+}
+
+# a >> k (floor)
+fn shr(a, k) {
+    return floor(a / P2[k])
+}
+
+# bit length of |a| (an integer)
+fn bitlen(a) {
+    let x = babs(a)
+    let lo = 0
+    let hi = 259
+    while lo < hi {                        # the smallest k with x < 2^k
+        let m = bit_shr(lo + hi, 1)
+        if x < P2[m] {
+            hi = m
+        } else {
+            lo = m + 1
+        }
+    }
+    return lo
+}
+
+# floor(sqrt(a)), a >= 0
+fn isqrt(a) {
+    if a < ONE { return ZERO }
+    let r = floor(rational(sqrt(float(a))))
+    while r * r > a {
+        r = r - ONE
+    }
+    while (r + ONE) * (r + ONE) <= a {
+        r = r + ONE
+    }
+    return r
+}
+
+fn fits(a) {
+    return a <= rational(INT_MAX) && a >= rational(0 - INT_MAX)
+}
+
+# to an int (it must fit tern's int)
+fn int_of(a) {
+    if fits(a) == false { panic(format("value {} beyond tern's int", a)) }
+    return int(a)
+}

@@ -1,0 +1,133 @@
+# Op-level cases for the hash tests (tests/test_tbuild.py): each builds a small program with lo.tern's ops, the same
+# calls as tfs/tbuild/cases.py makes on the Python lowering. Usage: cases.tern NAME OUTDIR
+
+import nd
+import big
+import builder as B
+import lo as L
+
+fn P(s, lo, hi) {
+    return L.ivi(L.port(s), lo, hi)
+}
+
+fn case_basics(outs) {
+    let x = P([2, 3], -100, 100)
+    let y = P([3], -5, 20)
+    let z = P([3], 0, 7)
+    let n = P([3], -9, -1)
+    push(outs, L.lin([(x, 1), (y, -1), (z, 3)]))
+    push(outs, L.add(x, y))
+    push(outs, L.sub(y, z))
+    push(outs, L.addk(z, 5))
+    push(outs, L.mulc(x, -7))
+    push(outs, L.mul(x, y))
+    push(outs, L.mul(x, z))
+    push(outs, L.mul(z, x))
+    push(outs, L.mul(x, n))
+    push(outs, L.mul(n, x))
+    push(outs, L.relu(x))
+    push(outs, L.relu_terms([(x, 1), (y, -1)], 3))
+    push(outs, L.ge(x, 4))
+    push(outs, L.eq(z, 3))
+    push(outs, L.band([L.ge(x, 1), L.ge(y, 2), L.eq(z, 0)]))
+    let c = L.ge(y, 0)
+    push(outs, L.select(c, x, y))
+    push(outs, L.maximum(x, y))
+    push(outs, L.minimum(x, z))
+    push(outs, L.clip(x, -10, 10))
+    push(outs, L.absval(x))
+    push(outs, L.sign(y))
+    push(outs, L.assume(x, -50, 60))
+    push(outs, L.assume(y, 0, 10))
+    push(outs, L.maxk(y, 3))
+    push(outs, L.lin([(L.constk(0), 1), (L.zeros([3]), 1)]))
+    push(outs, L.lin([(L.constk(5), 1), (L.constk(7), -1)]))
+    push(outs, L.domain())
+}
+
+fn case_div(outs) {
+    let x = P([4], 0, 100000)
+    let s = P([4], -70000, 900)
+    let d = P([4], 1, 37)
+    push(outs, L.udiv_cq(x, 7))
+    push(outs, L.udiv_cr(x, 7))
+    push(outs, L.fdiv_c(s, 13))
+    push(outs, L.shr_c(s, 5))
+    push(outs, L.rshr_c(s, 5))
+    push(outs, L.udivq(x, d, -1))
+    let (q, r) = L.udiv(x, d, 300)
+    push(outs, q)
+    push(outs, r)
+    push(outs, L.rdivs_c(s, 127))
+    push(outs, L.rdivs_w(s, d))
+    let big_ = P([2], -3000000000000000000, 3000000000000000000)
+    push(outs, L.fdiv_c(big_, 3))
+    push(outs, L.shr_c(big_, 20))
+}
+
+fn case_shift(outs) {
+    let x = P([3], -100000, 100000)
+    let u = P([3], 0, 100000)
+    let s = P([3], 0, 9)
+    let s2 = P([3], 2, 4)
+    let oh = L.onehot(s2)
+    push(outs, oh[1].1)
+    push(outs, L.pick(oh, [5, -3, 9]))
+    push(outs, L.pow2(s))
+    push(outs, L.shr_v(x, s, []))
+    push(outs, L.shr_v(u, s2, []))
+    push(outs, L.rshr_v(x, s))
+    push(outs, L.shl_v(x, s2))
+    push(outs, L.bitlen(u))
+    push(outs, L.isqrt(u))
+    push(outs, L.udiv_shl(u, 7, P([3], 3, 1000)))
+    push(outs, L.recip_pow2(P([3], 5, 900), 20))
+    push(outs, L.isqrt_shl(u, 4))
+    push(outs, L.table(P([3], -2, 6), [9, 4, 1, 0, 1, 4, 9, 16, 25, 36, 49], -4))
+    let w = P([2], -4000000000000000000, 4000000000000000000)
+    push(outs, L.shr_v(w, P([2], 0, 30), []))
+}
+
+fn case_prng(outs) {
+    let ctr = P([], 0, 1000000)
+    let k = L.key(123456789012, ctr)
+    push(outs, k)
+    let h = L.hash(k, nd.reshape(nd.arange(0, 6), [2, 3]))
+    push(outs, L.hval(h))
+    push(outs, L.hlow(h, 7))
+}
+
+fn case_exp(outs) {
+    let x = P([5], 0, 3000000)
+    push(outs, L.iexp_neg(x))
+}
+
+fn case_red(outs) {
+    let x = P([3, 5], -1000, 1000)
+    push(outs, L.sumax(x, -1))
+    push(outs, L.sumax(x, 0))
+    push(outs, L.maxax(x, -1))
+    push(outs, L.maxax(x, 0))
+    push(outs, L.T(L.mulc(x, 3)))
+    push(outs, L.sl(x, 1, 1, 5, 2))
+    push(outs, L.cat([L.relu(x), L.neg(x)], 0))
+    push(outs, L.stack([L.take(x, 0, 1), L.take(x, 0, 2)], 1))
+}
+
+let a = args()
+L.reset()
+let outs = []
+let name = a[0]
+if name == "basics" { case_basics(outs) }
+if name == "div" { case_div(outs) }
+if name == "shift" { case_shift(outs) }
+if name == "prng" { case_prng(outs) }
+if name == "exp" { case_exp(outs) }
+if name == "red" { case_red(outs) }
+let ws = []
+for o in outs {
+    push(ws, nd.flat(o.w))
+    print(o.lo, o.hi)
+}
+let pw = B.port_wires()
+print(B.finish(nd.mk(pw, [len(pw)]), nd.cat(ws, 0), a[1]))

@@ -292,14 +292,14 @@ def iaddc(L, a, b):
 # ---------------------------------------------------------------- BitLinear backward (as tfs/reglu_learn.py)
 
 
-def iqerr8(L, e, seed, ctr):
-    """intref_bwd.iqerr8: (q, m)."""
+def iqerr8(L, e, seed, ctr, key=None):
+    """intref_bwd.iqerr8: (q, m). key: the stream's key as a wire (default L.key(seed, ctr))."""
     N, n = e.shape
     ae = L.absval(e)
     m = L.maxax(ae)
     mm = L.maxk(m, 1)
     q0, rem = L.udiv(L.mulc(ae, 127), mm.reshape(N, 1), qmax=127)          # |e| <= m
-    key = L.key(seed, ctr)
+    key = L.key(seed, ctr) if key is None else key
     h8 = L.hash(key, np.arange(N * n).reshape(N, n))
     bump = sr_bump(L, h8, rem, mm.reshape(N, 1))
     qv = L.fact(L.add(q0, bump), 0, 127)               # |e| <= m: q0 <= 127, and q0 = 127 leaves rem = 0

@@ -417,7 +417,7 @@ class Lo:
         off = 0
         if x.lo < 0:
             off = ((-x.lo >> s.hi) + 1) << s.hi
-            if x.hi + off > LIM:                 # by magnitude, as fdiv_c
+            if x.hi + off > LIM or not self._dens_fit(x.hi + off, s, oh):   # by magnitude, as fdiv_c
                 ax = self.absval(x)
                 qa, ra = self._ushr_v(ax, s, oh)
                 nq = self.neg(self.add(qa, self.ge(ra, 1)))
@@ -426,6 +426,15 @@ class Lo:
         if off:
             q = self.sub(q, self.pick(oh, lambda k: off >> k))
         return q
+
+    def _dens_fit(self, hi, s, oh):
+        """whether _ushr_v's trial divisors for a dividend up to hi stay inside the bound (near 2^62 the top trial
+        2^(qb - 1) times its pick passes it; the magnitude path, one bit shorter, then fits)."""
+        qb = bitlen(hi >> s.lo)
+        if len(oh) <= 3 or qb == 0:
+            return True
+        ph = min(1 << s.hi, hi + 1)
+        return all(min(ph, -(-(hi + 1) >> i)) << i <= LIM for i in range(qb))
 
     def _ushr_v(self, xo, s, oh):
         """(floor(xo / 2^s), xo mod 2^s) for xo >= 0."""

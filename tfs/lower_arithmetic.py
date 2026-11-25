@@ -15,10 +15,13 @@ REMOVED={'div','norm','quant','levels','codes','probabilities','iexp','cube'}
 
 
 class Builder:
-    def __init__(self,graph,circuits):self.g,self.circuits=graph,circuits
+    def __init__(self,graph,circuits):self.g,self.circuits=graph,circuits;self.faults=[]
     def op(self,name,*x,**kw):return self.g.op(name,*x,**kw)
     def c(self,x):return self.g.const(np.asarray(x,np.int64))
-    def net(self,name,*x):return self.circuits[name].bind(self.g,*x)
+    def net(self,name,*x):
+        out=self.circuits[name].bind(self.g,*x)
+        if 'fault' in out:self.faults.append(out['fault'])    # (checked circuits: arithmetic_circuits.export(checked=))
+        return out
     def div(self,a,b,kind='div63'):return self.net(kind,a,b)['q']
     def expand(self,x):return self.op('expand',x,axis=-1)
     def reshape(self,x,*shape):return self.op('reshape',x,shape=list(shape))
@@ -101,6 +104,9 @@ class Builder:
 
 
 def lower(source,circuits):
+    """With checked circuits (arithmetic_circuits.export(checked=True)), every `fault` output is summed into a new
+    recurrent state `dom` (dom' = dom + the tick's faults): an input outside a decomposition's domain is counted,
+    never silently wrong. Unchecked circuits give the graph as before."""
     g=Graph();g.initial={k:v.copy() for k,v in source.initial.items()};g.meta=copy.deepcopy(source.meta)
     names={k:g.const(v) for k,v in source.constants.items()};names.update({'s:'+k:'s:'+k for k in g.initial})
     b=Builder(g,circuits);source_nodes={n['name']:n for n in source.nodes};counts={}
@@ -128,6 +134,12 @@ def lower(source,circuits):
         else:out=g.op(op,*args,**attrs)
         names[node['name']]=out
     g.outputs={k:names[v] for k,v in source.outputs.items()}
+    if b.faults:
+        if 'dom' in g.initial:raise ValueError('the source graph already has a dom state')
+        g.initial['dom']=np.zeros(1,np.int64)
+        total='s:dom'
+        for f in b.faults:total=g.op('add',total,g.op('sum',g.op('reshape',f,shape=[1,-1]),axis=1))
+        g.outputs['dom']=total
     g.observers={k:names[v] for k,v in source.observers.items()}
     g.meta.update(format='integer-tensor-recurrence-arithmetic-v1',lowered=counts,
         arithmetic={k:v.stats for k,v in circuits.items()},arithmetic_domain='signed magnitudes <= INT64_MAX; int32 residuals/gains; fixed d128 toy')

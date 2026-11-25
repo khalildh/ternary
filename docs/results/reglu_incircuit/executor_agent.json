@@ -1,0 +1,1 @@
+{"gates": 7936431, "build_s": 13.1, "ckpt": true, "steps": [{"t": 6001, "gmul": 11930, "ticks_checked": 6381, "first_mismatch": null, "regions_differ": [], "trainer_differ": [], "executor_s": 188.7, "executor_skip_s": 63.0, "wall_s": 287.3}], "peak_mb": 3289}
