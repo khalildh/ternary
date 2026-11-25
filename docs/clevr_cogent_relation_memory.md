@@ -124,6 +124,10 @@ remaining test: learn richer factors involving categorical roles, then see
 whether they improve held-out associations without rejecting legitimate
 Condition B combinations.
 
+A [follow-up experiment](clevr_cogent_closure_noise.md) measures increased
+pair erasure, repeated rule closure, corrupted observed relations, and a
+two-witness inference threshold.
+
 ## Reproduce
 
 Download the official [CLEVR-CoGenT no-images ZIP](https://dl.fbaipublicfiles.com/clevr/CLEVR_CoGenT_v1.0_no_images.zip)

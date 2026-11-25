@@ -2,7 +2,7 @@
 # Data adapter is prepare_clevr_cogent_memory.py. All learning, withholding,
 # cue generation, decoding, and scoring below run in Tern.
 # TERN_COMPILER=python uv run python -m tern.compiler \
-#   examples/clevr_cogent_relation_memory.tern --run -- DATA_DIR SEED
+#   examples/clevr_cogent_relation_memory.tern --run -- DATA_DIR SEED [ERASURE_PERCENT MAX_ROUNDS [CORRUPT_PERCENT [MIN_WITNESSES]]]
 
 type Scene = { objects: list[list[int]], facts: list[int] }
 
@@ -175,9 +175,26 @@ fn add_counts(total: list[int], row: list[int]) {
 }
 
 let argv = args()
-assert(len(argv) == 2, "pass DATA_DIR and SEED")
+assert(len(argv) == 2 | len(argv) == 4 | len(argv) == 5 | len(argv) == 6,
+       "pass DATA_DIR, SEED, and optional erasure percent, max rounds, corruption percent, and witness threshold")
 let data = argv[0]
 let seed = parse_int(argv[1])
+let erasure_percent = 25
+let max_rounds = 1
+let corrupt_percent = 0
+let min_witnesses = 1
+if len(argv) >= 4 {
+    erasure_percent = parse_int(argv[2])
+    max_rounds = parse_int(argv[3])
+}
+if len(argv) >= 5 { corrupt_percent = parse_int(argv[4]) }
+if len(argv) == 6 { min_witnesses = parse_int(argv[5]) }
+assert(erasure_percent == 25 | erasure_percent == 50 | erasure_percent == 75,
+       "erasure percent must be 25, 50, or 75")
+assert(max_rounds >= 1 & max_rounds <= 16, "max rounds must be 1..16")
+assert(corrupt_percent == 0 | corrupt_percent == 5 | corrupt_percent == 10,
+       "corruption percent must be 0, 5, or 10")
+assert(min_witnesses >= 1 & min_witnesses <= 3, "minimum witnesses must be 1..3")
 let started = clock_ns()
 let training = parse_scenes(data + "/trainA.scene.txt")
 let rules = learn_rules(training)
@@ -209,9 +226,14 @@ for split in ["valA", "valB"] {
     let clean2_base_ns = 0; let clean4_base_ns = 0; let noisy4_base_ns = 0
     let clean2_model_ns = 0; let clean4_model_ns = 0; let noisy4_model_ns = 0
     let build_elapsed_ns = 0
+    let rounds_used_total = 0
+    let rounds_used_max = 0
+    let corrupted_pairs = 0
+    let corrupted_wrong_facts = 0
     let example_done = false
     let scene_index = 0
     for scene in scenes {
+        if corrupt_percent > 0 { rand_seed(seed + split_offset + scene_index * 1009) }
         let build_started = clock_ns()
         let n = len(scene.objects)
         let gold_mask = edge_masks(scene)
@@ -219,7 +241,10 @@ for split in ["valA", "valB"] {
         let withheld_mask = zero_list(n*n)
         for i in 0..n {
             for j in i + 1..n {
-                let omit = rand_int(0, 3) == 0
+                let draw = rand_int(0, 3)
+                let omit = draw == 0
+                if erasure_percent == 50 { omit = draw < 2 }
+                if erasure_percent == 75 { omit = draw < 3 }
                 for source in [i, j] {
                     let target = j
                     if source == j { target = i }
@@ -228,22 +253,56 @@ for split in ["valA", "valB"] {
                 }
             }
         }
+        if corrupt_percent > 0 {
+            rand_seed(seed + split_offset + 500000 + scene_index * 1009)
+            for i in 0..n {
+                for j in i + 1..n {
+                    if observed_mask[i*n+j] != 0 {
+                        let draw = rand_int(0, 99)
+                        let axis = rand_int(0, 1)
+                        if draw < corrupt_percent {
+                            let toggle = 3
+                            if axis == 1 { toggle = 12 }
+                            assert(bit_and(observed_mask[i*n+j], toggle) != 0,
+                                   "observed pair missing selected relation axis")
+                            observed_mask[i*n+j] = bit_xor(observed_mask[i*n+j], toggle)
+                            observed_mask[j*n+i] = bit_xor(observed_mask[j*n+i], toggle)
+                            corrupted_pairs = corrupted_pairs + 1
+                            corrupted_wrong_facts = corrupted_wrong_facts + 2
+                        }
+                    }
+                }
+            }
+        }
         let predicted_mask = zero_list(n*n)
         for pair in 0..n*n { predicted_mask[pair] = observed_mask[pair] }
-        # One round of two-hop inference uses only observed facts, so it
-        # cannot chain its own guesses and cannot read withheld labels.
-        for i in 0..n {
-            for k in 0..n {
-                if i != k {
-                    for j in 0..n {
-                        if j != i & j != k {
-                            for a in 0..4 {
-                                if hasbit(observed_mask[i*n+j], a) {
-                                    for b in 0..4 {
-                                        if hasbit(observed_mask[j*n+k], b) {
-                                            predicted_mask[i*n+k] = bit_or(predicted_mask[i*n+k],
-                                                                          rules[a*4+b])
+        # A round uses only the previous round's facts. At max_rounds=1 this
+        # is the original two-observed-edge readout; more rounds test closure.
+        let rounds_used = 0
+        for _ in 0..max_rounds {
+            let source_mask = zero_list(n*n)
+            for pair in 0..n*n { source_mask[pair] = predicted_mask[pair] }
+            let witnesses = zero_list(n*n*4)
+            let changed = false
+            for i in 0..n {
+                for k in 0..n {
+                    if i != k {
+                        for j in 0..n {
+                            if j != i & j != k {
+                                let implied = 0
+                                for a in 0..4 {
+                                    if hasbit(source_mask[i*n+j], a) {
+                                        for b in 0..4 {
+                                            if hasbit(source_mask[j*n+k], b) {
+                                                implied = bit_or(implied, rules[a*4+b])
+                                            }
                                         }
+                                    }
+                                }
+                                for c in 0..4 {
+                                    if hasbit(implied, c) {
+                                        let at = (i*n+k)*4+c
+                                        witnesses[at] = witnesses[at] + 1
                                     }
                                 }
                             }
@@ -251,7 +310,19 @@ for split in ["valA", "valB"] {
                     }
                 }
             }
+            for pair in 0..n*n {
+                for c in 0..4 {
+                    if witnesses[pair*4+c] >= min_witnesses & -hasbit(predicted_mask[pair], c) {
+                        predicted_mask[pair] = bit_or(predicted_mask[pair], pow2(c))
+                        changed = true
+                    }
+                }
+            }
+            rounds_used = rounds_used + 1
+            if -changed { break }
         }
+        rounds_used_total = rounds_used_total + rounds_used
+        rounds_used_max = max(rounds_used_max, rounds_used)
         let heldout: list[int] = []
         for i in 0..n {
             for j in 0..n {
@@ -282,6 +353,7 @@ for split in ["valA", "valB"] {
         exact_observed = exact_observed + len(set_items(observed))
         exact_predicted = exact_predicted + len(set_items(predicted))
         build_elapsed_ns = build_elapsed_ns + clock_ns() - build_started
+        if corrupt_percent > 0 { rand_seed(seed + split_offset + 1000000 + scene_index * 1009) }
         shuffle(heldout)
         for q in 0..min(8, len(heldout)) {
             let source = heldout[q]
@@ -334,8 +406,10 @@ for split in ["valA", "valB"] {
         }
         scene_index = scene_index + 1
     }
-    print(format("FACTS split={} seed={} scenes={} total={} observed={} withheld={} recovered={} false={} novel_withheld={} novel_recovered={} observed_tuples={} predicted_tuples={} rules={} build_elapsed_ns={}",
-                 split, seed, len(scenes), facts_total, facts_observed, facts_withheld,
+    print(format("FACTS split={} seed={} erasure_percent={} max_rounds={} corrupt_percent={} min_witnesses={} corrupted_pairs={} corrupted_wrong_facts={} rounds_used_total={} rounds_used_max={} scenes={} total={} observed={} withheld={} recovered={} false={} novel_withheld={} novel_recovered={} observed_tuples={} predicted_tuples={} rules={} build_elapsed_ns={}",
+                 split, seed, erasure_percent, max_rounds, corrupt_percent, min_witnesses,
+                 corrupted_pairs, corrupted_wrong_facts, rounds_used_total, rounds_used_max,
+                 len(scenes), facts_total, facts_observed, facts_withheld,
                  facts_recovered, facts_false, novel_withheld, novel_recovered,
                  exact_observed, exact_predicted, count_rules, build_elapsed_ns))
     for condition in ["clean2", "clean4", "noisy4"] {
