@@ -1494,6 +1494,15 @@ fn _valc(pr: Prog, x: SX, env: map[str, Val], depth: int) -> Val {
         }
         let tv = _val(pr, t, env, depth)
         if _is_tensor(tv) { return _tindex(_as_t(tv, x), _const_int(pr, sexpr.field(x, 1), env, depth, x), x) }
+        match tv {
+            VP(items) => {
+                # a list value's element by a constant index
+                let i = _const_int(pr, sexpr.field(x, 1), env, depth, x)
+                if i < 0 || i >= len(items) { _die(format("{}: index {} out of range for a list of {}", _at(x), i, len(items))) }
+                return items[i]
+            }
+            _ => ()
+        }
         return VI(_read(pr, x, env, depth))
     }
     if k == "Slice" && _is_region(_val(pr, sexpr.field(x, 0), env, depth)) {
@@ -2298,7 +2307,8 @@ fn _note_viol(v: L.IV) {
 
 fn _tcall(pr: Prog, name: str, argx: list[SX], env: map[str, Val], depth: int, at: SX) -> Val {
     let n = len(argx)
-    if name == "tensor" && sexpr.kind(argx[0]) != "ListLit" {
+    if name == "tensor" && (sexpr.kind(argx[0]) != "ListLit" || _lit_consts(pr, argx[0]) == false) &&
+       (sexpr.kind(argx[0]) != "ListLit" || _nested(argx[0])) {
         # a tensor of a list value (built by push): its ints, rank 1 (or nested lists: rank 2)
         let lv = _val(pr, argx[0], env, depth)
         let dt = _strlit(argx[1], at)
@@ -2364,6 +2374,10 @@ fn _tcall(pr: Prog, name: str, argx: list[SX], env: map[str, Val], depth: int, a
     if _is_wide(av) { return _wcall(pr, name, av, argx, env, depth, at) }
     if name == "cast" && _strlit(argx[1], at) == "int128" { return VW(_wfrom_x(_as_t(av, at).x, at)) }
     if name == "len" {
+        match av {
+            VP(items) => { return VI(_v(_k(len(items)))) }
+            _ => ()
+        }
         if _is_tensor(av) == false || len(_as_t(av, at).x.w.s) == 0 {
             _die(format("{}: len of a non-tensor", _at(at)))
             return VI(_v(_k(0)))
@@ -2414,7 +2428,14 @@ fn _tcall(pr: Prog, name: str, argx: list[SX], env: map[str, Val], depth: int, a
         let a = _operand(bv, dt, false, at)
         let b = _operand(cv, dt, false, at)
         let s = nd.bshape(nd.bshape(m.x.w.s, a.w.s), b.w.s)
-        return VT(T { x: L.bc(L.select(_bit_mask(m), a, b), s), dt: dt })
+        let wr = L.bc(L.select(_bit_mask(m), a, b), s)
+        # where's interval is the hull of both sides; when the mask is decided by a split variable (a bitlen-defined
+        # name), each case takes one side: the cases' hull can be much tighter (int_params.mult's k < 2^31)
+        if in_case == false {
+            let (tlo, thi) = _tighten(pr, at, argx[0], env, depth, wr.lo, wr.hi)
+            wr = L.iv(wr.w, tlo, thi)
+        }
+        return VT(T { x: wr, dt: dt })
     }
     if name == "floordiv" && _is_int(av) {
         let bv0 = _val(pr, argx[1], env, depth)
@@ -2723,6 +2744,13 @@ fn _list_items(v: Val, at: SX) -> list[Val] {
     }
 }
 
+fn _nested(x: SX) -> logic {
+    for e in sexpr.items(sexpr.field(x, 0)) {
+        if sexpr.kind(e) == "ListLit" { return true }
+    }
+    return false
+}
+
 fn _flat_list(v: Val, xs: list[L.IV], shape: list[int], d: int, dt: str, at: SX) {
     match v {
         VP(items) => {
@@ -2993,6 +3021,31 @@ fn _case_hull(pr: Prog, node: SX, env: map[str, Val], depth: int, plo: rational,
         _die(format("{}: the interval [{}, {}] passes 3 * 2^61, and there is no small-range variable (one defined as bitlen(x) +- c) to split it on", _at(node), plo, phi))
     }
     _die(format("{}: the interval [{}, {}] passes 3 * 2^61; {}", _at(node), plo, phi, join(reasons, "; ")))
+    return (plo, phi)
+}
+
+# a node's interval, tightened by a split on a bitlen-defined name its condition (cond, a part of node) depends on
+# (no such name: as it is)
+fn _tighten(pr: Prog, node: SX, cond: SX, env: map[str, Val], depth: int, plo: rational, phi: rational) -> (rational, rational) {
+    let used: map[str, int] = map_new()
+    _names_in(cond, used)
+    let i = len(trace) - 1
+    while i >= 0 {
+        if map_has(used, trace[i].0) { _names_in(trace[i].1, used) }
+        i = i - 1
+    }
+    i = len(trace) - 1
+    while i >= 0 {
+        let nm = trace[i].0
+        if map_has(used, nm) && _def_index(nm) == i && map_has(env, nm) {
+            let sp = _split_of(trace[i].1, false, env, nm)
+            if sp.ok {
+                let r = _try_split(pr, node, env, depth, i, sp)
+                if r.ok { return (big.bmax(r.lo, plo), big.bmin(r.hi, phi)) }
+            }
+        }
+        i = i - 1
+    }
     return (plo, phi)
 }
 

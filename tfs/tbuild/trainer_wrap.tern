@@ -23,3 +23,20 @@ fn w_attend(q, k, v, B, T, H, D, rt) { return attend(q, k, v, ctx_of(B, T, H, D,
 fn w_attn_bwd(q, k, v, dO, B, T, H, D, rt) { return attn_bwd(q, k, v, dO, ctx_of(B, T, H, D, rt, 4)) }
 fn w_loss(lg, tgt, B, T, rt) { return loss(lg, tgt, ctx_of(B, T, 1, 2, rt, shape(lg)[1])) }
 fn w_unheads(y, B, T, H, D, rt) { return unheads(y, ctx_of(B, T, H, D, rt, 4)) }
+fn w_model(E8, ES, silu) -> TModel {
+    let none: list[TLayer] = []
+    return TModel { E8: E8, ES: ES, norm: ES, layers: none, silu: silu, silu64: cast(silu, "int64"), rope: zeros("int64", [1, 1, 2]),
+                    H: 1, D: shape(E8)[1] }
+}
+fn w_embed(E8, ES, tok) { return embed(w_model(E8, ES, zeros("int16", [65536])), tok) }
+fn w_head(E8, ES, q, a) { return head(w_model(E8, ES, zeros("int16", [65536])), w_norm(q, a, a, a, a)) }
+fn w_silu(st, gate) { return silu(w_model(zeros("int8", [1, 1]), zeros("int64", [1]), st), gate) }
+fn w_glu_bwd(st, gate, up, dy, dtable) {
+    return glu_bwd(w_model(zeros("int8", [1, 1]), zeros("int64", [1]), st), gate, up, dy, dtable, cast(dtable, "int64"))
+}
+fn w_head_bwd(E8, ES, q, a, dl) {
+    let Lo = Loss { loss: ES, lmx: ES, lsum: ES, dlogits: dl, dl64: zeros("int64", [0, 0]) }
+    return head_bwd(w_model(E8, ES, zeros("int16", [65536])), w_norm(q, a, a, a, a), Lo)
+}
+fn w_idot24(a, b) { return idot(a, b, 24) }
+fn w_idot16(a, b) { return idot(a, b, 16) }

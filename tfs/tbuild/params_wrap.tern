@@ -1,0 +1,18 @@
+# Entries for compiling examples/int_params.tern's functions that take a PState, appended to a copy of that file by
+# tests/test_tlower.py: each builds the state (one group: r2 an int128, c, t, one seed) and calls the function
+# unchanged. Not a program on its own.
+
+fn w_st(r2, c, t) -> PState { return pstate_at(r2, c, t, [12345]) }
+fn w_update(r2, c, t, P, G, l, lrwd, nolag, gmul) {
+    let (st, v, h) = update(w_st(r2, c, t), P, G, tensor([[l]], "int64"), lrwd, nolag, gmul)
+    return (st.r2, st.c, st.t, v, h)
+}
+fn w_fixed(r2, c, t, P, G, lr, nolag, gmul) {
+    let (st, pn, clips) = fixed(w_st(r2, c, t), P, G, lr, 16, nolag, gmul)
+    return (st.r2, st.c, pn, clips)
+}
+fn w_embed16(r2, c, t, E, e, G, lr, lrwd, nolag, gmul) {
+    let (st, p16, e2, clips) = embed16(w_st(r2, c, t), E, e, G, lr, lrwd, nolag, gmul)
+    return (st.r2, st.c, p16, e2, clips)
+}
+fn w_hashes(r2, c, t) { return hashes(w_st(r2, c, t), 2, 4) }

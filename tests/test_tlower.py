@@ -160,6 +160,8 @@ def _draws(params, rng, n=40):
         for name, p in params:
             if p[0] == 'T':
                 lo, hi = (p[3], p[4]) if len(p) > 3 else DRANGE[p[1]]
+                if isinstance(hi, str):                         # 'p72': 2^72 - 1 (an int128 bound)
+                    hi = 2**int(hi[1:]) - 1
                 size = int(np.prod(p[2]))
                 if k == 0:
                     v = [lo] * size
@@ -168,7 +170,7 @@ def _draws(params, rng, n=40):
                 else:
                     v = [rng.choice([lo, hi, min(max(0, lo), hi), rng.randint(lo, hi),
                                      rng.randint(max(lo, min(-9, hi)), min(hi, max(9, lo)))]) for _ in range(size)]
-                a[name] = np.array(v, np.int64).reshape(p[2])
+                a[name] = np.array(v, object if p[1] == 'int128' else np.int64).reshape(p[2])
             elif p[0] != 'K':
                 small = rng.randint(max(p[0], min(-20, p[1])), min(p[1], max(20, p[0])))
                 a[name] = [p[0], p[1], rng.choice([small, rng.randint(p[0], p[1])])][min(k, 2)]
@@ -488,6 +490,16 @@ WRAPPED = {  # the trainer's record-taking functions, through tfs/tbuild/trainer
                  ('T', ('K', 2)), ('H', ('K', 2)), ('D', ('K', 8)), ROPE],
     'w_loss': [('lg', T_('int32', [4, 5])), ('tgt', T_('int64', [4], 0, 4)), ('B', ('K', 2)), ('T', ('K', 2)),
                ('rt', T_('int64', [2, 1, 2], -16384, 16384))],
+    'w_embed': [('E8', T_('int8', [5, 8])), ('ES', T_('int64', [5], 0, 2**32 - 1)), ('tok', T_('int64', [3], 0, 4))],
+    'w_head': [('E8', T_('int8', [5, 8])), ('ES', T_('int64', [5], 0, 2**32 - 1)), ('q', T_('int8', [3, 8])),
+               ('a', T_('int64', [3], 0, 2**28))],
+    'w_silu': [('st', T_('int16', [65536])), ('gate', T_('int16', [2, 4], -8, 8))],
+    'w_glu_bwd': [('st', T_('int16', [65536])), ('gate', T_('int16', [2, 4], -8, 8)), ('up', T_('int16', [2, 4])),
+                  ('dy', T_('int32', [2, 4])), ('dtable', T_('int16', [65536]))],
+    'w_head_bwd': [('E8', T_('int8', [5, 8])), ('ES', T_('int64', [5], 0, 2**32 - 1)), ('q', T_('int8', [3, 8])),
+                   ('a', T_('int64', [3], 0, 2**31 - 1)), ('dl', T_('int32', [3, 5], -2**24, 2**24))],
+    'w_idot24': [('a', T_('int32', [4, 8])), ('b', T_('int32', [4, 8]))],
+    'w_idot16': [('a', T_('int32', [4, 8])), ('b', T_('int32', [4, 8]))],
     'w_unheads': [('y', T_('int64', [2, 2, 2, 4], -2**40, 2**40)), ('B', ('K', 2)), ('T', ('K', 2)), ('H', ('K', 2)),
                   ('D', ('K', 8)), ROPE],
 }
@@ -502,3 +514,29 @@ def test_trainer_records(name, tmp_path):
                    (harness.ROOT / 'tfs/tbuild/trainer_wrap.tern').read_text())
     p = X.compile_tick(src, name, WRAPPED[name], tmp_path / 'out', fn=True)
     X.fn_lockstep(p, _draws(WRAPPED[name], random.Random(name), n=12))
+
+
+PWRAPPED = {  # int_params.tern's functions that take a PState, through tfs/tbuild/params_wrap.tern's entries
+    'w_update': [('r2', ('T', 'int128', [1], 0, 'p72')), ('c', (2**25, 2**32 - 2**25)), ('t', (1, 1000)),
+                 ('P', T_('int64', [1, 8], -32512, 32512)), ('G', T_('int64', [1, 8], -(2**31 - 1), 2**31 - 1)),
+                 ('l', (0, 2**31 - 1)), ('lrwd', (0, 2**16)), ('nolag', ('K', 1)), ('gmul', ('K', 65536))],
+    'w_fixed': [('r2', ('T', 'int128', [1], 0, 'p72')), ('c', (2**25, 2**32 - 2**25)), ('t', (1, 1000)),
+                ('P', T_('int64', [1, 8], -(2**31 - 1), 2**31 - 1)), ('G', T_('int64', [1, 8], -(2**31 - 1), 2**31 - 1)),
+                ('lr', (0, 32767)), ('nolag', ('K', 1)), ('gmul', ('K', 65536))],
+    'w_embed16': [('r2', ('T', 'int128', [1], 0, 'p72')), ('c', (2**25, 2**32 - 2**25)), ('t', (1, 1000)),
+                  ('E', T_('int16', [1, 8])), ('e', T_('int64', [1], 1, 2**38)),
+                  ('G', T_('int64', [1, 8], -(2**31 - 1), 2**31 - 1)), ('lr', (0, 65536)), ('lrwd', (0, 65536)),
+                  ('nolag', ('K', 1)), ('gmul', ('K', 65536))],
+    'w_hashes': [('r2', ('T', 'int128', [1], 0, 'p72')), ('c', (0, 2**32 - 2**25)), ('t', (0, 1000))],
+}
+
+
+@pytest.mark.parametrize('name', sorted(PWRAPPED))
+def test_params_records(name, tmp_path):
+    """int_params.tern's rule steps on a state (PState: r2 int128, c, t, seeds), unchanged: equal to the interpreter
+    (the state after the step, the new values, the hashes; c from 2^25 on, as after the first step)"""
+    src = tmp_path / 'int_params_w.tern'
+    src.write_text((harness.ROOT / 'examples/int_params.tern').read_text() + '\n' +
+                   (harness.ROOT / 'tfs/tbuild/params_wrap.tern').read_text())
+    p = X.compile_tick(src, name, PWRAPPED[name], tmp_path / 'out', fn=True)
+    X.fn_lockstep(p, _draws(PWRAPPED[name], random.Random(name), n=12))
