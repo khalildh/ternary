@@ -582,18 +582,88 @@ uniform circuit with no per-case copies.
 
 ### The trainer's own source, unchanged
 
-**Compiles, equal to the interpreter** (`test_trainer_unchanged`): `rdivs`, `sat32`, `pow2t`, `iln` (int_tensor.tern), and `fdiv`, `fold`, `mult`, `finish16` (int_params.tern).
+This section covers the work since the first case splits.
 
-**Still refused:**
+**The compiler.**
+- **Case splits.**
+  - **Candidates.** Names defined by `bitlen(..)` (± c, and `max(bitlen(B) − c, 0)`) are split on their values. Wide
+    names (a row maximum, a root) are split on their bit length.
+  - **Pushing a case back.** A case's knowledge flows back through the definitions: names, ± c, `max`, `cast`,
+    `col`/`reshape`, `abs`, `tmax`, `isqrt`, `bitlen`, and any pure subexpression by its key.
+  - **Per-row split variables.** Every value made from the split variable must keep its rows on axis 0: elementwise
+    ops of the same rank, reductions over the last axis, reshapes that keep axis 0, a product's left side. Anything
+    else fails the case run.
+  - **Failure.** A failing case run gives its split up, and the next candidate is tried.
+  - **`where` tightening.** A `where` whose mask depends on a split variable gets the hull of its cases' sides.
+- **Expression-level common subexpressions.** A pure tensor expression over the same bound values is lowered once.
+- **Path narrowing.** In an `if` branch, `v < c`, `v != c` at an interval end, and `tmax(X) < c` / `tmin(X) >= c` clip
+  the variable. A `panic` ends its path and counts into dom.
+- **Module-global int arrays** (`int_tensor`'s saturation counter SAT) are state registers when code the entry
+  reaches writes them. Otherwise they are their initial constants: `int_params.RULE` folds unless `set_rule` is
+  reachable.
+- **Effects** (memory and global writes, checks) run under the path, the conditions earlier returns exclude, and the
+  call sites' paths.
+- **Shared values.** `assign(t, v)` into a tensor and `l[i] = v` into a list give the caller's variable the new value,
+  as tern shares them.
+- **Other additions:**
+  - records in declaration order;
+  - list values: `push`, indexing, `len`;
+  - ptrit as trits;
+  - batched matrix products;
+  - signed tensor division, with b ≥ 1 assumed into dom where the interval allows 0;
+  - exact intervals for tensors of constant cells;
+  - compile-time env flags (`let GPU = env(...) == ...`).
+- **qerr8, qerr8w, qerr3** use PR #449's bit-identical comparison (every intermediate below 2^48).
 
-| function | why | kind |
-|---|---|---|
-| `qerr8`, `qerr3` | r·m with r < 2^32 and m up to 2^31 really reaches 2^63 | source: the tick's reference first shifts the errors to 30 bits |
-| `qerr8w` | the same r·m. m ≤ 2^30 follows from k = max(0, bitlen(max\|e a\|) − 30), but the base of that bitlen is an inline expression over a reduction | compiler: a split on a scalar s defined over a reduction of an expression |
-| `inorm`, `norm_bwd` (row-wise) | s = max(bitlen(max\|x\| per row) − 24, 0) is per row, so x's narrowing is row-aligned, and `col(s)` reshapes s | compiler: a case split that tracks which axis of each value follows s (reshapes like col, reductions over other axes) |
-| `satc`, `silu_bwd`, `mul_bwd`, `err_rescale` | `if at_bound(y) { count_sat(...) }`: a saturation counter in a module global (ints), a side effect outside the math | source / design: a statistic, not part of the step; the tick doesn't count it. It could become a counter register |
-| `idot` | ∑ rshr(a·b, s) over a whole matrix: bounded only by the caller's choice of s | caller: the bound comes from where s is computed |
-| `bitlinear16`, `rope`, `attend`, `loss`, `lin_bwd`, ... | parameters that are records holding `ptrit` matrices and lists (`TLin`, `Ctx`, `TModel`) | compiler: record parameters, ptrit, list fields |
+**Checks.** Every function below equals the interpreter on random inputs plus the corners:
+- the value;
+- the state after the call;
+- in-place updates;
+- the saturation counter.
+
+Functions that take records are called through entries that build the records (`tfs/tbuild/trainer_wrap.tern`,
+`params_wrap.tern`), appended to an unchanged copy of the file. The 50 programs that compiled before keep their
+program digests, except qerr8q, which CSE takes from 1,084 to 1,030 gates.
+
+**examples/int_tensor.tern**
+
+| function | compiles as written | gates (example shape) | vs hand-built |
+|---|---|---:|---|
+| rdivs, sat32, pow2t, arange, col, pow2, ibitlen, wide, fits | yes | 24 – 1,248 | — |
+| satc, addc, count_sat, at_bound, sat_count | yes (SAT is a register) | 0 – 115 | — |
+| silu_bwd, mul_bwd, err_rescale | yes | 1.7 k – 3.2 k | — |
+| inorm (3×8) | yes | 14,754 | — |
+| bitlinear16, residual (2×8 → 6) | yes | 2,894 / 2,954 | — |
+| lin_bwd | yes | 39,265 | — |
+| rope, rope_bwd, swapped, heads, tr, bth, ctx_of (B 2, T 2, H 2, D 8) | yes | 3,312 / 12,007 | — |
+| attend, probs | yes | 25,921 | — |
+| loss, iln | yes | 43,151 / 7,356 | — |
+| unheads | yes | 551 | — |
+| embed, head (a < 2^28), silu, glu_bwd, head_bwd | yes | 664 – 19,799 | — |
+| qerr8, qerr8w, qerr3 (after PR #449) | yes | 16.3 k / 20.7 k / 17.7 k | — |
+| idot, dot_into, dot16_into (the callers' shifts 24, 16) | yes | 5.1 k – 8.1 k | — |
+| norm_sr | yes (passes the forward's s, r through) | 0 | — |
+| **norm_bwd** | no | — | needs \|x_i >> s\| ≤ √n · r / 2^7 (each term of a row's sum of squares ≤ the sum), across norm_sr's call and an inline recomputation |
+| **attn_bwd** | no | — | needs probs ≤ 2^15, i.e. e_i ≤ Σe (each exp ≤ the row's sum), before `tr(p) @ dh` |
+| **idot with a variable shift** | no | — | the sum's bound is the caller's: with s a wire in [0, 62], lo.tern's variable shift overflows; with the callers' constant shifts it compiles |
+| **view, view_t, model, refresh, refresh_t, lin** | no | — | they read the builtin model object (`packed`, `load_imodel`'s layers), not tensors |
+| **glu, body, forward, head_loss** | not tried | — | compositions over TModel layer lists and the builtin layer argument; their parts compile, except the backward relations above |
+
+**examples/int_params.tern**
+
+| function | compiles as written | gates (one row of 8) | vs hand-built |
+|---|---|---:|---|
+| fdiv, col, pstate_at, rule_cfg, set_rule | yes | ≤ 134 | — |
+| fold + mult (the normalizer) | yes | 5,793; d128 row: 15,719 | 5,276; 15,116 (+9.8%, +4.0%) |
+| update_m's rule from z on (`prog_srm.tern`, its formulas) | yes | 8,788; d128: 128,668 | 9,361; 140,401 |
+| normalizer + rule (the U row) | yes | 14,581; d128: 144,387 | 14,637; 155,517 |
+| finish16 | yes | 4,464 | — |
+| hashes | yes | 6,396 (2×4) | — |
+| update, fixed, embed16, embed (int8) (c ≥ 2^25, as after a first step) | yes | 18.2 k / 18.9 k / 21.3 k / 21.0 k | — |
+| embed16m + update_m (the whole int16 rule: normalizer, momentum, rounding, hashes, clip count) | yes | 20,685; d128: 220,453 | U row 14,637; 155,517 (+41%, +42%: the hashes, finish16's variable-shift rounding of v + h mod 2^sh, the clip count) |
+
+The remaining refusals are relations no interval or elementwise case split carries: "each term ≤ the sum" of a
+non-negative sum (norm_bwd, attn_bwd). A rule for that pattern (provenance from `tsum`) is the next compiler item.
 
 ### The plan, updated
 
@@ -601,8 +671,9 @@ uniform circuit with no per-case copies.
 |---|---|---|
 | done | wide ints, the normalizer, records / modules, the bit cache, int `floordiv`, path narrowing | above |
 | done | relational intervals by case splits (elementwise) | `mult`, `iln` as written |
-| next | axis-aligned case splits (a per-row s, reductions over the other axes), splits over reductions of expressions | `inorm`, `norm_bwd`, `qerr8w` as written |
-| next | record parameters with tensors / ptrit / lists | `bitlinear16`, `rope`, `attend`, `loss`, `lin_bwd` |
+| done | row-aligned and synthetic case splits, records / ptrit / lists, global arrays as state, in-place updates | the tables above |
+| next | "a term ≤ its non-negative sum" from `tsum` provenance | `norm_bwd`, `attn_bwd` as written |
+| next | the tick's units as one program from the trainer's functions | lockstep with the reference, sizes per span |
 | next | the tick's units as one program: S + U from tern in the tick form, the remaining units ported from `reglu_tick_ref.py` | lockstep with the reference at the tiny shapes, size per span against `tick.tern` |
 | done | int `floordiv` on main (PR #446) | — |
 
