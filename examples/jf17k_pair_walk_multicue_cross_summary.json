@@ -1,0 +1,74 @@
+{
+  "dataset": "JF17K",
+  "source_commit": "fb4de01ef1a8d26ce372e9c73b932b9928b6876b",
+  "queries": 67573,
+  "original_modes_checked": 16,
+  "original_mode_rank_mismatches": 0,
+  "original": {
+    "queries": 67573,
+    "mrr": 0.5164190252086568,
+    "hits1": 0.43459665842866235,
+    "hits10": 0.6436594497802377
+  },
+  "cross_relation": {
+    "queries": 67573,
+    "mrr": 0.5191004847706521,
+    "hits1": 0.4370680597279979,
+    "hits10": 0.6472851582732748
+  },
+  "cross_relation_mode_test_queries": 17956,
+  "by_kind": {
+    "subject": {
+      "original": {
+        "queries": 24568,
+        "mrr": 0.5383687745519062,
+        "hits1": 0.4388228590035819,
+        "hits10": 0.6873168349071963
+      },
+      "cross_relation": {
+        "queries": 24568,
+        "mrr": 0.5422403563269649,
+        "hits1": 0.4426896776294367,
+        "hits10": 0.6919163139042657
+      }
+    },
+    "object": {
+      "original": {
+        "queries": 24568,
+        "mrr": 0.4337572310193098,
+        "hits1": 0.3571719309671117,
+        "hits10": 0.5591826766525562
+      },
+      "cross_relation": {
+        "queries": 24568,
+        "mrr": 0.43726086362811234,
+        "hits1": 0.36010257245197,
+        "hits10": 0.5645555193747965
+      }
+    },
+    "qualifier": {
+      "original": {
+        "queries": 18437,
+        "mrr": 0.5973201217958959,
+        "hits1": 0.5321364647176873,
+        "hits10": 0.6980528285512827
+      },
+      "cross_relation": {
+        "queries": 18437,
+        "mrr": 0.5973201217958959,
+        "hits1": 0.5321364647176873,
+        "hits10": 0.6980528285512827
+      }
+    }
+  },
+  "paired_change": {
+    "mrr": 0.002681459561995197,
+    "statement_bootstrap_95_percent": [
+      0.002311694695942755,
+      0.003077371767667339
+    ],
+    "resamples": 2000,
+    "seed": 20261125
+  },
+  "caution": "The test set has been examined in earlier experiments; this is an exploratory comparison, not an independent benchmark win."
+}
