@@ -270,14 +270,36 @@
   "integer_models": {
     "examples/jf17k_integer_transe_20epochs_results.txt": {
       "queries": 256,
-      "mrr": 0.06576965549247808,
-      "hits1": 0.02734375
+      "mrr": 0.06759550042370205,
+      "hits1": 0.03515625,
+      "better_than_sparse_queries": 42,
+      "oracle_mrr": 0.3111687085855967
     },
     "examples/jf17k_integer_transe_100epochs_results.txt": {
       "queries": 256,
-      "mrr": 0.09854159708815712,
-      "hits1": 0.05078125
+      "mrr": 0.07553339554660907,
+      "hits1": 0.03125,
+      "better_than_sparse_queries": 51,
+      "oracle_mrr": 0.3078193218394987
     }
   },
-  "caution": "Seeded first-256-binary-query validation probe; no full test claim."
+  "caution": "Seeded first-256-binary-query validation probe; no full test claim.",
+  "target_support_audit": {
+    "seen_target_role": {
+      "queries": 225,
+      "sparse_mrr": 0.33199360544560347,
+      "integer_mrr": {
+        "examples/jf17k_integer_transe_20epochs_results.txt": 0.07656797101366915,
+        "examples/jf17k_integer_transe_100epochs_results.txt": 0.08486816065235861
+      }
+    },
+    "unseen_target_role": {
+      "queries": 31,
+      "sparse_mrr": 6.975205583127986e-05,
+      "integer_mrr": {
+        "examples/jf17k_integer_transe_20epochs_results.txt": 0.0024727300126504413,
+        "examples/jf17k_integer_transe_100epochs_results.txt": 0.007781068166168807
+      }
+    }
+  }
 }

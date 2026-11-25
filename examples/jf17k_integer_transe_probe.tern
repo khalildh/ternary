@@ -79,18 +79,27 @@ fn train_step(triple: Triple, negative: int, corrupt_head: logic,
         for _ in 0..len(zeros) { push(relation, 0) }
     }
     for d in 0..len(zeros) {
-        let pos = sign(head[d]+relation[d]-tail[d])
+        let h = head[d]; let t = tail[d]; let b = bad[d]
+        let pos = sign(h+relation[d]-t)
         let neg = 0
-        if corrupt_head { neg = sign(bad[d]+relation[d]-tail[d])
-        } else { neg = sign(head[d]+relation[d]-bad[d]) }
+        if corrupt_head { neg = sign(b+relation[d]-t)
+        } else { neg = sign(h+relation[d]-b) }
         if corrupt_head {
-            head[d] = clip(head[d]-pos, clip_limit)
-            bad[d] = clip(bad[d]+neg, clip_limit)
-            tail[d] = clip(tail[d]+pos-neg, clip_limit)
+            if triple.head == triple.tail {
+                head[d] = clip(h-neg, clip_limit)
+            } else {
+                head[d] = clip(h-pos, clip_limit)
+                tail[d] = clip(t+pos-neg, clip_limit)
+            }
+            bad[d] = clip(b+neg, clip_limit)
         } else {
-            head[d] = clip(head[d]-pos+neg, clip_limit)
-            tail[d] = clip(tail[d]+pos, clip_limit)
-            bad[d] = clip(bad[d]-neg, clip_limit)
+            if triple.head == triple.tail {
+                head[d] = clip(h+neg, clip_limit)
+            } else {
+                head[d] = clip(h-pos+neg, clip_limit)
+                tail[d] = clip(t+pos, clip_limit)
+            }
+            bad[d] = clip(b-neg, clip_limit)
         }
         relation[d] = clip(relation[d]-pos+neg, clip_limit)
     }
@@ -179,7 +188,8 @@ for epoch in 0..epochs {
                 key = triple_key(q.role, q.head, candidate, values)
                 d = distance(q.head, q.role, candidate, entities, relations, zeros)
             }
-            if -set_has(observed, key) & d < best_distance {
+            if candidate != q.head & candidate != q.tail &
+               -set_has(observed, key) & d < best_distance {
                 best = candidate; best_distance = d
             }
         }

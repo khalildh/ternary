@@ -19,16 +19,19 @@ uses the same filtered answer sets as the sparse memory.
 | Score on identical 256 queries | Filtered MRR | Hits@1 |
 | --- | ---: | ---: |
 | Sparse relation plus cross-relation path | **0.2918** | **0.1797** |
-| Integer translation, 20 epochs | 0.0658 | 0.0273 |
-| Integer translation, 100 epochs | 0.0985 | 0.0508 |
+| Integer translation, 20 epochs | 0.0676 | 0.0352 |
+| Integer translation, 100 epochs | 0.0755 | 0.0313 |
 
 The first version of this probe accidentally mutated the shared zero-vector
 default used by unseen relations. Tern lists are references, so that changed
-subsequent relation initialization. The corrected version allocates an
-independent zero vector for each new relation; the table and committed logs
-are from reruns with that fix. The original 0.0509 and 0.0437 MRR figures
-are invalid. Longer training improved the corrected model but did not close
-the gap, and direct integer TransE is a poor
+subsequent relation initialization. A later audit found another alias case:
+self-links shared the head and tail list, and a sampled negative could equal
+the other positive endpoint. The final source allocates an independent zero
+vector per new relation, combines self-link gradients, and excludes both
+positive endpoints from the negative sample. The table and committed logs
+are from reruns with all fixes. Earlier 0.0509/0.0437 and 0.0658/0.0985
+MRR figures are invalid. Longer training improved the corrected model only
+slightly, and direct integer TransE is a poor
 replacement for the sparse memory in this setup. This is a bounded negative
 result for one score family and optimizer, not a claim that learned shared
 states cannot help. No JF17K test query was evaluated by this probe. A
@@ -55,5 +58,6 @@ python3 examples/analyze_jf17k_integer_transe_probe.py \
   examples/jf17k_pair_walk_multicue_cross_results.txt.gz \
   examples/jf17k_integer_transe_20epochs_results.txt \
   examples/jf17k_integer_transe_100epochs_results.txt \
+  --data /tmp/tern_jf17k_nary \
   --output examples/jf17k_integer_transe_probe_summary.json
 ```
