@@ -27,7 +27,8 @@ hand-written builder (`tfs/tbuild/tick.tern`, `parts.tern`) can be retired.
 | size | the plain-tern PRNG compiles to **0.98–1.02×** ops.tern's hand-built gates: lowbias32 665 vs 650, prng_key 1,141 vs 1,160, a draw 671 vs 656, mulmod 405 vs 406 | `tfs/tbuild/tlower_cmp.tern` |
 | the build | the same program arrays from the interpreter (25 s) and from ternc (0.02 s for the tick) | test (digest equal) |
 | the loop's own cost | a counting loop's tick is 11 gates: pc, the condition, go / done, the state's selects and its clip into the domain | measured |
-| not done | tensors (the trainer's ops on arrays), memory writes, data-dependent addresses, division in the source, path-sensitive intervals, and builds at 8 M gates | phases 2–5 |
+| phases 2–3 | tensors (41 intrinsic cases, sizes equal to lo.tern's on 29 of 31), memory writes and block reads, the S unit's decode (+8% gates at d128) and the U row rule after the normalizer (+9% at d128), each equal to the interpreter and the Python reference | sections 5, 6 |
+| not done | the normalizer's int128 (wide-int lowering), records / modules, data-dependent addresses, path-sensitive intervals, builds at 8 M gates | section 6's plan |
 
 ## 1. What exists
 
