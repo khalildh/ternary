@@ -392,7 +392,7 @@ def test_iln_as_written(tmp_path):
 
 @pytest.mark.parametrize('src,msg', [
     ('fn f(x) {\n    return x * x * x * x\n}\n', 'no small-range variable'),
-    ('fn f(x) {\n    let k = bitlen(x) - 1\n    let m = tmax(x)\n    return shl(x, 61 - k) + m\n}\n', 'mixes elements'),
+    ('fn f(x) {\n    let k = bitlen(x) - 1\n    let m = tmax(x)\n    return shl(x, 61 - k) + m\n}\n', 'across them'),
 ])
 def test_case_split_refusals(tmp_path, src, msg):
     """a product past 2^62 with nothing to split on is refused; so is a split over code that mixes elements"""
@@ -437,6 +437,7 @@ TRAINER = [  # (file, function, params): trainer functions that compile unchange
                                              ('dy', T_('int32', [2, 4])), ('fa', ('K', 11)), ('fb', ('K', 11))]),
     ('examples/int_tensor.tern', 'err_rescale', [('acc', T_('int32', [2, 3], -16256, 16256)),
                                                  ('m', T_('int64', [2], 0, 2**31 - 1)), ('ws', (1, 2**24))]),
+    ('examples/int_tensor.tern', 'inorm', [('x', T_('int32', [3, 8])), ('g', T_('int64', [8], 0, 2**18))]),
     ('examples/int_tensor.tern', 'qerr8', [('e', T_('int32', [3, 4], -(2**31 - 1), 2**31 - 1)), ('seed', ('K', 12345)),
                                            ('ctr', (0, 2**32 - 1))]),
     ('examples/int_tensor.tern', 'qerr8w', [('e', T_('int32', [3, 4], -(2**31 - 1), 2**31 - 1)),
