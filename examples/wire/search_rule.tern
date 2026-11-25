@@ -11,7 +11,9 @@
 #   ph 1  the group head has summed mis over the candidate's tokens: hit = [that sum == 0]
 #   ph 2  the halt head has summed hit over the batch: a hit stops the search (done = 1); otherwise the odometer
 #         advances (b, then t1, t0, s, each carrying into the next), and its last setting ends it (done = 2)
-# s runs 0, 1, -1, so every circuit without a unit is tried before any with one.
+# s runs 0, 1, -1, so every circuit without a unit is tried before any with one; a search that knows 0 units is
+# ruled out starts at s = 1. With col = 1 (collecting) a hit does not stop the block: every setting is checked and
+# the runner keeps the hit with the fewest trits (the tie-break among circuits with the fewest units).
 #
 # The small functions (next_ph .. any_hit) are the pieces the block searches for in itself: search_block.tern
 # finds their minimum circuits with this very block, writes them back into a copy of this source with reglu /
@@ -135,9 +137,18 @@ fn step_hit(ph, hit, gsum) {
     return hit
 }
 
+# whether the odometer moves on at the end of this setting: no hit yet, or col = 1 (collecting: every setting is
+# checked, and the runner reads each setting's hits)
+fn moves(ph, done, asum, col) {
+    if ph == 2 && done == 0 && (col == 1 || any_hit(asum) == 0) {
+        return 1
+    }
+    return 0
+}
+
 # the odometer's carries: into t1 (b wraps), into t0, into s, and out of s (the last setting)
-fn c_b(ph, done, asum, b) {
-    if ph == 2 && done == 0 && any_hit(asum) == 0 {
+fn c_b(mv, b) {
+    if mv == 1 {
         return last_b(b)
     }
     return 0
@@ -157,8 +168,8 @@ fn c_s(cin, s) {
     return 0
 }
 
-fn step_b(ph, done, asum, b) {
-    if ph == 2 && done == 0 && any_hit(asum) == 0 {
+fn step_b(mv, b) {
+    if mv == 1 {
         return next_b(b)
     }
     return b
@@ -178,11 +189,11 @@ fn step_s(cin, s) {
     return s
 }
 
-fn step_done(ph, done, asum, cend) {
+fn step_done(ph, done, asum, cend, col) {
     if done != 0 {
         return done
     }
-    if ph == 2 && any_hit(asum) == 1 {
+    if ph == 2 && col == 0 && any_hit(asum) == 1 {
         return 1
     }
     if cend == 1 {

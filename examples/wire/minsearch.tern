@@ -13,6 +13,7 @@
 import wire
 import lower
 import maze_rule
+import search_rule
 
 let BLO = -4                     # unit biases
 let BHI = 4
@@ -62,6 +63,19 @@ type Space = {
 
 fn _hash(v: tensor[int64, 1], H: tensor[int64, 1]) -> int { return _fmod(tsum(v * H), P) }
 
+# the unit biases' range: -4..4, or with DOMAIN_BIAS max(4, min(max |input| + 1, 16)) (a threshold anywhere in
+# the domain; 16 caps the heads' reads)
+let DOMAIN_BIAS = [false]
+
+fn _br(s: Spec) -> int {
+    if DOMAIN_BIAS[0] == false { return BHI }
+    let m = 0
+    for p in s.pts {
+        for x in p { m = max(m, abs(x)) }
+    }
+    return max(4, min(m + 1, 16))
+}
+
 fn space(s: Spec) -> Space {
     let D = len(s.pts)
     rand_seed(7)
@@ -74,8 +88,9 @@ fn space(s: Spec) -> Space {
     }
     let rows: list[(list[int], int)] = []
     let lv: list[list[int]] = []
+    let br = _br(s)
     for a in _tvecs(s.n) {
-        for beta in BLO..BHI + 1 {
+        for beta in -br..br + 1 {
             push(rows, (a, beta))
             let v: list[int] = []
             for j in 0..D {
@@ -324,6 +339,22 @@ fn size_str(z: Size) -> str { return format("{} units, {} layers, {} trits, {} b
 
 # ---- the functions -------------------------------------------------------------------------------
 
+fn rng(a: int, b: int) -> list[int] {
+    let o: list[int] = []
+    for x in a..b + 1 { push(o, x) }
+    return o
+}
+
+fn spec1(name: str, xs: list[int], f: fn(int) -> int) -> Spec {
+    let pts: list[list[int]] = []
+    let want: list[int] = []
+    for x in xs {
+        push(pts, [x])
+        push(want, f(x))
+    }
+    return Spec { name: name, n: 1, pts: pts, want: want, note: format("{}..{}", xs[0], xs[len(xs) - 1]) }
+}
+
 fn spec_link(b: int) -> Spec {
     let pts: list[list[int]] = []
     let want: list[int] = []
@@ -405,12 +436,17 @@ fn lowered(s: Spec, name: str, extra: list[int]) -> (Size, logic) {
 }
 
 fn run(s: Spec, name: str, extra: list[int], kmax: int) {
-    let (lz, lok) = lowered(s, name, extra)
-    assert(lok, "the lowered circuit differs from the function")
+    let lz = Size { units: 0, layers: 0, trits: 0, biases: 0 }
+    if name != "" {
+        let (z, lok) = lowered(s, name, extra)
+        assert(lok, "the lowered circuit differs from the function")
+        lz = z
+    }
     let t0 = clock_ns()
     let sp = space(s)
     let f = search(s, sp, kmax)
     let ms = (clock_ns() - t0) / 1000000
+    let s_br = _br(s)
     if f.k < 0 {
         let why = "not found"
         if f.k == -1 { why = format("k = 3 skipped ({} distinct units)", len(sp.uh)) }
@@ -425,8 +461,8 @@ fn run(s: Spec, name: str, extra: list[int], kmax: int) {
     let out = build(s, sp, f, c, xs)
     let oz = measure(c, out, n0)
     assert(agrees(s, c, out), "a found circuit differs from the function")
-    print(format("{} on {} ({} points): lowered {}; minimum (class A) {} [{} distinct units, {} ms]",
-                 s.name, s.note, len(s.pts), size_str(lz), size_str(oz), len(sp.uh), ms))
+    print(format("{} on {} ({} points): lowered {}; minimum (class A, biases -{}..{}) {} [{} distinct units, {} ms]",
+                 s.name, s.note, len(s.pts), size_str(lz), s_br, s_br, size_str(oz), len(sp.uh), ms))
     print("    " + describe(s, sp, f))
 }
 
@@ -460,12 +496,22 @@ fn describe(s: Spec, sp: Space, f: Found) -> str {
 
 fn main() {
     let a = args()
+    if len(a) > 0 && a[len(a) - 1] == "domain" {
+        DOMAIN_BIAS[0] = true
+        pop(a)
+    }
     let all = len(a) == 0
     if all || a[0] == "link" {
         for b in [4, 3, 2, 1] { run(spec_link(b), "link", [b], 3) }
     }
     if all || a[0] == "next_d" { run(spec_next_d(), "next_d", [], 3) }
     if all || a[0] == "halt" { run(spec_halt(), "halt", [], 3) }
+    if all || a[0] == "search" {
+        run(spec1("search next_b(b)", rng(-8, 8), search_rule.next_b), "", [], 3)
+        run(spec1("search last_b(b)", rng(-8, 8), search_rule.last_b), "", [], 3)
+        run(spec1("search next_ph(ph)", rng(0, 2), search_rule.next_ph), "", [], 3)
+        run(spec1("search next_s(s)", rng(-1, 1), search_rule.next_s), "", [], 3)
+    }
     if all || a[0] == "changed" {
         run(spec_changed(), "changed", [], 3)
         run(spec_nz(), "nz", [], 3)
