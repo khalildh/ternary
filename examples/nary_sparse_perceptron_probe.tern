@@ -1,6 +1,6 @@
 # Train one integer, role-aware sparse factor energy with hard negatives.
 # TERN_COMPILER=python uv run python -m tern.compiler \
-#   examples/nary_sparse_perceptron_probe.tern --run -- DATA_DIR VALUES ROLES ENTITIES EVAL_LIMIT EPOCHS WARM_START EVAL_SPLIT
+#   examples/nary_sparse_perceptron_probe.tern --run -- DATA_DIR VALUES ROLES ENTITIES EVAL_LIMIT EPOCHS WARM_START EVAL_SPLIT FILTER_OBSERVED
 # A test run evaluates only after the fixed number of training epochs.
 
 type Fact = { role: int, value: int, cues: list[int] }
@@ -37,6 +37,11 @@ fn read_filters(path: str) -> list[list[int]] {
 }
 fn feature(role: int, cue: int, candidate: int, values: int, roles: int) -> int {
     return (role*roles*values+cue)*values+candidate
+}
+fn signature(fact: Fact) -> str {
+    let result = format("{}:", fact.role)
+    for cue in fact.cues { result = result+format("{}:", cue) }
+    return result
 }
 fn bucket(count: int) -> int {
     let out = 0; let limit = 1
@@ -117,12 +122,13 @@ fn evaluate(label: str, facts: list[Fact], filters: list[list[int]],
     print(format("EVAL label={} queries={} rr_sum={} hits1={} hits10={} elapsed_ns={}",
                  label, n, sum, h1, h10, clock_ns()-start))
 }
-let argv = args(); assert(len(argv) == 8, "DATA_DIR VALUES ROLES ENTITIES EVAL_LIMIT EPOCHS WARM_START EVAL_SPLIT")
+let argv = args(); assert(len(argv) == 9, "DATA_DIR VALUES ROLES ENTITIES EVAL_LIMIT EPOCHS WARM_START EVAL_SPLIT FILTER_OBSERVED")
 let data = argv[0]; let values = parse_int(argv[1]); let roles = parse_int(argv[2])
 let entity_count = parse_int(argv[3]); let limit = parse_int(argv[4])
 let epochs = parse_int(argv[5])
 let warm_start = parse_int(argv[6])
 let eval_split = argv[7]
+let filter_observed = parse_int(argv[8])
 assert(eval_split == "valid" | eval_split == "test", "eval split")
 let train = read_facts(data+"/train.facts.txt", values)
 let eval_facts = read_facts(data+"/"+eval_split+".facts.txt", values)
@@ -130,8 +136,14 @@ let filters = read_filters(data+"/"+eval_split+".filter.txt")
 assert(len(eval_facts) == len(filters), "eval/filter alignment")
 let domains: map[int, list[int]] = map_new()
 let observed: set[int] = set_new()
+let answers: map[str, list[int]] = map_new()
 let counts: map[int, int] = map_new(); let count_priors: map[int, int] = map_new()
 for fact in train {
+    let sig = signature(fact)
+    let valid_answers = map_get_or(answers, sig, [])
+    if -has(valid_answers, fact.value) {
+        push(valid_answers, fact.value); map_set(answers, sig, valid_answers)
+    }
     let code = fact.role*values+fact.value
     if -set_has(observed, code) {
         set_add(observed, code)
@@ -162,12 +174,14 @@ for epoch in 0..epochs {
     for index in 0..len(train) {
         let fact = train[index]
         let domain = map_get_or(domains, fact.role, [])
+        let valid_answers = map_get_or(answers, signature(fact), [])
         let hardest = -1; let hardest_score = -1000000000
         for j in 0..16 {
             let pick = modpos(modpos(index, len(domain))*13+epoch*19+j*7+17,
                               len(domain))
             let candidate = domain[pick]
-            if candidate != fact.value {
+            if candidate != fact.value &
+               (filter_observed == 0 | -has(valid_answers, candidate)) {
                 let s = score(fact, candidate, weights, priors, values, roles)
                 if s > hardest_score { hardest = candidate; hardest_score = s }
             }

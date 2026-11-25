@@ -38,10 +38,10 @@ Reproduce after preparing the splits and adapters as in the preregistration:
 ```sh
 TERN_COMPILER=python uv run python -m tern.compiler \
   examples/nary_sparse_perceptron_probe.tern --run -- \
-  /tmp/tern_fbauto_resplit_903101_nary 3388 21 3388 8895 12 1 valid
+  /tmp/tern_fbauto_resplit_903101_nary 3388 21 3388 8895 12 1 valid 0
 TERN_COMPILER=python uv run python -m tern.compiler \
   examples/nary_sparse_perceptron_probe.tern --run -- \
-  /tmp/tern_fbauto_resplit_903101_nary 3388 21 3388 8564 10 1 test
+  /tmp/tern_fbauto_resplit_903101_nary 3388 21 3388 8564 10 1 test 0
 ```
 
 Replace `903101` with `903102` or `903103` for the other splits. The exact
@@ -74,3 +74,13 @@ means this test does not show whether a pure cold-start learned memory can
 reach the same quality. The update rule may push down an alternative valid
 answer when it appears as a sampled negative; training does not filter those
 negatives. Fixing that is a sensible follow-up before scaling this learner.
+
+## Training-only negative filter follow-up
+
+We added an optional exact training-only check for sampled negatives that
+already occur with the same target role and cue list. At epoch 10, this
+**lowered** validation MRR from `0.740825 → 0.735825`,
+`0.744984 → 0.743240`, and `0.744607 → 0.742850` on the three splits.
+The [three logs](../examples/fbauto_resplit_903101_perceptron_filtered_valid.log)
+are saved; no test run was made for this variant. It removes one possible
+source of wrong negative labels but does not improve this ranking measure.
