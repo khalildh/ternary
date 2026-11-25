@@ -68,6 +68,14 @@ The JF17K result remains below
 [RAM's reported 0.539 MRR](https://github.com/liuyuaa/RAM/blob/fb4de01ef1a8d26ce372e9c73b932b9928b6876b/README.md)
 and is also
 exploratory, because its test set had been inspected in earlier experiments.
+An [oracle audit](../examples/jf17k_pair_walk_oracle.json) of all 15
+predefined energies found a JF17K test ceiling of **0.53889 MRR** if the true
+answer were used to choose the best energy separately for every query. The
+same oracle reaches 0.47898 on validation. This is not a usable model, and
+its test ceiling is essentially RAM's reported 0.539. More accurate mode
+selection alone cannot deliver a clear benchmark improvement; the candidate
+scores need new information. Reproduce the audit with
+[`analyze_nary_mode_oracle.py`](../examples/analyze_nary_mode_oracle.py).
 
 The combined model's test gain over pair-only is 0.0716 MRR on FB-AUTO,
 0.0414 on JF17K, and 0.0260 on WikiPeople-n. The statement-level paired

@@ -1,0 +1,18 @@
+{
+  "dataset": "JF17K",
+  "source_commit": "fb4de01ef1a8d26ce372e9c73b932b9928b6876b",
+  "source_log": "examples/jf17k_pair_walk_energy_results.txt.gz",
+  "caution": "Uses the true target to select a mode per query; not a deployable model.",
+  "valid": {
+    "queries": 38973,
+    "oracle_mrr": 0.4789829715044827,
+    "oracle_hits1": 0.385395017063095
+  },
+  "test": {
+    "queries": 67573,
+    "oracle_mrr": 0.5388889586077497,
+    "oracle_hits1": 0.45743122252970864,
+    "selected_mrr": 0.5132629115427626,
+    "selected_hits1": 0.430497388010004
+  }
+}
