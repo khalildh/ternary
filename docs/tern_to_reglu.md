@@ -636,18 +636,20 @@ program digests, except qerr8q, which CSE takes from 1,084 to 1,030 gates.
 | bitlinear16, residual (2×8 → 6) | yes | 2,894 / 2,954 | — |
 | lin_bwd | yes | 39,265 | — |
 | rope, rope_bwd (B 2, T 2, H 2, D 8); swapped, heads, tr, bth, ctx_of inside them | yes | 3,312 / 12,007 | — |
-| attend (probs inside it) | yes | 25,921 | — |
+| attend (probs inside it) | yes | 20,337 (25,921 before the quotient rule below) | — |
 | loss, iln | yes | 43,151 / 7,356 | — |
 | unheads | yes | 551 | — |
 | embed, head (a < 2^28), silu, glu_bwd, head_bwd | yes | 664 – 19,799 | — |
 | qerr8, qerr8w, qerr3 (after PR #449) | yes | 16.3 k / 20.7 k / 17.7 k | — |
 | idot, dot_into, dot16_into (the callers' shifts 24, 16) | yes | 5.1 k – 8.1 k | — |
 | norm_sr | yes (passes the forward's s, r through) | 0 | — |
-| **norm_bwd** | no | — | needs \|x_i >> s\| ≤ √n · r / 2^7 (each term of a row's sum of squares ≤ the sum), across norm_sr's call and an inline recomputation |
-| **attn_bwd** | no | — | needs probs ≤ 2^15, i.e. e_i ≤ Σe (each exp ≤ the row's sum), before `tr(p) @ dh` |
+| norm_bwd (h as the GPU norm leaves it: s, r recomputed from x) | yes | 47,185 | — |
+| attn_bwd | yes | 45,808 | — |
 | **idot with a variable shift** | no | — | the sum's bound is the caller's: with s a wire in [0, 62], lo.tern's variable shift overflows; with the callers' constant shifts it compiles |
-| **view, view_t, model, refresh, refresh_t, lin** | no | — | they read the builtin model object (`packed`, `load_imodel`'s layers), not tensors |
-| **glu, body, forward, head_loss** | not tried | — | compositions over TModel layer lists and the builtin layer argument; their parts compile, except the backward relations above |
+| view, view_t, model, refresh, refresh_t, lin (the builtin model as a record, below) | yes | 0 (views) | — |
+| glu (4×8, FFN 8) | yes | 165,576 (the SiLU table lookups: ~160 k) | — |
+| head_loss (4×8, V 5) | yes | 51,171 | — |
+| body, forward (1 layer, D 8, 2 heads, FFN 8, N 4, V 5) | yes | 308,541 / 315,281 | — |
 
 **examples/int_params.tern**
 
@@ -660,10 +662,67 @@ program digests, except qerr8q, which CSE takes from 1,084 to 1,030 gates.
 | finish16 | yes | 4,464 | — |
 | hashes | yes | 6,396 (2×4) | — |
 | update, fixed, embed16, embed (int8) (c ≥ 2^25, as after a first step) | yes | 18.2 k / 18.9 k / 21.3 k / 21.0 k | — |
-| embed16m + update_m (the whole int16 rule: normalizer, momentum, rounding, hashes, clip count) | yes | 20,685; d128: 220,453 | U row 14,637; 155,517 (+41%, +42%: the hashes, finish16's variable-shift rounding of v + h mod 2^sh, the clip count) |
+| embed16m + update_m (the whole int16 rule: normalizer, momentum, rounding, hashes from (seed, t), clip count) | yes | 20,685; d128: 220,453 | parts.tern `srm_update` with the key from (seed, t): 22,645; 269,725 (−8.7%, −18%) |
 
-The remaining refusals are relations no interval or elementwise case split carries: "each term ≤ the sum" of a
-non-negative sum (norm_bwd, attn_bwd). A rule for that pattern (provenance from `tsum`) is the next compiler item.
+The +41% reported before compared embed16m with a hand-built U row that had no hashes (`hand_srm` takes h as a
+port). Like for like, against the tick's own rule `srm_update` (normalizer, momentum, rounding, row scale, its hashes
+from `L.key`), tlower is smaller (`tlower_ucmp.tern`, rows `int16_rule` and `hashes`):
+
+| part (n = 8; n = 128) | tlower | hand-built |
+|---|---:|---:|
+| the normalizer (fold + mult as written) | 5,791; 15,719 | 5,276; 15,116 |
+| the key and the hashes | 6,396; 85,116 | 6,525; 87,165 |
+| the rest (momentum, rounding, clip, row scale) | 8,498; 119,618 | 10,844; 167,444 |
+| the whole int16 rule | 20,685; 220,453 | 22,645; 269,725 |
+
+(The parts are compiled separately, so they add up to the whole only roughly.)
+
+### A term ≤ its non-negative sum
+
+- **Value provenance.** Each tensor value's definition is kept by its wires, for the ops a bound can be pushed back
+  through: `tsum` of terms ≥ 0 or of `b * b` (one value times itself), `isqrt`, `floordiv` by a constant or of a
+  constant, `+`, `−`, `*` / `shl` by a constant, `rshr`. Only exact results count: int64 (never saturated), or a
+  result whose interval shows no clip.
+- **Backward.** In a case run, a bound on a value narrows what it was made of, wherever that was computed (a callee's
+  lets too: the AST trace stops at a call). The narrowed intervals are facts by wires, applied wherever the value
+  recurs. `tsum(b * b) ≤ hi` gives `|b| ≤ isqrt(hi)`. This is what bounds norm_bwd's `x >> s` by the root r.
+- **Forward.** `floordiv(c T + floordiv(S, k), S)` with S = `tsum(T)`, T ≥ 0, k ≥ 2, is in [0, c]: the softmax's
+  probabilities ≤ 2^15. The division's quotient bits come from that bound.
+- **Supporting changes:**
+  - a let gets the hull of the splits that bounded its nodes (a product's shift);
+  - `col(bitlen(..) − c)` and `bitlen(X) + Y` (Y one value in the case) are split candidates;
+  - splits within a case, depth 1;
+  - a negative tensor shift is assumed away into dom (the interpreter stops on one);
+  - `rshr` by a variable shift of |x| up to 3·2^61 (halved first where lo.tern's would pass the bound).
+- **A record's wide fields.** A tensor field past 2^40 that leaves its function in a record is bounded by the
+  function's splits, nested one deep. inorm's `a = m 2^31 / (127 rms)` goes from 2^62 to 2^21 (s, the root's bit
+  length, the sum of squares). bitlinear16's `a * scale` then fits, and body compiles.
+- **Case runs:**
+  - a division by zero is outside the domain;
+  - an empty case is skipped, and its emptiness no longer leaks into the enclosing case;
+  - constants are not row-dependent;
+  - elementwise ops keep their shape where lo.tern dropped a zero term;
+  - nested and tightening splits replay only what the node needs.
+
+The 50 regression digests are unchanged. Every other trainer function keeps its gates and digest, except attend
+(25,921 → 20,337, from the quotient rule).
+
+### The builtin model as a record
+
+The model-object functions read `load_imodel`'s builtin model: ints vectors, trits matrices and BitLinears' integers.
+tlower takes it as a record of the same fields (`trainer_wrap.tern`'s `WModel`, `WLayer`, `WBit`), built from tensors:
+- ints and trits are the tensors of their values: `tensor_of`, `to_ints`, `to_trits` and `packed` are views;
+- a string literal is only a message (`fits`'s, `lin`'s panics);
+- the BitLinear's `bits` is a constant, so `lin`'s width check is static.
+
+The interpreter runs the same functions on the same record, untyped, so the lockstep compares them as written.
+
+The SiLU table is a constant tensor parameter (`C:DTYPE:SHAPE:PATH`), as the model's table is fixed, so its lookups
+are tables (lo.tern `table`). A table that is a port would cost a 65,536-way select per element.
+
+What this leaves open for the tick: the trainer's update writes the model in place (`packed` shares the trits' storage
+with TModel's views). As state, M's tensors are memory regions or registers that both views name. The tick form needs
+that aliasing (one storage, two names) before `train_step` compiles.
 
 ### The plan, updated
 
@@ -672,7 +731,8 @@ non-negative sum (norm_bwd, attn_bwd). A rule for that pattern (provenance from 
 | done | wide ints, the normalizer, records / modules, the bit cache, int `floordiv`, path narrowing | above |
 | done | relational intervals by case splits (elementwise) | `mult`, `iln` as written |
 | done | row-aligned and synthetic case splits, records / ptrit / lists, global arrays as state, in-place updates | the tables above |
-| next | "a term ≤ its non-negative sum" from `tsum` provenance | `norm_bwd`, `attn_bwd` as written |
+| done | "a term ≤ its non-negative sum" from `tsum` provenance; the builtin model as a record | `norm_bwd`, `attn_bwd`, `body`, `forward` as written |
+| next | the model's tensors as state shared by M and TModel's views (in-place updates through `packed`) | `train_step` as written |
 | next | the tick's units as one program from the trainer's functions | lockstep with the reference, sizes per span |
 | next | the tick's units as one program: S + U from tern in the tick form, the remaining units ported from `reglu_tick_ref.py` | lockstep with the reference at the tiny shapes, size per span against `tick.tern` |
 | done | int `floordiv` on main (PR #446) | — |
