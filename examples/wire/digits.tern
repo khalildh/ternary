@@ -429,6 +429,12 @@ fn t1(f: Feat) -> int {
         if f.runs[r] >= 2 { t24 = t24 + 1 }
     }
     if b1[2] >= 50 && lower[2] <= 22 && bot.0 >= 80 && 100 * t24 <= 70 * tr4 { return 7 }
+    # a single stroke all the way down the lower half (a 3's bowl has two runs in some rows)
+    let l2 = 0
+    for r in f.top + fdiv(h, 2)..f.bottom + 1 {
+        if f.runs[r] >= 2 { l2 = l2 + 1 }
+    }
+    if b1[2] >= 45 && lower[2] <= 35 && bot.0 >= 75 && l2 == 0 && 100 * t24 <= 70 * tr4 { return 7 }
     if ne >= 3 {
         # an open 4: two ends in the upper half, one left and one right, and one at the bottom
         let upl = false
@@ -457,7 +463,9 @@ fn t1(f: Feat) -> int {
     # 2: from the top left to the bottom right
     if top.0 <= 50 && top.1 <= 60 && bot.0 >= 65 && bot.1 >= 55 { return 2 }
     # 5: from the top right to the bottom left
-    if top.0 <= 30 && top.1 >= 50 && bot.0 >= 60 && bot.1 <= 50 { return 5 }
+    # (its stroke down the left side under the bar)
+    let bu = band(f, 20, 45)
+    if top.0 <= 30 && top.1 >= 50 && bot.0 >= 60 && bot.1 <= 50 && bu[0] <= 45 { return 5 }
     # 3: both ends on the left, at the top and the bottom
     if top.0 <= 40 && top.1 <= 55 && bot.0 >= 60 && bot.1 <= 55 { return 3 }
     # an open 0: both ends close together
@@ -606,9 +614,15 @@ fn main() {
         return ()
     }
     if a[0] == "dev" {
-        # T1 while it is revised: the development part (train[:20000]) and the held-out part (train[50000:])
+        # T1 while it is revised: the images looked at (train[:50000], shown by `show`) and the validation part
+        # (train[50000:]: never shown, but thresholds were compared on its score, so it is not a clean held-out set)
         report("T1 on train[:20000] (development)", confusion_range(train, 0, 20000, t1))
-        report("T1 on train[50000:] (held out from the revisions)", confusion_range(train, 50000, 60000, t1))
+        report("T1 on train[50000:] (validation)", confusion_range(train, 50000, 60000, t1))
+        return ()
+    }
+    if a[0] == "t1" {
+        # the test set, read once T1 was frozen
+        report("T1 on test (10,000)", confusion(test, test.n, t1))
         return ()
     }
     if len(a) == 0 || a[0] == "t0" {
