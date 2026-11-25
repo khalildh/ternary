@@ -2,6 +2,8 @@
 memory (tfs/reglu_mem.c) in lockstep with the tern interpreter's run of the same source (docs/tern_to_reglu.md)."""
 import random
 
+import numpy as np
+
 import pytest
 
 from tfs.tbuild import harness, tlower_exec as X
@@ -92,3 +94,102 @@ def test_refusals(tmp_path, src, msg):
         else [('n', (0, 8))]
     with pytest.raises(RuntimeError, match=msg):
         X.compile_tick(f, 'f', params, tmp_path / 'out')
+
+
+# ---- phase 2: tensor intrinsics, each against the interpreter -----------------------------------------------------
+
+OPS = 'tfs/tbuild/prog_tensor_ops.tern'
+
+
+def T_(dt, shape, lo=None, hi=None):
+    return ('T', dt, shape) if lo is None else ('T', dt, shape, lo, hi)
+
+
+TCASES = {
+    'add': [('a', T_('int8', [3, 4])), ('b', T_('int8', [4]))],
+    'subk': [('a', T_('int8', [6]))],
+    'mul': [('a', T_('int16', [3, 3])), ('b', T_('int16', [3, 3]))],
+    'mulk': [('a', T_('int32', [5]))],
+    'neg': [('a', T_('int8', [6]))],
+    'tabs': [('a', T_('int8', [6]))],
+    'tsign': [('a', T_('int16', [6]))],
+    'tmin2': [('a', T_('int16', [2, 3])), ('b', T_('int16', [3]))],
+    'tmaxk': [('a', T_('int32', [6]))],
+    'tclamp': [('a', T_('int8', [6]))],
+    'fdivk': [('a', T_('int32', [6]))],
+    'fdivn': [('a', T_('int8', [6]))],
+    'fdivt': [('a', T_('int32', [5], 0, 10**6)), ('b', T_('int32', [5], 1, 300))],
+    'rshrk': [('a', T_('int64', [6], -10**12, 10**12))],
+    'rshrt': [('a', T_('int32', [5])), ('s', T_('int32', [5], 0, 20))],
+    'shlk': [('a', T_('int16', [6]))],
+    'shlt': [('a', T_('int64', [5], -10**6, 10**6)), ('s', T_('int64', [5], 0, 9))],
+    'tisqrt': [('a', T_('int64', [5], 0, 10**12))],
+    'tbitlen': [('a', T_('int32', [6]))],
+    'tiexp': [('a', T_('int64', [6], -3_000_000, 0))],
+    'tlt': [('a', T_('int16', [2, 3])), ('b', T_('int16', [2, 3]))],
+    'teq': [('a', T_('int8', [6], -5, 5))],
+    'tge': [('a', T_('int8', [6]))],
+    'twhere': [('a', T_('int16', [6]))],
+    'tcast': [('a', T_('int32', [6]))],
+    'tsum2': [('a', T_('int16', [4, 5]))],
+    'tsum1': [('a', T_('int32', [5]))],
+    'tmax2': [('a', T_('int16', [3, 5]))],
+    'tmin2r': [('a', T_('int8', [3, 5]))],
+    'mm': [('a', T_('int8', [3, 4])), ('w', T_('trit', [4, 2]))],
+    'mv': [('a', T_('int16', [3, 4])), ('v', T_('int16', [4]))],
+    'vv': [('u', T_('int32', [4])), ('v', T_('int8', [4]))],
+    'takec': [('i', T_('int64', [5], 0, 7))],
+    'takew': [('t', T_('int16', [6, 3])), ('i', T_('int64', [4], 0, 5))],
+    'trand': [('c', (0, 2**32 - 1))],
+    'views': [('a', T_('int16', [3, 4]))],
+    'elem': [('a', T_('int32', [3, 4], -10**6, 10**6))],
+    'softmax': [('x', T_('int64', [5], -10**5, 10**5))],
+    'qerr8q': [('e', T_('int32', [2, 3], -10**6, 10**6)), ('seed', ('K', 12345)), ('ctr', ('K', 7))],
+}
+
+DRANGE = {'trit': (-1, 1), 'int8': (-128, 127), 'int16': (-32768, 32767), 'int32': (-2**31, 2**31 - 1)}
+
+
+def _draws(params, rng, n=20):
+    """random arguments, plus all-low and all-high corners"""
+    out = []
+    for k in range(n + 2):
+        a = {}
+        for name, p in params:
+            if p[0] == 'T':
+                lo, hi = (p[3], p[4]) if len(p) > 3 else DRANGE[p[1]]
+                size = int(np.prod(p[2]))
+                if k == 0:
+                    v = [lo] * size
+                elif k == 1:
+                    v = [hi] * size
+                else:
+                    v = [rng.choice([lo, hi, min(max(0, lo), hi), rng.randint(lo, hi),
+                                     rng.randint(max(lo, min(-9, hi)), min(hi, max(9, lo)))]) for _ in range(size)]
+                a[name] = np.array(v, np.int64).reshape(p[2])
+            elif p[0] != 'K':
+                a[name] = [p[0], p[1], rng.randint(p[0], p[1])][min(k, 2)]
+        out.append(a)
+    return out
+
+
+@pytest.mark.parametrize('name', sorted(TCASES))
+def test_tensor_intrinsic(name, tmp_path):
+    p = X.compile_tick(OPS, name, TCASES[name], tmp_path, fn=True)
+    X.fn_lockstep(p, _draws(TCASES[name], random.Random(name)))
+
+
+def test_tensor_sizes(tmp_path):
+    """each intrinsic's gates within 2% of the hand-built lo.tern calls (tfs/tbuild/tlower_tcmp.tern)."""
+    out = harness.run_tern('tfs/tbuild/tlower_tcmp.tern', [tmp_path], compiled=True)
+    rows = [ln.split() for ln in out.strip().splitlines()[1:]]
+    assert len(rows) >= 30
+    for name, g, _e, h, _f in rows:
+        assert int(g) <= 1.02 * int(h), (name, g, h)
+
+
+def test_trainer_bound_refused(tmp_path):
+    """qerr8 at the full int32 error range forms r * m up to 2^63: the build refuses it (it never wraps silently)."""
+    with pytest.raises(RuntimeError, match='beyond 2\\^62'):
+        X.compile_tick(OPS, 'qerr8q', [('e', T_('int32', [2, 3])), ('seed', ('K', 1)), ('ctr', ('K', 7))], tmp_path,
+                       fn=True)

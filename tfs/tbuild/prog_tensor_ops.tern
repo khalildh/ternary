@@ -1,0 +1,59 @@
+# One function per tern tensor builtin that tlower maps onto a lo.tern op (docs/tern_to_reglu.md, phase 2): each is
+# compiled alone into a tick and checked against the interpreter's run of this file (tests/test_tlower.py), and
+# sized against the hand-built op (tfs/tbuild/tlower_tcmp.tern).
+
+fn add(a, b) { return a + b }                          # int8 (3, 4) + int8 (4): broadcast, saturating
+fn subk(a) { return a - 300 }                          # int8: 300 is cast to 127 first
+fn mul(a, b) { return a * b }                          # int16: saturating
+fn mulk(a) { return a * 3 }                            # int32
+fn neg(a) { return -a }                                # int8: -(-128) is 127
+fn tabs(a) { return abs(a) }
+fn tsign(a) { return sign(a) }
+fn tmin2(a, b) { return min(a, b) }
+fn tmaxk(a) { return max(a, 5) }
+fn tclamp(a) { return clamp(a, -7, 9) }
+fn fdivk(a) { return floordiv(a, 7) }
+fn fdivn(a) { return floordiv(a, -3) }
+fn fdivt(a, b) { return floordiv(a, b) }               # a >= 0, b >= 1
+fn rshrk(a) { return rshr(a, 3) }
+fn rshrt(a, s) { return rshr(a, s) }
+fn shlk(a) { return shl(a, 4) }                        # int16: saturating
+fn shlt(a, s) { return shl(a, s) }
+fn tisqrt(a) { return isqrt(a) }
+fn tbitlen(a) { return bitlen(a) }
+fn tiexp(a) { return iexp(a) }
+fn tlt(a, b) { return lt(a, b) }
+fn teq(a) { return eq(a, 3) }
+fn tge(a) { return ge(a, 1000) }                       # compared exactly: 1000 is not cast to int8
+fn twhere(a) { return where(lt(a, 0), 0, a) }
+fn tcast(a) { return cast(a, "int8") }
+fn tsum2(a) { return tsum(a) }                         # (4, 5) -> (4), int64
+fn tsum1(a) { return tsum(a) + 1 }                     # (5) -> an int
+fn tmax2(a) { return tmax(a) }
+fn tmin2r(a) { return tmin(a) }
+fn mm(a, w) { return a @ w }                           # int8 (3, 4) @ trit (4, 2)
+fn mv(a, v) { return a @ v }                           # (3, 4) @ (4)
+fn vv(u, v) { return u @ v }                           # (4) @ (4): an int
+fn takec(i) { return take(tensor([5, -3, 8, 8, 0, 21, -40, 7], "int64"), i) }
+fn takew(t, i) { return take(t, i) }                   # int16 (6, 3) rows by index
+fn trand(c) { return rand32([2, 3], 7, c) }
+fn views(a) { return transpose(reshape(a, [2, -1]))[1..3] }
+fn elem(a) { return a[1][2] + shape(a)[1] + len(a) }
+
+# a composite: the integer softmax of a row (max, iexp, sum, division)
+fn softmax(x) {
+    let e = iexp(shl(x - tmax(x), 4))
+    return floordiv(shl(e, 10), tsum(e) + 1)
+}
+
+# the trainer's stochastic int8 error quantizer (examples/int_tensor.tern qerr8's q) with errors |e| <= 10^6: at the
+# full int32 range r * mm reaches 2^63, past the circuit's bound (the tick's reference first shifts e to 30 bits)
+fn col(v) { return reshape(v, [len(v), 1]) }
+fn qerr8q(e, seed, ctr) {
+    let m = tmax(abs(cast(e, "int64")))
+    let mm = col(max(m, 1))
+    let q0 = cast(floordiv(abs(cast(e, "int64")) * 127, mm), "int8")
+    let r = rand32([shape(e)[0], shape(e)[1]], seed, ctr)
+    return cast(sign(cast(e, "int64")) * where(lt(r * mm, shl(abs(cast(e, "int64")) * 127 - cast(q0, "int64") * mm, 32)),
+                                               cast(q0, "int64") + 1, cast(q0, "int64")), "int8")
+}

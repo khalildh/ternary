@@ -18,8 +18,8 @@ fn fin(ins, outs) {
 }
 
 fn tl(name, lo, hi) {
-    let (ins, outs) = T.build_fn(pr, name, [(lo, hi)])
-    return fin(ins, outs)
+    let none: list[int] = []
+    return T.save(T.build_fn(pr, name, [T.spec("x", 0, "", none, lo, hi)]), dir)
 }
 
 fn hand(name) {

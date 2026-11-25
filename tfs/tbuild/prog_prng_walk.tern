@@ -41,6 +41,6 @@ fn walk(seed, thr, want, n, tbl) {
 }
 
 # Entries for the op-level comparison with the hand-built ops (tfs/tbuild/tlower_cmp.tern).
-fn key_c(ctr) { return prng_key(123456789012, ctr) }
-fn draw3(key) { return lowbias32(bit_and(key + 3, M32)) }
+fn key_c(x) { return prng_key(123456789012, x) }
+fn draw3(x) { return lowbias32(bit_and(x + 3, M32)) }
 fn mul_c1(x) { return mul32(x, 2146121005) }

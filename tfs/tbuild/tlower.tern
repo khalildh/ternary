@@ -51,9 +51,10 @@ from sexpr import SX, SNode, SList, SInt, SBool, SStr, SNil
 
 type F = { t: list[(L.IV, int)], k: int, lo: rational, hi: rational }
 type V = { f: F, bits: list[F] }        # bits: LSB first, the value is sum bits_i 2^i (empty: not decomposed)
-type Val = VI(V) | VR(int)              # an int, or a memory region (its index)
+type T = { x: L.IV, dt: str }           # a tensor: a wire array with one interval, and its tern dtype
+type Val = VI(V) | VR(int) | VT(T)      # an int, a memory region (its index), or a tensor
 type Prog = { names: list[str], fns: list[SX], glob: map[str, int], file: str }
-type Ret = { pc: list[F], v: V }
+type Ret = { pc: list[F], v: Val }
 type Frame = { rets: list[Ret] }
 type St = { env: map[str, Val], conj: list[F], dead: logic }
 type Rd = { region: int, ix: SX, port: L.IV, key: str }
@@ -96,12 +97,10 @@ fn parse_prog(src: str, file: str) -> Prog {
             push(names, sexpr.str_of(sexpr.field(s, 0)))
             push(fns, s)
         }
-        if k == "Let" {
-            # top-level constants (an int that folds); anything else is the interpreter's
+        if k == "Let" && _folds(pr, sexpr.field(s, 1)) {
+            # top-level constants (an int expression of constants); anything else is the interpreter's
             let none: map[str, Val] = map_new()
-            let saved = in_body
             let v = _expr(pr, sexpr.field(s, 1), none, 0)
-            in_body = saved
             if _isc(v.f) { map_set(glob, sexpr.str_of(sexpr.field(s, 0)), v.f.k) }
         }
     }
@@ -576,7 +575,8 @@ fn _sel_val(c: F, a: Val, b: Val, at: str) -> Val {
     return match (a, b) {
         (VI(x), VI(y)) => VI(_selv(c, x, y))
         (VR(i), VR(j)) => _same_region(i, j, at)
-        _ => VI(_v(_k(_die(format("{}: an int on one branch, a region on the other", at)))))
+        (VT(x), VT(y)) => VT(_tsel(c, x, y, at))
+        _ => VI(_v(_k(_die(format("{}: a variable of a different kind on each branch", at)))))
     }
 }
 
@@ -609,7 +609,8 @@ fn _stmt(pr: Prog, fr: Frame, x: SX, st: St, depth: int) -> St {
         return st
     }
     if k == "Return" {
-        let v = _expr(pr, sexpr.field(x, 0), st.env, depth)
+        let v = _val(pr, sexpr.field(x, 0), st.env, depth)
+        if _is_region(v) { _die(format("{}: a region can't be returned", _at(x))) }
         let cs: list[F] = []
         for y in st.conj { push(cs, y) }
         push(fr.rets, Ret { pc: cs, v: v })
@@ -681,6 +682,7 @@ fn _expr(pr: Prog, x: SX, env: map[str, Val], depth: int) -> V {
     return match _val(pr, x, env, depth) {
         VI(a) => a
         VR(_) => _v(_k(_die(format("{}: a region where an int is needed", _at(x)))))
+        VT(_) => _v(_k(_die(format("{}: a tensor where an int is needed", _at(x)))))
     }
 }
 
@@ -700,18 +702,49 @@ fn _val(pr: Prog, x: SX, env: map[str, Val], depth: int) -> Val {
             None => VI(_v(_k(_glob(pr, name, x))))
         }
     }
-    if k == "Index" { return VI(_read(pr, x, env, depth)) }
+    if k == "Index" {
+        let t = sexpr.field(x, 0)
+        if sexpr.kind(t) == "Call" && sexpr.kind(sexpr.field(t, 0)) == "Name" && sexpr.str_of(sexpr.field(sexpr.field(t, 0), 0)) == "shape" {
+            let sv = _tval(pr, sexpr.items(sexpr.field(t, 1))[0], env, depth, x)
+            let i = _const_int(pr, sexpr.field(x, 1), env, depth, x)
+            let s = sv.x.w.s
+            if i < 0 || i >= len(s) { _die(format("{}: shape index {} out of range", _at(x), i)) }
+            return VI(_v(_k(s[i])))
+        }
+        let tv = _val(pr, t, env, depth)
+        if _is_tensor(tv) { return _tindex(_as_t(tv, x), _const_int(pr, sexpr.field(x, 1), env, depth, x), x) }
+        return VI(_read(pr, x, env, depth))
+    }
+    if k == "Slice" {
+        let tv = _tval(pr, sexpr.field(x, 0), env, depth, x)
+        let lo = _const_int(pr, sexpr.field(x, 1), env, depth, x)
+        let hi = _const_int(pr, sexpr.field(x, 2), env, depth, x)
+        if lo < 0 || hi > tv.x.w.s[0] || lo > hi { _die(format("{}: slice {}..{} out of range", _at(x), lo, hi)) }
+        return VT(T { x: L.sl(tv.x, 0, lo, hi, 1), dt: tv.dt })
+    }
     if k == "Unary" {
         let op = sexpr.str_of(sexpr.field(x, 0))
-        let a = _expr(pr, sexpr.field(x, 1), env, depth).f
         if op != "-" { _die(format("{}: unary {} is not supported", _at(x), op)) }
+        let av = _val(pr, sexpr.field(x, 1), env, depth)
+        if _is_tensor(av) {
+            let t = _as_t(av, x)
+            return VT(_tsat(L.neg(t.x), t.dt))
+        }
+        let a = _vi(av, x).f
         return VI(_v(_fscale(a, -1)))
     }
     if k == "Binary" {
         let op = sexpr.str_of(sexpr.field(x, 0))
         if op == "&&" | op == "&" | op == "||" | op == "|" { return VI(_v(_logic(pr, x, op, env, depth))) }
-        let a = _expr(pr, sexpr.field(x, 1), env, depth)
-        let b = _expr(pr, sexpr.field(x, 2), env, depth)
+        let av = _val(pr, sexpr.field(x, 1), env, depth)
+        let bv = _val(pr, sexpr.field(x, 2), env, depth)
+        if op == "@" {
+            let m = _tmatmul(_as_t(av, x), _as_t(bv, x), x)
+            return _reduced(m.x, m.dt, x)
+        }
+        if _is_tensor(av) || _is_tensor(bv) { return VT(_tbin(op, av, bv, x)) }
+        let a = _vi(av, x)
+        let b = _vi(bv, x)
         if op == "+" { return VI(_v(_fadd(a.f, b.f))) }
         if op == "-" { return VI(_v(_fsub(a.f, b.f))) }
         if op == "*" { return VI(_v(_mul(a.f, b.f))) }
@@ -745,13 +778,14 @@ fn _val(pr: Prog, x: SX, env: map[str, Val], depth: int) -> Val {
             if fname == "bit_shr" { return VI(_shr(a, s.k)) }
             return VI(_shl(a, s.k))
         }
+        if _is_tfn(fname) { return _tcall(pr, fname, argx, env, depth, x) }
         if fname == "relu" && len(argx) == 1 { return VI(_v(_relu(_expr(pr, argx[0], env, depth).f))) }
         if fname == "reglu" && len(argx) == 2 {
             return VI(_v(_gate(_expr(pr, argx[0], env, depth).f, _expr(pr, argx[1], env, depth).f)))
         }
         let args: list[Val] = []
         for a in argx { push(args, _val(pr, a, env, depth)) }
-        return VI(_call(pr, fname, args, depth + 1))
+        return _call(pr, fname, args, depth + 1)
     }
     return VI(_v(_k(_die(format("{}: {} is not supported", _at(x), k)))))
 }
@@ -759,7 +793,22 @@ fn _val(pr: Prog, x: SX, env: map[str, Val], depth: int) -> Val {
 fn _is_region(v: Val) -> logic {
     return match v {
         VR(_) => true
-        VI(_) => false
+        _ => false
+    }
+}
+
+fn _is_tensor(v: Val) -> logic {
+    return match v {
+        VT(_) => true
+        _ => false
+    }
+}
+
+fn _vi(v: Val, at: SX) -> V {
+    return match v {
+        VI(a) => a
+        VR(_) => _v(_k(_die(format("{}: a region where an int is needed", _at(at)))))
+        VT(_) => _v(_k(_die(format("{}: a tensor where an int is needed", _at(at)))))
     }
 }
 
@@ -879,7 +928,7 @@ fn _read(pr: Prog, x: SX, env: map[str, Val], depth: int) -> V {
     let t = sexpr.field(x, 0)
     let r = match _val(pr, t, env, depth) {
         VR(i) => i
-        VI(_) => _die(format("{}: indexing is only for memory regions (list parameters)", _at(x)))
+        _ => _die(format("{}: indexing is only for memory regions (list parameters) and tensors", _at(x)))
     }
     if in_body == false || depth > 0 { _die(format("{}: memory is read in the entry loop's body only", _at(x))) }
     let ix = sexpr.field(x, 1)
@@ -902,7 +951,7 @@ fn _read(pr: Prog, x: SX, env: map[str, Val], depth: int) -> V {
 }
 
 # a call, inlined: the one-hot choice among its returns
-fn _call(pr: Prog, name: str, args: list[Val], depth: int) -> V {
+fn _call(pr: Prog, name: str, args: list[Val], depth: int) -> Val {
     if depth > 64 { _die(format("{}: calls nested too deep (recursion is not supported)", name)) }
     let f = _func(pr, name)
     let params = sexpr.items(sexpr.field(f, 1))
@@ -917,29 +966,478 @@ fn _call(pr: Prog, name: str, args: list[Val], depth: int) -> V {
     return _rets(fr)
 }
 
-# sum_i v_i [pc_i and no earlier return's]: one gate per return after the first that isn't constant
-fn _rets(fr: Frame) -> V {
+# ints: sum_i v_i [pc_i and no earlier return's], one gate per return after the first that isn't constant;
+# tensors: selects from the last return back (the first return whose conditions hold wins)
+fn _rets(fr: Frame) -> Val {
     if len(fr.rets) == 1 && len(fr.rets[0].pc) == 0 { return fr.rets[0].v }
+    if _is_tensor(fr.rets[0].v) {
+        let n = len(fr.rets)
+        let out = fr.rets[n - 1].v
+        let i = n - 2
+        while i >= 0 {
+            out = _sel_val(_all(fr.rets[i].pc), fr.rets[i].v, out, "a return")
+            i = i - 1
+        }
+        return out
+    }
     let out = _k(0)
     let before = _k(0)
-    let lo = fr.rets[0].v.f.lo
-    let hi = fr.rets[0].v.f.hi
+    let lo = _rv(fr.rets[0]).f.lo
+    let hi = _rv(fr.rets[0]).f.hi
     for r in fr.rets {
+        let v = _rv(r)
         let pc = _all(r.pc)
-        lo = big.bmin(lo, r.v.f.lo)
-        hi = big.bmax(hi, r.v.f.hi)
-        out = _fadd(out, _gate(r.v.f, _fsub(pc, before)))
+        lo = big.bmin(lo, v.f.lo)
+        hi = big.bmax(hi, v.f.hi)
+        out = _fadd(out, _gate(v.f, _fsub(pc, before)))
         before = _fadd(before, pc)
-        if _isc(pc) && pc.k == 1 { return _v(_fact(out, lo, hi)) }
+        if _isc(pc) && pc.k == 1 { return VI(_v(_fact(out, lo, hi))) }
     }
-    return _v(_fact(out, lo, hi))
+    return VI(_v(_fact(out, lo, hi)))
+}
+
+fn _rv(r: Ret) -> V {
+    return match r.v {
+        VI(a) => a
+        _ => _v(_k(_die("a function returns an int on one path and a tensor on another")))
+    }
+}
+
+# ---- tensors -----------------------------------------------------------------------------------
+#
+# A tensor is a lo.tern IV (a wire array with one interval) and its tern dtype. Each tern tensor builtin is one
+# lo.tern op (the hand-built tick's), then the dtype's rule: int8 / int16 / int32 / trit saturate after every
+# operation, which costs a clip only where the interval passes the dtype's range; int64 wraps in tern, which an
+# interval within 3 * 2^61 never does. A scalar operand is first cast to the dtype (saturated), except in the
+# comparisons, which compare exactly (tern/tensor.py).
+
+let TFNS = ["abs", "sign", "min", "max", "clamp", "floordiv", "rshr", "shl", "isqrt", "bitlen", "iexp", "lt", "le",
+            "gt", "ge", "eq", "ne", "where", "cast", "tsum", "tmax", "tmin", "take", "rand32", "reshape", "transpose",
+            "tensor", "zeros", "len"]
+
+fn _is_tfn(name: str) -> logic { return has(TFNS, name) }
+
+fn _drange(dt: str) -> (int, int) {
+    if dt == "trit" { return (-1, 1) }
+    if dt == "int8" { return (-128, 127) }
+    if dt == "int16" { return (-32768, 32767) }
+    if dt == "int32" { return (-2147483648, 2147483647) }
+    if dt == "int64" { return (0 - INT_MAX, INT_MAX) }
+    _die(format("dtype {} is not supported (integer dtypes only)", dt))
+    return (0, 0)
+}
+
+# x brought into dtype dt: a clip where the interval passes the range (int64: never, by the bound)
+fn _tsat(x: L.IV, dt: str) -> T {
+    if dt == "int64" { return T { x: x, dt: dt } }
+    let (lo, hi) = _drange(dt)
+    if x.lo >= rational(lo) && x.hi <= rational(hi) { return T { x: x, dt: dt } }
+    return T { x: L.clip(x, lo, hi), dt: dt }
+}
+
+fn _as_t(v: Val, at: SX) -> T {
+    return match v {
+        VT(t) => t
+        _ => _tdie(format("{}: a tensor is needed", _at(at)))
+    }
+}
+
+fn _tdie(msg: str) -> T {
+    panic("tlower: " + msg)
+    return T { x: L.zeros([]), dt: "int64" }
+}
+
+fn _tval(pr: Prog, x: SX, env: map[str, Val], depth: int, at: SX) -> T { return _as_t(_val(pr, x, env, depth), at) }
+
+fn _const_int(pr: Prog, x: SX, env: map[str, Val], depth: int, at: SX) -> int {
+    let f = _expr(pr, x, env, depth).f
+    if _isc(f) == false { _die(format("{}: a constant is needed here", _at(at))) }
+    return f.k
+}
+
+fn _strlit(x: SX, at: SX) -> str {
+    if sexpr.kind(x) == "Literal" {
+        match sexpr.field(x, 0) {
+            SStr(s) => { return s }
+            _ => ()
+        }
+    }
+    _die(format("{}: a string literal is needed (a dtype)", _at(at)))
+    return ""
+}
+
+# a scalar as a [] IV: exact (cmp) or cast into dt (saturated)
+fn _scal_iv(v: V, dt: str, exact: logic) -> L.IV {
+    if _isc(v.f) {
+        let k = v.f.k
+        if exact == false {
+            let (lo, hi) = _drange(dt)
+            k = min(max(k, lo), hi)
+        }
+        return L.constk(k)
+    }
+    let x = _mat(v.f)
+    if exact { return x }
+    return _tsat(x, dt).x
+}
+
+# an operand of dtype dt: a tensor of that dtype, or a scalar cast to it
+fn _operand(v: Val, dt: str, exact: logic, at: SX) -> L.IV {
+    return match v {
+        VT(t) => _same_dt(t, dt, at)
+        VI(a) => _scal_iv(a, dt, exact)
+        VR(_) => L.constk(_die(format("{}: a region where a tensor is needed", _at(at))))
+    }
+}
+
+fn _same_dt(t: T, dt: str, at: SX) -> L.IV {
+    if t.dt != dt { _die(format("{}: tensor[{}, _] and tensor[{}, _]: dtypes differ (convert with cast)", _at(at), t.dt, dt)) }
+    return t.x
+}
+
+fn _dt_of(a: Val, b: Val) -> str {
+    return match a {
+        VT(t) => t.dt
+        _ => match b {
+            VT(u) => u.dt
+            _ => "int64"
+        }
+    }
+}
+
+fn _tbin(op: str, av: Val, bv: Val, at: SX) -> T {
+    let dt = _dt_of(av, bv)
+    let a = _operand(av, dt, false, at)
+    let b = _operand(bv, dt, false, at)
+    if op == "+" { return _tsat(L.add(a, b), dt) }
+    if op == "-" { return _tsat(L.sub(a, b), dt) }
+    if op == "*" {
+        if B.is_const(a.w.d[0]) && len(a.w.s) == 0 { return _tsat(L.mulc(b, B.value(a.w.d[0])), dt) }
+        if B.is_const(b.w.d[0]) && len(b.w.s) == 0 { return _tsat(L.mulc(a, B.value(b.w.d[0])), dt) }
+        return _tsat(L.mul(a, b), dt)
+    }
+    _die(format("{}: {} on tensors is not supported (integer / rounds to nearest: use floordiv or rshr)", _at(at), op))
+    return T { x: a, dt: dt }
+}
+
+# (m, k) @ (k, n), (m, k) @ (k), (k) @ (k, n), (k) @ (k), batched (..., m, k) @ (k, n): int64
+fn _tmatmul(a: T, b: T, at: SX) -> T {
+    let sa = a.x.w.s
+    let sb = b.x.w.s
+    let ka = sa[len(sa) - 1]
+    let kb = sb[0]
+    if len(sb) == 2 { kb = sb[0] }
+    if ka != kb || len(sb) > 2 { _die(format("{}: '@' of shapes {} and {} is not supported", _at(at), sa, sb)) }
+    let x = a.x
+    if len(sa) == 1 { x = L.rs(x, [1, ka]) }
+    let y = b.x
+    if len(sb) == 1 { y = L.rs(y, [kb, 1]) }
+    let r = L.matmul(x, y)
+    let s: list[int] = []
+    for i in 0..len(sa) - 1 { push(s, sa[i]) }
+    if len(sb) == 2 { push(s, sb[1]) }
+    return T { x: L.rs(r, s), dt: "int64" }
+}
+
+fn _tsel(c: F, a: T, b: T, at: str) -> T {
+    if a.dt != b.dt { _die(format("{}: a tensor of a different dtype on each branch", at)) }
+    if _same_w(a.x.w, b.x.w) { return a }
+    return T { x: L.select(_mat(c), a.x, b.x), dt: a.dt }
+}
+
+# t[i], i a constant: a view one rank lower, or an element (an int)
+fn _tindex(t: T, i: int, at: SX) -> Val {
+    let s = t.x.w.s
+    if i < 0 || i >= s[0] { _die(format("{}: index {} out of range for length {}", _at(at), i, s[0])) }
+    let r = L.take(t.x, 0, i)
+    if len(s) == 1 { return VI(_scalar_of(r, t.dt, at)) }
+    return VT(T { x: r, dt: t.dt })
+}
+
+# a [] IV read as a tern int (an int64 element wraps to 40 trits: refused past INT_MAX)
+fn _scalar_of(x: L.IV, dt: str, at: SX) -> V {
+    if dt == "trit" { _die(format("{}: an element of a trit tensor is a trit, not an int", _at(at))) }
+    if x.lo < rational(0 - INT_MAX) || x.hi > rational(INT_MAX) { _die(format("{}: an int64 element past INT_MAX", _at(at))) }
+    return _v(_fiv(L.iv(x.w, x.lo, x.hi)))
+}
+
+# a reduction's result: rank 1 gives a scalar
+fn _reduced(x: L.IV, dt: str, at: SX) -> Val {
+    if len(x.w.s) == 0 { return VI(_scalar_of(x, dt, at)) }
+    return VT(T { x: x, dt: dt })
+}
+
+fn _ints_of(pr: Prog, x: SX, env: map[str, Val], depth: int, at: SX) -> list[int] {
+    if sexpr.kind(x) != "ListLit" { _die(format("{}: a list literal of constants is needed", _at(at))) }
+    let out: list[int] = []
+    for e in sexpr.items(sexpr.field(x, 0)) { push(out, _const_int(pr, e, env, depth, at)) }
+    return out
+}
+
+# a nested list literal of constants: (values, shape)
+fn _lit(pr: Prog, x: SX, env: map[str, Val], depth: int, vals: list[int], shape: list[int], d: int, at: SX) {
+    if sexpr.kind(x) != "ListLit" {
+        push(vals, _const_int(pr, x, env, depth, at))
+        return ()
+    }
+    let items = sexpr.items(sexpr.field(x, 0))
+    if len(shape) == d { push(shape, len(items)) }
+    if shape[d] != len(items) { _die(format("{}: a ragged tensor literal", _at(at))) }
+    for e in items { _lit(pr, e, env, depth, vals, shape, d + 1, at) }
+}
+
+fn _bit_mask(m: T) -> L.IV {
+    if m.x.lo >= rational(0) && m.x.hi <= rational(1) { return m.x }
+    return L.bnot(L.eq(m.x, 0))                     # [m != 0]
+}
+
+# x assumed in [lo, hi] (the interpreter would stop outside): clipped, counted into dom
+fn _tassume(x: L.IV, lo: rational, hi: rational) -> L.IV {
+    if x.lo >= lo && x.hi <= hi { return x }
+    let y = x
+    if x.hi > hi {
+        _note_viol(L.ge(x, big.int_of(hi) + 1))
+        y = L.mink(y, big.int_of(hi))
+    }
+    if x.lo < lo {
+        _note_viol(L.ge(L.neg(x), 1 - big.int_of(lo)))
+        y = L.maxk(y, big.int_of(lo))
+    }
+    return y
+}
+
+# a violation array (0 / 1 per element) into dom under the current enable
+fn _note_viol(v: L.IV) {
+    let s = L.sumax(L.flat(v), -1)
+    push(viol, _all([en, _bit(_ge(_fiv(s), 1))]))
+}
+
+fn _tcall(pr: Prog, name: str, argx: list[SX], env: map[str, Val], depth: int, at: SX) -> Val {
+    let n = len(argx)
+    if name == "tensor" {
+        let vals: list[int] = []
+        let shape: list[int] = []
+        _lit(pr, argx[0], env, depth, vals, shape, 0, at)
+        let dt = _strlit(argx[1], at)
+        let (lo, hi) = _drange(dt)
+        for v in vals {
+            if v < lo || v > hi { _die(format("{}: {} does not fit {}", _at(at), v, dt)) }
+        }
+        return VT(T { x: L.const(nd.mk(_ints(vals), shape)), dt: dt })
+    }
+    if name == "zeros" {
+        let dt = _strlit(argx[0], at)
+        _drange(dt)
+        return VT(T { x: L.zeros(_ints_of(pr, argx[1], env, depth, at)), dt: dt })
+    }
+    if name == "rand32" {
+        let shape = _ints_of(pr, argx[0], env, depth, at)
+        let seed = _const_int(pr, argx[1], env, depth, at)
+        if seed < 0 { _die(format("{}: rand32's seed must be >= 0", _at(at))) }
+        let c = _expr(pr, argx[2], env, depth)
+        if c.f.lo < rational(0) || c.f.hi >= big.pow2(32) {
+            _die(format("{}: rand32's counter must be in [0, 2^32) (its interval is [{}, {}])", _at(at), c.f.lo, c.f.hi))
+        }
+        let ctr = _scal_iv(c, "int64", true)
+        let key = L.key(seed, ctr)
+        let size = nd.size(shape)
+        return VT(T { x: L.rs(L.hval(L.hash(key, nd.arange(0, size))), shape), dt: "int64" })
+    }
+    let av = _val(pr, argx[0], env, depth)
+    if name == "len" {
+        if _is_tensor(av) == false { _die(format("{}: len of a non-tensor", _at(at))) }
+        return VI(_v(_k(_as_t(av, at).x.w.s[0])))
+    }
+    if (name == "min" || name == "max") && n == 2 {
+        let bv = _val(pr, argx[1], env, depth)
+        if _is_tensor(av) == false && _is_tensor(bv) == false {
+            let a = _vi(av, at).f
+            let b = _vi(bv, at).f
+            if name == "min" { return VI(_v(_hull(a, b, _fact(_fsub(a, _relu(_fsub(a, b))), big.bmin(a.lo, b.lo), big.bmin(a.hi, b.hi))))) }
+            return VI(_v(_fact(_fadd(b, _relu(_fsub(a, b))), big.bmax(a.lo, b.lo), big.bmax(a.hi, b.hi))))
+        }
+        let dt = _dt_of(av, bv)
+        let a = _operand(av, dt, false, at)
+        let b = _operand(bv, dt, false, at)
+        if name == "min" { return VT(T { x: L.minimum(a, b), dt: dt }) }
+        return VT(T { x: L.maximum(a, b), dt: dt })
+    }
+    if name == "abs" && _is_tensor(av) == false {
+        let a = _vi(av, at).f
+        return VI(_v(_fact(_fadd(_relu(a), _relu(_fscale(a, -1))), rational(0), big.bmax(a.hi, _z() - a.lo))))
+    }
+    if has(["lt", "le", "gt", "ge", "eq", "ne"], name) {
+        let bv = _val(pr, argx[1], env, depth)
+        let dt = _dt_of(av, bv)
+        let a = _operand(av, dt, true, at)
+        let b = _operand(bv, dt, true, at)
+        let r = L.ge2(a, b)
+        if name == "lt" { r = L.gt2(b, a) }
+        if name == "le" { r = L.ge2(b, a) }
+        if name == "gt" { r = L.gt2(a, b) }
+        if name == "eq" || name == "ne" {
+            r = L.eq(L.sub(a, b), 0)
+            if _kscalar(b) { r = L.eq(a, B.value(b.w.d[0])) }
+            if _kscalar(a) { r = L.eq(b, B.value(a.w.d[0])) }
+            if name == "ne" { r = L.bnot(r) }
+        }
+        return VT(T { x: L.bc(r, nd.bshape(a.w.s, b.w.s)), dt: "trit" })
+    }
+    if name == "where" {
+        let m = _as_t(av, at)
+        let bv = _val(pr, argx[1], env, depth)
+        let cv = _val(pr, argx[2], env, depth)
+        if _is_tensor(bv) == false && _is_tensor(cv) == false { _die(format("{}: where needs a tensor value", _at(at))) }
+        let dt = _dt_of(bv, cv)
+        let a = _operand(bv, dt, false, at)
+        let b = _operand(cv, dt, false, at)
+        let s = nd.bshape(nd.bshape(m.x.w.s, a.w.s), b.w.s)
+        return VT(T { x: L.bc(L.select(_bit_mask(m), a, b), s), dt: dt })
+    }
+    if name == "floordiv" {
+        let bv = _val(pr, argx[1], env, depth)
+        let dt = _dt_of(av, bv)
+        let a = _operand(av, dt, false, at)
+        let b = _operand(bv, dt, false, at)
+        if B.is_const(b.w.d[0]) && len(b.w.s) == 0 {
+            let d = B.value(b.w.d[0])
+            if d == 0 { _die(format("{}: division by zero", _at(at))) }
+            if d > 0 { return VT(_tsat(L.fdiv_c(a, d), dt)) }
+            return VT(_tsat(L.fdiv_c(L.neg(a), 0 - d), dt))
+        }
+        if a.lo < rational(0) || b.lo < rational(1) {
+            _die(format("{}: floordiv by a tensor needs a >= 0 and b >= 1 (intervals [{}, {}], [{}, {}])", _at(at), a.lo, a.hi, b.lo, b.hi))
+        }
+        return VT(_tsat(L.udivq(a, b, -1), dt))
+    }
+    let t = _as_t(av, at)
+    if name == "abs" { return VT(_tsat(L.absval(t.x), t.dt)) }
+    if name == "sign" { return VT(T { x: L.sign(t.x), dt: t.dt }) }
+    if name == "clamp" {
+        let lo = _operand(_val(pr, argx[1], env, depth), t.dt, false, at)
+        let hi = _operand(_val(pr, argx[2], env, depth), t.dt, false, at)
+        if B.is_const(lo.w.d[0]) && B.is_const(hi.w.d[0]) {
+            return VT(T { x: L.clip(t.x, B.value(lo.w.d[0]), B.value(hi.w.d[0])), dt: t.dt })
+        }
+        return VT(T { x: L.minimum(L.maximum(t.x, lo), hi), dt: t.dt })
+    }
+    if name == "rshr" || name == "shl" {
+        let sv = _val(pr, argx[1], env, depth)
+        if _is_tensor(sv) {
+            let s = _as_t(sv, at).x
+            if s.lo < rational(0) || s.hi > rational(62) { _die(format("{}: {} by a tensor needs shifts in [0, 62]", _at(at), name)) }
+            if name == "rshr" { return VT(_tsat(L.rshr_v(t.x, s), t.dt)) }
+            return VT(_tsat(L.shl_v(t.x, s), t.dt))
+        }
+        let s = _const_int(pr, argx[1], env, depth, at)
+        if s < 0 { _die(format("{}: negative shift", _at(at))) }
+        if name == "rshr" {
+            if s >= 64 { return VT(T { x: L.zeros(t.x.w.s), dt: t.dt }) }
+            return VT(_tsat(L.rshr_c(t.x, s), t.dt))
+        }
+        if s > 62 { _die(format("{}: shl by {} passes the bound", _at(at), s)) }
+        return VT(_tsat(L.mulc(t.x, bit_shl(1, s)), t.dt))
+    }
+    if name == "isqrt" { return VT(T { x: L.isqrt(_tassume(t.x, rational(0), t.x.hi)), dt: t.dt }) }
+    if name == "bitlen" { return VT(_tsat(L.bitlen(L.absval(t.x)), t.dt)) }
+    if name == "iexp" {
+        let x = _tassume(t.x, big.bmin(t.x.lo, rational(0)), rational(0))
+        return VT(_tsat(L.iexp_neg(L.neg(x)), t.dt))
+    }
+    if name == "cast" { return VT(_tsat(t.x, _strlit(argx[1], at))) }
+    if name == "tsum" { return _reduced(L.sumax(t.x, -1), "int64", at) }
+    if name == "tmax" { return _reduced(L.maxax(t.x, -1), t.dt, at) }
+    if name == "tmin" { return _reduced(L.neg(L.maxax(L.neg(t.x), -1)), t.dt, at) }
+    if name == "reshape" {
+        let s = _ints_of(pr, argx[1], env, depth, at)
+        let total = nd.size(t.x.w.s)
+        let known = 1
+        let free = -1
+        for i in 0..len(s) {
+            if s[i] == -1 { free = i } else { known = known * s[i] }
+        }
+        if free >= 0 { s[free] = total / known }
+        if nd.size(s) != total { _die(format("{}: reshape of {} elements to {}", _at(at), total, s)) }
+        return VT(T { x: L.rs(t.x, s), dt: t.dt })
+    }
+    if name == "transpose" {
+        let r = len(t.x.w.s)
+        let perm: list[int] = []
+        if n == 2 {
+            perm = _ints_of(pr, argx[1], env, depth, at)
+        } else {
+            for i in 0..r { push(perm, r - 1 - i) }
+        }
+        return VT(T { x: L.tp(t.x, perm), dt: t.dt })
+    }
+    if name == "take" { return VT(_ttake(t, _tval(pr, argx[1], env, depth, at), at)) }
+    _die(format("{}: {} is not supported on tensors", _at(at), name))
+    return av
+}
+
+fn _kscalar(x: L.IV) -> logic { return len(x.w.s) == 0 && B.is_const(x.w.d[0]) }
+
+fn _same_w(a: nd.W, b: nd.W) -> logic {
+    if len(a.d) != len(b.d) || len(a.s) != len(b.s) { return false }
+    for i in 0..len(a.s) {
+        if a.s[i] != b.s[i] { return false }
+    }
+    for i in 0..len(a.d) {
+        if a.d[i] != b.d[i] { return false }
+    }
+    return true
+}
+
+fn _ints(vals: list[int]) -> ints {
+    let d = ints_zeros(len(vals))
+    for i in 0..len(vals) { d[i] = vals[i] }
+    return d
+}
+
+# take(table, idx): rows of the table by index. A constant rank-1 table is lo.tern's table (a piecewise-linear
+# fit, one gate per kink); otherwise the index's one-hot picks the rows (one gate per row element and index).
+fn _ttake(tb: T, idx: T, at: SX) -> T {
+    let n = tb.x.w.s[0]
+    if idx.x.lo < rational(0) || idx.x.hi > rational(n - 1) {
+        _die(format("{}: take's index interval [{}, {}] is not inside [0, {}]", _at(at), idx.x.lo, idx.x.hi, n - 1))
+    }
+    let allc = true
+    for w in tb.x.w.d {
+        if B.is_const(w) == false { allc = false }
+    }
+    if allc && len(tb.x.w.s) == 1 {
+        let vals: list[int] = []
+        for w in tb.x.w.d { push(vals, B.value(w)) }
+        return T { x: L.table(idx.x, vals, 0), dt: tb.dt }
+    }
+    let rest: list[int] = []
+    for i in 1..len(tb.x.w.s) { push(rest, tb.x.w.s[i]) }
+    let bs: list[int] = []
+    for d in idx.x.w.s { push(bs, d) }
+    for _d in rest { push(bs, 1) }
+    let rs: list[int] = []
+    for _d in idx.x.w.s { push(rs, 1) }
+    for d in rest { push(rs, d) }
+    let oh = L.onehot(idx.x)
+    let terms = []
+    for e in oh {
+        let row = L.rs(L.take(tb.x, 0, e.0), rs)
+        push(terms, (L.mul(L.rs(e.1, bs), row), 1))
+    }
+    let out = L.lin(terms)
+    return T { x: L.iv(out.w, tb.x.lo, tb.x.hi), dt: tb.dt }
 }
 
 # ---- the tick ----------------------------------------------------------------------------------
 
-type Reg = { name: str, lo: int, hi: int, chk: int, inw: int, outw: int }
-type Tick = { regs: list[Reg], obs: list[(str, int)], ports: list[(int, int, str)], state: list[str],
-              budget: int, ins: list[int], outs: list[int] }
+# A register: its name, its domain (checked by the executor when chk = 1), its input wires (the program reads it)
+# and output wires (the program writes its next value); a vector register (a tensor) has one wire per element.
+type Reg = { name: str, lo: int, hi: int, chk: int, ins: list[int], outs: list[int] }
+# A parameter: an int in [lo, hi] (kind 0), a memory region of size cells in [lo, hi] (kind 1), or a tensor of
+# dtype dt and shape in [lo, hi] (kind 2), or a constant lo (kind 3: no register).
+type Spec = { name: str, kind: int, dt: str, shape: list[int], lo: int, hi: int }
+type Tick = { regs: list[Reg], obs: list[(str, list[int])], ports: list[(int, int, str)], state: list[str],
+              budget: int, rtype: str }
 
 fn _reset() {
     L.reset()
@@ -957,6 +1455,44 @@ fn _reset() {
 }
 
 fn _reg_in(lo: int, hi: int) -> L.IV { return L.ivi(L.port([]), lo, hi) }
+
+fn _wires(x: L.IV) -> list[int] {
+    let out: list[int] = []
+    for w in x.w.d { push(out, w) }
+    return out
+}
+
+fn _none() -> list[int] {
+    let n: list[int] = []
+    return n
+}
+
+# the parameters as registers (ints, tensors) and regions, bound in env
+fn _params(f: SX, specs: list[Spec], regs: list[Reg], env: map[str, Val]) {
+    let params = sexpr.items(sexpr.field(f, 1))
+    if len(params) != len(specs) { _die(format("{} parameters, {} given", len(params), len(specs))) }
+    for i in 0..len(params) {
+        let nm = sexpr.str_of(params[i])
+        let sp = specs[i]
+        if sp.name != nm { _die(format("parameter {} is given as {}", nm, sp.name)) }
+        if sp.kind == 0 {
+            let x = _reg_in(sp.lo, sp.hi)
+            push(regs, Reg { name: nm, lo: sp.lo, hi: sp.hi, chk: 1, ins: _wires(x), outs: _none() })
+            map_set(env, nm, VI(_v(_fiv(x))))
+        } else if sp.kind == 3 {
+            map_set(env, nm, VI(_v(_k(sp.lo))))           # a compile-time constant
+        } else if sp.kind == 1 {
+            push(regions, Region { name: nm, size: sp.shape[0], lo: sp.lo, hi: sp.hi })
+            map_set(env, nm, VR(len(regions) - 1))
+        } else {
+            let (dlo, dhi) = _drange(sp.dt)
+            if sp.lo < dlo || sp.hi > dhi { _die(format("parameter {}: [{}, {}] passes {}", nm, sp.lo, sp.hi, sp.dt)) }
+            let x = L.ivi(L.port(sp.shape), sp.lo, sp.hi)
+            push(regs, Reg { name: nm, lo: sp.lo, hi: sp.hi, chk: 1, ins: _wires(x), outs: _none() })
+            map_set(env, nm, VT(T { x: x, dt: sp.dt }))
+        }
+    }
+}
 
 # the domains an `invariant lo <= v & v <= hi` (or v >= lo, v < hi, ...) states, as name -> (lo, hi)
 fn _domains(pr: Prog, stmts: list[SX], doms: map[str, (int, int)]) {
@@ -1044,12 +1580,17 @@ fn _assume(x: F, lo: int, hi: int) -> F {
     return y
 }
 
-# Builds the tick of entry(params) into the builder. specs: one per parameter, (lo, hi) for an int or
-# (-1, size, lo, hi) as a region: ints (lo, hi, 0, 0) / regions (1, size, lo, hi), with names.
-fn build(pr: Prog, entry: str, pnames_spec: list[(str, int, int, int, int)], budget0: int) -> Tick {
+fn _fval(env: map[str, Val], nm: str) -> F {
+    return match map_get(env, nm) {
+        Some(VI(v)) => v.f
+        _ => _k(_die(format("the loop's state {} must be an int (tensor state: not yet)", nm)))
+    }
+}
+
+# Builds the tick of entry(params) into the builder (see the top of the file).
+fn build(pr: Prog, entry: str, specs: list[Spec], budget0: int) -> Tick {
     _reset()
     let f = _func(pr, entry)
-    let params = sexpr.items(sexpr.field(f, 1))
     let stmts = sexpr.items(sexpr.field(sexpr.field(f, 2), 0))
     let wi = -1
     for i in 0..len(stmts) {
@@ -1064,23 +1605,10 @@ fn build(pr: Prog, entry: str, pnames_spec: list[(str, int, int, int, int)], bud
     let regs: list[Reg] = []
     let pc = _reg_in(0, 1)
     let dom = _reg_in(0, bit_shl(1, 40))
-    push(regs, Reg { name: "pc", lo: 0, hi: 1, chk: 1, inw: _wid(pc), outw: -1 })
-    push(regs, Reg { name: "dom", lo: 0, hi: bit_shl(1, 40), chk: 0, inw: _wid(dom), outw: -1 })
+    push(regs, Reg { name: "pc", lo: 0, hi: 1, chk: 1, ins: _wires(pc), outs: _none() })
+    push(regs, Reg { name: "dom", lo: 0, hi: bit_shl(1, 40), chk: 0, ins: _wires(dom), outs: _none() })
     let env: map[str, Val] = map_new()
-    if len(params) != len(pnames_spec) { _die(format("{} has {} parameters, {} given", entry, len(params), len(pnames_spec))) }
-    for i in 0..len(params) {
-        let nm = sexpr.str_of(params[i])
-        let (sn, kind, a, b, c) = pnames_spec[i]
-        if sn != nm { _die(format("parameter {} is given as {}", nm, sn)) }
-        if kind == 0 {
-            let x = _reg_in(a, b)
-            push(regs, Reg { name: nm, lo: a, hi: b, chk: 1, inw: _wid(x), outw: -1 })
-            map_set(env, nm, VI(_v(_fiv(x))))
-        } else {
-            push(regions, Region { name: nm, size: a, lo: b, hi: c })
-            map_set(env, nm, VR(len(regions) - 1))
-        }
-    }
+    _params(f, specs, regs, env)
     let fpc = _fiv(pc)
     # the prologue: every tick, counted only on the first (en = 1 - pc)
     en = _not(fpc)
@@ -1110,6 +1638,7 @@ fn build(pr: Prog, entry: str, pnames_spec: list[(str, int, int, int, int)], bud
     sort(state)
     let cur: map[str, Val] = _env_copy(init)
     let sdom: list[(int, int)] = []
+    let sreg: list[int] = []
     for nm in state {
         let (lo, hi) = match map_get(doms, nm) {
             Some(d) => d
@@ -1117,12 +1646,9 @@ fn build(pr: Prog, entry: str, pnames_spec: list[(str, int, int, int, int)], bud
         }
         let x = _reg_in(lo, hi)
         push(sdom, (lo, hi))
-        push(regs, Reg { name: "s." + nm, lo: lo, hi: hi, chk: 1, inw: _wid(x), outw: -1 })
-        let iv0 = match map_get(init, nm) {
-            Some(VI(v)) => v.f
-            _ => _k(0)
-        }
-        let i0 = _assume(iv0, lo, hi)
+        push(sreg, len(regs))
+        push(regs, Reg { name: "s." + nm, lo: lo, hi: hi, chk: 1, ins: _wires(x), outs: _none() })
+        let i0 = _assume(_fval(init, nm), lo, hi)
         map_set(cur, nm, VI(_v(_fact(_sel(fpc, _fiv(x), i0), rational(lo), rational(hi)))))
     }
     # the pass
@@ -1138,20 +1664,15 @@ fn build(pr: Prog, entry: str, pnames_spec: list[(str, int, int, int, int)], bud
     if bres.dead || len(fb.rets) > 0 { _die("the loop body returns (end the loop by its condition)") }
     in_body = false
     let next: map[str, Val] = _env_copy(cur)
-    let nouts: list[F] = []
     for i in 0..len(state) {
         let nm = state[i]
-        let c = match map_get(cur, nm) {
-            Some(VI(v)) => v.f
-            _ => _k(0)
-        }
-        let b = match map_get(bres.env, nm) {
-            Some(VI(v)) => v.f
-            _ => c
-        }
+        let c = _fval(cur, nm)
+        let b = c
+        if map_has(bres.env, nm) { b = _fval(bres.env, nm) }
         let n = _assume(_sel(go, b, c), sdom[i].0, sdom[i].1)
-        push(nouts, n)
         map_set(next, nm, VI(_v(n)))
+        let r = regs[sreg[i]]
+        regs[sreg[i]] = Reg { name: r.name, lo: r.lo, hi: r.hi, chk: r.chk, ins: r.ins, outs: [_wid(_mat(n))] }
     }
     # the budget: decreases m at entry gives m + 1 passes
     let budget = budget0
@@ -1171,10 +1692,9 @@ fn build(pr: Prog, entry: str, pnames_spec: list[(str, int, int, int, int)], bud
         if est.dead == false { est = _stmt(pr, fe, stmts[i], est, 0) }
     }
     if est.dead == false { _die("the entry function can end without a return") }
-    let result = _rets(fe).f
+    let rv = _rets(fe)
     # the address registers: each read's index on the next state
     let ports: list[(int, int, str)] = []
-    let aouts: list[F] = []
     for i in 0..len(reads) {
         let d = reads[i]
         let a = _expr(pr, d.ix, next, 0).f
@@ -1182,86 +1702,111 @@ fn build(pr: Prog, entry: str, pnames_spec: list[(str, int, int, int, int)], bud
         if a.lo < _z() || a.hi > rational(rg.size - 1) {
             _die(format("the next address of a read of {} has the interval [{}, {}]", rg.name, a.lo, a.hi))
         }
-        push(aouts, a)
         let nm = format("addr.{}", i)
-        push(regs, Reg { name: nm, lo: 0, hi: rg.size - 1, chk: 0, inw: -1, outw: -1 })
+        push(regs, Reg { name: nm, lo: 0, hi: rg.size - 1, chk: 0, ins: _none(), outs: [_wid(_mat(a))] })
         push(ports, (_wid(d.port), d.region, nm))
     }
-    # dom' = dom + the violations
+    # pc' = 1, dom' = dom + the violations
     let dsum = _fiv(dom)
     for v in viol { dsum = _fadd(dsum, v) }
-    # the outputs (register outputs first, then observers)
-    let outs: list[int] = []
-    let obs: list[(str, int)] = []
-    let regs2: list[Reg] = []
-    for r in regs {
-        let o = -1
-        if r.name == "pc" { o = _wid(_mat(_k(1))) }
-        if r.name == "dom" { o = _wid(_mat(_fact(dsum, rational(0), rational(bit_shl(1, 40))))) }
-        for i in 0..len(state) {
-            if r.name == "s." + state[i] { o = _wid(_mat(nouts[i])) }
+    regs[0] = Reg { name: "pc", lo: 0, hi: 1, chk: 1, ins: regs[0].ins, outs: [_wid(_mat(_k(1)))] }
+    regs[1] = Reg { name: "dom", lo: 0, hi: bit_shl(1, 40), chk: 0, ins: regs[1].ins,
+                    outs: [_wid(_mat(_fact(dsum, rational(0), rational(bit_shl(1, 40)))))] }
+    let obs: list[(str, list[int])] = []
+    push(obs, ("done", [_wid(_mat(done))]))
+    push(obs, ("go", [_wid(_mat(go))]))
+    let (rt, rw) = _result(rv)
+    push(obs, ("result", rw))
+    for nm in state { push(obs, ("cur." + nm, [_wid(_mat(_fval(cur, nm)))])) }
+    return Tick { regs: regs, obs: obs, ports: ports, state: state, budget: budget, rtype: rt }
+}
+
+# a value as output wires and its type ("int", or "tensor DT d0,d1,..")
+fn _result(v: Val) -> (str, list[int]) {
+    return match v {
+        VI(a) => ("int", [_wid(_mat(a.f))])
+        VT(t) => (format("tensor {} {}", t.dt, join(_strs(t.x.w.s), ",")), _wires(t.x))
+        VR(_) => ("", [_die("a region as a result")])
+    }
+}
+
+fn _strs(xs: list[int]) -> list[str] {
+    let out: list[str] = []
+    for x in xs { push(out, str(x)) }
+    return out
+}
+
+# A plain function (no loop) as one tick: its parameters are registers, its value the observer "result". For the
+# intrinsics' lockstep cases and the op-level comparisons with the hand-built ops.
+fn build_fn(pr: Prog, name: str, specs: list[Spec]) -> Tick {
+    _reset()
+    let f = _func(pr, name)
+    let regs: list[Reg] = []
+    let dom = _reg_in(0, bit_shl(1, 40))
+    push(regs, Reg { name: "dom", lo: 0, hi: bit_shl(1, 40), chk: 0, ins: _wires(dom), outs: _none() })
+    let env: map[str, Val] = map_new()
+    _params(f, specs, regs, env)
+    let args: list[Val] = []
+    for p in sexpr.items(sexpr.field(f, 1)) {
+        match map_get(env, sexpr.str_of(p)) {
+            Some(v) => push(args, v)
+            None => ()
         }
-        for i in 0..len(aouts) {
-            if r.name == format("addr.{}", i) { o = _wid(_mat(aouts[i])) }
-        }
-        push(regs2, Reg { name: r.name, lo: r.lo, hi: r.hi, chk: r.chk, inw: r.inw, outw: o })
     }
-    push(obs, ("done", _wid(_mat(done))))
-    push(obs, ("go", _wid(_mat(go))))
-    push(obs, ("result", _wid(_mat(result))))
-    for nm in state {
-        match map_get(cur, nm) {
-            Some(VI(v)) => push(obs, ("cur." + nm, _wid(_mat(v.f))))
-            _ => ()
-        }
-    }
-    let ins: list[int] = []
-    for r in regs2 {
-        if r.inw >= 0 { push(ins, r.inw) }
-    }
-    for p in ports { push(ins, p.0) }
-    for r in regs2 {
-        if r.outw >= 0 { push(outs, r.outw) }
-    }
-    for o in obs { push(outs, o.1) }
-    return Tick { regs: regs2, obs: obs, ports: ports, state: state, budget: budget, ins: ins, outs: outs }
+    let v = _call(pr, name, args, 0)
+    let dsum = _fiv(dom)
+    for x in viol { dsum = _fadd(dsum, x) }
+    regs[0] = Reg { name: "dom", lo: 0, hi: bit_shl(1, 40), chk: 0, ins: regs[0].ins,
+                    outs: [_wid(_mat(_fact(dsum, rational(0), rational(bit_shl(1, 40)))))] }
+    let (rt, rw) = _result(v)
+    let obs: list[(str, list[int])] = [("result", rw)]
+    let none: list[(int, int, str)] = []
+    let st: list[str] = []
+    return Tick { regs: regs, obs: obs, ports: none, state: st, budget: 0, rtype: rt }
 }
 
 # Saves the program arrays into dir (builder.finish) and dir/layout.txt: the registers, ports, observers and
 # regions in the order of the program's inputs (fw) and outputs (yw). Returns (gates, wires, edges).
 fn save(t: Tick, dir: str) -> (int, int, int) {
-    let r = B.finish(nd.of_list(t.ins), nd.of_list(t.outs), dir)
+    let ins: list[int] = []
+    let outs: list[int] = []
+    for r in t.regs {
+        for w in r.ins { push(ins, w) }
+    }
+    for p in t.ports { push(ins, p.0) }
+    for r in t.regs {
+        for w in r.outs { push(outs, w) }
+    }
+    for o in t.obs {
+        for w in o.1 { push(outs, w) }
+    }
+    let r = B.finish(nd.of_list(ins), nd.of_list(outs), dir)
     let lines: list[str] = []
-    for g in t.regs { push(lines, format("reg {} {} {} {} {} {}", g.name, g.lo, g.hi, g.chk, _bool(g.inw >= 0), _bool(g.outw >= 0))) }
+    for g in t.regs {
+        push(lines, format("reg {} {} {} {} {} {} {}", g.name, g.lo, g.hi, g.chk, len(g.ins), len(g.outs),
+                           max(len(g.ins), len(g.outs))))
+    }
     for rg in regions { push(lines, format("region {} {} {} {}", rg.name, rg.size, rg.lo, rg.hi)) }
     for p in t.ports { push(lines, format("port {} {} {}", regions[p.1].name, p.2, _port_bounds(p.1))) }
-    for o in t.obs { push(lines, format("obs {}", o.0)) }
+    for o in t.obs { push(lines, format("obs {} {}", o.0, len(o.1))) }
     push(lines, format("state {}", join(t.state, " ")))
     push(lines, format("budget {}", t.budget))
     push(lines, format("while {}", wline))
+    push(lines, format("rtype {}", t.rtype))
     push(lines, format("size {} {} {}", r.0, r.1, r.2))
     write_file(dir + "/layout.txt", join(lines, "\n") + "\n")
     return r
 }
 
-fn _bool(b: logic) -> int {
-    if b { return 1 }
-    return 0
-}
-
 fn _port_bounds(r: int) -> str { return format("{} {}", regions[r].lo, regions[r].hi) }
 
-# A plain function (no loop) as one program: its int parameters are inputs in [lo, hi], its value the output.
-# For op-level comparisons with the hand-built ops. Returns (inputs, output) wire arrays for builder.finish.
-fn build_fn(pr: Prog, name: str, spec: list[(int, int)]) -> (nd.W, nd.W) {
-    _reset()
-    let args: list[Val] = []
-    let ins: list[int] = []
-    for (lo, hi) in spec {
-        let x = _reg_in(lo, hi)
-        push(ins, _wid(x))
-        push(args, VI(_v(_fiv(x))))
-    }
-    let v = _call(pr, name, args, 0)
-    return (nd.of_list(ins), nd.of_list([_wid(_mat(v.f))]))
+fn spec(name: str, kind: int, dt: str, shape: list[int], lo: int, hi: int) -> Spec {
+    return Spec { name: name, kind: kind, dt: dt, shape: shape, lo: lo, hi: hi }
 }
+
+fn compile(pr: Prog, entry: str, specs: list[Spec], budget: int, fnmode: logic) -> Tick {
+    if fnmode { return build_fn(pr, entry, specs) }
+    return build(pr, entry, specs, budget)
+}
+
+fn drange(dt: str) -> (int, int) { return _drange(dt) }

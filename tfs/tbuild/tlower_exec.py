@@ -24,12 +24,24 @@ CLI = ROOT / 'tfs' / 'tbuild' / 'tlower_cli.tern'
 ORDER = ('initial', 'fw', 'ow', 'lp', 'li', 'lc', 'gp', 'gi', 'gc', 'yw')
 
 
-def compile_tick(src, entry, params, out_dir, compiled=True, timeout=900):
-    """params: [(name, (lo, hi))] for ints, [(name, ('@', size, lo, hi))] for regions, in the entry's order."""
+def _param_arg(n, p):
+    if p[0] == '@':
+        return f'{n}=@{p[1]}:{p[2]}:{p[3]}'
+    if p[0] == 'K':
+        return f'{n}=K:{p[1]}'
+    if p[0] == 'T':
+        s = 'x'.join(map(str, p[2]))
+        return f'{n}=T:{p[1]}:{s}' + (f':{p[3]}:{p[4]}' if len(p) > 3 else '')
+    return f'{n}={p[0]}:{p[1]}'
+
+
+def compile_tick(src, entry, params, out_dir, compiled=True, timeout=900, fn=False):
+    """params: [(name, (lo, hi))] for ints, [(name, ('@', size, lo, hi))] for regions, [(name, ('T', dtype, shape
+    [, lo, hi]))] for tensors, in the entry's order. fn: entry is a plain function (one tick, its value)."""
     Path(out_dir).mkdir(parents=True, exist_ok=True)
-    args = [str(src), entry, str(out_dir)]
-    for n, p in params:
-        args.append(f'{n}=@{p[1]}:{p[2]}:{p[3]}' if p[0] == '@' else f'{n}={p[0]}:{p[1]}')
+    args = [str(src), entry, str(out_dir)] + [_param_arg(n, p) for n, p in params]
+    if fn:
+        args.append('fn=1')
     if compiled:
         cmd = [str(_cli_binary()), *args]
     else:
@@ -71,13 +83,16 @@ def load(d):
     for line in (d / 'layout.txt').read_text().splitlines():
         f = line.split(' ')
         if f[0] == 'reg':
-            regs.append(dict(name=f[1], lo=int(f[2]), hi=int(f[3]), chk=int(f[4]), inp=int(f[5]), out=int(f[6])))
+            regs.append(dict(name=f[1], lo=int(f[2]), hi=int(f[3]), chk=int(f[4]), inp=int(f[5]), out=int(f[6]),
+                             size=int(f[7])))
         elif f[0] == 'region':
             regions.append(dict(name=f[1], size=int(f[2]), lo=int(f[3]), hi=int(f[4])))
         elif f[0] == 'port':
             ports.append(dict(region=f[1], addr=f[2], lo=int(f[3]), hi=int(f[4])))
         elif f[0] == 'obs':
-            obs.append(f[1])
+            obs.append((f[1], int(f[2])))
+        elif f[0] == 'rtype':
+            prog['rtype'] = f[1:]
         elif f[0] == 'state':
             prog['state'] = f[1:] if len(f) > 1 and f[1] else []
         elif f[0] in ('budget', 'while'):
@@ -94,7 +109,11 @@ class TickExec:
     def __init__(self, prog):
         self.prog = p = prog
         regs = p['regs']
-        self.ri = {r['name']: i for i, r in enumerate(regs)}
+        self.ri, self.rsize, at = {}, {}, 0
+        for r in regs:
+            self.ri[r['name']], self.rsize[r['name']] = at, r['size']
+            at += r['size']
+        nregs = at
         rix = {r['name']: i for i, r in enumerate(p['regions'])}
         self.roff, at = {}, 0
         rg = []
@@ -104,39 +123,40 @@ class TickExec:
             at += r['size']
         self.mem = np.zeros(max(at, 1), np.int64)
         pi, po, benign, fa, ya = [], [], [], 0, 0
-        for i, r in enumerate(regs):
+        for r in regs:
             if r['inp']:
-                pi.append([fa, fa + 1, 0, i, 0, 0, -1, -1, 0, r['lo'], r['hi']])
-                fa += 1
+                pi.append([fa, fa + r['inp'], 0, self.ri[r['name']], 0, 0, -1, -1, 0, r['lo'], r['hi']])
+                fa += r['inp']
         for q in p['ports']:
             pi.append([fa, fa + 1, 1, 0, rix[q['region']], self.ri[q['addr']], -1, -1, len(benign), q['lo'], q['hi']])
             benign.append(min(max(0, q['lo']), q['hi']))
             fa += 1
-        for i, r in enumerate(regs):
+        for r in regs:
             if r['out']:
-                po.append([ya, ya + 1, 0, i, 0, 0, 0])
-                ya += 1
+                po.append([ya, ya + r['out'], 0, self.ri[r['name']], 0, 0, 0])
+                ya += r['out']
         self.obs_at = {}
-        for name in p['obs']:
-            po.append([ya, ya + 1, 2, 0, 0, 0, 0])
-            self.obs_at[name] = ya
-            ya += 1
+        for name, n in p['obs']:
+            po.append([ya, ya + n, 2, 0, 0, 0, 0])
+            self.obs_at[name] = (ya, n)
+            ya += n
         assert fa == len(p['fw']) and ya == len(p['yw']), (fa, len(p['fw']), ya, len(p['yw']))
-        lo = a64([r['lo'] for r in regs])
-        hi = a64([r['hi'] for r in regs])
-        chk = a64([r['chk'] for r in regs])
+        lo = a64([r['lo'] for r in regs for _ in range(r['size'])])
+        hi = a64([r['hi'] for r in regs for _ in range(r['size'])])
+        chk = a64([r['chk'] for r in regs for _ in range(r['size'])])
         self._arr = [a64(p[k]) for k in ORDER]
         self._arr += [lo, hi, chk, a64(pi), a64(po), a64(rg or [[0, 0, 0, 0]]), a64([[-1, 0, 0]]),
                       a64([[0, 0, 0, 0, 0]]), a64([0]), a64(benign or [0])]
-        dims = a64([len(p['initial']), len(p['fw']), len(p['ow']), len(p['yw']), len(regs), len(pi), len(po),
+        dims = a64([len(p['initial']), len(p['fw']), len(p['ow']), len(p['yw']), nregs, len(pi), len(po),
                     len(rg), 0, 0, self.ri['dom'], 1, 1024, 64])
         arrp = (I64P * len(self._arr))(*[ptr(x) for x in self._arr])
         self._ctx = lib().reglu_mem_new(ptr(dims), arrp)
         if not self._ctx:
             raise MemoryError('reglu_mem_new')
-        self.regs = np.zeros(len(regs), np.int64)
-        for i, r in enumerate(regs):                # every checked register starts inside its domain
-            self.regs[i] = min(max(0, r['lo']), r['hi'])
+        self.regs = np.zeros(nregs, np.int64)
+        for r in regs:                              # every checked register starts inside its domain
+            a = self.ri[r['name']]
+            self.regs[a:a + r['size']] = min(max(0, r['lo']), r['hi'])
         self.out = np.zeros(len(p['yw']), np.int64)
         self.faults = np.zeros(len(FAULTS), np.int64)
 
@@ -157,7 +177,11 @@ class TickExec:
             raise ArithmeticError(f'reglu_mem tick error {rc} (op {lib().reglu_mem_err_op(self._ctx)})')
         self.faults += f
         lib().reglu_mem_outputs(self._ctx, ptr(self.out))
-        return {n: int(self.out[i]) for n, i in self.obs_at.items()}
+        return {n: int(self.out[i]) if k == 1 else self.out[i:i + k].copy() for n, (i, k) in self.obs_at.items()}
+
+    def set_reg(self, name, v):
+        a = self.ri[name]
+        self.regs[a:a + self.rsize[name]] = np.asarray(v, np.int64).reshape(-1)
 
 
 def run_ticks(prog, args, mem=None, max_ticks=None):
@@ -165,7 +189,7 @@ def run_ticks(prog, args, mem=None, max_ticks=None):
     loop that runs longer is a fault, never a truncated result. Returns (observers per tick, result, executor)."""
     ex = TickExec(prog)
     for k, v in args.items():
-        ex.regs[ex.ri[k]] = v
+        ex.set_reg(k, v)
     for k, v in (mem or {}).items():
         ex.region(k)[:] = v
     cap = prog['budget'] + 2 if max_ticks is None else max_ticks
@@ -233,3 +257,57 @@ def lockstep(prog, args, mem=None):
     assert res == value, (res, value)
     assert not ex.faults.any(), dict(zip(FAULTS, ex.faults.tolist()))
     return dict(ticks=len(ticks), passes=len(states) - 1, result=res)
+
+
+def _tern_value(n, p, v):
+    if p[0] == 'K':
+        return str(int(p[1]))
+    if p[0] == 'T':
+        a = np.asarray(v, np.int64).reshape(p[2])
+        return f'reshape(tensor([{", ".join(str(int(x)) for x in a.reshape(-1))}], "{p[1]}"), {list(p[2])})'
+    return str(int(v))
+
+
+def _parse_value(text):
+    """an int or a printed tensor: (dtype or None, shape, flat values)."""
+    m = re.match(r'^<tensor (\w+) \[([\d, ]*)\]: (.*)>$', text)
+    if not m:
+        return None, (), [int(text)]
+    shape = tuple(int(x) for x in m.group(2).split(',') if x.strip())
+    return m.group(1), shape, [int(x) for x in re.findall(r'-?\d+', m.group(3))]
+
+
+def fn_lockstep(prog, cases):
+    """A function compiled with fn=True against the interpreter, on each argument dict of cases: equal value (dtype,
+    shape, elements), dom 0, no executor fault. One interpreter run for all cases. Returns the values (flat)."""
+    got = []
+    for args in cases:
+        ex = TickExec(prog)
+        for k, v in args.items():
+            ex.set_reg(k, v)
+        o = ex.tick()
+        assert not ex.faults.any(), dict(zip(FAULTS, ex.faults.tolist()))
+        assert int(ex.regs[ex.ri['dom']]) == 0, ('dom', args)
+        got.append(np.asarray(o['result'], np.int64).reshape(-1).tolist())
+    src = prog['src'].read_text() + '\n'
+    for args in cases:
+        call = ', '.join(_tern_value(n, p, args.get(n)) for n, p in prog['params'])
+        src += f'print("=", {prog["entry"]}({call}))\n'
+    with tempfile.TemporaryDirectory(prefix='tlower_') as d:
+        f = Path(d) / prog['src'].name
+        f.write_text(src)
+        r = subprocess.run([sys.executable, '-m', 'tern', str(f)], cwd=ROOT, capture_output=True, text=True, timeout=600)
+    if r.returncode:
+        raise RuntimeError(f'interpreter failed:\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}')
+    lines = [ln[2:] for ln in r.stdout.splitlines() if ln.startswith('= ')]
+    assert len(lines) == len(cases), (len(lines), len(cases))
+    rt = prog['rtype']
+    for args, g, line in zip(cases, got, lines):
+        dt, shape, want = _parse_value(line)
+        if rt[0] == 'tensor':
+            assert dt == rt[1], (dt, rt)
+            assert shape == tuple(int(x) for x in rt[2].split(',') if x), (shape, rt)
+        else:
+            assert dt is None, (dt, rt)
+        assert g == want, (prog['entry'], args, g, want)
+    return got

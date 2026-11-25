@@ -1,0 +1,138 @@
+# Gate counts of tlower's tensor intrinsics (prog_tensor_ops.tern) against the hand-built lo.tern calls on the same
+# inputs, each program after builder.finish's dead-code elimination (docs/tern_to_reglu.md, phase 2).
+# Usage: tlower_tcmp.tern OUTDIR [NAME]
+
+import nd
+import big
+import builder as B
+import lo as L
+import ops as O
+import tlower as T
+
+let dir = args()[0]
+let pr = T.parse_prog(read_file("tfs/tbuild/prog_tensor_ops.tern"), "prog_tensor_ops.tern")
+let R8 = (-128, 127)
+let R16 = (-32768, 32767)
+let R32 = (-2147483648, 2147483647)
+
+# the inputs of a case: (name, dtype, shape, lo, hi)
+type In = { name: str, dt: str, shape: list[int], lo: int, hi: int }
+
+fn I(name: str, dt: str, shape: list[int], r: (int, int)) -> In {
+    return In { name: name, dt: dt, shape: shape, lo: r.0, hi: r.1 }
+}
+
+fn tl(fname: str, ins: list[In]) -> (int, int, int) {
+    let specs: list[T.Spec] = []
+    for x in ins {
+        if len(x.shape) == 0 {
+            push(specs, T.spec(x.name, 0, "", x.shape, x.lo, x.hi))
+        } else {
+            push(specs, T.spec(x.name, 2, x.dt, x.shape, x.lo, x.hi))
+        }
+    }
+    return T.save(T.build_fn(pr, fname, specs), dir)
+}
+
+fn ports(ins: list[In]) -> list[L.IV] {
+    L.reset()
+    let out: list[L.IV] = []
+    for x in ins { push(out, L.ivi(L.port(x.shape), x.lo, x.hi)) }
+    return out
+}
+
+fn fin(xs: list[L.IV], y: L.IV) -> (int, int, int) {
+    let ws: list[nd.W] = []
+    for x in xs { push(ws, nd.flat(x.w)) }
+    return B.finish(nd.cat(ws, 0), nd.flat(y.w), dir)
+}
+
+# the hand-built program of each case: the lo.tern ops a hand-written tick would call
+fn hand(name: str, ins: list[In]) -> (int, int, int) {
+    let p = ports(ins)
+    let a = p[0]
+    let y = a
+    if name == "add" { y = L.clip(L.add(a, p[1]), -128, 127) }
+    if name == "subk" { y = L.clip(L.sub(a, L.constk(127)), -128, 127) }
+    if name == "mul" { y = L.clip(L.mul(a, p[1]), -32768, 32767) }
+    if name == "mulk" { y = L.clip(L.mulc(a, 3), R32.0, R32.1) }
+    if name == "neg" { y = L.clip(L.neg(a), -128, 127) }
+    if name == "tabs" { y = L.clip(L.absval(a), -128, 127) }
+    if name == "tsign" { y = L.sign(a) }
+    if name == "tmin2" { y = L.minimum(a, p[1]) }
+    if name == "tmaxk" { y = L.maximum(a, L.constk(5)) }
+    if name == "tclamp" { y = L.clip(a, -7, 9) }
+    if name == "fdivk" { y = L.fdiv_c(a, 7) }
+    if name == "fdivn" { y = L.clip(L.fdiv_c(L.neg(a), 3), -128, 127) }
+    if name == "fdivt" { y = L.udivq(a, p[1], -1) }
+    if name == "rshrk" { y = L.rshr_c(a, 3) }
+    if name == "rshrt" { y = L.rshr_v(a, p[1]) }
+    if name == "shlk" { y = L.clip(L.mulc(a, 16), -32768, 32767) }
+    if name == "shlt" { y = L.shl_v(a, p[1]) }
+    if name == "tisqrt" { y = L.isqrt(a) }
+    if name == "tbitlen" { y = L.bitlen(L.absval(a)) }
+    if name == "tiexp" { y = L.iexp_neg(L.neg(a)) }
+    if name == "tlt" { y = L.gt2(p[1], a) }
+    if name == "teq" { y = L.eq(a, 3) }
+    if name == "twhere" { y = L.select(L.gt2(L.constk(0), a), L.constk(0), a) }
+    if name == "tcast" { y = L.clip(a, -128, 127) }
+    if name == "tsum2" { y = L.sumax(a, -1) }
+    if name == "tmax2" { y = L.maxax(a, -1) }
+    if name == "tmin2r" { y = L.neg(L.maxax(L.neg(a), -1)) }
+    if name == "mm" { y = L.matmul(a, p[1]) }
+    if name == "takec" { y = L.table(a, [5, -3, 8, 8, 0, 21, -40, 7], 0) }
+    if name == "trand" { y = L.hval(L.hash(L.key(7, a), nd.arange(0, 6))) }
+    if name == "softmax" {
+        let d = L.mulc(L.sub(a, L.maxax(a, -1)), 16)
+        let e = L.iexp_neg(L.neg(d))
+        y = L.udivq(L.mulc(e, 1024), L.addk(L.sumax(e, -1), 1), -1)
+    }
+    return fin(p, y)
+}
+
+fn row(name: str, ins: list[In]) {
+    let a = tl(name, ins)
+    let b = hand(name, ins)
+    print(name, a.0, a.2, b.0, b.2)
+}
+
+let only = ""
+if len(args()) > 1 { only = args()[1] }
+let none: list[int] = []
+let cases: list[(str, list[In])] = [
+    ("add", [I("a", "int8", [3, 4], R8), I("b", "int8", [4], R8)]),
+    ("subk", [I("a", "int8", [6], R8)]),
+    ("mul", [I("a", "int16", [3, 3], R16), I("b", "int16", [3, 3], R16)]),
+    ("mulk", [I("a", "int32", [5], R32)]),
+    ("neg", [I("a", "int8", [6], R8)]),
+    ("tabs", [I("a", "int8", [6], R8)]),
+    ("tsign", [I("a", "int16", [6], R16)]),
+    ("tmin2", [I("a", "int16", [2, 3], R16), I("b", "int16", [3], R16)]),
+    ("tmaxk", [I("a", "int32", [6], R32)]),
+    ("tclamp", [I("a", "int8", [6], R8)]),
+    ("fdivk", [I("a", "int32", [6], R32)]),
+    ("fdivn", [I("a", "int8", [6], R8)]),
+    ("fdivt", [I("a", "int32", [5], (0, 1000000)), I("b", "int32", [5], (1, 300))]),
+    ("rshrk", [I("a", "int64", [6], (-1000000000000, 1000000000000))]),
+    ("rshrt", [I("a", "int32", [5], R32), I("s", "int32", [5], (0, 20))]),
+    ("shlk", [I("a", "int16", [6], R16)]),
+    ("shlt", [I("a", "int64", [5], (-1000000, 1000000)), I("s", "int64", [5], (0, 9))]),
+    ("tisqrt", [I("a", "int64", [5], (0, 1000000000000))]),
+    ("tbitlen", [I("a", "int32", [6], R32)]),
+    ("tiexp", [I("a", "int64", [6], (-3000000, 0))]),
+    ("tlt", [I("a", "int16", [2, 3], R16), I("b", "int16", [2, 3], R16)]),
+    ("teq", [I("a", "int8", [6], (-5, 5))]),
+    ("twhere", [I("a", "int16", [6], R16)]),
+    ("tcast", [I("a", "int32", [6], R32)]),
+    ("tsum2", [I("a", "int16", [4, 5], R16)]),
+    ("tmax2", [I("a", "int16", [3, 5], R16)]),
+    ("tmin2r", [I("a", "int8", [3, 5], R8)]),
+    ("mm", [I("a", "int8", [3, 4], R8), I("w", "trit", [4, 2], (-1, 1))]),
+    ("takec", [I("i", "int64", [5], (0, 7))]),
+    ("trand", [I("c", "", none, (0, 4294967295))]),
+    ("softmax", [I("x", "int64", [5], (-100000, 100000))]),
+]
+print("op gates_tlower edges_tlower gates_hand edges_hand")
+for (name, ins) in cases {
+    if only == "" || only == name { row(name, ins) }
+}
