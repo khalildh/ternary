@@ -1,0 +1,48 @@
+{
+  "task": "First 256 binary FB-AUTO validation queries on each resplit",
+  "training": "Tern integer diagonal bilinear; all 6778 training statements; seed 20261125",
+  "tie_policy": "average rank for equal candidate scores, exact filtered alternatives",
+  "results": {
+    "903101": {
+      "32x100": {
+        "queries": 256,
+        "bilinear_mrr": 0.12594073806853123,
+        "bilinear_hits1": 0.07421875,
+        "frozen_qw1_mrr": 0.46158088926238705,
+        "frozen_w2_mrr": 0.4976289877854387
+      },
+      "32x500": {
+        "queries": 256,
+        "bilinear_mrr": 0.09284318839800969,
+        "bilinear_hits1": 0.0625,
+        "frozen_qw1_mrr": 0.46158088926238705,
+        "frozen_w2_mrr": 0.4976289877854387
+      },
+      "64x500": {
+        "queries": 256,
+        "bilinear_mrr": 0.07645242263362237,
+        "bilinear_hits1": 0.0390625,
+        "frozen_qw1_mrr": 0.46158088926238705,
+        "frozen_w2_mrr": 0.4976289877854387
+      }
+    },
+    "903102": {
+      "32x100": {
+        "queries": 256,
+        "bilinear_mrr": 0.09296566786417695,
+        "bilinear_hits1": 0.0546875,
+        "frozen_qw1_mrr": 0.5320446503543592,
+        "frozen_w2_mrr": 0.564844915923116
+      }
+    },
+    "903103": {
+      "32x100": {
+        "queries": 256,
+        "bilinear_mrr": 0.06259692084419442,
+        "bilinear_hits1": 0.02734375,
+        "frozen_qw1_mrr": 0.4585465774502161,
+        "frozen_w2_mrr": 0.48566841963153917
+      }
+    }
+  }
+}
