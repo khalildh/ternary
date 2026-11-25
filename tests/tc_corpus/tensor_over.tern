@@ -1,0 +1,22 @@
+# min / max / floordiv whose arguments become tensors only once the generic function's other constraints are
+# solved (a deferred "over" constraint that resolves while solve() runs; compiler.py used to drop the tensor
+# constraint it created then: "cannot infer the type for cast()")
+type Ctx = { B: int, H: int, T: int, isq: int, causal: tensor[trit, 2] }
+fn tr(x) { return transpose(x, [0, 1, 3, 2]) }
+fn probs(qh, kh, C: Ctx) -> (tensor[int32, 4], tensor[int64, 3]) {
+    let s = cast(where(C.causal, rshr((qh @ tr(kh)) * C.isq, 21), -5), "int32")
+    let S = tsum(cast(s, "int64"))
+    let S4 = reshape(S, [C.B, C.H, C.T, 1])
+    return (cast(floordiv(shl(cast(s, "int64"), 15) + floordiv(S4, 2), S4), "int32"), S)
+}
+fn probs_max(qh, kh, C: Ctx) -> (tensor[int32, 4], tensor[int64, 3]) {
+    let s = cast(where(C.causal, rshr((qh @ tr(kh)) * C.isq, 21), -5), "int32")
+    let S = tsum(cast(s, "int64"))
+    let S4 = reshape(S, [C.B, C.H, C.T, 1])
+    return (cast(max(shl(cast(s, "int64"), 15) + min(S4, 2), S4), "int32"), S)
+}
+let C = Ctx { B: 1, H: 1, T: 2, isq: 2097152, causal: tensor([[1, 1], [1, 1]], "trit") }
+let q = reshape(tensor([1, 2, 3, 4], "int64"), [1, 1, 2, 2])
+let r = probs(q, q, C)
+let m = probs_max(q, q, C)
+print(r.0, r.1, m.0)
