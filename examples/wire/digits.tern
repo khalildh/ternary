@@ -120,6 +120,74 @@ fn holes(g: list[int], o: list[int]) -> list[Hole] {
     return out
 }
 
+# ---- the skeleton (Zhang-Suen thinning: an iterative per-pixel rule over the 8 neighbours) ---------------
+#
+# Neighbours P2..P9 clockwise from north. A pass has two sub-steps; a pixel is removed in sub-step 1 when it has 2..6
+# ink neighbours, exactly one 0 -> 1 transition around them, and P2 P4 P6 = 0 and P4 P6 P8 = 0 (sub-step 2: P2 P4
+# P8 = 0 and P2 P6 P8 = 0). Repeated until nothing changes.
+
+let NR = [-1, -1, 0, 1, 1, 1, 0, -1]
+let NC = [0, 1, 1, 1, 0, -1, -1, -1]
+
+fn _nb(g: list[int], x: int, k: int) -> int { return g[x + NR[k] * G + NC[k]] }
+
+fn _next8(k: int) -> int {
+    if k == 7 { return 0 }
+    return k + 1
+}
+
+fn thin(g0: list[int]) -> list[int] {
+    let g: list[int] = []
+    for v in g0 { push(g, v) }
+    let changed = true
+    while changed {
+        changed = false
+        for step in 0..2 {
+            let del: list[int] = []
+            for r in 1..G - 1 {
+                for c in 1..G - 1 {
+                    let x = r * G + c
+                    if g[x] == 1 {
+                        let n = 0
+                        let t = 0
+                        for k in 0..8 {
+                            n = n + _nb(g, x, k)
+                            if _nb(g, x, k) == 0 && _nb(g, x, _next8(k)) == 1 { t = t + 1 }
+                        }
+                        let p2 = _nb(g, x, 0)
+                        let p4 = _nb(g, x, 2)
+                        let p6 = _nb(g, x, 4)
+                        let p8 = _nb(g, x, 6)
+                        let ok = n >= 2 && n <= 6 && t == 1
+                        if step == 0 { ok = ok && p2 * p4 * p6 == 0 && p4 * p6 * p8 == 0 }
+                        if step == 1 { ok = ok && p2 * p4 * p8 == 0 && p2 * p6 * p8 == 0 }
+                        if ok { push(del, x) }
+                    }
+                }
+            }
+            for x in del { g[x] = 0 }
+            if len(del) > 0 { changed = true }
+        }
+    }
+    return g
+}
+
+# the skeleton's endpoints (exactly one skeleton neighbour) and junctions (three or more), as grid positions
+fn ends(sk: list[int]) -> list[int] {
+    let out: list[int] = []
+    for r in 1..G - 1 {
+        for c in 1..G - 1 {
+            let x = r * G + c
+            if sk[x] == 1 {
+                let n = 0
+                for k in 0..8 { n = n + _nb(sk, x, k) }
+                if n == 1 { push(out, x) }
+            }
+        }
+    }
+    return out
+}
+
 # What a rule sees of an image.
 type Feat = {
     top: int, bottom: int, left: int, right: int,          # the ink's bounding box (grid coordinates)
@@ -127,6 +195,7 @@ type Feat = {
     holes: list[Hole],
     rowl: list[int], rowr: list[int], runs: list[int],    # per grid row: leftmost and rightmost ink (-1 none), ink runs
     tcx: int, bcx: int, tmass: int, bmass: int,            # ink column sums and masses of the top and bottom halves
+    ends: list[int],                                       # the skeleton's endpoints (grid positions)
 }
 
 fn features(g: list[int]) -> Feat {
@@ -178,7 +247,7 @@ fn features(g: list[int]) -> Feat {
     }
     let o = outside(g)
     return Feat { top: top, bottom: bottom, left: left, right: right, mass: mass, holes: holes(g, o), rowl: rowl,
-                  rowr: rowr, runs: runs, tcx: tcx, bcx: bcx, tmass: tm, bmass: bm }
+                  rowr: rowr, runs: runs, tcx: tcx, bcx: bcx, tmass: tm, bmass: bm, ends: ends(thin(g)) }
 }
 
 # ---- T0: written from what digits look like, before looking at any data -----------------------------
@@ -238,16 +307,164 @@ fn t0(f: Feat) -> int {
     return 3
 }
 
+# ---- T1: revised from training errors (show, dev), no fitting ------------------------------------------
+
+# The ink's profile over rows a..b-1 of the box (a, b in percent of the height): the mean leftmost and rightmost
+# ink and the mean width, as percentages of the box's width (rows without ink are skipped). [L, R, W, rows]
+fn band(f: Feat, a: int, b: int) -> list[int] {
+    let h = f.bottom - f.top + 1
+    let w = f.right - f.left + 1
+    let r0 = f.top + fdiv(a * h, 100)
+    let r1 = f.top + fdiv(b * h, 100)
+    let sl = 0
+    let sr = 0
+    let sw = 0
+    let n = 0
+    for r in r0..max(r1, r0 + 1) {
+        if r <= f.bottom && f.rowl[r] >= 0 {
+            sl = sl + f.rowl[r] - f.left
+            sr = sr + f.rowr[r] - f.left
+            sw = sw + width_at(f, r)
+            n = n + 1
+        }
+    }
+    if n == 0 { return [0, 0, 0, 0] }
+    return [fdiv(100 * sl, n * w), fdiv(100 * sr, n * w), fdiv(100 * sw, n * w), n]
+}
+
+# rows of the box wider than k pixels
+fn wide_rows(f: Feat, k: int) -> int {
+    let n = 0
+    for r in f.top..f.bottom + 1 {
+        if width_at(f, r) > k { n = n + 1 }
+    }
+    return n
+}
+
+# the endpoints' positions in the box, (y, x) in percent (0 top / left), sorted from the top
+fn end_pos(f: Feat) -> list[(int, int)] {
+    let h = f.bottom - f.top + 1
+    let w = f.right - f.left + 1
+    let out: list[(int, int)] = []
+    for x in f.ends {
+        let r = fdiv(x, G)
+        let c = x - r * G
+        push(out, (fdiv(100 * (r - f.top), max(h - 1, 1)), fdiv(100 * (c - f.left), max(w - 1, 1))))
+    }
+    sort_by(out, _by_y)
+    return out
+}
+
+fn _by_y(a: (int, int), b: (int, int)) -> trit { return a.0 <=> b.0 }
+
+fn t1(f: Feat) -> int {
+    let h = f.bottom - f.top + 1
+    let w = f.right - f.left + 1
+    if f.mass == 0 { return 1 }
+    let e = end_pos(f)
+    let ne = len(e)
+    if len(f.holes) >= 2 { return 8 }
+    if len(f.holes) == 1 {
+        let ho = f.holes[0]
+        let hh = ho.bottom - ho.top + 1
+        let hrel = fdiv(100 * (ho.rsum - ho.area * f.top), ho.area * h)     # the hole's centre (0 top, 100 bottom)
+        let hb = fdiv(100 * (ho.bottom - f.top), h)
+        # a tall hole is a 0's, whatever spurs its skeleton has
+        if 100 * hh >= 50 * h { return 0 }
+        if ne == 0 {
+            # a closed ring: 0, or an 8 whose other loop collapsed
+            if 100 * hh >= 40 * h { return 0 }
+            return 8
+        }
+        if ne == 1 {
+            # 6: its free end above the loop; 9: below it
+            if e[0].0 < hrel { return 6 }
+            return 9
+        }
+        if ne == 2 {
+            if 100 * hh >= 50 * h { return 0 }
+            # a 2 with a loop at its foot: one end top-left, one bottom-right
+            if e[0].0 <= 35 && e[1].0 >= 65 && e[1].1 >= 55 && hrel >= 50 { return 2 }
+            # an 8 with one loop open: both ends at the open loop's side
+            if hrel >= 50 && e[0].0 < 50 && e[1].0 < 50 { return 8 }
+            if hrel < 50 && e[0].0 > 50 && e[1].0 > 50 { return 8 }
+            if hrel < 50 {
+                if hb >= 50 { return 4 }
+                return 9
+            }
+            return 6
+        }
+        # three or more ends around one hole: a closed 4
+        return 4
+    }
+    # no hole
+    if wide_rows(f, 6) <= 2 { return 1 }
+    if ne == 0 { return 0 }
+    if ne == 1 {
+        if e[0].0 >= 50 { return 9 }
+        return 6
+    }
+    let top = e[0]
+    let bot = e[ne - 1]
+    let b1 = band(f, 0, 20)
+    let lower = band(f, 50, 100)
+    # 7: a wide top bar (one run in most of the top rows) over a single thin stroke down to its lowest end
+    let tr = 0
+    let t2 = 0
+    for r in f.top..f.top + max(fdiv(h, 4), 1) {
+        tr = tr + 1
+        if f.runs[r] >= 2 { t2 = t2 + 1 }
+    }
+    if b1[2] >= 50 && lower[2] <= 30 && bot.0 >= 70 && 100 * t2 <= 34 * tr { return 7 }
+    if ne >= 3 {
+        # an open 4: two ends in the upper half, one left and one right, and one at the bottom
+        let upl = false
+        let upr = false
+        for p in e {
+            if p.0 <= 45 && p.1 <= 45 { upl = true }
+            if p.0 <= 45 && p.1 >= 55 { upr = true }
+        }
+        if upl && upr && bot.0 >= 65 { return 4 }
+        # 3: its ends on the left at the top, middle and bottom
+        let left = 0
+        for p in e {
+            if p.1 <= 55 { left = left + 1 }
+        }
+        if left >= 3 { return 3 }
+    }
+    # 7: a bar across the top from its top-left end, a stroke down to the other
+    if top.0 <= 25 && top.1 <= 45 && bot.0 >= 70 && b1[2] >= 55 && lower[2] <= 45 { return 7 }
+    # 2: from the top left to the bottom right
+    if top.0 <= 50 && top.1 <= 60 && bot.0 >= 65 && bot.1 >= 55 { return 2 }
+    # 5: from the top right to the bottom left
+    if top.0 <= 30 && top.1 >= 50 && bot.0 >= 60 && bot.1 <= 50 { return 5 }
+    # 3: both ends on the left, at the top and the bottom
+    if top.0 <= 40 && top.1 <= 55 && bot.0 >= 60 && bot.1 <= 55 { return 3 }
+    # an open 0: both ends close together
+    if ne == 2 && abs(top.0 - bot.0) <= 25 && abs(top.1 - bot.1) <= 30 { return 0 }
+    # otherwise the band rules of the first round
+    let b2 = band(f, 20, 45)
+    let b3 = band(f, 40, 60)
+    let b5 = band(f, 80, 100)
+    if b1[2] >= 60 && lower[2] <= 35 { return 7 }
+    if b2[1] <= 55 && b1[2] >= 40 { return 5 }
+    if b3[0] >= 35 && b2[0] >= 35 { return 3 }
+    if b5[2] >= 55 { return 2 }
+    return 3
+}
+
 # ---- evaluation -----------------------------------------------------------------------------------
 
-fn confusion(s: Set, n: int, rule: fn(Feat) -> int) -> list[list[int]] {
+fn confusion(s: Set, n: int, rule: fn(Feat) -> int) -> list[list[int]] { return confusion_range(s, 0, n, rule) }
+
+fn confusion_range(s: Set, from: int, n: int, rule: fn(Feat) -> int) -> list[list[int]] {
     let m: list[list[int]] = []
     for i in 0..10 {
         let row: list[int] = []
         for j in 0..10 { push(row, 0) }
         push(m, row)
     }
-    for k in 0..n {
+    for k in from..n {
         let p = rule(features(grid(s, k)))
         m[s.lab[k]][p] = m[s.lab[k]][p] + 1
     }
@@ -290,12 +507,90 @@ fn pad(x: int, w: int) -> str {
     return s
 }
 
+# ---- looking at errors (T1 is revised from these, on training images only) ------------------------------
+
+fn ascii(g: list[int], f: Feat) -> list[str] {
+    let out: list[str] = []
+    let o = outside(g)
+    for r in f.top..f.bottom + 1 {
+        let line = ""
+        for c in f.left..f.right + 1 {
+            let ch = "."
+            if g[r * G + c] == 1 { ch = "#" }
+            if g[r * G + c] == 0 && o[r * G + c] == 0 { ch = "o" }        # enclosed background
+            line = line + ch
+        }
+        push(out, line)
+    }
+    return out
+}
+
+# up to K training images of class t that rule calls p, side by side
+fn show(s: Set, rule: fn(Feat) -> int, t: int, p: int, K: int, from: int, to: int) {
+    let pics: list[list[str]] = []
+    let k = from
+    while k < to && len(pics) < K {
+        if s.lab[k] == t {
+            let f = features(grid(s, k))
+            if rule(f) == p {
+                let lines = ascii(grid(s, k), f)
+                push(lines, format("#{} holes {}", k, len(f.holes)))
+                push(pics, lines)
+            }
+        }
+        k = k + 1
+    }
+    let rows = 0
+    for p2 in pics { rows = max(rows, len(p2)) }
+    for r in 0..rows {
+        let line = ""
+        for p2 in pics {
+            let x = ""
+            if r < len(p2) { x = p2[r] }
+            while len(x) < 30 { x = x + " " }
+            line = line + x
+        }
+        print(line)
+    }
+}
+
 fn main() {
     let a = args()
     let n = 10000
-    if len(a) > 1 { n = parse_int(a[1]) }
+    if len(a) > 1 && a[0] == "t0" { n = parse_int(a[1]) }
     let train = read_set("train")
     let test = read_set("t10k")
+    if len(a) > 0 && a[0] == "show" {
+        # show RULE TRUE PRED [K]: training images 0..50000 (the development part)
+        let rule = t0
+        if a[1] == "t1" { rule = t1 }
+        let K = 6
+        if len(a) > 4 { K = parse_int(a[4]) }
+        show(train, rule, parse_int(a[2]), parse_int(a[3]), K, 0, 50000)
+        return ()
+    }
+    if a[0] == "ends" {
+        # how many skeleton endpoints each class has, train[:5000]
+        let m: list[list[int]] = []
+        for i in 0..10 { push(m, [0, 0, 0, 0, 0, 0]) }
+        for k in 0..5000 {
+            let e = min(len(features(grid(train, k)).ends), 5)
+            m[train.lab[k]][e] = m[train.lab[k]][e] + 1
+        }
+        print("endpoints   0     1     2     3     4     5+")
+        for i in 0..10 {
+            let row = format("digit {}     ", i)
+            for e in 0..6 { row = row + pad(m[i][e], 6) }
+            print(row)
+        }
+        return ()
+    }
+    if a[0] == "dev" {
+        # T1 while it is revised: the development part (train[:20000]) and the held-out part (train[50000:])
+        report("T1 on train[:20000] (development)", confusion_range(train, 0, 20000, t1))
+        report("T1 on train[50000:] (held out from the revisions)", confusion_range(train, 50000, 60000, t1))
+        return ()
+    }
     if len(a) == 0 || a[0] == "t0" {
         report(format("T0 on train[:{}]", n), confusion(train, n, t0))
         report("T0 on test (10,000)", confusion(test, test.n, t0))
