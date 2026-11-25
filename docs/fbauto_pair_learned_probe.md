@@ -27,9 +27,32 @@ energy improves the weakest 5-role target position (role 15) consistently:
 | 903103 | 0.87076 | 0.88204 |
 
 Those are average-tie validation ranks. Other roles mostly select an
-original energy. This comparison uses validation for model selection, so the
-decision will be assessed on test only once. The planned full-test check is
-whether validation-selected **worst-tie MRR** improves over the original
-frozen model on each of the three splits. We will also report average-tie
-MRR, role 15 MRR, and any added factor storage. The test result is not yet
-part of this pre-test record.
+original energy. The pre-test commit `1bf609d1` froze the model and plan.
+
+## Held-out result
+
+The [test summary](../examples/fbauto_resplit_pair_learned_summary.json)
+audits that all 15 original rank columns are identical query by query. Its
+statement-level paired bootstrap uses 2,180 statement blocks per split and
+2,000 resamples per split. Results:
+
+| Split | Frozen worst-tie MRR | Learned-pair worst-tie MRR | Delta | 95% paired bootstrap interval |
+| --- | ---: | ---: | ---: | ---: |
+| 903101 | 0.863674 | 0.866626 | +0.002952 | +0.002019 to +0.003872 |
+| 903102 | 0.855521 | 0.858750 | +0.003229 | +0.002249 to +0.004272 |
+| 903103 | 0.863318 | 0.865103 | +0.001785 | +0.000932 to +0.002729 |
+
+Average-tie MRR also increased by `+0.002878`, `+0.003169`, and `+0.001815`.
+The new mode was selected for 2,788, 5,576, and 4,204 test queries. The
+learned map held 61,471, 61,256, and 61,663 pair entries at epoch 10, versus
+about 61,000 fixed pair-count entries. The
+[independent verifier](../examples/verify_fbauto_pair_learned_ranks.py) replays the
+integer training updates and checks 36 full-entity query ranks per split,
+half of them using the learned mode; all matched. This is a small consistent
+gain on overlapping resplits, not an independent external benchmark result.
+
+The independent check exposed a design wrinkle: training used all cue counts
+in its base energy, while inference's `q0` energy omits the first cue count.
+The rank verifier reproduces that difference exactly. We therefore tested a
+separate aligned-training variant on validation before deciding whether to
+use it on test.

@@ -1,0 +1,128 @@
+{
+  "bootstrap": "2000 resamples of whole test statements within each resplit",
+  "method": "Tern integer perceptron on sparse higher-order cue pairs",
+  "selection": "10 training epochs fixed before test; kind/role energy selected on validation",
+  "splits": {
+    "903101": {
+      "delta_average_tie_mrr": 0.002877795525357607,
+      "delta_worst_tie_mrr": 0.002951873349304135,
+      "frozen": {
+        "average_tie_mrr": 0.8673334455102167,
+        "best_tie_mrr": 0.8791614561443059,
+        "hits1": 0.8437645959831854,
+        "hits10": 0.9026156001868286,
+        "learned_mode_selected_queries": 0,
+        "queries": 8564,
+        "role15_average_tie_mrr": 0.8608571828926059,
+        "worst_tie_mrr": 0.8636744853735262
+      },
+      "learned_pair": {
+        "average_tie_mrr": 0.8702112410355743,
+        "best_tie_mrr": 0.8817421904110575,
+        "hits1": 0.8482017748715553,
+        "hits10": 0.902732368052312,
+        "learned_mode_selected_queries": 2788,
+        "queries": 8564,
+        "role15_average_tie_mrr": 0.8770643298823486,
+        "worst_tie_mrr": 0.8666263587228303
+      },
+      "original_15_mode_ranks_identical": true,
+      "paired_bootstrap": {
+        "average_tie_mrr_95_percent": [
+          0.0020346171245526163,
+          0.003712318723803346
+        ],
+        "worst_tie_mrr_95_percent": [
+          0.0020185304550824185,
+          0.003872019242448434
+        ]
+      },
+      "training_epoch10": {
+        "epoch": 10,
+        "learned_pairs": 61471,
+        "updates": 940
+      }
+    },
+    "903102": {
+      "delta_average_tie_mrr": 0.0031685796921434584,
+      "delta_worst_tie_mrr": 0.003229223763436928,
+      "frozen": {
+        "average_tie_mrr": 0.859436718439286,
+        "best_tie_mrr": 0.8709472713919039,
+        "hits1": 0.833605791686128,
+        "hits10": 0.894091546006539,
+        "learned_mode_selected_queries": 0,
+        "queries": 8564,
+        "role15_average_tie_mrr": 0.8663631473584931,
+        "worst_tie_mrr": 0.85552083751448
+      },
+      "learned_pair": {
+        "average_tie_mrr": 0.8626052981314295,
+        "best_tie_mrr": 0.8737718351780444,
+        "hits1": 0.8382765063054647,
+        "hits10": 0.8950256889304063,
+        "learned_mode_selected_queries": 5576,
+        "queries": 8564,
+        "role15_average_tie_mrr": 0.8818207851313978,
+        "worst_tie_mrr": 0.858750061277917
+      },
+      "original_15_mode_ranks_identical": true,
+      "paired_bootstrap": {
+        "average_tie_mrr_95_percent": [
+          0.002278334261205627,
+          0.004163434389964074
+        ],
+        "worst_tie_mrr_95_percent": [
+          0.002248756004147641,
+          0.004271936772812532
+        ]
+      },
+      "training_epoch10": {
+        "epoch": 10,
+        "learned_pairs": 61256,
+        "updates": 960
+      }
+    },
+    "903103": {
+      "delta_average_tie_mrr": 0.0018145095256884014,
+      "delta_worst_tie_mrr": 0.0017849457464033103,
+      "frozen": {
+        "average_tie_mrr": 0.8669526991414841,
+        "best_tie_mrr": 0.8789958584421567,
+        "hits1": 0.844465203176086,
+        "hits10": 0.9029659037832788,
+        "learned_mode_selected_queries": 0,
+        "queries": 8564,
+        "role15_average_tie_mrr": 0.876739021306783,
+        "worst_tie_mrr": 0.8633177312702761
+      },
+      "learned_pair": {
+        "average_tie_mrr": 0.8687672086671725,
+        "best_tie_mrr": 0.8806755089360923,
+        "hits1": 0.8464502568893041,
+        "hits10": 0.9035497431106959,
+        "learned_mode_selected_queries": 4204,
+        "queries": 8564,
+        "role15_average_tie_mrr": 0.8875921655261511,
+        "worst_tie_mrr": 0.8651026770166794
+      },
+      "original_15_mode_ranks_identical": true,
+      "paired_bootstrap": {
+        "average_tie_mrr_95_percent": [
+          0.0010279150026455154,
+          0.0026862647266303343
+        ],
+        "worst_tie_mrr_95_percent": [
+          0.0009316490260389751,
+          0.0027285031454576396
+        ]
+      },
+      "training_epoch10": {
+        "epoch": 10,
+        "learned_pairs": 61663,
+        "updates": 970
+      }
+    }
+  },
+  "tie_policy": "average and worst filtered ranks over all 3388 entity candidates"
+}
