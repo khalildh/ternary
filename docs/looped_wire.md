@@ -19,6 +19,7 @@ exhaustively against the tern source, with proved theorems for the rule.
 | the maze block's variants side by side, each checked | `examples/wire/maze_variants.tern` |
 | a candidate maze rule with the minimum pieces, all theorems proved | `examples/wire/maze_rule_min.tern` |
 | the circuit search as a looped block, run on itself | `examples/wire/search_rule.tern`, `examples/wire/search_block.tern` |
+| the rule recovered from traces of breadth-first search; the visited-bit rule it found | `examples/wire/trace_rule.tern`, `examples/wire/maze_rule_bit.tern` |
 | tests | `examples/wire/test_looped.tern`, `tests/test_looped_wire.py` |
 
 ```sh
@@ -157,6 +158,34 @@ and skipped, and the last round searches a known target again on the improved bl
 - cost: 500-1,700 passes per search at 13-274 ms per pass (65,610 tokens for two inputs), against about 2 s for all of
   them in `minsearch.tern`. It is the same enumeration as passes; the point is the self-application, not speed.
 
+## Rules from traces (`trace_rule.tern`)
+
+Plain breadth-first search from the goal (distances, parents, the path from the start), traced as a synchronous
+per-cell process: a cell is visited once t reaches its distance, then holds its distance code and its pointer; the
+i-th path cell joins at pass D + 1 + i. From 40 generated 15 x 15 mazes the (cell, neighbours) -> next state pairs
+(667,350) form a table. It is a function (0 conflicts) with the distance as 1 + d mod m for m = 1, 2, 3, 4 and in full;
+with mod 3 it agrees with `maze_rule.tern` on all 5,013 distinct inputs. With m = 1 (a visited bit, 2,290 inputs) it is
+a rule too: the cell points at its first visited neighbour when it is visited and never compares distances, so the
+distance code is not needed. `maze_rule_bit.tern` (next_d = 1; the theorems prove as they are) builds a block of
+**1,012 weights** (183 units, 9 layers) that solves 100 / 100 test mazes with the dataset's paths.
+
+## CEGIS and `minimize`
+
+`minsearch_cli cegis`: the class A' search on a sample, the candidate checked on the whole domain or proved by tern's
+prover, the counterexample added:
+
+| target | domain | units | verified | rounds / sampled points |
+|---|---|---|---|---|
+| halt, any_hit, no_miss | n >= 0 | 1 each | proved | 1 / 4 |
+| next_d | 0..3 | 1 | all points | 1 / 4 |
+| link(npath, np, 4) | 10 points | 1 | all points | 4 / 8 |
+| [x == 3] | 0..1000 | 2 | all 1,001 points | 3 / 6 |
+| halt | n >= -5 | 2 | proved, after the prover's counterexamples -1, -2 | 3 / 6 |
+
+**Speed of the CPU search** (changed at k = 3, the whole sweep of 22,190 units, a loaded 4-core machine): 109 s as
+written; 58 s with an allocation-free inner loop (each step had allocated a list and a tuple, which serializes threads
+on the allocator); 25 s on 4 tasks (`minsearch_cli par 4`).
+
 ## The prover
 
 Building these found gaps in tern's prover (`tern/std/prove.tern`, LANGUAGE.md section 34), now closed: a comparison of
@@ -173,5 +202,6 @@ variables is false.
   certified by exhaustive enumeration. No SAT backend; `changed`'s minimum (4..7 units) is open: k = 4 in one layer
   would need ~10^9 pair sums.
 - No joint minimization of the whole rule (its 19 inputs span ~4 x 10^8 points); hash-consing gives the sharing
-  between outputs.
+  between outputs. No SAT backend: optimality is certified by exhaustive enumeration within each class, which is
+  what bounds the classes; bit-packed vectors and GPU checking are not built either.
 - The search block runs the same exponential enumeration as the CPU search, as passes.
