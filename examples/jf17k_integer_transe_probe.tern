@@ -72,7 +72,12 @@ fn train_step(triple: Triple, negative: int, corrupt_head: logic,
     let head = entities[triple.head]
     let tail = entities[triple.tail]
     let bad = entities[negative]
-    let relation = map_get_or(relations, triple.role, zeros)
+    let relation: list[int] = []
+    if map_has(relations, triple.role) {
+        relation = map_get_or(relations, triple.role, zeros)
+    } else {
+        for _ in 0..len(zeros) { push(relation, 0) }
+    }
     for d in 0..len(zeros) {
         let pos = sign(head[d]+relation[d]-tail[d])
         let neg = 0

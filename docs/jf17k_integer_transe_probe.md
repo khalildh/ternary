@@ -19,10 +19,16 @@ uses the same filtered answer sets as the sparse memory.
 | Score on identical 256 queries | Filtered MRR | Hits@1 |
 | --- | ---: | ---: |
 | Sparse relation plus cross-relation path | **0.2918** | **0.1797** |
-| Integer translation, 20 epochs | 0.0509 | 0.0234 |
-| Integer translation, 100 epochs | 0.0437 | 0.0000 |
+| Integer translation, 20 epochs | 0.0658 | 0.0273 |
+| Integer translation, 100 epochs | 0.0985 | 0.0508 |
 
-Longer training did not close the gap, and direct integer TransE is a poor
+The first version of this probe accidentally mutated the shared zero-vector
+default used by unseen relations. Tern lists are references, so that changed
+subsequent relation initialization. The corrected version allocates an
+independent zero vector for each new relation; the table and committed logs
+are from reruns with that fix. The original 0.0509 and 0.0437 MRR figures
+are invalid. Longer training improved the corrected model but did not close
+the gap, and direct integer TransE is a poor
 replacement for the sparse memory in this setup. This is a bounded negative
 result for one score family and optimizer, not a claim that learned shared
 states cannot help. No JF17K test query was evaluated by this probe. A

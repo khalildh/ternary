@@ -270,13 +270,13 @@
   "integer_models": {
     "examples/jf17k_integer_transe_20epochs_results.txt": {
       "queries": 256,
-      "mrr": 0.05087918537453151,
-      "hits1": 0.0234375
+      "mrr": 0.06576965549247808,
+      "hits1": 0.02734375
     },
     "examples/jf17k_integer_transe_100epochs_results.txt": {
       "queries": 256,
-      "mrr": 0.04372398997367748,
-      "hits1": 0.0
+      "mrr": 0.09854159708815712,
+      "hits1": 0.05078125
     }
   },
   "caution": "Seeded first-256-binary-query validation probe; no full test claim."

@@ -1,0 +1,104 @@
+{
+  "valA_25": {
+    "seeds": [
+      20261124,
+      20261125,
+      20261126
+    ],
+    "scenes": 384,
+    "withheld_pairs": 2059,
+    "predicted_pairs": 1672,
+    "both_correct": 1026,
+    "x_correct": 1632,
+    "z_correct": 1294,
+    "fit_elapsed_ns": 1861000,
+    "pair_precision": 0.6136363636363636,
+    "pair_recall": 0.498300145701797,
+    "pair_f1": 0.5499865987670866
+  },
+  "valA_50": {
+    "seeds": [
+      20261124,
+      20261125,
+      20261126
+    ],
+    "scenes": 384,
+    "withheld_pairs": 4158,
+    "predicted_pairs": 3218,
+    "both_correct": 1789,
+    "x_correct": 3088,
+    "z_correct": 2426,
+    "fit_elapsed_ns": 1504000,
+    "pair_precision": 0.5559353635798633,
+    "pair_recall": 0.4302549302549303,
+    "pair_f1": 0.4850867678958785
+  },
+  "valA_75": {
+    "seeds": [
+      20261124,
+      20261125,
+      20261126
+    ],
+    "scenes": 384,
+    "withheld_pairs": 6254,
+    "predicted_pairs": 4300,
+    "both_correct": 1974,
+    "x_correct": 3888,
+    "z_correct": 3147,
+    "fit_elapsed_ns": 974000,
+    "pair_precision": 0.45906976744186045,
+    "pair_recall": 0.3156379916853214,
+    "pair_f1": 0.374076179647527
+  },
+  "valB_25": {
+    "seeds": [
+      20261124,
+      20261125,
+      20261126
+    ],
+    "scenes": 384,
+    "withheld_pairs": 2086,
+    "predicted_pairs": 1671,
+    "both_correct": 997,
+    "x_correct": 1634,
+    "z_correct": 1273,
+    "fit_elapsed_ns": 1824000,
+    "pair_precision": 0.5966487133453022,
+    "pair_recall": 0.4779482262703739,
+    "pair_f1": 0.5307426137875965
+  },
+  "valB_50": {
+    "seeds": [
+      20261124,
+      20261125,
+      20261126
+    ],
+    "scenes": 384,
+    "withheld_pairs": 4116,
+    "predicted_pairs": 3155,
+    "both_correct": 1754,
+    "x_correct": 3020,
+    "z_correct": 2387,
+    "fit_elapsed_ns": 1442000,
+    "pair_precision": 0.5559429477020602,
+    "pair_recall": 0.4261418853255588,
+    "pair_f1": 0.48246458533901804
+  },
+  "valB_75": {
+    "seeds": [
+      20261124,
+      20261125,
+      20261126
+    ],
+    "scenes": 384,
+    "withheld_pairs": 6095,
+    "predicted_pairs": 4100,
+    "both_correct": 1866,
+    "x_correct": 3685,
+    "z_correct": 2936,
+    "fit_elapsed_ns": 926000,
+    "pair_precision": 0.4551219512195122,
+    "pair_recall": 0.3061525840853158,
+    "pair_f1": 0.3660617949975478
+  }
+}
