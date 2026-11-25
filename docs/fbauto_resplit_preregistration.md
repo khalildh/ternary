@@ -47,6 +47,11 @@ hard-coded CUDA device to MPS (or CPU fallback); the original `main.py`
 SHA-256 is checked first. RAM's original loop prints test scores each epoch,
 but chooses the returned checkpoint solely by validation MRR. We will not
 inspect the new split's test logs until each run ends.
+The [forward device check](../examples/check_ram_mps_forward.py) copied one
+small CPU model's weights to MPS and found a maximum score difference of
+`1.11e-16` on 900 outputs; its
+[record](../examples/fbauto_resplit_ram_forward_check.json) is committed.
+This checks one inference calculation, not training reproducibility.
 
 The primary criterion is full filtered all-position test MRR. A decisive
 result for the Tern model requires its **worst-tie MRR to exceed RAM's MRR on
