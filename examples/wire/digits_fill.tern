@@ -1,0 +1,268 @@
+# A looped per-pixel block that learns the flood fill (docs/written_digits.md): the maze block's design on MNIST. Every
+# cell of the padded 30 x 30 grid holds a state bit; one small trit ReGLU rule, shared by all cells and passes, reads
+# the cell's state, its ink bit and its 4 neighbours' states and gives the next state. Trained end to end against the
+# exact outside-background mask of digits_lib.outside (holes are the background left at 0), then decompiled: the rule
+# has 6 binary inputs, so the decompiler checks it on all 64 of them, and the loop is the rule applied T times.
+#
+#     uv run python -m tern.compiler examples/wire/digits_fill.tern -o build/digits_fill   # run from the repository root
+#     ./build/digits_fill train H T NIMG EVALS SEED OUT   # train on train[:NIMG] (T passes), save the rule to OUT
+#     ./build/digits_fill passes OUT                      # validation (train[50000:]) after 1..60 passes
+#     ./build/digits_fill decompile OUT                   # the rule as tern, checked on all 64 inputs
+#
+# The rule (wires: 1, 3, s, ink, up, down, left, right; trit matrices m1 8 x H, m2 H, m3 8):
+#     a = relu(inputs . W1)            s' = clamp(a . W2 + inputs . W3, 0, 1)
+# The ring of the padded grid starts at 1 (it is background touching the border), every other cell at 0; a cell's
+# neighbour off the grid reads the cell itself.
+import wire
+import decompile as dc
+import digits_lib
+
+let G = 30
+let NIN = 8
+let INAMES = ["s", "ink", "up", "down", "left", "right"]
+
+type Batch = { ink: tensor[int64, 1], target: tensor[int64, 1], s0: tensor[int64, 1], nb: list[tensor[int64, 1]], n: int }
+
+fn batch_of(s: digits_lib.Set, from: int, to: int) -> Batch {
+    let ink: list[int] = []
+    let tg: list[int] = []
+    let s0: list[int] = []
+    let nb: list[list[int]] = [[], [], [], []]
+    let DR = [-1, 1, 0, 0]
+    let DC = [0, 0, -1, 1]
+    for k in from..to {
+        let g = digits_lib.grid(s, k)
+        let o = digits_lib.outside(g)
+        let base = (k - from) * G * G
+        for i in 0..G * G {
+            push(ink, g[i])
+            push(tg, o[i])
+            let r = digits_lib.fdiv(i, G)
+            let c = i - r * G
+            if r == 0 || r == G - 1 || c == 0 || c == G - 1 { push(s0, 1) } else { push(s0, 0) }
+            for h in 0..4 {
+                let r2 = r + DR[h]
+                let c2 = c + DC[h]
+                if r2 >= 0 && r2 < G && c2 >= 0 && c2 < G { push(nb[h], base + r2 * G + c2) } else { push(nb[h], base + i) }
+            }
+        }
+    }
+    let nbt: list[tensor[int64, 1]] = []
+    for h in 0..4 { push(nbt, tensor(nb[h], "int64")) }
+    return Batch { ink: tensor(ink, "int64"), target: tensor(tg, "int64"), s0: tensor(s0, "int64"), nb: nbt, n: to - from }
+}
+
+# the rule as weight lists (row-major): w1 NIN x H, w2 H, w3 NIN
+type Rule = { h: int, w1: list[int], w2: list[int], w3: list[int] }
+
+fn col(t: tensor[int64, 1]) -> tensor[int64, 2] { return reshape(t, [-1, 1]) }
+
+fn pass1(r: Rule, b: Batch, s: tensor[int64, 1], m1: tensor[int64, 2], m2: tensor[int64, 2], m3: tensor[int64, 2]) -> tensor[int64, 1] {
+    let n = len(s)
+    let one = zeros("int64", [n, 1]) + 1
+    let x = tconcat(tconcat(tconcat(one, one * 3, 1), tconcat(col(s), col(b.ink), 1), 1),
+                    tconcat(tconcat(col(take(s, b.nb[0])), col(take(s, b.nb[1])), 1),
+                            tconcat(col(take(s, b.nb[2])), col(take(s, b.nb[3])), 1), 1), 1)
+    let pre = max(x @ m1, 0) @ m2 + x @ m3
+    return reshape(clamp(pre, 0, 1), [n])
+}
+
+fn mats(r: Rule) -> (tensor[int64, 2], tensor[int64, 2], tensor[int64, 2]) {
+    let a: list[list[int]] = []
+    for i in 0..NIN { push(a, r.w1[i * r.h..(i + 1) * r.h]) }
+    let b: list[list[int]] = []
+    for j in 0..r.h { push(b, [r.w2[j]]) }
+    let c: list[list[int]] = []
+    for i in 0..NIN { push(c, [r.w3[i]]) }
+    return (tensor(a, "int64"), tensor(b, "int64"), tensor(c, "int64"))
+}
+
+fn run(r: Rule, b: Batch, n: int) -> tensor[int64, 1] {
+    let (m1, m2, m3) = mats(r)
+    let s = b.s0
+    for t in 0..n { s = pass1(r, b, s, m1, m2, m3) }
+    return s
+}
+
+fn wrong_cells(r: Rule, b: Batch, n: int) -> int { return tsum(abs(run(r, b, n) - b.target)) }
+
+# images whose whole mask is right
+fn right_images(r: Rule, b: Batch, n: int) -> int {
+    let d = reshape(abs(run(r, b, n) - b.target), [b.n, G * G])
+    return tsum(cast(eq(tsum(d), 0), "int64"))
+}
+
+fn rand_rule(h: int, seed: int) -> Rule {
+    rand_seed(seed)
+    let w1: list[int] = []
+    for i in 0..NIN * h { push(w1, rand_int(-1, 1)) }
+    let w2: list[int] = []
+    for j in 0..h { push(w2, rand_int(-1, 1)) }
+    let w3: list[int] = []
+    for i in 0..NIN { push(w3, rand_int(-1, 1)) }
+    return Rule { h: h, w1: w1, w2: w2, w3: w3 }
+}
+
+fn copy(r: Rule) -> Rule { return Rule { h: r.h, w1: r.w1[0..len(r.w1)], w2: r.w2[0..len(r.w2)], w3: r.w3[0..len(r.w3)] } }
+
+fn getw(r: Rule, m: int, i: int) -> int {
+    if m == 0 { return r.w1[i] }
+    if m == 1 { return r.w2[i] }
+    return r.w3[i]
+}
+
+fn setw(r: Rule, m: int, i: int, x: int) {
+    if m == 0 { r.w1[i] = x } else if m == 1 { r.w2[i] = x } else { r.w3[i] = x }
+}
+
+# greedy coordinate descent on the trits (equal loss accepted 10% of the time; a sweep with no gain kicks 3 random
+# weights of the best rule). Loss: wrong cells after T passes, plus 1 per nonzero weight.
+fn nz(r: Rule) -> int {
+    let n = 0
+    for x in r.w1 { n = n + abs(x) }
+    for x in r.w2 { n = n + abs(x) }
+    for x in r.w3 { n = n + abs(x) }
+    return n
+}
+
+fn train(r0: Rule, b: Batch, T: int, evals: int, seed: int, out: str) -> Rule {
+    rand_seed(seed)
+    let r = copy(r0)
+    let cur = wrong_cells(r, b, T) + nz(r)
+    let best = copy(r)
+    let best_loss = cur
+    let pos: list[(int, int)] = []
+    for i in 0..len(r.w1) { push(pos, (0, i)) }
+    for i in 0..len(r.w2) { push(pos, (1, i)) }
+    for i in 0..len(r.w3) { push(pos, (2, i)) }
+    let n = 0
+    let sweep = 0
+    while n < evals {
+        shuffle(pos)
+        let improved = false
+        for p in pos {
+            if n >= evals { break }
+            let old = getw(r, p.0, p.1)
+            let keep = old
+            for x in [-1, 0, 1] {
+                if x != old {
+                    setw(r, p.0, p.1, x)
+                    let l = wrong_cells(r, b, T) + nz(r)
+                    n = n + 1
+                    let take = l < cur
+                    if l == cur { take = rand_int(0, 99) < 10 }
+                    if take {
+                        if l < cur { improved = true }
+                        cur = l
+                        keep = x
+                    }
+                    setw(r, p.0, p.1, keep)
+                }
+            }
+            if cur < best_loss {
+                best_loss = cur
+                best = copy(r)
+            }
+        }
+        sweep = sweep + 1
+        print(format("  sweep {}: {} trials, wrong cells {}, weights {}", sweep, n, best_loss - nz(best), nz(best)))
+        save(best, out)
+        if best_loss - nz(best) == 0 && improved == false { break }
+        if improved == false {
+            r = copy(best)
+            for k in 0..3 {
+                let p = pos[rand_int(0, len(pos) - 1)]
+                setw(r, p.0, p.1, rand_int(-1, 1))
+            }
+            cur = wrong_cells(r, b, T) + nz(r)
+        }
+    }
+    return best
+}
+
+fn save(r: Rule, path: str) {
+    let s = format("{}\n", r.h)
+    for x in r.w1 { s = s + format("{} ", x) }
+    s = s + "\n"
+    for x in r.w2 { s = s + format("{} ", x) }
+    s = s + "\n"
+    for x in r.w3 { s = s + format("{} ", x) }
+    write_file(path, s + "\n")
+}
+
+fn _nums(s: str) -> list[int] {
+    let out: list[int] = []
+    for t in split(trim(s), " ") {
+        if t != "" { push(out, parse_int(t)) }
+    }
+    return out
+}
+
+fn load(path: str) -> Rule {
+    let ls = split(read_file(path), "\n")
+    return Rule { h: parse_int(trim(ls[0])), w1: _nums(ls[1]), w2: _nums(ls[2]), w3: _nums(ls[3]) }
+}
+
+# the rule as a wire circuit: inputs s, ink, up, down, left, right; constant cells 1 and 3
+fn circuit(r: Rule) -> (wire.Circuit, list[int]) {
+    let c = wire.w_new()
+    let ins: list[int] = [0, wire.w_const(c, 3)]
+    for i in 0..6 { push(ins, wire.w_input(c)) }
+    let as: list[int] = []
+    for j in 0..r.h {
+        let terms: list[(int, int)] = []
+        for i in 0..NIN {
+            if r.w1[i * r.h + j] != 0 { push(terms, (ins[i], r.w1[i * r.h + j])) }
+        }
+        push(as, wire.w_relu(c, wire.w_lin(c, terms, 0)))
+    }
+    let terms: list[(int, int)] = []
+    for j in 0..r.h {
+        if r.w2[j] != 0 { push(terms, (as[j], r.w2[j])) }
+    }
+    for i in 0..NIN {
+        if r.w3[i] != 0 { push(terms, (ins[i], r.w3[i])) }
+    }
+    let pre = wire.w_lin(c, terms, 0)
+    return (c, [wire.w_min(c, wire.w_max(c, pre, wire.w_const(c, 0)), wire.w_const(c, 1))])
+}
+
+fn main() {
+    let a = args()
+    let tr = digits_lib.read_set("train")
+    if a[0] == "train" {
+        let h = parse_int(a[1])
+        let T = parse_int(a[2])
+        let nimg = parse_int(a[3])
+        let evals = parse_int(a[4])
+        let seed = parse_int(a[5])
+        let b = batch_of(tr, 0, nimg)
+        let t0 = clock_ns()
+        let r = train(rand_rule(h, seed), b, T, evals, seed, a[6])
+        print(format("trained in {} s: {} / {} training images exactly right after {} passes; {} weights",
+                     (clock_ns() - t0) / 1000000000, right_images(r, b, T), nimg, T, nz(r)))
+        save(r, a[6])
+        return ()
+    }
+    let r = load(a[1])
+    if a[0] == "passes" {
+        let v = batch_of(tr, 50000, 60000)
+        for n in [1, 2, 4, 8, 12, 16, 20, 24, 30, 40, 60] {
+            print(format("  {} passes: {} / 10000 validation images exactly right, {} wrong cells", n, right_images(r, v, n),
+                         wrong_cells(r, v, n)))
+        }
+        return ()
+    }
+    if a[0] == "decompile" {
+        let (c, outs) = circuit(r)
+        let raw = dc.dc_from_net(wire.w_compile(c), outs)
+        let ins: list[dc.InSpec] = []
+        for nm in INAMES { push(ins, dc.dc_in(nm, 0, 1)) }
+        let d = dc.dc_decompile(raw, ins, "fill_step", dc.dc_opts())
+        print(d.source)
+        let pts = dc.dc_points(ins, 64, 1)
+        print(format("lifted forms equal the rule on {} / {} inputs (all of them)", dc.dc_lift_check(raw, ins, pts, dc.dc_opts()), len(pts)))
+    }
+}
+
+main()
