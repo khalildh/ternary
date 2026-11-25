@@ -1,0 +1,11 @@
+# Entries for compiling examples/trit_update.tern's in-place update (appended to a copy of that file by
+# tests/test_tlower.py): W is the packed view of a trits value, st its state; the steps write W, st.acc[0],
+# st.r2[0] and st.s in place, as the interpreter shares them. Not a program on its own.
+
+fn w_tu2(w, G1, G2, eta, gamma, seed) {
+    let W = packed(to_trits(w))
+    let st = state(W, seed)
+    let f1 = update(W, st, G1, eta, gamma)
+    let f2 = update(W, st, G2, eta, gamma)
+    return (W, st.acc[0], st.r2[0], tensor_of(st.s), f1, f2)
+}
