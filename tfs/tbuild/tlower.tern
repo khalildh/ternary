@@ -82,7 +82,11 @@ let writes: list[Wr] = []
 let in_body = false
 let start_env: map[str, Val] = map_new()
 let wline = 0
-let curmod = ""                          # the module prefix of the code being lowered ("" the main file, "IP." ...)                            # the entry loop's source line (for the harness's trace of the interpreter)
+let curmod = ""                          # the module prefix of the code being lowered ("" the main file, "IP." ...)
+let trace: list[(str, SX)] = []          # the current function's lets and assignments so far, in order (case splits)
+let in_case = false                      # lowering under a case of a split (its gates are only for intervals)
+let tquot: map[str, (str, str, L.IV)] = map_new()   # tensor q = floordiv(a, b): q's wires -> (a's, b's, remainder)
+let MAX_CASES = 256                            # the entry loop's source line (for the harness's trace of the interpreter)
 
 fn _z() -> rational { return rational(0) }
 
@@ -142,8 +146,80 @@ fn _load(pr: Prog, src: str, file: str, prefix: str) {
             let none: map[str, Val] = map_new()
             let v = _expr(pr, sexpr.field(s, 1), none, 0)
             if _isc(v.f) { map_set(pr.glob, prefix + sexpr.str_of(sexpr.field(s, 0)), v.f.k) }
+        } else if k == "Let" {
+            # a configuration flag from the environment (`let GPU = env("TERN_DEVICE") == "gpu" | ...`): decided
+            # now, as the interpreter decides it when the program starts (0 / 1)
+            match _ct_logic(pr, sexpr.field(s, 1)) {
+                Some(b) => map_set(pr.glob, prefix + sexpr.str_of(sexpr.field(s, 0)), b)
+                None => ()
+            }
         }
     }
+}
+
+# a logic expression of string comparisons of literals and env(...) and of flags already decided: 0 / 1
+fn _ct_logic(pr: Prog, x: SX) -> Option[int] {
+    let k = sexpr.kind(x)
+    if k == "Name" {
+        return match map_get(pr.glob, curmod + sexpr.str_of(sexpr.field(x, 0))) {
+            Some(v) => _bool01(v)
+            None => None
+        }
+    }
+    if k == "Unary" && sexpr.str_of(sexpr.field(x, 0)) == "-" {
+        return match _ct_logic(pr, sexpr.field(x, 1)) {
+            Some(b) => Some(1 - b)
+            None => None
+        }
+    }
+    if k != "Binary" { return None }
+    let op = sexpr.str_of(sexpr.field(x, 0))
+    if op == "==" || op == "!=" {
+        let a = _ct_str(sexpr.field(x, 1))
+        let b = _ct_str(sexpr.field(x, 2))
+        if a.0 == false || b.0 == false { return None }
+        if (a.1 == b.1) == (op == "==") { return Some(1) }
+        return Some(0)
+    }
+    if op == "&" || op == "&&" || op == "|" || op == "||" {
+        let a = _ct_logic(pr, sexpr.field(x, 1))
+        let b = _ct_logic(pr, sexpr.field(x, 2))
+        return match (a, b) {
+            (Some(p), Some(q)) => _ct_and_or(op, p, q)
+            _ => None
+        }
+    }
+    return None
+}
+
+fn _bool01(v: int) -> Option[int] {
+    if v == 0 || v == 1 { return Some(v) }
+    return None
+}
+
+fn _ct_and_or(op: str, p: int, q: int) -> Option[int] {
+    if op == "&" || op == "&&" { return Some(p * q) }
+    return Some(max(p, q))
+}
+
+# a string literal or env("NAME"): (known, value)
+fn _ct_str(x: SX) -> (logic, str) {
+    if sexpr.kind(x) == "Literal" {
+        match sexpr.field(x, 0) {
+            SStr(s) => { return (true, s) }
+            _ => ()
+        }
+    }
+    if sexpr.kind(x) == "Call" && sexpr.kind(sexpr.field(x, 0)) == "Name" && sexpr.str_of(sexpr.field(sexpr.field(x, 0), 0)) == "env" {
+        let a = sexpr.items(sexpr.field(x, 1))
+        if len(a) == 1 && sexpr.kind(a[0]) == "Literal" {
+            match sexpr.field(a[0], 0) {
+                SStr(nm) => { return (true, env(nm)) }
+                _ => ()
+            }
+        }
+    }
+    return (false, "")
 }
 
 # the importing file's directory, then TERN_PATH, then the standard library
@@ -788,6 +864,7 @@ fn _stmt(pr: Prog, fr: Frame, x: SX, st: St, depth: int) -> St {
         let v = _val(pr, sexpr.field(x, 1), st.env, depth)
         if _is_region(v) { _die(format("{}: a region can't be bound to another name", _at(x))) }
         map_set(st.env, name, v)
+        push(trace, (name, sexpr.field(x, 1)))
         return st
     }
     if k == "LetPat" {
@@ -854,6 +931,11 @@ fn _stmt(pr: Prog, fr: Frame, x: SX, st: St, depth: int) -> St {
         if len(v.w.s) > 1 || (len(v.w.s) == 1 && v.w.s[0] != n) { _die(format("{}: assign of shape {} into {} cells", _at(x), v.w.s, n)) }
         _write(pr, r, sexpr.field(dst, 1), n, v, st, depth, x)
         return st
+    }
+    if k == "Call" && sexpr.kind(sexpr.field(x, 0)) == "Name" && sexpr.str_of(sexpr.field(sexpr.field(x, 0), 0)) == "panic" {
+        # the interpreter stops: in the circuit, reaching it (the path's conditions, under the enable) counts into dom
+        _check(_k(0), st.conj)
+        return St { env: st.env, conj: st.conj, dead: false }
     }
     if k == "Call" {
         let callee = sexpr.field(x, 0)
@@ -1011,10 +1093,38 @@ fn _val(pr: Prog, x: SX, env: map[str, Val], depth: int) -> Val {
     }
     if k == "Binary" {
         let op = sexpr.str_of(sexpr.field(x, 0))
+        if op == "&" | op == "|" {
+            # on trit tensors: elementwise min / max (tern's Kleene and / or)
+            let la = _val(pr, sexpr.field(x, 1), env, depth)
+            if _is_tensor(la) {
+                let ta = _as_t(la, x)
+                let tb = _operand(_val(pr, sexpr.field(x, 2), env, depth), ta.dt, false, x)
+                if op == "&" { return VT(T { x: L.minimum(ta.x, tb), dt: ta.dt }) }
+                return VT(T { x: L.maximum(ta.x, tb), dt: ta.dt })
+            }
+        }
         if op == "&&" | op == "&" | op == "||" | op == "|" { return VI(_v(_logic(pr, x, op, env, depth))) }
         let av = _val(pr, sexpr.field(x, 1), env, depth)
-        let bv = _val(pr, sexpr.field(x, 2), env, depth)
+        let rx = sexpr.field(x, 2)
+        if op == "-" && (_is_tensor(av) || _is_int(av)) && sexpr.kind(rx) == "Binary" && sexpr.str_of(sexpr.field(rx, 0)) == "*" {
+            # a - q b with q = floordiv(a, b): the division's remainder (no product, the interval [0, b - 1])
+            let f1 = _val(pr, sexpr.field(rx, 1), env, depth)
+            let f2 = _val(pr, sexpr.field(rx, 2), env, depth)
+            match _tremainder(av, f1, f2) {
+                Some(r) => { return r }
+                None => ()
+            }
+            match _tremainder(av, f2, f1) {
+                Some(r) => { return r }
+                None => ()
+            }
+            if _is_tensor(f1) || _is_tensor(f2) {
+                return VT(_tbin_g(pr, "-", av, VT(_tbin_g(pr, "*", f1, f2, rx, env, depth)), x, env, depth))
+            }
+        }
+        let bv = _val(pr, rx, env, depth)
         if op == "@" {
+            if in_case { _die(format("{}: a case split over a matrix product is not supported", _at(x))) }
             let m = _tmatmul(_as_t(av, x), _as_t(bv, x), x)
             return _reduced(m.x, m.dt, x)
         }
@@ -1023,7 +1133,7 @@ fn _val(pr: Prog, x: SX, env: map[str, Val], depth: int) -> Val {
             if op == "-" { return VW(_wsub(_wval(av, x), _wval(bv, x), x)) }
             _die(format("{}: {} on int128 values is not supported", _at(x), op))
         }
-        if _is_tensor(av) || _is_tensor(bv) { return VT(_tbin(op, av, bv, x)) }
+        if _is_tensor(av) || _is_tensor(bv) { return VT(_tbin_g(pr, op, av, bv, x, env, depth)) }
         let a = _vi(av, x)
         let b = _vi(bv, x)
         if op == "-" {
@@ -1415,7 +1525,11 @@ fn _call(pr: Prog, name: str, args: list[Val], depth: int) -> Val {
     let fr = Frame { rets: none }
     let noconj: list[F] = []
     curmod = pr.fmod[fi]
+    let tsaved = trace
+    let nt: list[(str, SX)] = []
+    trace = nt
     let st = _block(pr, fr, sexpr.field(f, 2), St { env: env, conj: noconj, dead: false }, depth)
+    trace = tsaved
     curmod = saved
     if st.dead == false { _die(format("{} can end without a return", name)) }
     return _rets(fr)
@@ -1677,6 +1791,13 @@ fn _note_viol(v: L.IV) {
 
 fn _tcall(pr: Prog, name: str, argx: list[SX], env: map[str, Val], depth: int, at: SX) -> Val {
     let n = len(argx)
+    if name == "tensor" && sexpr.kind(argx[0]) == "ListLit" && _lit_consts(pr, argx[0]) == false {
+        # a rank-1 literal of ints that are wires: their stack, cast into the dtype
+        let dt = _strlit(argx[1], at)
+        let xs: list[L.IV] = []
+        for e in sexpr.items(sexpr.field(argx[0], 0)) { push(xs, _tsat(_scal_iv(_expr(pr, e, env, depth), "int64", true), dt).x) }
+        return VT(T { x: L.stack(xs, 0), dt: dt })
+    }
     if name == "tensor" {
         let vals: list[int] = []
         let shape: list[int] = []
@@ -1790,15 +1911,36 @@ fn _tcall(pr: Prog, name: str, argx: list[SX], env: map[str, Val], depth: int, a
             if d > 0 && a.lo >= _z() && bit_and(d, d - 1) == 0 && BITCACHE {
                 return VT(_tsat(_tshr_bits(a, big.bitlen(rational(d)) - 1), dt))
             }
+            if d > 0 && a.lo >= _z() {
+                let (q, r) = L.udiv_c(a, d)
+                map_set(tquot, _wkey_iv(q), (_wkey_iv(a), format("k{}", d), r))
+                return VT(_tsat(q, dt))
+            }
             if d > 0 { return VT(_tsat(L.fdiv_c(a, d), dt)) }
             return VT(_tsat(L.fdiv_c(L.neg(a), 0 - d), dt))
         }
         if a.lo < rational(0) || b.lo < rational(1) {
             _die(format("{}: floordiv by a tensor needs a >= 0 and b >= 1 (intervals [{}, {}], [{}, {}])", _at(at), a.lo, a.hi, b.lo, b.hi))
         }
-        return VT(_tsat(L.udivq(a, b, -1), dt))
+        if big.fdiv(a.hi, b.lo) >= big.pow2(62) && b.lo == rational(1) {
+            # a quotient of 63 bits (a / 1 with a up to 2^62): lo.tern's restoring division can't form its top trial
+            # divisor; b = 1 is taken apart: a [b = 1] + floor(a / max(b, 2)) [b != 1]
+            let b2 = L.maxk(b, 2)
+            let (q2, r2) = L.udiv(a, b2, -1)
+            let one = L.eq(b, 1)
+            let q = L.iv(L.select(one, L.bc(a, nd.bshape(a.w.s, b.w.s)), q2).w, _z(), a.hi)
+            let r = L.iv(L.select(one, L.zeros(r2.w.s), r2).w, _z(), r2.hi)
+            map_set(tquot, _wkey_iv(q), (_wkey_iv(a), _wkey_iv(b), r))
+            return VT(_tsat(q, dt))
+        }
+        let (q, r) = L.udiv(a, b, -1)
+        map_set(tquot, _wkey_iv(q), (_wkey_iv(a), _wkey_iv(b), r))
+        return VT(_tsat(q, dt))
     }
     let t = _as_t(av, at)
+    if in_case && has(["tsum", "tmax", "tmin", "take", "reshape", "transpose"], name) {
+        _die(format("{}: a case split over {} (it mixes elements) is not supported", _at(at), name))
+    }
     if name == "abs" { return VT(_tsat(L.absval(t.x), t.dt)) }
     if name == "sign" { return VT(T { x: L.sign(t.x), dt: t.dt }) }
     if name == "clamp" {
@@ -1815,7 +1957,7 @@ fn _tcall(pr: Prog, name: str, argx: list[SX], env: map[str, Val], depth: int, a
             let s = _as_t(sv, at).x
             if s.lo < rational(0) || s.hi > rational(62) { _die(format("{}: {} by a tensor needs shifts in [0, 62]", _at(at), name)) }
             if name == "rshr" { return VT(_tsat(L.rshr_v(t.x, s), t.dt)) }
-            return VT(_tsat(L.shl_v(t.x, s), t.dt))
+            return VT(_tsat(_shl_v_g(pr, t.x, s, at, env, depth), t.dt))
         }
         let sf = _vi(sv, at).f
         if _isc(sf) == false {
@@ -1823,7 +1965,7 @@ fn _tcall(pr: Prog, name: str, argx: list[SX], env: map[str, Val], depth: int, a
             let siv = _mat(sf)
             if siv.lo < rational(0) || siv.hi > rational(62) { _die(format("{}: {} by an int needs a shift in [0, 62]", _at(at), name)) }
             if name == "rshr" { return VT(_tsat(L.rshr_v(t.x, siv), t.dt)) }
-            let r = _tsat(L.shl_v(t.x, siv), t.dt)
+            let r = _tsat(_shl_v_g(pr, t.x, siv, at, env, depth), t.dt)
             if _all_ones(t.x) { map_set(pow2of, _wkey_iv(r.x), sf) }
             return VT(r)
         }
@@ -1834,6 +1976,11 @@ fn _tcall(pr: Prog, name: str, argx: list[SX], env: map[str, Val], depth: int, a
             return VT(_tsat(L.rshr_c(t.x, s), t.dt))
         }
         if s > 62 { _die(format("{}: shl by {} passes the bound", _at(at), s)) }
+        let p2 = big.pow2(s)
+        if _over(t.x.lo * p2, t.x.hi * p2) {
+            let (lo, hi) = _case_hull(pr, at, env, depth, t.x.lo * p2, t.x.hi * p2)
+            return VT(_tsat(L.iv(O.mulc(t.x.w, bit_shl(1, s)), lo, hi), t.dt))
+        }
         return VT(_tsat(L.mulc(t.x, bit_shl(1, s)), t.dt))
     }
     if name == "isqrt" { return VT(T { x: L.isqrt(_tassume(t.x, rational(0), t.x.hi)), dt: t.dt }) }
@@ -1995,6 +2142,17 @@ fn _floor_shift_clamp(pr: Prog, argx: list[SX], env: map[str, Val], depth: int, 
     return Some(VT(T { x: PT.clamp_shr(x.x, _mat(sf), lo, hi), dt: x.dt }))
 }
 
+# a list literal (nested) whose elements all fold to constants
+fn _lit_consts(pr: Prog, x: SX) -> logic {
+    if sexpr.kind(x) == "ListLit" {
+        for e in sexpr.items(sexpr.field(x, 0)) {
+            if _lit_consts(pr, e) == false { return false }
+        }
+        return true
+    }
+    return _folds(pr, x)
+}
+
 fn _ints(vals: list[int]) -> ints {
     let d = ints_zeros(len(vals))
     for i in 0..len(vals) { d[i] = vals[i] }
@@ -2033,6 +2191,317 @@ fn _ttake(tb: T, idx: T, at: SX) -> T {
     }
     let out = L.lin(terms)
     return T { x: L.iv(out.w, tb.x.lo, tb.x.hi), dt: tb.dt }
+}
+
+# ---- relational bounds by case splits -----------------------------------------------------------
+#
+# An op whose interval, computed from its operands' intervals, passes 3 * 2^61 may still be bounded: its operands are
+# related. In int_params.mult, j = bitlen(r1 - 1) - 32 and q = floor(2^62 / r1), so q 2^j < 2^31 though q < 2^62 and
+# j <= 12; in iln, k = bitlen(S) - 1 and S 2^(30 - k) < 2^31. Such an op's interval is found by a case split on a
+# small-range variable s of the code before it, defined from a base b as bitlen(b +- c) +- c':
+#   - every value v of s's proved interval is a case (more than MAX_CASES: refused; never a subset);
+#   - in case v, s is v and b is narrowed to the values with bitlen(b +- c) = v -+ c' (an empty b: no element is in
+#     that case); the function's lets after b's are lowered again under the case, then the op's expression;
+#   - the op's interval is the hull of the cases' intervals.
+# That is sound for elementwise code: each element of the op's result depends on one element of s, which is in one
+# case. So a case run refuses ops that mix elements (reductions, products, gathers, reshapes, transposes).
+# The cases' gates are only for intervals: nothing reads them, and builder.finish drops them. The op itself is
+# emitted once, with the gates the plain lowering would emit, and the hull as its interval: one uniform circuit.
+
+fn _over(lo: rational, hi: rational) -> logic { return lo < _z() - big.LIM || hi > big.LIM }
+
+# the tensor op through the guard: the plain lowering where its interval fits, else the case split's hull
+fn _tbin_g(pr: Prog, op: str, av: Val, bv: Val, x: SX, env: map[str, Val], depth: int) -> T {
+    if op != "+" && op != "-" && op != "*" { return _tbin(op, av, bv, x) }
+    let dt = _dt_of(av, bv)
+    let a = _operand(av, dt, false, x)
+    let b = _operand(bv, dt, false, x)
+    let lo = _z()
+    let hi = _z()
+    if op == "+" {
+        lo = a.lo + b.lo
+        hi = a.hi + b.hi
+    } else if op == "-" {
+        lo = a.lo - b.hi
+        hi = a.hi - b.lo
+    } else {
+        let ps = [a.lo * b.lo, a.lo * b.hi, a.hi * b.lo, a.hi * b.hi]
+        lo = ps[0]
+        hi = ps[0]
+        for p in ps {
+            lo = big.bmin(lo, p)
+            hi = big.bmax(hi, p)
+        }
+    }
+    if _over(lo, hi) == false { return _tbin(op, av, bv, x) }
+    let (hlo, hhi) = _case_hull(pr, x, env, depth, lo, hi)
+    if op == "+" { return _tsat(L.iv(O.lin([(a.w, 1), (b.w, 1)]), hlo, hhi), dt) }
+    if op == "-" { return _tsat(L.iv(O.lin([(a.w, 1), (b.w, -1)]), hlo, hhi), dt) }
+    return _tsat(L.iv(_mul_w(a, b), hlo, hhi), dt)
+}
+
+# lo.tern mul's gates (one gate when an operand's sign is known, else two and a sum), without its interval
+fn _mul_w(a: L.IV, b: L.IV) -> nd.W {
+    if b.lo >= _z() { return O.gate([(a.w, 1)], [(b.w, 1)]) }
+    if a.lo >= _z() { return O.gate([(b.w, 1)], [(a.w, 1)]) }
+    if b.hi <= _z() { return O.gate([(a.w, -1)], [(b.w, -1)]) }
+    if a.hi <= _z() { return O.gate([(b.w, -1)], [(a.w, -1)]) }
+    let p = O.gate([(a.w, 1)], [(b.w, 1)])
+    let n = O.gate([(a.w, 1)], [(b.w, -1)])
+    return O.lin([(p, 1), (n, -1)])
+}
+
+# shl by a wire (lo.tern shl_v: x pow2(s)) through the guard
+fn _shl_v_g(pr: Prog, x: L.IV, s: L.IV, at: SX, env: map[str, Val], depth: int) -> L.IV {
+    let p0 = big.pow2(big.int_of(s.lo))
+    let p1 = big.pow2(big.int_of(s.hi))
+    let ps = [x.lo * p0, x.lo * p1, x.hi * p0, x.hi * p1]
+    let lo = ps[0]
+    let hi = ps[0]
+    for p in ps {
+        lo = big.bmin(lo, p)
+        hi = big.bmax(hi, p)
+    }
+    if _over(lo, hi) == false { return L.shl_v(x, s) }
+    let (hlo, hhi) = _case_hull(pr, at, env, depth, lo, hi)
+    return L.iv(_mul_w(x, L.pow2(s)), hlo, hhi)
+}
+
+# a - q b where q = floordiv(a, b) of tensors (or b a constant): the remainder
+fn _tremainder(av: Val, qv: Val, bv: Val) -> Option[Val] {
+    if _is_tensor(qv) == false { return None }
+    let q = _as_t(qv, SNil)
+    let a = match av {
+        VT(t) => t
+        VI(v) => T { x: _scal_iv(v, q.dt, false), dt: q.dt }
+        _ => q
+    }
+    let bkey = match bv {
+        VT(t) => _wkey_iv(t.x)
+        VI(v) => _kkey(v.f)
+        _ => "?"
+    }
+    return match map_get(tquot, _wkey_iv(q.x)) {
+        Some(e) => _trem_if(e, _wkey_iv(a.x), bkey, a.dt)
+        None => None
+    }
+}
+
+fn _kkey(f: F) -> str {
+    if _isc(f) { return format("k{}", f.k) }
+    return "?"
+}
+
+fn _trem_if(e: (str, str, L.IV), ak: str, bk: str, dt: str) -> Option[Val] {
+    let (ea, eb, r) = e
+    if ea == ak && eb == bk { return Some(VT(T { x: r, dt: dt })) }
+    return None
+}
+
+# the names an expression uses, and transitively the names their definitions in the trace use
+fn _names_in(x: SX, out: map[str, int]) {
+    if sexpr.kind(x) == "Name" { map_set(out, sexpr.str_of(sexpr.field(x, 0)), 1) }
+    match x {
+        SNode(_, _, _, fs, _) => { for y in fs { _names_in(y, out) } }
+        SList(xs) => { for y in xs { _names_in(y, out) } }
+        _ => ()
+    }
+}
+
+fn _def_index(nm: str) -> int {
+    let i = len(trace) - 1
+    while i >= 0 {
+        if trace[i].0 == nm { return i }
+        i = i - 1
+    }
+    return -1
+}
+
+# s's definition as bitlen(base + c) + c2: (base, c, c2), or ("", 0, 0)
+fn _bitlen_def(d: SX) -> (str, int, int) {
+    let e = d
+    let c2 = 0
+    if sexpr.kind(e) == "Binary" {
+        let op = sexpr.str_of(sexpr.field(e, 0))
+        let r = sexpr.field(e, 2)
+        if (op == "-" || op == "+") && sexpr.kind(r) == "Literal" {
+            c2 = _lit_int(r)
+            if op == "-" { c2 = 0 - c2 }
+            e = sexpr.field(e, 1)
+        }
+    }
+    if sexpr.kind(e) != "Call" || sexpr.kind(sexpr.field(e, 0)) != "Name" || sexpr.str_of(sexpr.field(sexpr.field(e, 0), 0)) != "bitlen" {
+        return ("", 0, 0)
+    }
+    let a = sexpr.items(sexpr.field(e, 1))[0]
+    let c = 0
+    if sexpr.kind(a) == "Binary" {
+        let op = sexpr.str_of(sexpr.field(a, 0))
+        let r = sexpr.field(a, 2)
+        if (op == "-" || op == "+") && sexpr.kind(r) == "Literal" {
+            c = _lit_int(r)
+            if op == "-" { c = 0 - c }
+            a = sexpr.field(a, 1)
+        }
+    }
+    if sexpr.kind(a) != "Name" { return ("", 0, 0) }
+    return (sexpr.str_of(sexpr.field(a, 0)), c, c2)
+}
+
+fn _lit_int(x: SX) -> int {
+    return match sexpr.field(x, 0) {
+        SInt(n) => n
+        _ => 0
+    }
+}
+
+fn _val_iv(v: Val, at: SX) -> (rational, rational) {
+    return match v {
+        VT(t) => (t.x.lo, t.x.hi)
+        VI(a) => (a.f.lo, a.f.hi)
+        _ => (_z(), _z() + rational(_die(format("{}: a case split's variable must be an int or an int tensor", _at(at)))))
+    }
+}
+
+# the hull of the op's (node's) intervals over the cases of a split (the top of this section); plo / phi: its plain
+# interval, for the error message
+fn _case_hull(pr: Prog, node: SX, env: map[str, Val], depth: int, plo: rational, phi: rational) -> (rational, rational) {
+    if in_case { _die(format("{}: an interval [{}, {}] past 3 * 2^61 within a case split", _at(node), plo, phi)) }
+    # the split variable: the latest name defined in the trace as bitlen(base + c) + c2 that the op depends on
+    let used: map[str, int] = map_new()
+    _names_in(node, used)
+    let i = len(trace) - 1
+    while i >= 0 {
+        if map_has(used, trace[i].0) { _names_in(trace[i].1, used) }
+        i = i - 1
+    }
+    let sv = ""
+    let si = -1
+    i = len(trace) - 1
+    while i >= 0 && sv == "" {
+        let (bn, _c, _c2) = _bitlen_def(trace[i].1)
+        if bn != "" && map_has(used, trace[i].0) && _def_index(trace[i].0) == i && map_has(env, trace[i].0) {
+            sv = trace[i].0
+            si = i
+        }
+        i = i - 1
+    }
+    if sv == "" {
+        _die(format("{}: the interval [{}, {}] passes 3 * 2^61, and there is no small-range variable (one defined as bitlen(x) +- c) to split it on", _at(node), plo, phi))
+    }
+    let (bn, bc, bc2) = _bitlen_def(trace[si].1)
+    let (slo, shi) = _val_iv(map_get_or(env, sv, VR(0)), node)
+    let ncase = big.int_of(shi - slo) + 1
+    if ncase > MAX_CASES {
+        _die(format("{}: the interval [{}, {}] passes 3 * 2^61; the split variable {} has {} values (more than {})", _at(node), plo, phi, sv, ncase, MAX_CASES))
+    }
+    let bi = _def_index(bn)                                  # (-1: a parameter)
+    # isolate the case runs: every memo and list they would touch is restored after
+    let s_memo = memo
+    let s_bmemo = bmemo
+    let s_viol = viol
+    let s_reads = reads
+    let s_writes = writes
+    let s_tbits = tbits
+    let s_pow2 = pow2of
+    let s_quot = quot
+    let s_tquot = tquot
+    let s_en = en
+    let s_trace = trace
+    in_case = true
+    let first = true
+    let hlo = _z()
+    let hhi = _z()
+    for v in big.int_of(slo)..big.int_of(shi) + 1 {
+        memo = map_new()
+        bmemo = map_new()
+        let nv: list[F] = []
+        viol = nv
+        tbits = map_new()
+        pow2of = map_new()
+        quot = map_new()
+        tquot = map_new()
+        let envv = _env_copy(env)
+        let ok = true
+        if map_has(envv, bn) {
+            # bitlen(b + c) = v - c2: |b + c| in [2^(v - c2 - 1), 2^(v - c2) - 1] (0 when v - c2 = 0)
+            let nbits = v - bc2
+            let (blo, bhi) = _val_iv(map_get_or(envv, bn, VR(0)), node)
+            let lo2 = _z()
+            let hi2 = _z()
+            if nbits < 0 {
+                ok = false
+            } else if nbits == 0 {
+                lo2 = rational(0 - bc)
+                hi2 = rational(0 - bc)
+            } else {
+                let m = big.pow2(nbits) - rational(1)
+                lo2 = big.bmax(blo, _z() - m - rational(bc))
+                hi2 = big.bmin(bhi, m - rational(bc))
+                # (the gap |b + c| < 2^(nbits - 1) is excluded only where b + c >= 0 everywhere)
+                if blo + rational(bc) >= _z() { lo2 = big.bmax(lo2, big.pow2(nbits - 1) - rational(bc)) }
+                if bhi + rational(bc) <= _z() { hi2 = big.bmin(hi2, rational(0 - bc) - big.pow2(nbits - 1)) }
+            }
+            lo2 = big.bmax(lo2, blo)
+            hi2 = big.bmin(hi2, bhi)
+            if lo2 > hi2 { ok = false }
+            if ok { map_set(envv, bn, _narrowed_val(map_get_or(envv, bn, VR(0)), lo2, hi2)) }
+        }
+        if ok {
+            map_set(envv, sv, _const_like(map_get_or(env, sv, VR(0)), v))
+            let nt: list[(str, SX)] = []
+            trace = nt
+            for j in bi + 1..len(s_trace) {
+                if j != si {
+                    let (nm, ast) = s_trace[j]
+                    map_set(envv, nm, _val(pr, ast, envv, depth))
+                }
+            }
+            let (clo, chi) = _val_iv(_val(pr, node, envv, depth), node)
+            if first {
+                hlo = clo
+                hhi = chi
+                first = false
+            } else {
+                hlo = big.bmin(hlo, clo)
+                hhi = big.bmax(hhi, chi)
+            }
+        }
+    }
+    in_case = false
+    memo = s_memo
+    bmemo = s_bmemo
+    viol = s_viol
+    reads = s_reads
+    writes = s_writes
+    tbits = s_tbits
+    pow2of = s_pow2
+    quot = s_quot
+    tquot = s_tquot
+    en = s_en
+    trace = s_trace
+    if first { _die(format("{}: no case of the split on {} is possible", _at(node), sv)) }
+    if _over(hlo, hhi) {
+        _die(format("{}: the interval [{}, {}] passes 3 * 2^61 even split on {} (hull [{}, {}])", _at(node), plo, phi, sv, hlo, hhi))
+    }
+    return (big.bmax(hlo, plo), big.bmin(hhi, phi))
+}
+
+# v with the interval [lo, hi] (only for a case run: no clip)
+fn _narrowed_val(v: Val, lo: rational, hi: rational) -> Val {
+    return match v {
+        VT(t) => VT(T { x: L.iv(t.x.w, lo, hi), dt: t.dt })
+        VI(a) => VI(_v(_fact(a.f, lo, hi)))
+        _ => v
+    }
+}
+
+# the constant c shaped like v (a tensor's shape and dtype, or an int)
+fn _const_like(v: Val, c: int) -> Val {
+    return match v {
+        VT(t) => VT(T { x: L.const(nd.full(t.x.w.s, c)), dt: t.dt })
+        _ => VI(_v(_k(c)))
+    }
 }
 
 # ---- wide ints (int128 tensors) ------------------------------------------------------------------
@@ -2316,7 +2785,7 @@ fn _wide_result(w: Wd) -> (str, list[int]) {
         if len(terms) > 0 { v = L.ivi(O.lin(terms), 0, bit_shl(1, LIMB) - 1) }
         for d in v.w.d { push(ws, d) }
     }
-    return (format("wide {} {}", nl, join(_strs(w.s), ",")), ws)
+    return (format("wide {} {}", nl, join(_strs(w.s), "x")), ws)
 }
 
 # an int128 parameter in [lo, hi]: limb registers of 36 bits (limb-major), the value's bits from them
@@ -2372,6 +2841,10 @@ fn _reset() {
     tbits = map_new()
     pow2of = map_new()
     quot = map_new()
+    tquot = map_new()
+    let ntr: list[(str, SX)] = []
+    trace = ntr
+    in_case = false
 }
 
 fn _reg_in(lo: int, hi: int) -> L.IV { return L.ivi(L.port([]), lo, hi) }
@@ -2682,7 +3155,7 @@ fn _next_addr(pr: Prog, ix: SX, next: map[str, Val], r: int, n: int) -> F {
 fn _result(v: Val) -> (str, list[int]) {
     return match v {
         VI(a) => ("int", [_wid(_mat(a.f))])
-        VT(t) => (format("tensor {} {}", t.dt, join(_strs(t.x.w.s), ",")), _wires(t.x))
+        VT(t) => (format("tensor {} {}", t.dt, join(_strs(t.x.w.s), "x")), _wires(t.x))
         VP(xs) => _tuple_result(xs)
         VW(w) => _wide_result(w)
         _ => ("", [_die("a region or a record as a result")])

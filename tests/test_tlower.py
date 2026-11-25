@@ -193,7 +193,7 @@ def test_tensor_sizes(tmp_path):
 
 def test_trainer_bound_refused(tmp_path):
     """qerr8 at the full int32 error range forms r * m up to 2^63: the build refuses it (it never wraps silently)."""
-    with pytest.raises(RuntimeError, match='beyond 2\\^62'):
+    with pytest.raises(RuntimeError, match='passes 3 \\* 2\\^61'):
         X.compile_tick(OPS, 'qerr8q', [('e', T_('int32', [2, 3])), ('seed', ('K', 1)), ('ctr', ('K', 7))], tmp_path,
                        fn=True)
 
@@ -292,7 +292,8 @@ def test_unit_sizes(tmp_path):
     out = harness.run_tern('tfs/tbuild/tlower_ucmp.tern', [tmp_path, 3, 2, 2, 19, 12, 39, 8], compiled=True,
                            env={'TERN_PATH': 'examples'})
     rows = [ln.split() for ln in out.strip().splitlines()[1:]]
-    assert [r[0] for r in rows] == ['decode', 'decode_v1', 'srm_row', 'normalizer', 'U_row']
+    assert [r[0] for r in rows] == ['decode', 'decode_v1', 'srm_row', 'normalizer', 'U_row', 'normalizer_as_written',
+                                    'U_row_as_written']
     for name, g, _e, h, _f in rows:
         assert int(g) <= 1.2 * int(h), (name, g, h)
 
@@ -333,11 +334,72 @@ def test_normalizer(tmp_path):
         assert [int(x) for x in g] == [K, S, nz.r2[0], nz.c], a
 
 
-def test_mult_as_written_refused(tmp_path):
-    """int_params.mult itself takes its int64 branch at these bounds, whose intermediates fit only by relations
-    intervals don't see (q 2^j, r1 2^-j): the build refuses it rather than build an unproved program"""
-    with pytest.raises(RuntimeError, match='beyond 2\\^62'):
-        X.compile_tick('tfs/tbuild/prog_norm.tern', 'normalizer', NORM_P, tmp_path, fn=True, env=_norm_env())
+def _norm_ref(a):
+    from tern import intref_params as PR
+    nz = PR.Normalizer(1)
+    nz.r2, nz.c = [a['r2'][0]], a['c']
+    nz.fold(nz.msq(np.asarray(a['G'], np.int64)))
+    (K, S), = nz.mult(1 << 16)
+    return [K, S, nz.r2[0], nz.c]
+
+
+def _norm_cases_wide(rng, k):
+    """r2 log-uniform over [0, 2^72): every bit length, so rms crosses 2^32 (mult's j > 0 and j <= 0) and its
+    powers of two; plus the edges"""
+    out = _norm_cases(rng, k)
+    for a in out:
+        b = rng.randint(0, 72)
+        a['r2'] = [rng.choice([rng.randint(0, 2**b), 2**b, max(2**b - 1, 0)])]
+    out.append(dict(G=np.zeros((1, 8), np.int64), r2=[0], c=0))
+    out.append(dict(G=np.full((1, 8), 2**31 - 1, np.int64), r2=[2**72 - 1], c=2**32 - 2**25))
+    out.append(dict(G=np.full((1, 8), -(2**31 - 1), np.int64), r2=[2**72 - 1], c=0))
+    return out
+
+
+def test_mult_as_written(tmp_path):
+    """int_params.mult as written (its int64 branch: q 2^j, 2^62 - q r1, r1 2^-j bounded by case splits on j):
+    the circuit equals the interpreter and intref_params.Normalizer, and equals the int128 form (normalizer_b)"""
+    p = X.compile_tick('tfs/tbuild/prog_norm.tern', 'normalizer', NORM_P, tmp_path / 'a', fn=True, env=_norm_env())
+    pb = X.compile_tick('tfs/tbuild/prog_norm.tern', 'normalizer_b', NORM_P, tmp_path / 'b', fn=True,
+                        env=_norm_env())
+    cases = _norm_cases_wide(random.Random(8), 80)
+    got = X.fn_lockstep(p, cases)
+    gotb = X.fn_lockstep(pb, cases)
+    for a, g, gb in zip(cases, got, gotb):
+        assert [int(x) for x in g] == _norm_ref(a) == [int(x) for x in gb], a
+
+
+def test_iln_as_written(tmp_path):
+    """examples/int_tensor.tern's iln, unchanged, over its whole domain 0 < S < 2^62 (the mantissa's shift
+    S 2^(30 - k) and the polynomial's products bounded by case splits on k = bitlen(S) - 1): equal to the interpreter
+    and to intref_train.iln"""
+    from tern import intref_train as RT
+    n = 4
+    p = X.compile_tick('examples/int_tensor.tern', 'iln', [('S', T_('int64', [n], 1, 2**62 - 1))], tmp_path, fn=True)
+    rng = random.Random(9)
+    cases = []
+    for _ in range(60):
+        v = []
+        for _ in range(n):
+            b = rng.randint(1, 62)
+            v.append(rng.choice([rng.randint(2**(b - 1), 2**b - 1), 2**(b - 1), 2**b - 1]))
+        cases.append(dict(S=np.array(v, np.int64)))
+    cases.append(dict(S=np.array([1, 2**62 - 1, 2**30, 2**30 - 1], np.int64)))
+    got = X.fn_lockstep(p, cases)
+    for a, g in zip(cases, got):
+        assert [int(x) for x in g] == [int(x) for x in RT.iln(a['S'])], a
+
+
+@pytest.mark.parametrize('src,msg', [
+    ('fn f(x) {\n    return x * x * x * x\n}\n', 'no small-range variable'),
+    ('fn f(x) {\n    let k = bitlen(x) - 1\n    let m = tmax(x)\n    return shl(x, 61 - k) + m\n}\n', 'mixes elements'),
+])
+def test_case_split_refusals(tmp_path, src, msg):
+    """a product past 2^62 with nothing to split on is refused; so is a split over code that mixes elements"""
+    f = tmp_path / 'r.tern'
+    f.write_text(src)
+    with pytest.raises(RuntimeError, match=msg):
+        X.compile_tick(f, 'f', [('x', T_('int64', [3], 1, 2**20))], tmp_path / 'out', fn=True)
 
 
 def test_mult_b_equals_mult():
@@ -359,3 +421,23 @@ def test_mult_b_equals_mult():
     assert r.returncode == 0, r.stderr[-2000:]
     lines = r.stdout.strip().splitlines()
     assert len(lines) == len(cases) and all(ln.startswith('true') for ln in lines), lines[:3]
+
+
+TRAINER = [  # (file, function, params): trainer functions that compile unchanged, at their callers' bounds
+    ('examples/int_tensor.tern', 'rdivs', [('a', T_('int64', [4], -10**9, 10**9)), ('b', (1, 1000))]),
+    ('examples/int_tensor.tern', 'sat32', [('x', T_('int64', [2, 3], -2**62, 2**62))]),
+    ('examples/int_tensor.tern', 'pow2t', [('s', T_('int64', [4], 0, 62))]),
+    ('examples/int_params.tern', 'fdiv', [('a', (0, 2**32)), ('b', ('K', 128))]),
+    ('examples/int_params.tern', 'finish16', [('v', T_('int64', [2, 8], -2**32, 2**32)),
+                                              ('h', T_('int64', [2, 8], 0, 2**32 - 1)),
+                                              ('e', T_('int64', [2], 1, 2**39 - 1))]),
+]
+
+
+@pytest.mark.parametrize('case', TRAINER, ids=lambda c: c[1])
+def test_trainer_unchanged(case, tmp_path):
+    """the trainer's own tern functions, unchanged (finish16: data-dependent ifs over tensor maxima, a panic as a dom
+    check, trit-tensor &), equal to the interpreter"""
+    src, fn, params = case
+    p = X.compile_tick(src, fn, params, tmp_path, fn=True)
+    X.fn_lockstep(p, _draws(params, random.Random(fn)))

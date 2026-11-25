@@ -151,9 +151,11 @@ fn norm_ins() -> list[T.Spec] {
             T.spec("c", 0, "", none, 0, bit_shl(1, 32) - bit_shl(1, 25))]
 }
 
-fn tl_norm() -> (int, int, int) {
+fn tl_norm() -> (int, int, int) { return tl_norm_f("normalizer_b") }
+
+fn tl_norm_f(fname: str) -> (int, int, int) {
     let pr = T.parse_prog(read_file("tfs/tbuild/prog_norm.tern"), "tfs/tbuild/prog_norm.tern")
-    return T.save(T.build_fn(pr, "normalizer_b", norm_ins()), dir)
+    return T.save(T.build_fn(pr, fname, norm_ins()), dir)
 }
 
 fn hand_norm() -> (int, int, int) {
@@ -194,3 +196,6 @@ let x3 = tl_norm()
 let y3 = hand_norm()
 print("normalizer", x3.0, x3.2, y3.0, y3.2)
 print("U_row", x2.0 + x3.0, x2.2 + x3.2, y2.0 + y3.0, y2.2 + y3.2)
+let x4 = tl_norm_f("normalizer")
+print("normalizer_as_written", x4.0, x4.2, y3.0, y3.2)
+print("U_row_as_written", x2.0 + x4.0, x2.2 + x4.2, y2.0 + y3.0, y2.2 + y3.2)

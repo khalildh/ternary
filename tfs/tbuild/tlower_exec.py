@@ -355,7 +355,7 @@ def _cells(t):
     if t.startswith('tuple('):
         return sum(_cells(e) for e in _split_top(t))
     f = t.split(';')
-    size = int(np.prod([int(x) for x in f[2].split(',') if x])) if len(f) > 2 and f[2] else 1
+    size = int(np.prod([int(x) for x in f[2].split('x') if x])) if len(f) > 2 and f[2] else 1
     if f[0] == 'int':
         return 1
     if f[0] == 'tensor':
@@ -418,7 +418,7 @@ def fn_lockstep(prog, cases):
             assert dt == 'int128', (dt, rt)
         elif rt[0] == 'tensor':
             assert dt == rt[1], (dt, rt)
-            assert shape == tuple(int(x) for x in rt[2].split(',') if x), (shape, rt)
+            assert shape == tuple(int(x) for x in rt[2].split('x') if x), (shape, rt)
         else:
             assert dt is None, (dt, rt)
         assert g == want, (prog['entry'], args, g, want)
