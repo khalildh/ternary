@@ -38,10 +38,20 @@ for i in 3..len(a) {
         let p = split(v, ":")
         let shape: list[int] = []
         for d in split(p[2], "x") { push(shape, parse_int(d)) }
-        let (lo, hi) = T.drange(p[1])
+        let lo = 0
+        let hi = 0
+        if p[1] != "int128" {
+            let (dl, dh) = T.drange(p[1])
+            lo = dl
+            hi = dh
+        }
         if len(p) > 3 {
             lo = parse_int(p[3])
-            hi = parse_int(p[4])
+            if starts_with(p[4], "p") {
+                hi = 0 - parse_int(substr(p[4], 1, len(p[4])))        # p72: 2^72 - 1 (an int128 bound past tern's int)
+            } else {
+                hi = parse_int(p[4])
+            }
         }
         push(spec, T.spec(kv[0], 2, p[1], shape, lo, hi))
     } else {

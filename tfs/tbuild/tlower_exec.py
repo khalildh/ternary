@@ -35,7 +35,7 @@ def _param_arg(n, p):
     return f'{n}={p[0]}:{p[1]}'
 
 
-def compile_tick(src, entry, params, out_dir, compiled=True, timeout=900, fn=False):
+def compile_tick(src, entry, params, out_dir, compiled=True, timeout=900, fn=False, env=None):
     """params: [(name, (lo, hi))] for ints, [(name, ('@', size, lo, hi))] for regions, [(name, ('T', dtype, shape
     [, lo, hi]))] for tensors, in the entry's order. fn: entry is a plain function (one tick, its value)."""
     Path(out_dir).mkdir(parents=True, exist_ok=True)
@@ -46,11 +46,12 @@ def compile_tick(src, entry, params, out_dir, compiled=True, timeout=900, fn=Fal
         cmd = [str(_cli_binary()), *args]
     else:
         cmd = [sys.executable, '-m', 'tern', str(CLI), *args]
-    r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=timeout)
+    r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=timeout, env=env)
     if r.returncode:
         raise RuntimeError(f'tlower failed:\n{r.stdout[-3000:]}\n{r.stderr[-3000:]}')
     prog = load(out_dir)
     prog['src'], prog['entry'], prog['params'] = Path(src), entry, params
+    prog['tern_path'] = (env or {}).get('TERN_PATH', '')
     prog['log'] = r.stdout.strip()
     return prog
 
@@ -191,7 +192,12 @@ class TickExec:
 
     def set_reg(self, name, v):
         a = self.ri[name]
-        self.regs[a:a + self.rsize[name]] = np.asarray(v, np.int64).reshape(-1)
+        n = self.rsize[name]
+        flat = np.asarray(v, dtype=object).reshape(-1)
+        if len(flat) < n:                                    # an int128: limb-major 36-bit limbs
+            nl = n // len(flat)
+            flat = [(int(x) >> (36 * j)) & ((1 << 36) - 1) for j in range(nl) for x in flat]
+        self.regs[a:a + n] = np.asarray([int(x) for x in flat], np.int64)
 
 
 def run_ticks(prog, args, mem=None, max_ticks=None):
@@ -293,6 +299,14 @@ def lockstep(prog, args, mem=None):
 def _tern_value(n, p, v):
     if p[0] == 'K':
         return str(int(p[1]))
+    if p[0] == 'T' and p[1] == 'int128':                   # 36-bit limbs (literals stop at INT_MAX)
+        a = [int(x) for x in np.asarray(v, dtype=object).reshape(-1)]
+        sh = list(p[2])
+        def lim(j):
+            return f'cast(tensor([{", ".join(str((x >> (36 * j)) & ((1 << 36) - 1)) for x in a)}], "int64"), "int128")'
+        nl = max(1, -(-max(int(x).bit_length() for x in a) // 36)) if a else 1
+        e = ' + '.join(f'shl({lim(j)}, {36 * j})' for j in range(nl))
+        return f'reshape({e}, {sh})'
     if p[0] == 'T':
         a = np.asarray(v, np.int64).reshape(p[2])
         return f'reshape(tensor([{", ".join(str(int(x)) for x in a.reshape(-1))}], "{p[1]}"), {list(p[2])})'
@@ -311,6 +325,65 @@ def _parse_value(text):
     return m.group(1), shape, [int(x) for x in re.findall(r'-?\d+', m.group(3))]
 
 
+def _tern_env(prog):
+    """TERN_PATH with the source's own directory (the interpreter runs a copy elsewhere) and the caller's"""
+    import os
+    e = dict(os.environ)
+    extra = [str((ROOT / d).resolve()) for d in prog.get('tern_path', '').split(os.pathsep) if d]
+    e['TERN_PATH'] = os.pathsep.join(x for x in [str((ROOT / prog['src']).resolve().parent), *extra,
+                                                 e.get('TERN_PATH', '')] if x)
+    return e
+
+
+def _split_top(t):
+    """the elements of 'tuple(a,b(c,d),...)' at the top level"""
+    inner, out, depth, cur = t[t.index('(') + 1:-1], [], 0, ''
+    for ch in inner:
+        if ch == ',' and depth == 0:
+            out.append(cur)
+            cur = ''
+            continue
+        depth += (ch == '(') - (ch == ')')
+        cur += ch
+    if cur:
+        out.append(cur)
+    return out
+
+
+def _cells(t):
+    """the number of result cells of a type (an element of a tuple type: ';'-separated fields)"""
+    if t.startswith('tuple('):
+        return sum(_cells(e) for e in _split_top(t))
+    f = t.split(';')
+    size = int(np.prod([int(x) for x in f[2].split(',') if x])) if len(f) > 2 and f[2] else 1
+    if f[0] == 'int':
+        return 1
+    if f[0] == 'tensor':
+        return size
+    return int(f[1]) * size
+
+
+def _combine1(t, flat):
+    if t.startswith('tuple('):
+        out, at = [], 0
+        for e in _split_top(t):
+            n = _cells(e)
+            out += _combine1(e, flat[at:at + n])
+            at += n
+        return out
+    f = t.split(';')
+    if f[0] == 'wide':
+        nl = int(f[1])
+        m = len(flat) // nl
+        return [sum(int(flat[j * m + i]) << (36 * j) for j in range(nl)) for i in range(m)]
+    return list(flat)
+
+
+def _combine(rt, flat):
+    """the circuit's result cells as the interpreter prints the value: int128 limbs joined"""
+    return _combine1(';'.join(rt), flat)
+
+
 def fn_lockstep(prog, cases):
     """A function compiled with fn=True against the interpreter, on each argument dict of cases: equal value (dtype,
     shape, elements), dom 0, no executor fault. One interpreter run for all cases. Returns the values (flat)."""
@@ -322,7 +395,7 @@ def fn_lockstep(prog, cases):
         o = ex.tick()
         assert not ex.faults.any(), dict(zip(FAULTS, ex.faults.tolist()))
         assert int(ex.regs[ex.ri['dom']]) == 0, ('dom', args)
-        got.append(np.asarray(o['result'], np.int64).reshape(-1).tolist())
+        got.append(_combine(prog['rtype'], np.asarray(o['result'], np.int64).reshape(-1).tolist()))
     src = prog['src'].read_text() + '\n'
     for args in cases:
         call = ', '.join(_tern_value(n, p, args.get(n)) for n, p in prog['params'])
@@ -330,7 +403,8 @@ def fn_lockstep(prog, cases):
     with tempfile.TemporaryDirectory(prefix='tlower_') as d:
         f = Path(d) / prog['src'].name
         f.write_text(src)
-        r = subprocess.run([sys.executable, '-m', 'tern', str(f)], cwd=ROOT, capture_output=True, text=True, timeout=600)
+        r = subprocess.run([sys.executable, '-m', 'tern', str(f)], cwd=ROOT, capture_output=True, text=True, timeout=600,
+                           env=_tern_env(prog))
     if r.returncode:
         raise RuntimeError(f'interpreter failed:\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}')
     lines = [ln[2:] for ln in r.stdout.splitlines() if ln.startswith('= ')]
@@ -338,8 +412,10 @@ def fn_lockstep(prog, cases):
     rt = prog['rtype']
     for args, g, line in zip(cases, got, lines):
         dt, shape, want = _parse_value(line)
-        if rt[0] == 'tuple':
+        if rt[0].startswith('tuple('):
             assert dt == 'tuple', (dt, rt)
+        elif rt[0] == 'wide':
+            assert dt == 'int128', (dt, rt)
         elif rt[0] == 'tensor':
             assert dt == rt[1], (dt, rt)
             assert shape == tuple(int(x) for x in rt[2].split(',') if x), (shape, rt)

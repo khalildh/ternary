@@ -286,9 +286,75 @@ def test_srm_row(tmp_path):
 
 
 def test_unit_sizes(tmp_path):
-    """decode and the srm row within 20% of tick.tern's hand-built gates (tfs/tbuild/tlower_ucmp.tern)"""
-    out = harness.run_tern('tfs/tbuild/tlower_ucmp.tern', [tmp_path, 3, 2, 2, 19, 12, 39, 8], compiled=True)
+    """decode, the srm row, the normalizer and the whole U row within 20% of tick.tern's hand-built gates
+    (tfs/tbuild/tlower_ucmp.tern)"""
+    out = harness.run_tern('tfs/tbuild/tlower_ucmp.tern', [tmp_path, 3, 2, 2, 19, 12, 39, 8], compiled=True,
+                           env={'TERN_PATH': 'examples'})
     rows = [ln.split() for ln in out.strip().splitlines()[1:]]
-    assert [r[0] for r in rows] == ['decode', 'srm_row']
+    assert [r[0] for r in rows] == ['decode', 'srm_row', 'normalizer', 'U_row']
     for name, g, _e, h, _f in rows:
         assert int(g) <= 1.2 * int(h), (name, g, h)
+
+
+# ---- the U unit's normalizer: int128 as bit vectors ----------------------------------------------------------------
+
+NORM_P = [('G', T_('int64', [1, 8], -(2**31 - 1), 2**31 - 1)), ('r2', ('T', 'int128', [1], 0, 'p72')),
+          ('c', (0, 2**32 - 2**25))]
+
+
+def _norm_env():
+    import os
+    return dict(os.environ, TERN_PATH='examples')
+
+
+def _norm_cases(rng, k):
+    out = []
+    for _ in range(k):
+        gl = rng.choice([2**31 - 1, 2**20, 2**8, 1, 0])
+        out.append(dict(G=np.array([[rng.randint(-gl, gl) for _ in range(8)]]),
+                        r2=[rng.choice([0, rng.randint(0, 2**72 - 1), rng.randint(0, 2**40), rng.randint(0, 2**60)])],
+                        c=rng.choice([0, 2**32 - 2**25, rng.randint(0, 2**32 - 2**25)])))
+    return out
+
+
+def test_normalizer(tmp_path):
+    """examples/int_params.tern's mean square and fold (as written) and mult in its int128 form, compiled with the
+    int128 values as bit vectors: the circuit equals the interpreter, and both equal intref_params.Normalizer"""
+    from tern import intref_params as PR
+    p = X.compile_tick('tfs/tbuild/prog_norm.tern', 'normalizer_b', NORM_P, tmp_path, fn=True, env=_norm_env())
+    cases = _norm_cases(random.Random(6), 60)
+    got = X.fn_lockstep(p, cases)
+    for a, g in zip(cases, got):
+        nz = PR.Normalizer(1)
+        nz.r2, nz.c = [a['r2'][0]], a['c']
+        nz.fold(nz.msq(np.asarray(a['G'], np.int64)))
+        (K, S), = nz.mult(1 << 16)
+        assert [int(x) for x in g] == [K, S, nz.r2[0], nz.c], a
+
+
+def test_mult_as_written_refused(tmp_path):
+    """int_params.mult itself takes its int64 branch at these bounds, whose intermediates fit only by relations
+    intervals don't see (q 2^j, r1 2^-j): the build refuses it rather than build an unproved program"""
+    with pytest.raises(RuntimeError, match='beyond 2\\^62'):
+        X.compile_tick('tfs/tbuild/prog_norm.tern', 'normalizer', NORM_P, tmp_path, fn=True, env=_norm_env())
+
+
+def test_mult_b_equals_mult():
+    """the interpreter: prog_norm.tern's normalizer_b (mult in its int128 form) equals normalizer (int_params.mult
+    as written) on the same inputs"""
+    import subprocess
+    import sys
+    cases = _norm_cases(random.Random(7), 40)
+    src = (harness.ROOT / 'tfs/tbuild/prog_norm.tern').read_text() + '\n'
+    p = {'params': NORM_P}
+    for a in cases:
+        args = ', '.join(X._tern_value(n, q, a[n]) for n, q in NORM_P)
+        src += f'print(normalizer({args}) == normalizer_b({args}), normalizer_b({args}))\n'
+    f = harness.ROOT / 'build' / 'tlower_mult_eq.tern'
+    f.parent.mkdir(exist_ok=True)
+    f.write_text(src)
+    r = subprocess.run([sys.executable, '-m', 'tern', str(f)], cwd=harness.ROOT, capture_output=True, text=True,
+                       env=dict(_norm_env(), TERN_PATH=f'{harness.ROOT}/examples:{harness.ROOT}/tfs/tbuild'))
+    assert r.returncode == 0, r.stderr[-2000:]
+    lines = r.stdout.strip().splitlines()
+    assert len(lines) == len(cases) and all(ln.startswith('true') for ln in lines), lines[:3]

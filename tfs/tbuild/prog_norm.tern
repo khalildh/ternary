@@ -1,0 +1,39 @@
+# The U unit's normalizer from the tern trainer's own source (examples/int_params.tern: update_m's mean square,
+# fold, mult) on one row: the int128 mean square of the row's gradient, the running mean square r2 (int128) and the
+# bias weight c folded, and the normalizer's (K, S). tlower compiles it with the int128 values as bit vectors.
+# (Run with TERN_PATH=examples.)
+
+import int_params as IP
+
+fn normalizer(G, r2, c) {
+    let g = cast(G, "int32")
+    let m = floordiv(shl(tsum(cast(cast(g, "int64") * cast(g, "int64"), "int128")), 8), shape(G)[1])   # update_m's
+    let st0 = IP.fold(IP.pstate_at(r2, c, 1, [1]), m)
+    let c1 = st0.c
+    assert(33554432 <= c1 & c1 <= 4294967296, "the bias weight after a fold")   # (the hand-built tick assumes it too)
+    let st = IP.pstate_at(st0.r2, c1, st0.t, st0.seeds)
+    let (k, s) = IP.mult(st)
+    return (k, s, st.r2, st.c)
+}
+
+# int_params.mult's (K, S) for rms < 2^46 written to the circuit's bound: its int128 branch, with the quotient's
+# bound K < 2^31 stated by a min that never acts (2^(S + 24) / rms with S = bitlen(rms - 1) + 6 is in [2^30, 2^31)).
+# mult itself takes its int64 branch there, whose intermediate values (q 2^j, 2^62 - q r1, r1 2^-j) fit only by
+# relations between r1 and j = bitlen(r1 - 1) - 32 that intervals don't see: the build refuses it.
+fn mult_b(st: IP.PState) -> (tensor[int64, 1], tensor[int64, 1]) {
+    let rms = cast(isqrt(shl(floordiv(shl(st.r2, 32), st.c), 8)), "int64")
+    let on = gt(rms, 0)
+    let s = where(on, min(bitlen(rms - 1) + 6, 62), 0)
+    return (cast(min(floordiv(shl(cast(on, "int128"), s + 24), cast(max(rms, 1), "int128")), 2147483647), "int64"), s)
+}
+
+fn normalizer_b(G, r2, c) {
+    let g = cast(G, "int32")
+    let m = floordiv(shl(tsum(cast(cast(g, "int64") * cast(g, "int64"), "int128")), 8), shape(G)[1])
+    let st0 = IP.fold(IP.pstate_at(r2, c, 1, [1]), m)
+    let c1 = st0.c
+    assert(33554432 <= c1 & c1 <= 4294967296, "the bias weight after a fold")
+    let st = IP.pstate_at(st0.r2, c1, st0.t, st0.seeds)
+    let (k, s) = mult_b(st)
+    return (k, s, st.r2, st.c)
+}

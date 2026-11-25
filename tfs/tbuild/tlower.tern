@@ -45,6 +45,7 @@ import big
 import builder as B
 import lo as L
 import ops as O
+import parts as PT
 import tparse
 import sexpr
 from sexpr import SX, SNode, SList, SInt, SBool, SStr, SNil
@@ -52,8 +53,13 @@ from sexpr import SX, SNode, SList, SInt, SBool, SStr, SNil
 type F = { t: list[(L.IV, int)], k: int, lo: rational, hi: rational }
 type V = { f: F, bits: list[F] }        # bits: LSB first, the value is sum bits_i 2^i (empty: not decomposed)
 type T = { x: L.IV, dt: str }           # a tensor: a wire array with one interval, and its tern dtype
-type Val = VI(V) | VR(int) | VT(T) | VP(list[Val])   # an int, a memory region (its index), a tensor, a tuple
-type Prog = { names: list[str], fns: list[SX], glob: map[str, int], file: str }
+# an int, a memory region (its index), a tensor, a tuple (or a list), a record, a wide int tensor (int128)
+type Val = VI(V) | VR(int) | VT(T) | VP(list[Val]) | VD(map[str, Val]) | VW(Wd)
+# an int128 tensor: per element the bits of its value (LSB first, each a 0 / 1 array; valid when nb), or the value as
+# an int64 array (valid when nx, i.e. the interval fits); unsigned: lo >= 0. src: the key of the value it is
+# floor(src / 2^k) of (so src - this >= 0).
+type Wd = { b: list[L.IV], x: L.IV, nb: logic, nx: logic, s: list[int], lo: rational, hi: rational, src: str }
+type Prog = { names: list[str], fns: list[SX], fmod: list[str], glob: map[str, int], file: str }
 type Ret = { pc: list[F], v: Val }
 type Frame = { rets: list[Ret] }
 type St = { env: map[str, Val], conj: list[F], dead: logic }
@@ -62,6 +68,9 @@ type Wr = { region: int, ix: SX, n: int, val: L.IV, en: F }          # a write p
 type Region = { name: str, size: int, lo: int, hi: int, tens: logic }  # tens: a tensor parameter (else a list)
 
 let MAXREP = 2
+let BITCACHE = true                      # floor divisions of tensors >= 0 by 2^k from the value's bits (made once)
+let tbits = map_new()                    # tensor wires -> its bits
+let pow2of: map[str, F] = map_new()      # tensor wires of shl(1, e) for an int e -> e's form
 let memo = map_new()                     # gate key -> L.IV (common subexpressions)
 let bmemo = map_new()                    # form key -> its bits
 let viol: list[F] = []                   # 0 / 1 violation forms, summed into dom
@@ -71,7 +80,8 @@ let reads: list[Rd] = []
 let writes: list[Wr] = []
 let in_body = false
 let start_env: map[str, Val] = map_new()
-let wline = 0                            # the entry loop's source line (for the harness's trace of the interpreter)
+let wline = 0
+let curmod = ""                          # the module prefix of the code being lowered ("" the main file, "IP." ...)                            # the entry loop's source line (for the harness's trace of the interpreter)
 
 fn _z() -> rational { return rational(0) }
 
@@ -85,28 +95,77 @@ fn _at(x: SX) -> str { return format("line {}:{}", sexpr.line(x), sexpr.col(x)) 
 # ---- the source --------------------------------------------------------------------------------
 
 fn parse_prog(src: str, file: str) -> Prog {
+    let names: list[str] = []
+    let fns: list[SX] = []
+    let fmod: list[str] = []
+    let glob: map[str, int] = map_new()
+    let pr = Prog { names: names, fns: fns, fmod: fmod, glob: glob, file: file }
+    _load(pr, src, file, "")
+    curmod = ""
+    return pr
+}
+
+# a file's functions and constant lets, its imports first (each under its alias: `import int_params as IP` gives
+# IP.fold, IP.BETA); a function's unqualified names resolve in its own module first
+fn _load(pr: Prog, src: str, file: str, prefix: str) {
     let stmts = match tparse.parse(src, file) {
         Ok(a) => sexpr.items(a)
         Err((msg, l, col)) => _fail_list(format("{}:{}:{}: {}", file, l, col, msg))
     }
-    let names: list[str] = []
-    let fns: list[SX] = []
-    let glob: map[str, int] = map_new()
-    let pr = Prog { names: names, fns: fns, glob: glob, file: file }
+    for s in stmts {
+        if sexpr.kind(s) == "Import" {
+            let segs: list[str] = []
+            for x in sexpr.items(sexpr.field(s, 0)) { push(segs, sexpr.str_of(x)) }
+            let alias = segs[len(segs) - 1]
+            if sexpr.kind(sexpr.field(s, 1)) == "" {
+                match sexpr.field(s, 1) {
+                    SStr(a) => { alias = a }
+                    _ => ()
+                }
+            }
+            if len(sexpr.items(sexpr.field(s, 2))) > 0 { _die(format("{}: `from .. import` is not supported", file)) }
+            let path = _find_module(file, join(segs, "/") + ".tern")
+            _load(pr, read_file(path), path, prefix + alias + ".")
+        }
+    }
+    curmod = prefix
     for s in stmts {
         let k = sexpr.kind(s)
         if k == "Func" {
-            push(names, sexpr.str_of(sexpr.field(s, 0)))
-            push(fns, s)
+            push(pr.names, prefix + sexpr.str_of(sexpr.field(s, 0)))
+            push(pr.fns, s)
+            push(pr.fmod, prefix)
         }
         if k == "Let" && _folds(pr, sexpr.field(s, 1)) {
             # top-level constants (an int expression of constants); anything else is the interpreter's
             let none: map[str, Val] = map_new()
             let v = _expr(pr, sexpr.field(s, 1), none, 0)
-            if _isc(v.f) { map_set(glob, sexpr.str_of(sexpr.field(s, 0)), v.f.k) }
+            if _isc(v.f) { map_set(pr.glob, prefix + sexpr.str_of(sexpr.field(s, 0)), v.f.k) }
         }
     }
-    return pr
+}
+
+# the importing file's directory, then TERN_PATH, then the standard library
+fn _find_module(file: str, rel: str) -> str {
+    let parts = split(file, "/")
+    let dirs: list[str] = []
+    if len(parts) > 1 { push(dirs, join(parts[0..len(parts) - 1], "/")) } else { push(dirs, ".") }
+    let tp = env("TERN_PATH")
+    if tp != "" {
+        for d in split(tp, ":") {
+            if d != "" { push(dirs, d) }
+        }
+    }
+    push(dirs, "tern/std")
+    for d in dirs {
+        let p = d + "/" + rel
+        match try_read_file(p) {
+            Ok(_) => { return p }
+            Err(_) => ()
+        }
+    }
+    _die(format("{}: module {} not found (searched {})", file, rel, join(dirs, ", ")))
+    return ""
 }
 
 fn _fail_list(msg: str) -> list[SX] {
@@ -114,12 +173,16 @@ fn _fail_list(msg: str) -> list[SX] {
     return []
 }
 
-fn _func(pr: Prog, name: str) -> SX {
+fn _func(pr: Prog, name: str) -> SX { return pr.fns[_func_i(pr, name)] }
+
+fn _func_i(pr: Prog, name: str) -> int {
     for i in 0..len(pr.names) {
-        if pr.names[i] == name { return pr.fns[i] }
+        if pr.names[i] == curmod + name { return i }
     }
-    _die(format("no function {} in {}", name, pr.file))
-    return SNil
+    for i in 0..len(pr.names) {
+        if pr.names[i] == name { return i }
+    }
+    return _die(format("no function {} in {}", name, pr.file))
 }
 
 # ---- linear forms with intervals -----------------------------------------------------------------
@@ -579,6 +642,8 @@ fn _sel_val(c: F, a: Val, b: Val, at: str) -> Val {
         (VR(i), VR(j)) => _same_region(i, j, at)
         (VT(x), VT(y)) => VT(_tsel(c, x, y, at))
         (VP(xs), VP(ys)) => VP(_sel_tuple(c, xs, ys, at))
+        (VD(xm), VD(ym)) => VD(_sel_rec(c, xm, ym, at))
+        (VW(xw), VW(yw)) => VW(_wsel(c, xw, yw))
         _ => VI(_v(_k(_die(format("{}: a variable of a different kind on each branch", at)))))
     }
 }
@@ -620,6 +685,29 @@ fn _sel_tuple(c: F, xs: list[Val], ys: list[Val], at: str) -> list[Val] {
     for i in 0..len(xs) { push(out, _sel_val(c, xs[i], ys[i], at)) }
     return out
 }
+
+fn _sel_rec(c: F, xm: map[str, Val], ym: map[str, Val], at: str) -> map[str, Val] {
+    let out: map[str, Val] = map_new()
+    for (k, v) in map_items(xm) {
+        if map_has(ym, k) == false { _die(format("{}: records with different fields on the two branches", at)) }
+        map_set(out, k, _sel_val(c, v, _field_or(ym, k), at))
+    }
+    return out
+}
+
+fn _rec_of(v: Val, at: SX) -> map[str, Val] {
+    return match v {
+        VD(m) => m
+        _ => _die_rec(format("{}: a record is needed", _at(at)))
+    }
+}
+
+fn _die_rec(msg: str) -> map[str, Val] {
+    panic("tlower: " + msg)
+    return map_new()
+}
+
+fn _field_or(m: map[str, Val], k: str) -> Val { return map_get_or(m, k, VR(0)) }
 
 fn _same_region(i: int, j: int, at: str) -> Val {
     if i != j { _die(format("{}: a different region on each branch", at)) }
@@ -793,7 +881,7 @@ fn _expr(pr: Prog, x: SX, env: map[str, Val], depth: int) -> V {
         VI(a) => a
         VR(_) => _v(_k(_die(format("{}: a region where an int is needed", _at(x)))))
         VT(_) => _v(_k(_die(format("{}: a tensor where an int is needed", _at(x)))))
-        VP(_) => _v(_k(_die(format("{}: a tuple where an int is needed", _at(x)))))
+        _ => _v(_k(_die(format("{}: a tuple, record or wide int where an int is needed", _at(x)))))
     }
 }
 
@@ -870,6 +958,11 @@ fn _val(pr: Prog, x: SX, env: map[str, Val], depth: int) -> Val {
             let m = _tmatmul(_as_t(av, x), _as_t(bv, x), x)
             return _reduced(m.x, m.dt, x)
         }
+        if _is_wide(av) || _is_wide(bv) {
+            if op == "+" { return VW(_wadd(_wval(av, x), _wval(bv, x))) }
+            if op == "-" { return VW(_wsub(_wval(av, x), _wval(bv, x), x)) }
+            _die(format("{}: {} on int128 values is not supported", _at(x), op))
+        }
         if _is_tensor(av) || _is_tensor(bv) { return VT(_tbin(op, av, bv, x)) }
         let a = _vi(av, x)
         let b = _vi(bv, x)
@@ -889,8 +982,42 @@ fn _val(pr: Prog, x: SX, env: map[str, Val], depth: int) -> Val {
         }
         return VI(_v(_k(_die(format("{}: operator {} is not supported", _at(x), op)))))
     }
+    if k == "Field" {
+        let e = sexpr.field(x, 0)
+        let fld = sexpr.str_of(sexpr.field(x, 1))
+        if sexpr.kind(e) == "Name" && map_has(env, sexpr.str_of(sexpr.field(e, 0))) == false {
+            return VI(_v(_k(_glob(pr, sexpr.str_of(sexpr.field(e, 0)) + "." + fld, x))))     # a module's constant
+        }
+        return match _val(pr, e, env, depth) {
+            VD(m) => _field(m, fld, x)
+            _ => VI(_v(_k(_die(format("{}: .{} of a non-record", _at(x), fld)))))
+        }
+    }
+    if k == "RecordLit" {
+        let m: map[str, Val] = map_new()
+        let base = sexpr.field(x, 3)
+        if sexpr.kind(base) != "" {
+            for (kk, vv) in map_items(_rec_of(_val(pr, base, env, depth), x)) { map_set(m, kk, vv) }
+        }
+        let names = sexpr.items(sexpr.field(x, 1))
+        let vals = sexpr.items(sexpr.field(x, 2))
+        for i in 0..len(names) { map_set(m, sexpr.str_of(names[i]), _val(pr, vals[i], env, depth)) }
+        return VD(m)
+    }
+    if k == "ListLit" {
+        let xs: list[Val] = []
+        for e in sexpr.items(sexpr.field(x, 0)) { push(xs, _val(pr, e, env, depth)) }
+        return VP(xs)
+    }
     if k == "Call" {
         let callee = sexpr.field(x, 0)
+        if sexpr.kind(callee) == "Field" && sexpr.kind(sexpr.field(callee, 0)) == "Name" {
+            # a module's function: M.f(...)
+            let args: list[Val] = []
+            for a in sexpr.items(sexpr.field(x, 1)) { push(args, _val(pr, a, env, depth)) }
+            let qn = sexpr.str_of(sexpr.field(sexpr.field(callee, 0), 0)) + "." + sexpr.str_of(sexpr.field(callee, 1))
+            return _call(pr, qn, args, depth + 1)
+        }
         if sexpr.kind(callee) != "Name" { _die(format("{}: only calls of named functions", _at(x))) }
         let fname = sexpr.str_of(sexpr.field(callee, 0))
         let argx = sexpr.items(sexpr.field(x, 1))
@@ -932,9 +1059,23 @@ fn _is_region(v: Val) -> logic {
     }
 }
 
+fn _field(m: map[str, Val], f: str, at: SX) -> Val {
+    return match map_get(m, f) {
+        Some(v) => v
+        None => VI(_v(_k(_die(format("{}: no field {}", _at(at), f)))))
+    }
+}
+
 fn _is_int(v: Val) -> logic {
     return match v {
         VI(_) => true
+        _ => false
+    }
+}
+
+fn _is_wide(v: Val) -> logic {
+    return match v {
+        VW(_) => true
         _ => false
     }
 }
@@ -951,7 +1092,7 @@ fn _vi(v: Val, at: SX) -> V {
         VI(a) => a
         VR(_) => _v(_k(_die(format("{}: a region where an int is needed", _at(at)))))
         VT(_) => _v(_k(_die(format("{}: a tensor where an int is needed", _at(at)))))
-        VP(_) => _v(_k(_die(format("{}: a tuple where an int is needed", _at(at)))))
+        _ => _v(_k(_die(format("{}: a tuple, record or wide int where an int is needed", _at(at)))))
     }
 }
 
@@ -1066,9 +1207,12 @@ fn _b01(b: logic) -> int {
 }
 
 fn _glob(pr: Prog, name: str, x: SX) -> int {
-    return match map_get(pr.glob, name) {
+    return match map_get(pr.glob, curmod + name) {
         Some(v) => v
-        None => _die(format("{}: unknown name {}", _at(x), name))
+        None => match map_get(pr.glob, name) {
+            Some(v) => v
+            None => _die(format("{}: unknown name {}", _at(x), name))
+        }
     }
 }
 
@@ -1160,7 +1304,9 @@ fn _write(pr: Prog, r: int, ix: SX, n: int, v: L.IV, st: St, depth: int, at: SX)
 # a call, inlined: the one-hot choice among its returns
 fn _call(pr: Prog, name: str, args: list[Val], depth: int) -> Val {
     if depth > 64 { _die(format("{}: calls nested too deep (recursion is not supported)", name)) }
-    let f = _func(pr, name)
+    let fi = _func_i(pr, name)
+    let f = pr.fns[fi]
+    let saved = curmod
     let params = sexpr.items(sexpr.field(f, 1))
     if len(params) != len(args) { _die(format("{} takes {} arguments, got {}", name, len(params), len(args))) }
     let env: map[str, Val] = map_new()
@@ -1168,7 +1314,9 @@ fn _call(pr: Prog, name: str, args: list[Val], depth: int) -> Val {
     let none: list[Ret] = []
     let fr = Frame { rets: none }
     let noconj: list[F] = []
+    curmod = pr.fmod[fi]
     let st = _block(pr, fr, sexpr.field(f, 2), St { env: env, conj: noconj, dead: false }, depth)
+    curmod = saved
     if st.dead == false { _die(format("{} can end without a return", name)) }
     return _rets(fr)
 }
@@ -1458,7 +1606,25 @@ fn _tcall(pr: Prog, name: str, argx: list[SX], env: map[str, Val], depth: int, a
         let size = nd.size(shape)
         return VT(T { x: L.rs(L.hval(L.hash(key, nd.arange(0, size))), shape), dt: "int64" })
     }
+    if name == "tsum" && sexpr.kind(argx[0]) == "Call" && sexpr.kind(sexpr.field(argx[0], 0)) == "Name" &&
+       sexpr.str_of(sexpr.field(sexpr.field(argx[0], 0), 0)) == "cast" {
+        let ca = sexpr.items(sexpr.field(argx[0], 1))
+        if _strlit(ca[1], at) == "int128" && sexpr.kind(ca[0]) == "Binary" && sexpr.str_of(sexpr.field(ca[0], 0)) == "*" {
+            let p = _tval(pr, sexpr.field(ca[0], 1), env, depth, at)
+            let q = _tval(pr, sexpr.field(ca[0], 2), env, depth, at)
+            if _same_w(p.x.w, q.x.w) == false { _die(format("{}: an int128 sum of products other than squares", _at(at))) }
+            return VW(_wsumsq(p.x))
+        }
+    }
+    if name == "clamp" {
+        match _floor_shift_clamp(pr, argx, env, depth, at) {
+            Some(v) => { return v }
+            None => ()
+        }
+    }
     let av = _val(pr, argx[0], env, depth)
+    if _is_wide(av) { return _wcall(pr, name, av, argx, env, depth, at) }
+    if name == "cast" && _strlit(argx[1], at) == "int128" { return VW(_wfrom_x(_as_t(av, at).x, at)) }
     if name == "len" {
         if _is_tensor(av) == false { _die(format("{}: len of a non-tensor", _at(at))) }
         return VI(_v(_k(_as_t(av, at).x.w.s[0])))
@@ -1517,6 +1683,9 @@ fn _tcall(pr: Prog, name: str, argx: list[SX], env: map[str, Val], depth: int, a
         if B.is_const(b.w.d[0]) && len(b.w.s) == 0 {
             let d = B.value(b.w.d[0])
             if d == 0 { _die(format("{}: division by zero", _at(at))) }
+            if d > 0 && a.lo >= _z() && bit_and(d, d - 1) == 0 && BITCACHE {
+                return VT(_tsat(_tshr_bits(a, big.bitlen(rational(d)) - 1), dt))
+            }
             if d > 0 { return VT(_tsat(L.fdiv_c(a, d), dt)) }
             return VT(_tsat(L.fdiv_c(L.neg(a), 0 - d), dt))
         }
@@ -1550,7 +1719,9 @@ fn _tcall(pr: Prog, name: str, argx: list[SX], env: map[str, Val], depth: int, a
             let siv = _mat(sf)
             if siv.lo < rational(0) || siv.hi > rational(62) { _die(format("{}: {} by an int needs a shift in [0, 62]", _at(at), name)) }
             if name == "rshr" { return VT(_tsat(L.rshr_v(t.x, siv), t.dt)) }
-            return VT(_tsat(L.shl_v(t.x, siv), t.dt))
+            let r = _tsat(L.shl_v(t.x, siv), t.dt)
+            if _all_ones(t.x) { map_set(pow2of, _wkey_iv(r.x), sf) }
+            return VT(r)
         }
         let s = sf.k
         if s < 0 { _die(format("{}: negative shift", _at(at))) }
@@ -1611,6 +1782,115 @@ fn _same_w(a: nd.W, b: nd.W) -> logic {
     return true
 }
 
+# a tensor builtin whose first argument is an int128 tensor
+fn _wcall(pr: Prog, name: str, av: Val, argx: list[SX], env: map[str, Val], depth: int, at: SX) -> Val {
+    let w = _wval(av, at)
+    if name == "shl" {
+        let sv = _val(pr, argx[1], env, depth)
+        if _is_int(sv) && _isc(_vi(sv, at).f) { return VW(_wshl(w, _vi(sv, at).f.k)) }
+        let sx = match sv {
+            VT(t) => t.x
+            VI(a) => _mat(a.f)
+            _ => L.constk(_die(format("{}: shl by a region, tuple or record", _at(at))))
+        }
+        return VW(_wshl_v(w, sx, at))
+    }
+    if name == "min" || name == "max" {
+        let bv = _val(pr, argx[1], env, depth)
+        if name == "min" && _is_int(bv) && _isc(_vi(bv, at).f) { return VW(_wmin_c(w, _vi(bv, at).f.k, at)) }
+        _die(format("{}: {} of an int128 is supported only as min(x, 2^m - 1)", _at(at), name))
+    }
+    if name == "floordiv" {
+        let bv = _val(pr, argx[1], env, depth)
+        let d = match bv {
+            VT(t) => t.x
+            VI(a) => _scal_iv(a, "int64", true)
+            VW(x) => _wx(x, at)
+            _ => L.constk(_die(format("{}: floordiv by a region, tuple or record", _at(at))))
+        }
+        return VW(_wdiv(w, d, at))
+    }
+    if name == "isqrt" { return VW(_wisqrt(w)) }
+    if name == "cast" {
+        let dt = _strlit(argx[1], at)
+        if dt == "int128" { return av }
+        let (lo, hi) = _drange(dt)
+        if w.hi > rational(hi) { _die(format("{}: cast of an int128 up to {} to {} (it would saturate)", _at(at), w.hi, dt)) }
+        return VT(T { x: _wx(w, at), dt: dt })
+    }
+    _die(format("{}: {} on int128 tensors is not supported", _at(at), name))
+    return av
+}
+
+# a tensor >= 0's bits, LSB first (ubits once per value: every floor(x / 2^k) and x mod 2^k after it is a sum)
+fn _tbits_of(x: L.IV) -> list[L.IV] {
+    let key = join(_strs(_wires(x)), ",")
+    match map_get(tbits, key) {
+        Some(bs) => { return bs }
+        None => ()
+    }
+    let out: list[L.IV] = []
+    let nb = big.bitlen(x.hi)
+    if nb > 0 {
+        let (bs, _m) = O.ubits(x.w, nb)
+        for b in bs { push(out, L.ivi(b, 0, 1)) }
+    }
+    map_set(tbits, key, out)
+    return out
+}
+
+# floor(x / 2^k) for x >= 0 from its bits
+fn _tshr_bits(x: L.IV, k: int) -> L.IV {
+    let bs = _tbits_of(x)
+    if k >= len(bs) { return L.zeros(x.w.s) }
+    let terms = []
+    for i in k..len(bs) { push(terms, (O.mulc(bs[i].w, bit_shl(1, i - k)), 1)) }
+    return L.iv(O.lin(terms), big.shr(x.lo, k), big.shr(x.hi, k))
+}
+
+fn _wkey_iv(x: L.IV) -> str { return join(_strs(_wires(x)), ",") }
+
+fn _all_ones(x: L.IV) -> logic {
+    for w in x.w.d {
+        if B.is_const(w) == false || B.value(w) != 1 { return false }
+    }
+    return true
+}
+
+# clamp(rshr(x - 2^(S-1), S), lo, hi) with S >= 1 an int and 2^(S-1) made by shl(1, S - 1): the tern trainer's
+# idiom for clamp(floor(x / 2^S)) (examples/int_params.tern). It is one restoring division of |x| by 2^S with as many
+# quotient bits as the clamp keeps (parts.tern clamp_shr, the hand-built tick's).
+fn _floor_shift_clamp(pr: Prog, argx: list[SX], env: map[str, Val], depth: int, at: SX) -> Option[Val] {
+    let r = argx[0]
+    if sexpr.kind(r) != "Call" || sexpr.kind(sexpr.field(r, 0)) != "Name" || sexpr.str_of(sexpr.field(sexpr.field(r, 0), 0)) != "rshr" {
+        return None
+    }
+    let ra = sexpr.items(sexpr.field(r, 1))
+    if len(ra) != 2 || sexpr.kind(ra[0]) != "Binary" || sexpr.str_of(sexpr.field(ra[0], 0)) != "-" { return None }
+    let sv = _val(pr, ra[1], env, depth)
+    if _is_int(sv) == false { return None }
+    let sf = _vi(sv, at).f
+    if _isc(sf) || sf.lo < rational(1) || sf.hi > rational(62) { return None }
+    let pv = _val(pr, sexpr.field(ra[0], 2), env, depth)
+    if _is_tensor(pv) == false { return None }
+    let e = map_get(pow2of, _wkey_iv(_as_t(pv, at).x))
+    let ok = match e {
+        Some(ef) => _feq(ef, _faddk(sf, -1))
+        None => false
+    }
+    if ok == false { return None }
+    let xv = _val(pr, sexpr.field(ra[0], 1), env, depth)
+    if _is_tensor(xv) == false { return None }
+    let x = _as_t(xv, at)
+    let lov = _vi(_val(pr, argx[1], env, depth), at).f
+    let hiv = _vi(_val(pr, argx[2], env, depth), at).f
+    if _isc(lov) == false || _isc(hiv) == false || lov.k > 0 || hiv.k < 0 { return None }
+    let (dlo, dhi) = _drange(x.dt)
+    let lo = max(lov.k, dlo)
+    let hi = min(hiv.k, dhi)
+    return Some(VT(T { x: PT.clamp_shr(x.x, _mat(sf), lo, hi), dt: x.dt }))
+}
+
 fn _ints(vals: list[int]) -> ints {
     let d = ints_zeros(len(vals))
     for i in 0..len(vals) { d[i] = vals[i] }
@@ -1651,6 +1931,313 @@ fn _ttake(tb: T, idx: T, at: SX) -> T {
     return T { x: L.iv(out.w, tb.x.lo, tb.x.hi), dt: tb.dt }
 }
 
+# ---- wide ints (int128 tensors) ------------------------------------------------------------------
+#
+# An int128 tensor's elements can pass 2^62, so they are not one cell each: they are bit vectors (LSB first, each bit
+# a 0 / 1 array over the tensor's shape), the hand-built normalizer's representation (parts.tern msq_bits, ripple,
+# rms_stream). The ops the parameter rule's normalizer uses:
+#   cast up from int64 (>= 0)          the value's bits (ubits)
+#   tsum(cast(x * x, "int128"))        limbs: |x| = h 2^k + l, the sums of h h, h l, l l in int64, combined in bits
+#   + / -                              ripple carry / borrow over the bits (a - b needs a >= b: proved by the
+#                                      intervals, or b = floor(a / 2^k) of the same a)
+#   shl / floordiv by 2^k              free: the bits move
+#   floordiv by a constant / an int64   restoring division, bit by bit from the top (the remainder an int64 array)
+#   isqrt                              digit by digit from the bits
+#   cast to int64                      the bits' weighted sum, when the interval fits
+# Only values >= 0: a negative int128 is refused.
+
+fn _wzero(s: list[int]) -> L.IV { return L.zeros(s) }
+
+fn _wkey(w: Wd) -> str {
+    let parts: list[str] = []
+    if w.nb {
+        for b in w.b { push(parts, str(b.w.d[0])) }
+    } else {
+        for d in w.x.w.d { push(parts, str(d)) }
+    }
+    return join(parts, ",") + format("|{}", w.nb)
+}
+
+fn _wfrom_bits(b: list[L.IV], s: list[int], lo: rational, hi: rational, src: str) -> Wd {
+    # (bits past the interval's bit length are 0: dropped)
+    let nb = big.bitlen(hi)
+    let bs: list[L.IV] = []
+    for i in 0..min(nb, len(b)) { push(bs, b[i]) }
+    return Wd { b: bs, x: L.zeros(s), nb: true, nx: false, s: s, lo: lo, hi: hi, src: src }
+}
+
+fn _wfrom_x(x: L.IV, at: SX) -> Wd {
+    if x.lo < _z() { _die(format("{}: an int128 value that can be negative ([{}, {}]): not supported", _at(at), x.lo, x.hi)) }
+    let none: list[L.IV] = []
+    return Wd { b: none, x: x, nb: false, nx: true, s: x.w.s, lo: x.lo, hi: x.hi, src: "" }
+}
+
+fn _wbits(w: Wd) -> list[L.IV] {
+    if w.nb { return w.b }
+    let out: list[L.IV] = []
+    let nb = big.bitlen(w.hi)
+    if nb == 0 { return out }
+    let key = "wb" + _wkey(w)
+    let (bs, _m) = O.ubits(w.x.w, nb)
+    for b in bs { push(out, L.ivi(b, 0, 1)) }
+    return out
+}
+
+# the value as an int64 array (its interval must fit)
+fn _wx(w: Wd, at: SX) -> L.IV {
+    if w.nx { return w.x }
+    if w.hi > big.LIM { _die(format("{}: an int128 value up to {} used as int64 (past 3 * 2^61)", _at(at), w.hi)) }
+    if len(w.b) == 0 { return L.zeros(w.s) }
+    let terms = []
+    for i in 0..len(w.b) { push(terms, (O.mulc(w.b[i].w, bit_shl(1, i)), 1)) }
+    return L.iv(O.lin(terms), w.lo, w.hi)
+}
+
+fn _wval(v: Val, at: SX) -> Wd {
+    return match v {
+        VW(w) => w
+        VT(t) => _wfrom_x(t.x, at)
+        VI(a) => _wfrom_x(_mat(a.f), at)
+        _ => _wfrom_x(L.constk(_die(format("{}: a region, tuple or record where an int128 is needed", _at(at)))), at)
+    }
+}
+
+# a + b, or a - b (a >= b), over the bits: parts.tern's ripple
+fn _wripple(a0: list[L.IV], b0: list[L.IV], s: list[int], subtract: logic) -> list[L.IV] {
+    let n = max(len(a0), len(b0))
+    let zero = _wzero(s)
+    let out: list[L.IV] = []
+    let cy = zero
+    let has = false
+    let sg = 1
+    if subtract { sg = -1 }
+    for i in 0..n {
+        let ai = zero
+        if i < len(a0) { ai = a0[i] }
+        let bi = zero
+        if i < len(b0) { bi = b0[i] }
+        let terms = [(ai, 1), (bi, sg)]
+        if has { push(terms, (cy, sg)) }
+        let sm = L.lin(terms)
+        if subtract {
+            cy = L.ge(L.neg(sm), 1)
+            push(out, L.facti(L.add(sm, L.mulc(cy, 2)), 0, 1))
+        } else {
+            cy = L.ge(sm, 2)
+            push(out, L.facti(L.sub(sm, L.mulc(cy, 2)), 0, 1))
+        }
+        has = true
+    }
+    if subtract == false { push(out, cy) }
+    return out
+}
+
+fn _wadd(a: Wd, b: Wd) -> Wd {
+    let s = nd.bshape(a.s, b.s)
+    return _wfrom_bits(_wripple(_wbits(a), _wbits(b), s, false), s, a.lo + b.lo, a.hi + b.hi, "")
+}
+
+fn _wsub(a: Wd, b: Wd, at: SX) -> Wd {
+    let lo = a.lo - b.hi
+    if b.src != "" && b.src == _wkey(a) { lo = _z() }          # a - floor(a / 2^k) >= 0
+    if lo < _z() { _die(format("{}: an int128 difference that may be negative", _at(at))) }
+    let s = nd.bshape(a.s, b.s)
+    return _wfrom_bits(_wripple(_wbits(a), _wbits(b), s, true), s, lo, a.hi - b.lo, "")
+}
+
+fn _wshl(w: Wd, k: int) -> Wd {
+    if k == 0 { return w }
+    let bs: list[L.IV] = []
+    for i in 0..k { push(bs, _wzero(w.s)) }
+    for b in _wbits(w) { push(bs, b) }
+    let p = big.pow2(k)
+    return _wfrom_bits(bs, w.s, w.lo * p, w.hi * p, "")
+}
+
+fn _wshr(w: Wd, k: int) -> Wd {
+    let bs = _wbits(w)
+    let out: list[L.IV] = []
+    for i in k..len(bs) { push(out, bs[i]) }
+    return _wfrom_bits(out, w.s, big.shr(w.lo, k), big.shr(w.hi, k), _wkey(w))
+}
+
+# floor(w / d), d a constant >= 1 or an int64 array >= 1: restoring division from the top bit
+fn _wdiv(w: Wd, d: L.IV, at: SX) -> Wd {
+    if B.is_const(d.w.d[0]) && len(d.w.s) == 0 {
+        let c = B.value(d.w.d[0])
+        if c >= 1 && bit_and(c, c - 1) == 0 { return _wshr(w, big.bitlen(rational(c)) - 1) }
+    }
+    let dd = _tassume(d, rational(1), d.hi)                     # (the interpreter stops on a division by zero)
+    let bs = _wbits(w)
+    let s = nd.bshape(w.s, dd.w.s)
+    let qhi = big.fdiv(w.hi, dd.lo)
+    let qb = big.bitlen(qhi)
+    let R_ = L.zeros(s)
+    let q: list[L.IV] = []
+    for i in 0..len(bs) { push(q, L.zeros(s)) }
+    let i = len(bs) - 1
+    while i >= 0 {
+        R_ = L.lin([(R_, 2), (bs[i], 1)])
+        let f = L.ge2(R_, dd)
+        R_ = L.fact(L.sub(R_, L.mul(dd, f)), _z(), dd.hi - rational(1))
+        q[i] = f
+        i = i - 1
+    }
+    let qs: list[L.IV] = []
+    for j in 0..min(qb, len(q)) { push(qs, q[j]) }
+    return _wfrom_bits(qs, s, big.fdiv(w.lo, dd.hi), qhi, "")
+}
+
+# floor(sqrt(w)), digit by digit (parts.tern rms_stream's second half): an int64 array
+fn _wisqrt(w: Wd) -> Wd {
+    let bits = _wbits(w)
+    let xb: list[L.IV] = []
+    if len(bits) % 2 != 0 { push(xb, _wzero(w.s)) }
+    let j = len(bits) - 1
+    while j >= 0 {
+        push(xb, bits[j])
+        j = j - 1
+    }
+    let R_ = L.zeros(w.s)
+    let root = L.zeros(w.s)
+    for k in 0..len(xb) / 2 {
+        R_ = L.lin([(R_, 4), (xb[2 * k], 2), (xb[2 * k + 1], 1)])
+        let trial = L.addk(L.mulc(root, 4), 1)
+        let f = L.ge2(R_, trial)
+        R_ = L.facti(L.sub(R_, L.mul(trial, f)), 0, bit_shl(1, k + 2))
+        root = L.facti(L.add(L.mulc(root, 2), f), 0, bit_shl(1, k + 1) - 1)
+    }
+    let none: list[L.IV] = []
+    let x = L.iv(root.w, big.isqrt(w.lo), big.isqrt(w.hi))
+    return Wd { b: none, x: x, nb: false, nx: true, s: w.s, lo: x.lo, hi: x.hi, src: "" }
+}
+
+# tsum(cast(x * x, "int128")) over the last axis: |x| = h 2^k + l, the int64 sums of h h, h l, l l, combined in
+# bits (the hand-built msq_bits' limbs)
+fn _wsumsq(x: L.IV) -> Wd {
+    let ax = L.absval(x)
+    let nb = big.bitlen(ax.hi)
+    let k = (nb + 1) / 2
+    if k * 2 < nb { k = k + 1 }
+    let (h, l) = L.udiv_c(ax, bit_shl(1, k))
+    let A = L.sumax(L.mul(h, h), -1)
+    let Bm = L.sumax(L.mul(h, l), -1)
+    let C = L.sumax(L.mul(l, l), -1)
+    let s = A.w.s
+    let a = _wshl(_wfrom_x(A, SNil), 2 * k)
+    let b = _wshl(_wfrom_x(Bm, SNil), k + 1)
+    return _wadd(_wadd(a, b), _wfrom_x(C, SNil))
+}
+
+# w 2^s for an int64 array s >= 0 (small range): bit i is the OR over s's values v of [s == v] and bit i - v
+fn _wshl_v(w: Wd, s: L.IV, at: SX) -> Wd {
+    if s.lo < _z() || s.hi > rational(126) { _die(format("{}: an int128 shl needs a shift in [0, 126]", _at(at))) }
+    let oh = L.onehot(s)
+    let bs = _wbits(w)
+    let sh = nd.bshape(w.s, s.w.s)
+    let smax = big.int_of(s.hi)
+    let terms: list[list[(L.IV, int)]] = []
+    for i in 0..len(bs) + smax { push(terms, []) }
+    for e in oh {
+        for j in 0..len(bs) {
+            let t = L.band([e.1, bs[j]])
+            push(terms[j + e.0], (t, 1))
+        }
+    }
+    let out: list[L.IV] = []
+    for i in 0..len(terms) {
+        if len(terms[i]) == 0 {
+            push(out, _wzero(sh))
+        } else {
+            push(out, L.facti(L.lin(terms[i]), 0, 1))       # (one v at most: the one-hot)
+        }
+    }
+    return _wfrom_bits(out, sh, w.lo * big.pow2(big.int_of(s.lo)), w.hi * big.pow2(smax), "")
+}
+
+# min(w, 2^m - 1): the top bits' OR picks the constant, else the low m bits (as int64)
+fn _wmin_c(w: Wd, c: int, at: SX) -> Wd {
+    if w.hi <= rational(c) { return w }
+    if c < 0 || bit_and(c + 1, c) != 0 { _die(format("{}: min of an int128 with {} (only 2^m - 1)", _at(at), c)) }
+    let m = big.bitlen(rational(c))
+    let bs = _wbits(w)
+    let hiterms: list[(L.IV, int)] = []
+    for i in m..len(bs) { push(hiterms, (bs[i], 1)) }
+    let over = L.ge_terms(hiterms, 1)
+    let low = _wx(_wfrom_bits(_take_ivs(bs, m), w.s, _z(), rational(c), ""), at)
+    let x = L.select(over, L.constk(c), low)
+    let none: list[L.IV] = []
+    let r = L.iv(x.w, big.bmin(w.lo, rational(c)), rational(c))
+    return Wd { b: none, x: r, nb: false, nx: true, s: w.s, lo: r.lo, hi: r.hi, src: "" }
+}
+
+fn _take_ivs(xs: list[L.IV], n: int) -> list[L.IV] {
+    let out: list[L.IV] = []
+    for i in 0..min(n, len(xs)) { push(out, xs[i]) }
+    return out
+}
+
+fn _wsel(c: F, a: Wd, b: Wd) -> Wd {
+    if a.nx && b.nx {
+        let x = L.select(_mat(c), a.x, b.x)
+        let none: list[L.IV] = []
+        return Wd { b: none, x: x, nb: false, nx: true, s: x.w.s, lo: x.lo, hi: x.hi, src: "" }
+    }
+    let ab = _wbits(a)
+    let bb = _wbits(b)
+    let out: list[L.IV] = []
+    let cm = _mat(c)
+    for i in 0..max(len(ab), len(bb)) {
+        let x = _wzero(a.s)
+        if i < len(ab) { x = ab[i] }
+        let y = _wzero(b.s)
+        if i < len(bb) { y = bb[i] }
+        push(out, L.facti(L.select(cm, x, y), 0, 1))
+    }
+    return _wfrom_bits(out, a.s, big.bmin(a.lo, b.lo), big.bmax(a.hi, b.hi), "")
+}
+
+# an int128 result: 36-bit limbs (as the tick's memory keeps r2), lowest first, each an int64 array
+let LIMB = 36
+
+fn _wide_result(w: Wd) -> (str, list[int]) {
+    let bs = _wbits(w)
+    let nl = max(1, (len(bs) + LIMB - 1) / LIMB)
+    if nl * LIMB < len(bs) { nl = nl + 1 }
+    let ws: list[int] = []
+    for j in 0..nl {
+        let terms = []
+        for i in j * LIMB..min((j + 1) * LIMB, len(bs)) { push(terms, (O.mulc(bs[i].w, bit_shl(1, i - j * LIMB)), 1)) }
+        let v = L.zeros(w.s)
+        if len(terms) > 0 { v = L.ivi(O.lin(terms), 0, bit_shl(1, LIMB) - 1) }
+        for d in v.w.d { push(ws, d) }
+    }
+    return (format("wide {} {}", nl, join(_strs(w.s), ",")), ws)
+}
+
+# an int128 parameter in [lo, hi]: limb registers of 36 bits (limb-major), the value's bits from them
+fn _wparam(s: list[int], lo: int, hi: rational) -> (Wd, list[int]) {
+    let nb = big.bitlen(hi)
+    let nl = max(1, (nb + LIMB - 1) / LIMB)
+    if nl * LIMB < nb { nl = nl + 1 }
+    let bits: list[L.IV] = []
+    let wires: list[int] = []
+    for j in 0..nl {
+        let top = bit_shl(1, LIMB) - 1
+        if j == nl - 1 { top = big.int_of(big.bmin(big.shr(hi, j * LIMB), rational(top))) }
+        let x = L.ivi(L.port(s), 0, top)
+        for d in x.w.d { push(wires, d) }
+        let nbj = big.bitlen(rational(top))
+        if nbj > 0 {
+            let (bs, _m) = O.ubits(x.w, nbj)
+            for i in 0..LIMB {
+                if i < nbj { push(bits, L.ivi(bs[i], 0, 1)) } else { push(bits, _wzero(s)) }
+            }
+        }
+    }
+    return (_wfrom_bits(bits, s, rational(lo), hi, ""), wires)
+}
+
 # ---- the tick ----------------------------------------------------------------------------------
 
 # A register: its name, its domain (checked by the executor when chk = 1), its input wires (the program reads it)
@@ -1678,6 +2265,8 @@ fn _reset() {
     writes = nw_
     in_body = false
     start_env = map_new()
+    tbits = map_new()
+    pow2of = map_new()
 }
 
 fn _reg_in(lo: int, hi: int) -> L.IV { return L.ivi(L.port([]), lo, hi) }
@@ -1710,6 +2299,10 @@ fn _params(f: SX, specs: list[Spec], regs: list[Reg], env: map[str, Val]) {
         } else if sp.kind == 1 || sp.kind == 4 {
             push(regions, Region { name: nm, size: sp.shape[0], lo: sp.lo, hi: sp.hi, tens: sp.kind == 4 })
             map_set(env, nm, VR(len(regions) - 1))
+        } else if sp.dt == "int128" {
+            let (w, wires) = _wparam(sp.shape, sp.lo, _whi(sp))
+            push(regs, Reg { name: nm, lo: 0, hi: bit_shl(1, LIMB) - 1, chk: 1, ins: wires, outs: _none() })
+            map_set(env, nm, VW(w))
         } else {
             let (dlo, dhi) = _drange(sp.dt)
             if sp.lo < dlo || sp.hi > dhi { _die(format("parameter {}: [{}, {}] passes {}", nm, sp.lo, sp.hi, sp.dt)) }
@@ -1764,7 +2357,7 @@ fn _dom1e(pr: Prog, c: SX, env: map[str, Val], doms: map[str, (int, int)]) {
 fn _folds(pr: Prog, x: SX) -> logic {
     let k = sexpr.kind(x)
     if k == "Literal" { return true }
-    if k == "Name" { return map_has(pr.glob, sexpr.str_of(sexpr.field(x, 0))) }
+    if k == "Name" { return map_has(pr.glob, curmod + sexpr.str_of(sexpr.field(x, 0))) || map_has(pr.glob, sexpr.str_of(sexpr.field(x, 0))) }
     if k == "Unary" { return _folds(pr, sexpr.field(x, 1)) }
     if k == "Binary" {
         let op = sexpr.str_of(sexpr.field(x, 0))
@@ -1986,17 +2579,20 @@ fn _result(v: Val) -> (str, list[int]) {
         VI(a) => ("int", [_wid(_mat(a.f))])
         VT(t) => (format("tensor {} {}", t.dt, join(_strs(t.x.w.s), ",")), _wires(t.x))
         VP(xs) => _tuple_result(xs)
-        VR(_) => ("", [_die("a region as a result")])
+        VW(w) => _wide_result(w)
+        _ => ("", [_die("a region or a record as a result")])
     }
 }
 
 fn _tuple_result(xs: list[Val]) -> (str, list[int]) {
     let ws: list[int] = []
+    let ts: list[str] = []
     for x in xs {
-        let (_t, w) = _result(x)
+        let (t, w) = _result(x)
+        push(ts, join(split(t, " "), ";"))
         for v in w { push(ws, v) }
     }
-    return ("tuple", ws)
+    return ("tuple(" + join(ts, ",") + ")", ws)
 }
 
 fn _strs(xs: list[int]) -> list[str] {
@@ -2077,6 +2673,12 @@ fn _bool(b: logic) -> int {
 }
 
 fn _port_bounds(r: int) -> str { return format("{} {}", regions[r].lo, regions[r].hi) }
+
+# an int128 parameter's upper bound: hi < 0 means 2^-hi - 1 (past tern's int)
+fn _whi(sp: Spec) -> rational {
+    if sp.hi < 0 { return big.pow2(0 - sp.hi) - rational(1) }
+    return rational(sp.hi)
+}
 
 fn spec(name: str, kind: int, dt: str, shape: list[int], lo: int, hi: int) -> Spec {
     return Spec { name: name, kind: kind, dt: dt, shape: shape, lo: lo, hi: hi }

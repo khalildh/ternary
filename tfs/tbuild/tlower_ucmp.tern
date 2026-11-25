@@ -9,6 +9,7 @@ import lo as L
 import tlower as T
 import parts as PT
 import ops as O
+import consts as K
 
 let a = args()
 let dir = a[0]
@@ -139,6 +140,45 @@ fn hand_srm() -> (int, int, int) {
     return B.finish(nd.cat(iw, 0), nd.cat(ws, 0), dir)
 }
 
+# the normalizer of one row (gradient (1, n)): tlower's compilation of prog_norm.tern normalizer_b (int_params.tern's
+# mean square and fold, mult in its int128 form) against srm_update's normalizer lines (msq_bits, ema_bits, the bias
+# weight, rms_stream, ks_const)
+fn norm_ins() -> list[T.Spec] {
+    let none: list[int] = []
+    return [T.spec("G", 2, "int64", [1, n], 1 - bit_shl(1, 31), bit_shl(1, 31) - 1), T.spec("r2", 2, "int128", [1], 0, -72),
+            T.spec("c", 0, "", none, 0, bit_shl(1, 32) - bit_shl(1, 25))]
+}
+
+fn tl_norm() -> (int, int, int) {
+    let pr = T.parse_prog(read_file("tfs/tbuild/prog_norm.tern"), "tfs/tbuild/prog_norm.tern")
+    return T.save(T.build_fn(pr, "normalizer_b", norm_ins()), dir)
+}
+
+fn hand_norm() -> (int, int, int) {
+    L.reset()
+    let G = L.ivi(L.port([1, n]), 1 - bit_shl(1, 31), bit_shl(1, 31) - 1)
+    let M36 = bit_shl(1, K.LIMB) - 1
+    let r2lo = L.ivi(L.port([1]), 0, M36)
+    let r2hi = L.ivi(L.port([1]), 0, M36)
+    let c = L.ivi(L.port([]), 0, bit_shl(1, 32) - bit_shl(1, 25))
+    let mb = PT.msq_bits(G, n)
+    let rb = PT.lcat(PT.ubits(r2lo, K.LIMB), PT.ubits(r2hi, K.LIMB))
+    let nb0 = PT.ema_bits(rb, mb)
+    let nb = nb0[0..min(2 * K.LIMB, len(nb0))]
+    let cn = L.facti(L.lin([(c, 1), (L.shr_c(c, K.BETA_SHIFT), -1), (L.constk(bit_shr(bit_shl(1, 32), K.BETA_SHIFT)), 1)]), 0,
+        bit_shl(1, 32))
+    let or2lo = PT.from_bits(nb, 0, K.LIMB)
+    let or2hi = PT.from_bits(nb, K.LIMB, 2 * K.LIMB)
+    let rbits = []
+    for b in nb { push(rbits, L.take(b, 0, 0)) }
+    let rms = PT.rms_stream(rbits, cn)
+    let (kr, sr) = PT.ks_const(rms, K.PR_ONE)
+    let outs = [kr, sr, or2lo, or2hi, cn]
+    let ws: list[nd.W] = []
+    for o in outs { push(ws, nd.flat(o.w)) }
+    return B.finish(nd.cat([nd.flat(G.w), r2lo.w, r2hi.w, nd.flat(c.w)], 0), nd.cat(ws, 0), dir)
+}
+
 print("unit gates_tlower edges_tlower gates_hand edges_hand")
 let x = tl_decode()
 let y = hand_decode()
@@ -146,3 +186,7 @@ print("decode", x.0, x.2, y.0, y.2)
 let x2 = tl_srm()
 let y2 = hand_srm()
 print("srm_row", x2.0, x2.2, y2.0, y2.2)
+let x3 = tl_norm()
+let y3 = hand_norm()
+print("normalizer", x3.0, x3.2, y3.0, y3.2)
+print("U_row", x2.0 + x3.0, x2.2 + x3.2, y2.0 + y3.0, y2.2 + y3.2)
