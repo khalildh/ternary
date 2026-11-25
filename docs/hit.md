@@ -285,6 +285,36 @@ have the corpus's layout (indented lines, `let`, `=`, braces) but not its words,
 4000 steps. One corpus, one size; what might make learned grouping pay on text: a token of 1 byte (finer groups
 can form words), longer runs, or code-aware purity labels (indent blocks, brackets) instead of byte classes.
 
+## Prototype grouping after e-means (`mode=3`)
+
+e-means (Bessa et al., Meta FAIR 2026, arXiv:2611.09501; read from its code in faiss 1.16.0, `faiss.contrib.e_means`)
+is mini-batch k-means with a moving average per centroid, c <- c + (a n / N)(batch mean - c) with mass
+N <- (1 - a) N + a n, and dead clusters revived by splitting busy ones. It clusters a dataset into a fixed k, not an
+image into a varying number of groups, so here it trains *prototypes* instead: KP = 64 unit vectors in the grouping
+projection's space, shared by all images; each token joins its nearest prototype, and an image's tokens with one
+prototype form a group (the count varies with the image). The soft weights come from the cosines to the image's group
+prototypes, so the projection trains by gradient; the prototypes move by the integer moving average (step 2^-4,
+fixed: the features keep moving) and every 5 steps a prototype with less than a tenth of the mean mass is replaced by
+a split of the heaviest (e-means draws donors at random by mass; here deterministically). One parallel assignment
+instead of N - 1 sequential merges: at 256 tokens a step costs 1.75 s against 2.75 s with no grouping at all.
+
+Images, the grouping rerun's recipe, three seeds (`hit/results/proto`; val loss x1000, mean of the last two
+evaluations):
+
+| grouping | val loss | palette distance | groups | purity | tokblocks |
+|---|---|---|---|---|---|
+| none | **534** (508, 549, 547) | **212** | 1000 | 1000 | 264 |
+| prototypes (mode 3) | **555** (532, 570, 564) | 312 | **270** | 905 | **171** |
+| learned, average linkage (mode 1) | 564 (555, 574, 564) | 261 | 449 | 904 | 193 |
+| grid pairs (mode 2) | 613 (588, 628, 625) | 356 | 500 | 918 | 200 |
+
+The prototypes match or beat the merge tree on every seed (by 0.023, 0.004, 0.000) with 40 % fewer groups (0.27 of
+the tokens, chosen by the model, not by r) and the least token work of any mode, and beat the grid by 0.06 at half
+its groups. Purity is the merge tree's (0.90), but the group maps (`groups.png`, third column) look different:
+a prototype is a kind of patch shared across images, so an image's groups are scattered sets of similar patches, not
+connected regions; objects show as groups only in places. Samples are a little worse than the merge tree's (palette
+312 vs 261). Three seeds, one size; not grouping is still best on loss.
+
 ## Looping (`loop=R`)
 
 The NM middle blocks run R times with shared weights, on the groups in the grouping modes (each pass about half a
