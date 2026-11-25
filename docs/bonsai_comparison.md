@@ -19,6 +19,8 @@ SmolLM2 conversion (`docs/smollm_conversion.md`) only our activation and scale f
   8 levels +0.009 bpb, 4 levels +0.24.
 - **Everything ours at once, with 8 levels and the rotation (`ours_kvq8_hrot`): 1.002 bpb, below next6's 1.078 with
   no training.** With next6's 4 levels it is 1.480.
+- **In next6's own format (int8 matrices with row scales) the weights are lossless (0.9063), and with int8
+  activations, a trit E and rotated 8-level q / k / v it is 0.916** (section "In next6's format").
 
 So a short heal (distillation from Bonsai itself, as SmolLM2's) starting from `ours_kvq8_hrot` would begin below
 next6. The integer forward (integer softmax, norms, SiLU, RoPE tables) is not measured here; see "What this does not
@@ -85,6 +87,25 @@ Variants (the quantizers are `smol.py`'s, so they are the formats SmolLM2 was me
 
 The costs add up nearly independently: `trow` (+0.079) and `act8_kvq8_hrot` (+0.009) sum to +0.088 against
 `ours_kvq8_hrot`'s +0.096.
+
+### In next6's format: int8 matrices
+
+next6 trains int8 matrices with one scale per row (the int8 copy of its int16 masters), not trit matrices. Bonsai's
+trits times its per-group scales round into that format almost exactly: within a row, each weight is ±s_g or 0, so
+int8 per row keeps every group scale to 1 / 127 of the row's largest. Measured (64 windows, `bonsai.py eval --batch 2
+--mem 6`; `runs/bonsai/eval_w64_int8.log`):
+
+| variant | bpb | KL / token | top-1 |
+|---|---|---|---|
+| float | 0.9063 | 0 | 1.000 |
+| `int8w`: int8 matrices and E, one scale per row | **0.9063** | 0.0000 | 0.995 |
+| next6's format (int8 matrices, trit E, int8 activations) + rotated q / k / v, 8 levels | **0.9163** | 0.070 | 0.879 |
+| the same with an int8 E | 0.9152 | 0.066 | 0.880 |
+| next6's format + rotated q / k / v, next6's 4 levels | 1.1393 | 0.871 | 0.613 |
+
+**So Bonsai-1.7B's weights fit next6's matrix format with no loss, and the whole of next6's format costs +0.010 bpb
+once q / k / v are rotated per head and get 8 levels** (0.916 vs next6's own 1.078). The trit-matrix format
+(`trow`, +0.079) is the lossy one: it drops the per-group scales.
 
 ## What this does not show
 

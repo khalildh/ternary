@@ -77,6 +77,10 @@ VARIANTS = {v.name: v for v in [
     V("ours_full", act8=True, kvq=4, w="trow", emb="trow"),
     V("ours_int8E", act8=True, kvq=4, w="trow", emb="int8"),
     V("ours_full_hrot", act8=True, kvq=4, w="trow", emb="trow", hrot=True),
+    V("int8w", w="int8", emb="int8"),   # next6's matrices: int8 per row (absmax), E int8 per row
+    V("next6fmt_kvq8_hrot", act8=True, kvq=8, w="int8", emb="tern_ours", hrot=True),
+    V("next6fmt_int8E_kvq8_hrot", act8=True, kvq=8, w="int8", emb="int8", hrot=True),
+    V("next6fmt_kvq4_hrot", act8=True, kvq=4, w="int8", emb="tern_ours", hrot=True),
     V("ours_kvq8_hrot", act8=True, kvq=8, w="trow", emb="trow", hrot=True),
 ]}
 
