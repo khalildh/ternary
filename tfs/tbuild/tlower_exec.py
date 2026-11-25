@@ -25,8 +25,8 @@ ORDER = ('initial', 'fw', 'ow', 'lp', 'li', 'lc', 'gp', 'gi', 'gc', 'yw')
 
 
 def _param_arg(n, p):
-    if p[0] == '@':
-        return f'{n}=@{p[1]}:{p[2]}:{p[3]}'
+    if p[0] in ('@', '@T'):
+        return f'{n}={p[0]}:{p[1]}:{p[2]}:{p[3]}'.replace('@:', '@')
     if p[0] == 'K':
         return f'{n}=K:{p[1]}'
     if p[0] == 'T':
@@ -79,16 +79,18 @@ def _cli_binary():
 def load(d):
     d = Path(d)
     prog = {k: np.load(d / f'{k}.npy') for k in ORDER}
-    regs, regions, ports, obs = [], [], [], []
+    regs, regions, ports, obs, wports = [], [], [], [], []
     for line in (d / 'layout.txt').read_text().splitlines():
         f = line.split(' ')
         if f[0] == 'reg':
             regs.append(dict(name=f[1], lo=int(f[2]), hi=int(f[3]), chk=int(f[4]), inp=int(f[5]), out=int(f[6]),
                              size=int(f[7])))
         elif f[0] == 'region':
-            regions.append(dict(name=f[1], size=int(f[2]), lo=int(f[3]), hi=int(f[4])))
+            regions.append(dict(name=f[1], size=int(f[2]), lo=int(f[3]), hi=int(f[4]), tens=int(f[5])))
         elif f[0] == 'port':
-            ports.append(dict(region=f[1], addr=f[2], lo=int(f[3]), hi=int(f[4])))
+            ports.append(dict(region=f[1], addr=f[2], lo=int(f[3]), hi=int(f[4]), n=int(f[5])))
+        elif f[0] == 'wport':
+            wports.append(dict(region=f[1], addr=f[2], val=f[3], en=f[4]))
         elif f[0] == 'obs':
             obs.append((f[1], int(f[2])))
         elif f[0] == 'rtype':
@@ -99,7 +101,7 @@ def load(d):
             prog[f[0]] = int(f[1])
         elif f[0] == 'size':
             prog['gates'], prog['wires'], prog['edges'] = map(int, f[1:4])
-    prog.update(regs=regs, regions=regions, ports=ports, obs=obs)
+    prog.update(regs=regs, regions=regions, ports=ports, obs=obs, wports=wports)
     return prog
 
 
@@ -128,17 +130,25 @@ class TickExec:
                 pi.append([fa, fa + r['inp'], 0, self.ri[r['name']], 0, 0, -1, -1, 0, r['lo'], r['hi']])
                 fa += r['inp']
         for q in p['ports']:
-            pi.append([fa, fa + 1, 1, 0, rix[q['region']], self.ri[q['addr']], -1, -1, len(benign), q['lo'], q['hi']])
-            benign.append(min(max(0, q['lo']), q['hi']))
-            fa += 1
+            pi.append([fa, fa + q['n'], 1, 0, rix[q['region']], self.ri[q['addr']], -1, -1, len(benign), q['lo'], q['hi']])
+            benign.extend([min(max(0, q['lo']), q['hi'])] * q['n'])
+            fa += q['n']
         for r in regs:
             if r['out']:
                 po.append([ya, ya + r['out'], 0, self.ri[r['name']], 0, 0, 0])
                 ya += r['out']
         self.obs_at = {}
+        at = ya
         for name, n in p['obs']:
-            po.append([ya, ya + n, 2, 0, 0, 0, 0])
-            self.obs_at[name] = (ya, n)
+            self.obs_at[name] = (at, n)
+            at += n
+        wr = {w['val']: w for w in p['wports']}
+        for name, n in p['obs']:
+            if name in wr:
+                w = wr[name]
+                po.append([ya, ya + n, 1, 0, rix[w['region']], self.ri[w['addr']], self.obs_at[w['en']][0]])
+            else:
+                po.append([ya, ya + n, 2, 0, 0, 0, 0])
             ya += n
         assert fa == len(p['fw']) and ya == len(p['yw']), (fa, len(p['fw']), ya, len(p['yw']))
         lo = a64([r['lo'] for r in regs for _ in range(r['size'])])
@@ -199,6 +209,7 @@ def run_ticks(prog, args, mem=None, max_ticks=None):
             raise RuntimeError(f'pass budget exhausted: {cap} ticks without done')
         o = ex.tick()
         o['dom'] = int(ex.regs[ex.ri['dom']])
+        o['mem'] = {r['name']: ex.region(r['name']).tolist() for r in prog['regions']}
         ticks.append(o)
         if o['done'] == 1:
             return ticks, o['result'], ex
@@ -214,13 +225,19 @@ def interp_trace(prog, args, mem=None, timeout=600):
     if not m:
         raise ValueError(f'the while at line {ln + 1} must keep its condition on one line: {src[ln]!r}')
     st = prog['state']
-    src[ln] = f'{m.group(1)}while _tl_obs({", ".join(st)}) && ({m.group(2).strip()}) {{'
+    rg = [r['name'] for r in prog['regions']]
+    src[ln] = f'{m.group(1)}while _tl_obs({", ".join(st + rg)}) && ({m.group(2).strip()}) {{'
     call = []
     for n, p in prog['params']:
-        v = (mem or {}).get(n) if p[0] == '@' else args[n]
-        call.append('[' + ', '.join(str(int(x)) for x in v) + ']' if p[0] == '@' else str(int(v)))
-    src.append(f'fn _tl_obs({", ".join(st)}) -> logic {{')
+        if p[0] in ('@', '@T'):
+            lit = '[' + ', '.join(str(int(x)) for x in (mem or {})[n]) + ']'
+            call.append(f'tensor({lit}, "int64")' if p[0] == '@T' else lit)
+        else:
+            call.append(_tern_value(n, p, args.get(n)))
+    src.append(f'fn _tl_obs({", ".join(st + rg)}) -> logic {{')
     src.append(f'    print("@", {", ".join(st)})' if st else '    print("@")')
+    for r in rg:
+        src.append(f'    print("@@", "{r}", {r})')
     src.append('    return true')
     src.append('}')
     src.append(f'print("=", {prog["entry"]}({", ".join(call)}))')
@@ -231,13 +248,21 @@ def interp_trace(prog, args, mem=None, timeout=600):
                            timeout=timeout)
     if r.returncode:
         raise RuntimeError(f'interpreter failed:\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}')
-    states, value = [], None
+    states, value, mems = [], None, []
     for line in r.stdout.splitlines():
         f = line.split()
         if f and f[0] == '@':
             states.append([int(x) for x in f[1:]])
+            mems.append({})
+        elif f and f[0] == '@@':
+            rest = line.split(None, 2)[2]
+            if rest.startswith('<'):
+                rest = rest.split(':', 1)[1]
+            mems[-1][f[1]] = [int(x) for x in re.findall(r'-?\d+', rest)]
         elif f and f[0] == '=':
             value = int(f[1])
+    if prog['regions']:
+        return states, value, mems
     return states, value
 
 
@@ -246,7 +271,9 @@ def lockstep(prog, args, mem=None):
     state at its k-th condition check), the tick with done = 1 is the last check, its result is the entry's value,
     and dom stays 0 with no executor fault. Returns a summary dict; raises AssertionError on any mismatch."""
     ticks, res, ex = run_ticks(prog, args, mem)
-    states, value = interp_trace(prog, args, mem)
+    tr = interp_trace(prog, args, mem)
+    states, value = tr[0], tr[1]
+    mems = tr[2] if len(tr) > 2 else None
     assert len(ticks) == len(states) + 1, (len(ticks), len(states))
     assert ticks[0]['go'] == 0 and ticks[0]['done'] == 0
     for k, s in enumerate(states):
@@ -254,6 +281,10 @@ def lockstep(prog, args, mem=None):
         assert got == s, (k + 1, got, s)
         assert ticks[k + 1]['go'] == (1 if k + 1 < len(states) else 0), (k + 1, ticks[k + 1])
         assert ticks[k + 1]['dom'] == 0, (k + 1, ticks[k + 1])
+        if mems is not None:
+            assert ticks[k]['mem'] == mems[k], (k, ticks[k]['mem'], mems[k])
+    if mems is not None:
+        assert ticks[-1]['mem'] == mems[-1], ('final', ticks[-1]['mem'], mems[-1])
     assert res == value, (res, value)
     assert not ex.faults.any(), dict(zip(FAULTS, ex.faults.tolist()))
     return dict(ticks=len(ticks), passes=len(states) - 1, result=res)

@@ -57,8 +57,9 @@ type Prog = { names: list[str], fns: list[SX], glob: map[str, int], file: str }
 type Ret = { pc: list[F], v: Val }
 type Frame = { rets: list[Ret] }
 type St = { env: map[str, Val], conj: list[F], dead: logic }
-type Rd = { region: int, ix: SX, port: L.IV, key: str }
-type Region = { name: str, size: int, lo: int, hi: int }
+type Rd = { region: int, ix: SX, n: int, port: L.IV, key: str }       # a read port: n cells from the index
+type Wr = { region: int, ix: SX, n: int, val: L.IV, en: F }          # a write port: n cells, its enable
+type Region = { name: str, size: int, lo: int, hi: int, tens: logic }  # tens: a tensor parameter (else a list)
 
 let MAXREP = 2
 let memo = map_new()                     # gate key -> L.IV (common subexpressions)
@@ -67,6 +68,7 @@ let viol: list[F] = []                   # 0 / 1 violation forms, summed into do
 let en = F { t: [], k: 1, lo: rational(1), hi: rational(1) }   # the enable of the code being lowered
 let regions: list[Region] = []
 let reads: list[Rd] = []
+let writes: list[Wr] = []
 let in_body = false
 let start_env: map[str, Val] = map_new()
 let wline = 0                            # the entry loop's source line (for the harness's trace of the interpreter)
@@ -636,6 +638,32 @@ fn _stmt(pr: Prog, fr: Frame, x: SX, st: St, depth: int) -> St {
         return St { env: env, conj: st.conj, dead: false }
     }
     if k == "For" { return _for(pr, fr, x, st, depth) }
+    if k == "SetIndex" {
+        let t = sexpr.field(x, 0)
+        if _is_region(_val(pr, t, st.env, depth)) == false { _die(format("{}: element assignment only into memory regions", _at(x))) }
+        let r = _region_of(pr, t, st.env, depth, x)
+        let v = _expr(pr, sexpr.field(x, 2), st.env, depth).f
+        _write(pr, r, sexpr.field(x, 1), 1, _mat(v), st, depth, x)
+        return st
+    }
+    if k == "Call" && sexpr.kind(sexpr.field(x, 0)) == "Name" && sexpr.str_of(sexpr.field(sexpr.field(x, 0), 0)) == "assign" {
+        let argx = sexpr.items(sexpr.field(x, 1))
+        let dst = argx[0]
+        if sexpr.kind(dst) != "Slice" || _is_region(_val(pr, sexpr.field(dst, 0), st.env, depth)) == false {
+            _die(format("{}: assign only into a block of a memory region (assign(R[a..a + n], v))", _at(x)))
+        }
+        let r = _region_of(pr, sexpr.field(dst, 0), st.env, depth, x)
+        let n = _span(pr, dst, st.env, depth)
+        let vv = _val(pr, argx[1], st.env, depth)
+        let v = match vv {
+            VT(tt) => tt.x
+            VI(a) => _mat(a.f)
+            VR(_) => L.constk(_die(format("{}: a region as a value", _at(x))))
+        }
+        if len(v.w.s) > 1 || (len(v.w.s) == 1 && v.w.s[0] != n) { _die(format("{}: assign of shape {} into {} cells", _at(x), v.w.s, n)) }
+        _write(pr, r, sexpr.field(dst, 1), n, v, st, depth, x)
+        return st
+    }
     if k == "Call" {
         let callee = sexpr.field(x, 0)
         if sexpr.kind(callee) == "Name" && sexpr.str_of(sexpr.field(callee, 0)) == "assert" {
@@ -715,6 +743,11 @@ fn _val(pr: Prog, x: SX, env: map[str, Val], depth: int) -> Val {
         if _is_tensor(tv) { return _tindex(_as_t(tv, x), _const_int(pr, sexpr.field(x, 1), env, depth, x), x) }
         return VI(_read(pr, x, env, depth))
     }
+    if k == "Slice" && _is_region(_val(pr, sexpr.field(x, 0), env, depth)) {
+        let r = _region_of(pr, sexpr.field(x, 0), env, depth, x)
+        let n = _span(pr, x, env, depth)
+        return VT(T { x: _read_n(pr, r, sexpr.field(x, 1), n, env, depth, x), dt: "int64" })
+    }
     if k == "Slice" {
         let tv = _tval(pr, sexpr.field(x, 0), env, depth, x)
         let lo = _const_int(pr, sexpr.field(x, 1), env, depth, x)
@@ -750,7 +783,14 @@ fn _val(pr: Prog, x: SX, env: map[str, Val], depth: int) -> Val {
         if op == "*" { return VI(_v(_mul(a.f, b.f))) }
         if op == "==" | op == "!=" | op == "<" | op == "<=" | op == ">" | op == ">=" { return VI(_v(_cmp(op, a.f, b.f))) }
         if op == "/" | op == "%" {
-            _die(format("{}: tern's {} rounds to nearest (balanced); not supported yet", _at(x), op))
+            if _isc(b.f) == false { _die(format("{}: {} by a constant only", _at(x), op)) }
+            if _isc(a.f) {
+                if op == "/" { return VI(_v(_k(a.f.k / b.f.k))) }
+                return VI(_v(_k(a.f.k % b.f.k)))
+            }
+            let q = _sdiv(a.f, b.f.k, x)
+            if op == "/" { return VI(_v(q)) }
+            return VI(_v(_fsub(a.f, _fscale(q, b.f.k))))
         }
         return VI(_v(_k(_die(format("{}: operator {} is not supported", _at(x), op)))))
     }
@@ -886,6 +926,34 @@ fn _expr_d1(pr: Prog, x: SX, env: map[str, Val], depth: int, n: int) -> V {
     return _expr(pr, x, env, depth)
 }
 
+# tern's a / c for a constant c: round to nearest, ties toward zero, = sign(a c) floor((2|a| + |c| - 1) / (2|c|))
+# (a % c is then a - c (a / c), the balanced remainder)
+fn _sdiv(a: F, c: int, at: SX) -> F {
+    if c == 0 { _die(format("{}: division by zero", _at(at))) }
+    let m = abs(c)
+    let q = a
+    if m > 1 {
+        let ab = _fact(_fadd(_relu(a), _relu(_fscale(a, -1))), _z(), big.bmax(a.hi, _z() - a.lo))
+        if a.lo >= _z() { ab = a }
+        let qa = _fiv(L.udiv_cq(_mat(_faddk(_fscale(ab, 2), m - 1)), 2 * m))
+        q = qa
+        if a.hi <= _z() {
+            q = _fscale(qa, -1)
+        } else if a.lo < _z() {
+            q = _fsub(qa, _fscale(_gate(qa, _ge(_fscale(a, -1), 1)), 2))
+        }
+    }
+    if c < 0 { return _fscale(q, -1) }
+    return q
+}
+
+# hi - lo of a slice: a constant
+fn _span(pr: Prog, x: SX, env: map[str, Val], depth: int) -> int {
+    let d = _fsub(_expr(pr, sexpr.field(x, 2), env, depth).f, _expr(pr, sexpr.field(x, 1), env, depth).f)
+    if _isc(d) == false || d.k < 1 { _die(format("{}: a block of memory has a constant length >= 1", _at(x))) }
+    return d.k
+}
+
 fn _b01(b: logic) -> int {
     if b { return 1 }
     return 0
@@ -922,32 +990,65 @@ fn _operands(x: SX, conj: logic, out: list[SX]) {
     push(out, x)
 }
 
-# tbl[e]: a read port. The address register holds e as the previous tick computed it on this tick's starting
-# state, so e must be a function of the pass's starting values (checked: e here equals e on the starting env).
-fn _read(pr: Prog, x: SX, env: map[str, Val], depth: int) -> V {
-    let t = sexpr.field(x, 0)
-    let r = match _val(pr, t, env, depth) {
+# tbl[e] (one cell) or tbl[e..e + n] (a block of a constant n cells): a read port. The address register holds e
+# as the previous tick computed it on this tick's starting state, so e must be a function of the pass's starting
+# values (checked: e here equals e on the starting env). Reads see the memory as it was at the start of the pass,
+# as the interpreter does only if nothing wrote the region before in the pass: a read after a write is refused.
+fn _region_of(pr: Prog, t: SX, env: map[str, Val], depth: int, at: SX) -> int {
+    return match _val(pr, t, env, depth) {
         VR(i) => i
-        _ => _die(format("{}: indexing is only for memory regions (list parameters) and tensors", _at(x)))
+        _ => _die(format("{}: indexing is only for memory regions (parameters) and tensors", _at(at)))
     }
-    if in_body == false || depth > 0 { _die(format("{}: memory is read in the entry loop's body only", _at(x))) }
-    let ix = sexpr.field(x, 1)
+}
+
+fn _addr(pr: Prog, ix: SX, env: map[str, Val], depth: int, r: int, n: int, at: SX, what: str) -> F {
+    if in_body == false || depth > 0 { _die(format("{}: memory is {} in the entry loop's body only", _at(at), what)) }
     let a = _expr(pr, ix, env, depth).f
     let a0 = _expr(pr, ix, start_env, depth).f
     if _feq(a, a0) == false {
-        _die(format("{}: the address uses a value computed in this pass (the address register is set a tick ahead)", _at(x)))
+        _die(format("{}: the address uses a value computed in this pass (the address register is set a tick ahead)", _at(at)))
     }
     let rg = regions[r]
-    if a.lo < _z() || a.hi > rational(rg.size - 1) {
-        _die(format("{}: the address's interval [{}, {}] is not inside {} [0, {}]", _at(x), a.lo, a.hi, rg.name, rg.size - 1))
+    if a.lo < _z() || a.hi > rational(rg.size - n) {
+        _die(format("{}: the address's interval [{}, {}] is not inside {} [0, {}]", _at(at), a.lo, a.hi, rg.name, rg.size - n))
     }
-    let key = format("{}@{}", r, _key(a))
+    return a
+}
+
+fn _read(pr: Prog, x: SX, env: map[str, Val], depth: int) -> V {
+    let r = _region_of(pr, sexpr.field(x, 0), env, depth, x)
+    return _v(_fiv(_read_n(pr, r, sexpr.field(x, 1), 1, env, depth, x)))
+}
+
+fn _read_n(pr: Prog, r: int, ix: SX, n: int, env: map[str, Val], depth: int, at: SX) -> L.IV {
+    let a = _addr(pr, ix, env, depth, r, n, at, "read")
+    for w in writes {
+        if w.region == r { _die(format("{}: {} is read after a write in the same pass", _at(at), regions[r].name)) }
+    }
+    let rg = regions[r]
+    let key = format("{}@{}#{}", r, _key(a), n)
     for d in reads {
-        if d.key == key { return _v(_fiv(d.port)) }
+        if d.key == key { return d.port }
     }
-    let p = L.ivi(L.port([]), rg.lo, rg.hi)
-    push(reads, Rd { region: r, ix: ix, port: p, key: key })
-    return _v(_fiv(p))
+    let shape: list[int] = []
+    if n > 1 || rg.tens { shape = [n] }
+    if n == 1 && rg.tens == false { shape = [] }
+    let p = L.ivi(L.port(shape), rg.lo, rg.hi)
+    push(reads, Rd { region: r, ix: ix, n: n, port: p, key: key })
+    return p
+}
+
+# R[e] = v, assign(R[e..e + n], v): a write port, enabled where the pass runs (go) and the path's conditions hold
+fn _write(pr: Prog, r: int, ix: SX, n: int, v: L.IV, st: St, depth: int, at: SX) {
+    let conj = st.conj
+    _addr(pr, ix, st.env, depth, r, n, at, "written")
+    let rg = regions[r]
+    if v.lo < rational(rg.lo) || v.hi > rational(rg.hi) {
+        _die(format("{}: the value's interval [{}, {}] is not inside {}'s range [{}, {}]", _at(at), v.lo, v.hi, rg.name, rg.lo, rg.hi))
+    }
+    let cs: list[F] = [en]
+    for c in conj { push(cs, c) }
+    push(writes, Wr { region: r, ix: ix, n: n, val: L.bc(v, [n]), en: _all(cs) })
 }
 
 # a call, inlined: the one-hot choice among its returns
@@ -1114,6 +1215,14 @@ fn _tbin(op: str, av: Val, bv: Val, at: SX) -> T {
     if op == "*" {
         if B.is_const(a.w.d[0]) && len(a.w.s) == 0 { return _tsat(L.mulc(b, B.value(a.w.d[0])), dt) }
         if B.is_const(b.w.d[0]) && len(b.w.s) == 0 { return _tsat(L.mulc(a, B.value(b.w.d[0])), dt) }
+        if _same_w(a.w, b.w) {
+            # a square: >= 0
+            let m = big.bmax(big.babs(a.lo), big.babs(a.hi))
+            let lo0 = _z()
+            if a.lo > _z() { lo0 = a.lo * a.lo }
+            if a.hi < _z() { lo0 = a.hi * a.hi }
+            return _tsat(L.fact(L.mul(a, b), lo0, m * m), dt)
+        }
         return _tsat(L.mul(a, b), dt)
     }
     _die(format("{}: {} on tensors is not supported (integer / rounds to nearest: use floordiv or rshr)", _at(at), op))
@@ -1434,10 +1543,11 @@ fn _ttake(tb: T, idx: T, at: SX) -> T {
 # and output wires (the program writes its next value); a vector register (a tensor) has one wire per element.
 type Reg = { name: str, lo: int, hi: int, chk: int, ins: list[int], outs: list[int] }
 # A parameter: an int in [lo, hi] (kind 0), a memory region of size cells in [lo, hi] (kind 1), or a tensor of
-# dtype dt and shape in [lo, hi] (kind 2), or a constant lo (kind 3: no register).
+# dtype dt and shape in [lo, hi] (kind 2), a constant lo (kind 3: no register), or a memory region that is an int64
+# tensor in the source (kind 4; kind 1 is a list).
 type Spec = { name: str, kind: int, dt: str, shape: list[int], lo: int, hi: int }
-type Tick = { regs: list[Reg], obs: list[(str, list[int])], ports: list[(int, int, str)], state: list[str],
-              budget: int, rtype: str }
+type Tick = { regs: list[Reg], obs: list[(str, list[int])], ports: list[(list[int], int, str)], state: list[str],
+              budget: int, rtype: str, wports: list[(int, str, str, str)] }
 
 fn _reset() {
     L.reset()
@@ -1450,6 +1560,8 @@ fn _reset() {
     regions = nr
     let nd_: list[Rd] = []
     reads = nd_
+    let nw_: list[Wr] = []
+    writes = nw_
     in_body = false
     start_env = map_new()
 }
@@ -1481,8 +1593,8 @@ fn _params(f: SX, specs: list[Spec], regs: list[Reg], env: map[str, Val]) {
             map_set(env, nm, VI(_v(_fiv(x))))
         } else if sp.kind == 3 {
             map_set(env, nm, VI(_v(_k(sp.lo))))           # a compile-time constant
-        } else if sp.kind == 1 {
-            push(regions, Region { name: nm, size: sp.shape[0], lo: sp.lo, hi: sp.hi })
+        } else if sp.kind == 1 || sp.kind == 4 {
+            push(regions, Region { name: nm, size: sp.shape[0], lo: sp.lo, hi: sp.hi, tens: sp.kind == 4 })
             map_set(env, nm, VR(len(regions) - 1))
         } else {
             let (dlo, dhi) = _drange(sp.dt)
@@ -1693,18 +1805,25 @@ fn build(pr: Prog, entry: str, specs: list[Spec], budget0: int) -> Tick {
     }
     if est.dead == false { _die("the entry function can end without a return") }
     let rv = _rets(fe)
-    # the address registers: each read's index on the next state
-    let ports: list[(int, int, str)] = []
+    # the address registers: each read's and write's index on the next state
+    let ports: list[(list[int], int, str)] = []
     for i in 0..len(reads) {
         let d = reads[i]
-        let a = _expr(pr, d.ix, next, 0).f
-        let rg = regions[d.region]
-        if a.lo < _z() || a.hi > rational(rg.size - 1) {
-            _die(format("the next address of a read of {} has the interval [{}, {}]", rg.name, a.lo, a.hi))
-        }
         let nm = format("addr.{}", i)
-        push(regs, Reg { name: nm, lo: 0, hi: rg.size - 1, chk: 0, ins: _none(), outs: [_wid(_mat(a))] })
-        push(ports, (_wid(d.port), d.region, nm))
+        push(regs, Reg { name: nm, lo: 0, hi: regions[d.region].size - d.n, chk: 0, ins: _none(),
+                         outs: [_wid(_mat(_next_addr(pr, d.ix, next, d.region, d.n)))] })
+        push(ports, (_wires(d.port), d.region, nm))
+    }
+    let wports: list[(int, str, str, str)] = []
+    let wobs: list[(str, list[int])] = []
+    for i in 0..len(writes) {
+        let w = writes[i]
+        let nm = format("waddr.{}", i)
+        push(regs, Reg { name: nm, lo: 0, hi: regions[w.region].size - w.n, chk: 0, ins: _none(),
+                         outs: [_wid(_mat(_next_addr(pr, w.ix, next, w.region, w.n)))] })
+        push(wports, (w.region, nm, format("w.{}", i), format("wen.{}", i)))
+        push(wobs, (format("w.{}", i), _wires(w.val)))
+        push(wobs, (format("wen.{}", i), [_wid(_mat(w.en))]))
     }
     # pc' = 1, dom' = dom + the violations
     let dsum = _fiv(dom)
@@ -1718,7 +1837,17 @@ fn build(pr: Prog, entry: str, specs: list[Spec], budget0: int) -> Tick {
     let (rt, rw) = _result(rv)
     push(obs, ("result", rw))
     for nm in state { push(obs, ("cur." + nm, [_wid(_mat(_fval(cur, nm)))])) }
-    return Tick { regs: regs, obs: obs, ports: ports, state: state, budget: budget, rtype: rt }
+    for o in wobs { push(obs, o) }
+    return Tick { regs: regs, obs: obs, ports: ports, state: state, budget: budget, rtype: rt, wports: wports }
+}
+
+fn _next_addr(pr: Prog, ix: SX, next: map[str, Val], r: int, n: int) -> F {
+    let a = _expr(pr, ix, next, 0).f
+    let rg = regions[r]
+    if a.lo < _z() || a.hi > rational(rg.size - n) {
+        _die(format("the next address of an access of {} has the interval [{}, {}]", rg.name, a.lo, a.hi))
+    }
+    return a
 }
 
 # a value as output wires and its type ("int", or "tensor DT d0,d1,..")
@@ -1760,9 +1889,10 @@ fn build_fn(pr: Prog, name: str, specs: list[Spec]) -> Tick {
                     outs: [_wid(_mat(_fact(dsum, rational(0), rational(bit_shl(1, 40)))))] }
     let (rt, rw) = _result(v)
     let obs: list[(str, list[int])] = [("result", rw)]
-    let none: list[(int, int, str)] = []
+    let none: list[(list[int], int, str)] = []
     let st: list[str] = []
-    return Tick { regs: regs, obs: obs, ports: none, state: st, budget: 0, rtype: rt }
+    let nw: list[(int, str, str, str)] = []
+    return Tick { regs: regs, obs: obs, ports: none, state: st, budget: 0, rtype: rt, wports: nw }
 }
 
 # Saves the program arrays into dir (builder.finish) and dir/layout.txt: the registers, ports, observers and
@@ -1773,7 +1903,9 @@ fn save(t: Tick, dir: str) -> (int, int, int) {
     for r in t.regs {
         for w in r.ins { push(ins, w) }
     }
-    for p in t.ports { push(ins, p.0) }
+    for p in t.ports {
+        for w in p.0 { push(ins, w) }
+    }
     for r in t.regs {
         for w in r.outs { push(outs, w) }
     }
@@ -1786,8 +1918,9 @@ fn save(t: Tick, dir: str) -> (int, int, int) {
         push(lines, format("reg {} {} {} {} {} {} {}", g.name, g.lo, g.hi, g.chk, len(g.ins), len(g.outs),
                            max(len(g.ins), len(g.outs))))
     }
-    for rg in regions { push(lines, format("region {} {} {} {}", rg.name, rg.size, rg.lo, rg.hi)) }
-    for p in t.ports { push(lines, format("port {} {} {}", regions[p.1].name, p.2, _port_bounds(p.1))) }
+    for rg in regions { push(lines, format("region {} {} {} {} {}", rg.name, rg.size, rg.lo, rg.hi, _bool(rg.tens))) }
+    for p in t.ports { push(lines, format("port {} {} {} {}", regions[p.1].name, p.2, _port_bounds(p.1), len(p.0))) }
+    for w in t.wports { push(lines, format("wport {} {} {} {}", regions[w.0].name, w.1, w.2, w.3)) }
     for o in t.obs { push(lines, format("obs {} {}", o.0, len(o.1))) }
     push(lines, format("state {}", join(t.state, " ")))
     push(lines, format("budget {}", t.budget))
@@ -1796,6 +1929,11 @@ fn save(t: Tick, dir: str) -> (int, int, int) {
     push(lines, format("size {} {} {}", r.0, r.1, r.2))
     write_file(dir + "/layout.txt", join(lines, "\n") + "\n")
     return r
+}
+
+fn _bool(b: logic) -> int {
+    if b { return 1 }
+    return 0
 }
 
 fn _port_bounds(r: int) -> str { return format("{} {}", regions[r].lo, regions[r].hi) }

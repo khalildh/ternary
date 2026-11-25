@@ -144,13 +144,15 @@ TCASES = {
     'views': [('a', T_('int16', [3, 4]))],
     'elem': [('a', T_('int32', [3, 4], -10**6, 10**6))],
     'softmax': [('x', T_('int64', [5], -10**5, 10**5))],
+    'sdiv': [('a', (-10**6, 10**6))],
+    'sfdiv': [('a', (-10**6, 10**6))],
     'qerr8q': [('e', T_('int32', [2, 3], -10**6, 10**6)), ('seed', ('K', 12345)), ('ctr', ('K', 7))],
 }
 
 DRANGE = {'trit': (-1, 1), 'int8': (-128, 127), 'int16': (-32768, 32767), 'int32': (-2**31, 2**31 - 1)}
 
 
-def _draws(params, rng, n=20):
+def _draws(params, rng, n=40):
     """random arguments, plus all-low and all-high corners"""
     out = []
     for k in range(n + 2):
@@ -168,7 +170,8 @@ def _draws(params, rng, n=20):
                                      rng.randint(max(lo, min(-9, hi)), min(hi, max(9, lo)))]) for _ in range(size)]
                 a[name] = np.array(v, np.int64).reshape(p[2])
             elif p[0] != 'K':
-                a[name] = [p[0], p[1], rng.randint(p[0], p[1])][min(k, 2)]
+                small = rng.randint(max(p[0], min(-20, p[1])), min(p[1], max(20, p[0])))
+                a[name] = [p[0], p[1], rng.choice([small, rng.randint(p[0], p[1])])][min(k, 2)]
         out.append(a)
     return out
 
@@ -193,3 +196,21 @@ def test_trainer_bound_refused(tmp_path):
     with pytest.raises(RuntimeError, match='beyond 2\\^62'):
         X.compile_tick(OPS, 'qerr8q', [('e', T_('int32', [2, 3])), ('seed', ('K', 1)), ('ctr', ('K', 7))], tmp_path,
                        fn=True)
+
+
+# ---- phase 3: memory writes, block reads, the unit form ------------------------------------------------------------
+
+ROWS_P = [('P', ('@T', 24, -10**6, 10**6)), ('G', ('@T', 24, -1000, 1000)), ('S', ('@T', 7, 0, 4 * 10**6)),
+          ('damp', (0, 50))]
+
+
+def test_rows_memory(tmp_path):
+    """two sweeps of counters over rows in memory: block reads, a block write and an element write with enables,
+    every tick's state and memory equal to the interpreter's"""
+    p = X.compile_tick('tfs/tbuild/prog_rows.tern', 'rows', ROWS_P, tmp_path)
+    rng = random.Random(3)
+    for _ in range(6):
+        mem = {'P': [rng.randint(-10**6, 10**6) for _ in range(24)], 'G': [rng.randint(-1000, 1000) for _ in range(24)],
+               'S': [rng.randint(0, 4 * 10**6) for _ in range(6)] + [0]}
+        r = X.lockstep(p, {'damp': rng.randint(0, 50)}, mem)
+        assert r['passes'] == 12

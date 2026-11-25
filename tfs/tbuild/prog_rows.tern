@@ -1,0 +1,36 @@
+# The tick form of the in-circuit units (docs/tern_to_reglu.md, phase 3): counters in the loop's state select which
+# rows of memory a pass reads and writes. Two sweeps over the rows of G: sweep 0 writes each row's sum of squares
+# into S; sweep 1 reads all of S (a block read at a fixed address) and steps each row of P with G scaled by a factor
+# of the total, clipped. Memory is the parameters P, G, S (int64 tensors); writes land in place, and no region is
+# read after it is written in the same pass, so the interpreter's reads see the pass's starting memory as the
+# executor's do.
+
+let ROWS = 6
+let N = 4
+let LIM = 1000000
+
+fn sumsq(g) { return tsum(g * g) }
+
+fn rows(P, G, S, damp) {
+    let sweep = 0
+    let r = 0
+    while sweep < 2 {
+        invariant 0 <= sweep & sweep <= 2
+        invariant 0 <= r & r <= 5
+        decreases 2 * ROWS - sweep * ROWS - r
+        let g = G[r * N..r * N + N]
+        let tot = tsum(S[0..ROWS])
+        if sweep == 0 {
+            S[r] = sumsq(g)
+        } else {
+            let k = tot % 997 + damp
+            assign(P[r * N..r * N + N], clamp(P[r * N..r * N + N] + rshr(g * k, 6), -LIM, LIM))
+        }
+        r = r + 1
+        if r == ROWS {
+            r = 0
+            sweep = sweep + 1
+        }
+    }
+    return sweep * 100 + r      # (the result is the memory)
+}

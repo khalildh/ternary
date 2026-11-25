@@ -3,7 +3,7 @@
 #     tlower_cli.tern SRC ENTRY OUTDIR PARAM... [budget=N] [fn=1]
 #
 # A PARAM, one per parameter of ENTRY in order, is NAME=LO:HI (an int register in [LO, HI]), NAME=@SIZE:LO:HI (a
-# memory region of SIZE cells in [LO, HI]), NAME=K:V (a compile-time constant) or NAME=T:DTYPE:D0xD1..:LO:HI (a tensor register; LO:HI default to the
+# memory region of SIZE cells in [LO, HI]; @T:SIZE:LO:HI when the source takes it as an int64 tensor), NAME=K:V (a compile-time constant) or NAME=T:DTYPE:D0xD1..:LO:HI (a tensor register; LO:HI default to the
 # dtype's range). ENTRY is a function whose body is one while loop, or with fn=1 any function (one tick: its value).
 # OUTDIR gets the program arrays (builder.finish) and layout.txt; tfs/tbuild/tlower_exec.py runs them on the C
 # executor.
@@ -24,6 +24,9 @@ for i in 3..len(a) {
         budget = parse_int(v)
     } else if kv[0] == "fn" {
         fnmode = v == "1"
+    } else if starts_with(v, "@T:") {
+        let p = split(substr(v, 3, len(v)), ":")
+        push(spec, T.spec(kv[0], 4, "", [parse_int(p[0])], parse_int(p[1]), parse_int(p[2])))
     } else if starts_with(v, "@") {
         let p = split(substr(v, 1, len(v)), ":")
         push(spec, T.spec(kv[0], 1, "", [parse_int(p[0])], parse_int(p[1]), parse_int(p[2])))

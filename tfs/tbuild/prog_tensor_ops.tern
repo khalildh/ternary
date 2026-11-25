@@ -57,3 +57,14 @@ fn qerr8q(e, seed, ctr) {
     return cast(sign(cast(e, "int64")) * where(lt(r * mm, shl(abs(cast(e, "int64")) * 127 - cast(q0, "int64") * mm, 32)),
                                                cast(q0, "int64") + 1, cast(q0, "int64")), "int8")
 }
+
+# scalar / and % by constants (tern's: round to nearest with ties toward zero, the balanced remainder)
+fn sdiv(a) { return a / 4 + 1000 * (a % 4) + 1000000 * (a / -3) }
+fn fdiv(a, b) {                                   # floor division as a tern program would write it
+    let q = a / b
+    if q * b > a {
+        q = q - 1
+    }
+    return q
+}
+fn sfdiv(a) { return fdiv(a, 7) * 100 + a - 7 * fdiv(a, 7) }
