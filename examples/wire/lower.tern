@@ -77,6 +77,12 @@ fn _func(pr: Prog, name: str) -> SX {
 
 fn _at(x: SX) -> str { return format("{}:{}:{}", "", sexpr.line(x), sexpr.col(x)) }
 
+# Hash-consing (lw_set_cse(true)): a unit identical to one already built (the same terms) is shared, so a
+# comparison that several functions make on the same values is computed once. Off by default.
+let CSE = [false]
+
+fn lw_set_cse(on: logic) { CSE[0] = on }
+
 # ---- linear forms --------------------------------------------------------------------------------
 
 # sum of coef * wire + k; the terms sorted by wire, one per wire, no zero coefficients
@@ -179,6 +185,7 @@ fn _rg(c: Circuit, left: Lin, gate: Lin) -> Lin {
     if _isc(left) && left.k == 0 { return _lc(0) }
     let l = _flat(c, left)
     let g = _flat(c, gate)
+    if CSE[0] { return Lin { t: [(wire.w_reglu_shared(c, l.t, l.k, g.t, g.k), 1)], k: 0 } }
     return Lin { t: [(wire.w_reglu(c, l.t, l.k, g.t, g.k), 1)], k: 0 }
 }
 
