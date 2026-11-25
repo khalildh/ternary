@@ -14,6 +14,8 @@ import wire
 import lower
 import maze_rule
 import search_rule
+import prove
+import tparse
 
 let BLO = -4                     # unit biases
 let BHI = 4
@@ -699,7 +701,8 @@ fn _basis(s: Spec, a: int, j: int) -> int {
     return s.pts[j][a - 1]
 }
 
-# Gauss-Jordan over the rationals; [] if singular
+# Gauss-Jordan over the rationals: a solution of G c = b with the free variables 0 (G may be singular: a sample
+# whose points do not span the inputs), or [] when there is none
 fn _solve(G: list[list[rational]], b: list[rational]) -> list[rational] {
     let m = len(b)
     let A: list[list[rational]] = []
@@ -709,24 +712,33 @@ fn _solve(G: list[list[rational]], b: list[rational]) -> list[rational] {
         push(row, b[i])
         push(A, row)
     }
+    let pivcol: list[int] = []
+    let r = 0
     for col in 0..m {
         let piv = -1
-        for r in col..m {
-            if piv < 0 && A[r][col] != rational(0, 1) { piv = r }
+        for q in r..m {
+            if piv < 0 && A[q][col] != rational(0, 1) { piv = q }
         }
-        if piv < 0 { return [] }
-        let t = A[col]
-        A[col] = A[piv]
-        A[piv] = t
-        for r in 0..m {
-            if r != col && A[r][col] != rational(0, 1) {
-                let f = A[r][col] / A[col][col]
-                for k in col..m + 1 { A[r][k] = A[r][k] - f * A[col][k] }
+        if piv >= 0 {
+            let t = A[r]
+            A[r] = A[piv]
+            A[piv] = t
+            for q in 0..m {
+                if q != r && A[q][col] != rational(0, 1) {
+                    let f = A[q][col] / A[r][col]
+                    for k in col..m + 1 { A[q][k] = A[q][k] - f * A[r][k] }
+                }
             }
+            push(pivcol, col)
+            r = r + 1
         }
     }
+    for q in r..m {
+        if A[q][m] != rational(0, 1) { return [] }
+    }
     let out: list[rational] = []
-    for i in 0..m { push(out, A[i][m] / A[i][i]) }
+    for i in 0..m { push(out, rational(0, 1)) }
+    for q in 0..r { out[pivcol[q]] = A[q][m] / A[q][pivcol[q]] }
     return out
 }
 
@@ -977,6 +989,206 @@ fn run_free(s: Spec, kmax: int) {
     print(format("    = {} + linear {}", join(parts, " "), f.lin))
 }
 
+# ---- CEGIS: search on a sample, verify on the whole domain, add the counterexample ----------------
+#
+# For a domain too large to search on (or infinite): the class A' search runs on a small sample of points; the
+# candidate is then checked on the whole domain, point by point when the domain is a finite list, or by the prover
+# (prove.check_text on a theorem `requires DOMAIN ensures candidate(x) == f(x)`) when it is described by a condition.
+# A counterexample joins the sample and the search runs again. A domain point where the candidate fails is a real
+# input, so "no circuit on the sample" is also none on the domain.
+
+type CTarget = { name: str, fname: str, params: list[str], f: fn(list[int]) -> int, fsrc: str, finite: list[list[int]],
+                 requires: str, start: list[list[int]] }
+
+# a function's source text in src (from `fn name(` to its closing brace)
+fn fn_text(src: str, name: str) -> str {
+    let i = _sfind(src, "fn " + name + "(", 0)
+    let j = _sfind(src, "\n}\n", i)
+    return substr(src, i, j + 3)
+}
+
+fn _sfind(s: str, p: str, from: int) -> int {
+    let i = from
+    while i + len(p) <= len(s) {
+        if substr(s, i, i + len(p)) == p { return i }
+        i = i + 1
+    }
+    return -1
+}
+
+fn _lin_src(ps: list[str], a: list[int], k: int) -> str {
+    let out = format("{}", k)
+    for i in 0..len(ps) {
+        if a[i] != 0 { out = out + format(" + {} * {}", a[i], ps[i]) }
+    }
+    return out
+}
+
+# the class A' circuit as the body of `fn cand(params)`
+fn cand_src(fr: Fr, f: FHit, ps: list[str]) -> str {
+    let e = _lin_src(ps, slice(f.lin, 1, len(f.lin)), f.lin[0])
+    for q in 0..f.k {
+        let (a, beta) = fr.rows[fr.ui[f.us[q]]]
+        let (g, gamma) = fr.rows[fr.uj[f.us[q]]]
+        e = e + format(" + {} * reglu({}, {})", f.ss[q], _lin_src(ps, a, beta), _lin_src(ps, g, gamma))
+    }
+    return format("fn cand({}) {{\n    return {}\n}}\n", join(ps, ", "), e)
+}
+
+let REGLU_SRC = "fn reglu(l, g) {\n    if g > 0 {\n        return l * g\n    }\n    return 0\n}\n"
+
+# the candidate at a point (the same circuit as wire operations: w_ref)
+fn _cand_at(s: Spec, fr: Fr, f: FHit, x: list[int]) -> int {
+    let v = f.lin[0]
+    for i in 0..len(x) { v = v + f.lin[i + 1] * x[i] }
+    for q in 0..f.k {
+        let (a, beta) = fr.rows[fr.ui[f.us[q]]]
+        let (g, gamma) = fr.rows[fr.uj[f.us[q]]]
+        let l = beta
+        let gg = gamma
+        for i in 0..len(x) {
+            l = l + a[i] * x[i]
+            gg = gg + g[i] * x[i]
+        }
+        v = v + f.ss[q] * l * max(gg, 0)
+    }
+    return v
+}
+
+# the values "at x = 5, y = -2:" of a prover counterexample, in the order of ps ([] if there is none)
+fn _counterexample(msg: str, ps: list[str]) -> list[int] {
+    let at = _sfind(msg, " at ", 0)
+    if at < 0 { return [] }
+    let colon = _sfind(msg, ":", at)
+    let parts = split(substr(msg, at + 4, colon), ", ")
+    let out: list[int] = []
+    for p in ps {
+        let v = 0
+        for q in parts {
+            let kv = split(q, " = ")
+            if len(kv) == 2 && kv[0] == p { v = parse_int(kv[1]) }
+        }
+        push(out, v)
+    }
+    return out
+}
+
+fn cegis(t: CTarget, kmax: int) {
+    # the first sample: the given points, or the domain's first n + 3 (fewer points than that leave no room
+    # beyond the linear functions, where the search works modulo linear functions)
+    let pts: list[list[int]] = []
+    for x in t.start { push(pts, x) }
+    for x in t.finite {
+        if len(pts) < len(t.params) + 3 && has_pt(pts, x) == false { push(pts, x) }
+    }
+    let rounds = 0
+    let t0 = clock_ns()
+    while rounds < 30 {
+        rounds = rounds + 1
+        let want: list[int] = []
+        for x in pts { push(want, t.f(x)) }
+        let sp = Spec { name: t.name, n: len(t.params), pts: pts, want: want, note: "" }
+        let fr = free_space(sp)
+        let f = free_search(sp, fr, kmax)
+        if f.k < 0 {
+            print(format("{}: no class A' circuit with <= {} units even on {} sampled points ({} rounds)", t.name, kmax,
+                         len(pts), rounds))
+            return ()
+        }
+        let src = cand_src(fr, f, t.params)
+        let bad: list[int] = []
+        let how = ""
+        if len(t.finite) > 0 {
+            how = format("checked on all {} points", len(t.finite))
+            for x in t.finite {
+                if len(bad) == 0 && _cand_at(sp, fr, f, x) != t.f(x) { bad = x }
+            }
+        } else {
+            how = "proved for " + t.requires
+            let th = format("theorem cegis_check({}) {{\n    requires {}\n    ensures cand({}) == {}({})\n}}\n",
+                            join(t.params, ", "), t.requires, join(t.params, ", "), t.fname, join(t.params, ", "))
+            let r = match tparse.parse_with(REGLU_SRC + t.fsrc + src + th, "cegis", prove.check_program) {
+                Ok(_) => ""
+                Err((msg, l, c)) => msg
+            }
+            if r != "" {
+                bad = _counterexample(r, t.params)
+                if len(bad) == 0 {
+                    print(format("{}: the prover could not decide the candidate ({}): {}", t.name, r, substr(src, 0, len(src) - 1)))
+                    return ()
+                }
+            }
+        }
+        if len(bad) == 0 {
+            print(format("{}: {} units, {} after {} rounds on {} sampled points [{} ms]", t.name, f.k, how, rounds,
+                         len(pts), (clock_ns() - t0) / 1000000))
+            print("    " + substr(src, 0, len(src) - 1))
+            return ()
+        }
+        if len(t.finite) == 0 { print(format("    round {}: the prover's counterexample {}", rounds, bad)) }
+        push(pts, bad)
+    }
+    print(format("{}: no verified circuit after {} rounds", t.name, rounds))
+}
+
+fn has_pt(ps: list[list[int]], x: list[int]) -> logic {
+    for p in ps {
+        if list_eq(p, x) { return true }
+    }
+    return false
+}
+
+fn _f1(g: fn(int) -> int) -> fn(list[int]) -> int {
+    fn h(x: list[int]) -> int { return g(x[0]) }
+    return h
+}
+
+fn _f2(g: fn(int, int) -> int) -> fn(list[int]) -> int {
+    fn h(x: list[int]) -> int { return g(x[0], x[1]) }
+    return h
+}
+
+fn _grid1(a: int, b: int) -> list[list[int]] {
+    let o: list[list[int]] = []
+    for x in a..b + 1 { push(o, [x]) }
+    return o
+}
+
+fn link4(npath: int, np: int) -> int { return maze_rule.link(npath, np, 4) }
+
+fn cegis_demo() {
+    let mz = read_file("examples/wire/maze_rule.tern")
+    let sr = read_file("examples/wire/search_rule.tern")
+    let none: list[list[int]] = []
+    let seeds = [[0], [1], [2], [3]]
+    cegis(CTarget { name: "halt(n), n >= 0", fname: "halt", params: ["n"], f: _f1(maze_rule.halt), fsrc: fn_text(mz, "halt"),
+                    finite: none, requires: "n >= 0", start: seeds }, 3)
+    cegis(CTarget { name: "any_hit(n), n >= 0", fname: "any_hit", params: ["n"], f: _f1(search_rule.any_hit),
+                    fsrc: fn_text(sr, "any_hit"), finite: none, requires: "n >= 0", start: seeds }, 3)
+    cegis(CTarget { name: "next_d(x), x 0..3", fname: "next_d", params: ["x"], f: _f1(maze_rule.next_d),
+                    fsrc: fn_text(mz, "next_d"), finite: _grid1(0, 3), requires: "", start: [] }, 3)
+    let g2: list[list[int]] = []
+    for a in 0..2 {
+        for b in 0..5 { push(g2, [a, b]) }
+    }
+    cegis(CTarget { name: "link(npath, np, 4)", fname: "link4", params: ["npath", "np"], f: _f2(link4), fsrc: "",
+                    finite: g2, requires: "", start: [] }, 3)
+    # a spike on a wide domain: searched on a handful of points, checked on all 1001
+    fn at3(x: list[int]) -> int {
+        if x[0] == 3 { return 1 }
+        return 0
+    }
+    cegis(CTarget { name: "[x == 3], x 0..1000", fname: "", params: ["x"], f: at3, fsrc: "", finite: _grid1(0, 1000),
+                    requires: "", start: [] }, 3)
+    # the same on all of n >= 0, through the prover
+    # a domain with negative numbers: the first candidate (from samples 0..3) is wrong at a negative n, the prover
+    # says where, and the search runs again with that point
+    cegis(CTarget { name: "halt(n), n >= -5", fname: "halt", params: ["n"], f: _f1(maze_rule.halt), fsrc: fn_text(mz, "halt"),
+                    finite: none, requires: "n >= -5", start: seeds }, 3)
+    cegis(CTarget { name: "no_miss(n), n >= 0", fname: "no_miss", params: ["n"], f: _f1(search_rule.no_miss),
+                    fsrc: fn_text(sr, "no_miss"), finite: none, requires: "n >= 0", start: seeds }, 3)
+}
+
 fn main() {
     let a = args()
     if len(a) > 0 && a[len(a) - 1] == "domain" {
@@ -994,6 +1206,10 @@ fn main() {
         run(spec1("search last_b(b)", rng(-8, 8), search_rule.last_b), "", [], 3)
         run(spec1("search next_ph(ph)", rng(0, 2), search_rule.next_ph), "", [], 3)
         run(spec1("search next_s(s)", rng(-1, 1), search_rule.next_s), "", [], 3)
+    }
+    if len(a) > 0 && a[0] == "cegis" {
+        cegis_demo()
+        return ()
     }
     if len(a) > 0 && a[0] == "deep" {
         run_deep(spec1("search next_b(b)", rng(-8, 8), search_rule.next_b))
