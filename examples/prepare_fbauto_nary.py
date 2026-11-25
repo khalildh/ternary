@@ -1,4 +1,4 @@
-"""Adapt RAM FB-AUTO relation-position facts to masked-role Tern queries."""
+"""Adapt RAM relation-position facts to masked-role Tern queries."""
 
 import argparse
 import hashlib
@@ -13,12 +13,13 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--dataset-name", default="FB-AUTO")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     arity = {name: int(n) for name, n in
              (line.split() for line in (args.source / "relation.txt").read_text().splitlines())}
     entities = sorted(set((args.source / "entity.txt").read_text().splitlines()))
-    assert len(entities) == 3388
+    assert entities
     vid = {name: i for i, name in enumerate(entities)}
     source = {}
     splits = {}
@@ -65,7 +66,7 @@ def main():
             lines.append(" ".join(map(str, [len(alternatives), *alternatives])))
         (args.output / f"{split}.filter.txt").write_text("\n".join(lines) + "\n")
     manifest = {"source": "https://github.com/liuyuaa/RAM",
-                "source_commit": SOURCE_COMMIT, "dataset": "FB-AUTO",
+                "source_commit": SOURCE_COMMIT, "dataset": args.dataset_name,
                 "source_sha256": source,
                 "entity_sha256": hashlib.sha256((args.source / "entity.txt").read_bytes()).hexdigest(),
                 "relation_sha256": hashlib.sha256((args.source / "relation.txt").read_bytes()).hexdigest(),

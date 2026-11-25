@@ -63,6 +63,13 @@ cue pair in a large-arity memory. A bounded or learned factorization of
 cue interactions is the next useful direction, especially for the first
 two entity positions.
 
+On the pinned JF17K split (823 roles, 28,645 entities), the pair model
+wrote 131,256 pair entries. Its five-fold validation MRR was 0.3977 versus
+0.3939 for the same six-mode control. Exploratory filtered test MRR was
+0.4718 versus 0.4652 for that control. The Tern test loop took 197.9
+seconds. The [relation-aware sparse walk](nary_relation_walk.md) improved
+further on both FB-AUTO and JF17K while using fewer extra entries.
+
 The first six FB-AUTO test ranks match the prior Tern run exactly; the
 first 12 triple-model ranks match the pair run exactly. The
 [independent verifier](../examples/verify_nary_adaptive_path_ranks.py)

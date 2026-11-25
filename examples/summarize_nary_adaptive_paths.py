@@ -1,6 +1,7 @@
 """Audit Tern validation selection and summarize n-ary path energies."""
 
 import argparse
+import gzip
 import json
 import random
 import re
@@ -13,9 +14,17 @@ import numpy as np
 
 BASE_MODES = ("f0", "f1", "f1tn", "q0", "q1", "q1tn")
 PAIR_MODES = BASE_MODES + ("p1", "p2", "p4", "up1", "up2", "up4")
+WALK_MODES = BASE_MODES + ("w1", "w2", "qw1")
 TRIPLE_MODES = PAIR_MODES + ("t1", "t2", "t4", "pt1", "pt2", "pt4",
                             "upt1", "upt2", "upt4")
 KINDS = ("subject", "object", "qualifier")
+
+
+def read_log_lines(path):
+    if path.suffix == ".gz":
+        with gzip.open(path, "rt") as source:
+            return source.read().splitlines()
+    return path.read_text().splitlines()
 
 
 def fields(line):
@@ -107,12 +116,16 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--pair", action="store_true", help="include six two-cue energies")
     parser.add_argument("--triple", action="store_true", help="include three-cue energies")
+    parser.add_argument("--walk", action="store_true", help="include three relation-walk energies")
     parser.add_argument("--baseline-log", type=Path,
                         help="matched prior-model Tern log for factor comparison")
     args = parser.parse_args()
-    modes = TRIPLE_MODES if args.triple else (PAIR_MODES if args.pair else BASE_MODES)
+    assert sum((args.pair, args.triple, args.walk)) <= 1
+    modes = (TRIPLE_MODES if args.triple else
+             PAIR_MODES if args.pair else
+             WALK_MODES if args.walk else BASE_MODES)
     manifest = json.loads((args.data / "manifest.json").read_text())
-    lines = args.log.read_text().splitlines()
+    lines = read_log_lines(args.log)
     valid = [fields(line) for line in lines if line.startswith("DETAIL split=valid ")]
     test = [fields(line) for line in lines if line.startswith("QUERY ")]
     assert len(valid) == manifest["counts"]["valid"]
@@ -152,17 +165,25 @@ def main():
                       test, manifest["statement_counts"]["test"], "selected", "global")},
               "test_elapsed_seconds_tern": int(logged_summary["elapsed_ns"]) / 1e9,
               "caution": "Read the dataset report for test-set development history and protocol limits."}
-    if args.pair or args.triple:
+    if args.pair or args.triple or args.walk:
         result["validation_crossfit_six_mode_control"] = crossfit(
             valid, manifest["statement_counts"]["valid"], BASE_MODES)
+        six_global, six_role = selections(valid, BASE_MODES)
+        for row in test:
+            kind, role = int(row["kind"]), int(row["role"])
+            row["six_mode_selected"] = row[BASE_MODES[six_role.get(role, six_global[kind])]]
+        result["six_mode_control_from_same_ranks"] = metrics(test, "six_mode_selected")
+        result["test_paired"]["selected_minus_six_mode_control_from_same_ranks"] = (
+            paired_statement_bootstrap(test, manifest["statement_counts"]["test"],
+                                       "selected", "six_mode_selected"))
     if args.triple:
         result["validation_crossfit_twelve_mode_control"] = crossfit(
             valid, manifest["statement_counts"]["valid"], PAIR_MODES)
     if args.baseline_log:
-        assert args.pair or args.triple, "a matched baseline needs added factors"
+        assert args.pair or args.triple or args.walk, "a matched baseline needs added factors"
         comparison_modes = PAIR_MODES if args.triple else BASE_MODES
         label = "twelve" if args.triple else "six"
-        baseline = [fields(line) for line in args.baseline_log.read_text().splitlines()
+        baseline = [fields(line) for line in read_log_lines(args.baseline_log)
                     if line.startswith("QUERY ")]
         assert len(baseline) == len(test)
         for row, control in zip(test, baseline):
