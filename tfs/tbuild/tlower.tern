@@ -771,6 +771,7 @@ fn _narrow(pr: Prog, c: SX, negate: logic, env: map[str, Val]) -> map[str, F] {
         if op == "<=" { nop = ">" }
         if op == ">" { nop = "<=" }
         if op == ">=" { nop = "<" }
+        if op == "==" { return _narrow_ne(pr, c, env) }
         if nop == "" { return out }
         let doms: map[str, (int, int)] = map_new()
         _dom1e(pr, SNode("Binary", sexpr.line(c), sexpr.col(c), [SStr(nop), sexpr.field(c, 1), sexpr.field(c, 2)], []), env, doms)
@@ -779,6 +780,25 @@ fn _narrow(pr: Prog, c: SX, negate: logic, env: map[str, Val]) -> map[str, F] {
     _operands(c, true, xs)
     let doms: map[str, (int, int)] = map_new()
     for e in xs { _dom1e(pr, e, env, doms) }
+    return _clip_doms(doms, env)
+}
+
+# the else of `if v == c`: v != c narrows v when c is an end of v's interval (v >= 0 and v != 0 gives v >= 1)
+fn _narrow_ne(pr: Prog, c: SX, env: map[str, Val]) -> map[str, F] {
+    let out: map[str, F] = map_new()
+    let a = sexpr.field(c, 1)
+    let b = sexpr.field(c, 2)
+    if sexpr.kind(a) != "Name" { return out }
+    let nm = sexpr.str_of(sexpr.field(a, 0))
+    let v = map_get_or(env, nm, VR(0))
+    let bv = _val(pr, b, env, 0)
+    if _is_int(v) == false || _is_int(bv) == false { return out }
+    let cf = _vi(bv, c).f
+    if _isc(cf) == false { return out }
+    let f = _vi(v, c).f
+    let doms: map[str, (int, int)] = map_new()
+    if f.lo == rational(cf.k) && f.hi > f.lo { map_set(doms, nm, (cf.k + 1, big.int_of(big.bmin(f.hi, rational(INT_MAX))))) }
+    if f.hi == rational(cf.k) && f.hi > f.lo { map_set(doms, nm, (big.int_of(big.bmax(f.lo, rational(0 - INT_MAX))), cf.k - 1)) }
     return _clip_doms(doms, env)
 }
 
@@ -1909,7 +1929,10 @@ fn _tcall(pr: Prog, name: str, argx: list[SX], env: map[str, Val], depth: int, a
             let d = B.value(b.w.d[0])
             if d == 0 { _die(format("{}: division by zero", _at(at))) }
             if d > 0 && a.lo >= _z() && bit_and(d, d - 1) == 0 && BITCACHE {
-                return VT(_tsat(_tshr_bits(a, big.bitlen(rational(d)) - 1), dt))
+                let kb = big.bitlen(rational(d)) - 1
+                let q = _tshr_bits(a, kb)
+                map_set(tquot, _wkey_iv(q), (_wkey_iv(a), format("k{}", d), _tlow_bits(a, kb)))
+                return VT(_tsat(q, dt))
             }
             if d > 0 && a.lo >= _z() {
                 let (q, r) = L.udiv_c(a, d)
@@ -2088,6 +2111,15 @@ fn _tbits_of(x: L.IV) -> list[L.IV] {
     }
     map_set(tbits, key, out)
     return out
+}
+
+# x mod 2^k for x >= 0 from its bits
+fn _tlow_bits(x: L.IV, k: int) -> L.IV {
+    let bs = _tbits_of(x)
+    let terms = []
+    for i in 0..min(k, len(bs)) { push(terms, (O.mulc(bs[i].w, bit_shl(1, i)), 1)) }
+    if len(terms) == 0 { return L.zeros(x.w.s) }
+    return L.iv(O.lin(terms), _z(), big.bmin(x.hi, big.pow2(k) - rational(1)))
 }
 
 # floor(x / 2^k) for x >= 0 from its bits
@@ -2278,13 +2310,18 @@ fn _tremainder(av: Val, qv: Val, bv: Val) -> Option[Val] {
     }
     let bkey = match bv {
         VT(t) => _wkey_iv(t.x)
-        VI(v) => _kkey(v.f)
+        VI(v) => _kkey_or_wire(v.f, q.dt)
         _ => "?"
     }
     return match map_get(tquot, _wkey_iv(q.x)) {
         Some(e) => _trem_if(e, _wkey_iv(a.x), bkey, a.dt)
         None => None
     }
+}
+
+fn _kkey_or_wire(f: F, dt: str) -> str {
+    if _isc(f) { return format("k{}", f.k) }
+    return _wkey_iv(_scal_iv(_v(f), dt, false))
 }
 
 fn _kkey(f: F) -> str {
