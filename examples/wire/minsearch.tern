@@ -959,6 +959,77 @@ fn run_deep(s: Spec) {
     print(format("    {}; out = {}v + those + linear {}", join(parts, "; "), d.sv, d.lin))
 }
 
+# ---- k = 3 on several cores --------------------------------------------------------------------------
+#
+# The k = 3 loop of free_search split over W tasks: worker w takes the first units u1 = w, w + W, .. (interleaved,
+# so the triangular u2 >= u1 loops balance). Each task gets its own copy of the search space (spawn arguments are
+# deep-copied: tasks share nothing mutable) and returns its first hit, checked exactly as in free_search.
+
+fn k3_worker(s: Spec, fr: Fr, w: int, W: int, hr: int, gr: int) -> list[int] {
+    # allocation-free inner loop (a tuple or a list per step would go through the shared allocator): the four signs
+    # unrolled, the lookup returning 2 u + (0 for +, 1 for -)
+    let M = len(fr.ui)
+    let u1 = w
+    while u1 < M {
+        let a1 = fr.uh[u1]
+        let b1 = fr.ug[u1]
+        let u2 = u1
+        while u2 < M {
+            let a2 = fr.uh[u2]
+            let b2 = fr.ug[u2]
+            let q = _find2(fr, _fmod(hr - a1 - a2, P), _fmod(gr - b1 - b2, P))
+            if q >= 0 { return _k3_hit(s, fr, u1, u2, q, 1, 1) }
+            q = _find2(fr, _fmod(hr - a1 + a2, P), _fmod(gr - b1 + b2, P))
+            if q >= 0 { return _k3_hit(s, fr, u1, u2, q, 1, -1) }
+            q = _find2(fr, _fmod(hr + a1 - a2, P), _fmod(gr + b1 - b2, P))
+            if q >= 0 { return _k3_hit(s, fr, u1, u2, q, -1, 1) }
+            q = _find2(fr, _fmod(hr + a1 + a2, P), _fmod(gr + b1 + b2, P))
+            if q >= 0 { return _k3_hit(s, fr, u1, u2, q, -1, -1) }
+            u2 = u2 + 1
+        }
+        u1 = u1 + W
+    }
+    return []
+}
+
+# the unit with hash h (sign +) or -h (sign -) and the matching second hash: 2 u + (0 or 1), or -1
+fn _find2(fr: Fr, h: int, g: int) -> int {
+    let a = map_get_or(fr.idx, h, -1)
+    if a >= 0 && fr.ug[a] == g { return 2 * a }
+    let b = map_get_or(fr.idx, _fmod(-h, P), -1)
+    if b >= 0 && fr.ug[b] == _fmod(-g, P) { return 2 * b + 1 }
+    return -1
+}
+
+# a hash hit checked exactly ([] when the residual is not an integer linear function: the search goes on in the
+# caller's next step; with hashes mod a 31-bit prime that is rare)
+fn _k3_hit(s: Spec, fr: Fr, u1: int, u2: int, q: int, s1: int, s2: int) -> list[int] {
+    let u3 = _fdiv(q, 2)
+    let s3 = 1
+    if q - 2 * u3 == 1 { s3 = -1 }
+    let lin = _fcheck(s, fr, [u1, u2, u3], [s1, s2, s3])
+    if len(lin) > 0 { return concat([u1, u2, u3, s1, s2, s3], lin) }
+    return []
+}
+
+# free_search for k <= 2, then k = 3 on W tasks
+fn free_search_par(s: Spec, fr: Fr, W: int) -> FHit {
+    let f = free_search(s, fr, 2)
+    if f.k >= 0 { return f }
+    let want = tensor(s.want, "int64")
+    let hr = _fmod(tsum(want * fr.H1), P)
+    let gr = _fmod(tsum(want * fr.H2), P)
+    let ts: list[task[list[int]]] = []
+    for w in 0..W { push(ts, spawn k3_worker(s, fr, w, W, hr, gr)) }
+    let best: list[int] = []
+    for t in ts {
+        let r = join(t)
+        if len(best) == 0 && len(r) > 0 { best = r }
+    }
+    if len(best) == 0 { return FHit { k: -1, us: [], ss: [], lin: [] } }
+    return FHit { k: 3, us: [best[0], best[1], best[2]], ss: [best[3], best[4], best[5]], lin: slice(best, 6, len(best)) }
+}
+
 fn run_free(s: Spec, kmax: int) {
     let t0 = clock_ns()
     let fr = free_space(s)
@@ -1282,6 +1353,24 @@ fn main() {
         run_deep(spec1("search next_b(b)", rng(-8, 8), search_rule.next_b))
         run_deep(spec1("search last_b(b)", rng(-8, 8), search_rule.last_b))
         run_deep(spec_nz())
+        return ()
+    }
+    if len(a) > 0 && a[0] == "par" {
+        # changed at k = 3 on 1 and on W tasks (the whole sweep: there is no hit)
+        let W = 4
+        if len(a) > 1 { W = parse_int(a[1]) }
+        let sp = spec_changed()
+        let fr = free_space(sp)
+        let t0 = clock_ns()
+        let f1 = free_search(sp, fr, 3)
+        let ta = clock_ns()
+        let f1b = free_search_par(sp, fr, 1)
+        let t1 = clock_ns()
+        print(format("  k = 3 as written: {} ms; allocation-free, 1 task: {} ms", (ta - t0) / 1000000, (t1 - ta) / 1000000))
+        let fw = free_search_par(sp, fr, W)
+        let t2 = clock_ns()
+        print(format("changed, k <= 3, {} distinct units: allocation-free on {} tasks {} ms (found k = {}, {}, {})",
+                     len(fr.ui), W, (t2 - t1) / 1000000, f1.k, f1b.k, fw.k))
         return ()
     }
     if len(a) > 0 && a[0] == "free" {
