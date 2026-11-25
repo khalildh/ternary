@@ -6,6 +6,7 @@ import numpy as np
 
 import pytest
 
+from tern import intref as _intref
 from tfs.tbuild import harness, tlower_exec as X
 
 WALK = 'tfs/tbuild/prog_prng_walk.tern'
@@ -171,7 +172,7 @@ def _draws(params, rng, n=40):
                     v = [rng.choice([lo, hi, min(max(0, lo), hi), rng.randint(lo, hi),
                                      rng.randint(max(lo, min(-9, hi)), min(hi, max(9, lo)))]) for _ in range(size)]
                 a[name] = np.array(v, object if p[1] == 'int128' else np.int64).reshape(p[2])
-            elif p[0] != 'K':
+            elif p[0] not in ('K', 'C'):
                 small = rng.randint(max(p[0], min(-20, p[1])), min(p[1], max(20, p[0])))
                 a[name] = [p[0], p[1], rng.choice([small, rng.randint(p[0], p[1])])][min(k, 2)]
         out.append(a)
@@ -521,17 +522,39 @@ WRAPPED = {  # the trainer's record-taking functions, through tfs/tbuild/trainer
                    ('dO', T_('int32', [4, 8])), ('B', ('K', 2)), ('T', ('K', 2)), ('H', ('K', 2)), ('D', ('K', 8)), ROPE],
 }
 SUM_RULE = {'w_norm_bwd', 'w_attn_bwd'}
+# the builtin model (load_imodel) as a record of its fields made from tensors (trainer_wrap.tern's WModel: one layer,
+# D 8, 2 heads, FFN 8): the model-object functions, and the forward pieces on it (the SiLU table a constant, as the
+# model's is: its lookups are tables)
+MW = [('norm', T_('int64', [8], 0, 2**18)), ('silu', T_('int64', [16], -32768, 32767)),
+      ('rope', T_('int64', [8], -16384, 16384)), ('H', ('K', 2)), ('an', T_('int64', [8], 0, 2**18)),
+      ('wq', T_('trit', [8, 8])), ('wk', T_('trit', [8, 8])), ('wv', T_('trit', [8, 8])), ('wo', T_('trit', [8, 8])),
+      ('asub', T_('int64', [8], 0, 2**18)), ('mn', T_('int64', [8], 0, 2**18)), ('wg', T_('trit', [8, 8])),
+      ('wu', T_('trit', [8, 8])), ('wd', T_('trit', [8, 8])), ('msub', T_('int64', [8], 0, 2**18)), ('sc', (1, 2**16))]
+_SILU = ('silu', ('C', 'int64', [65536], [int(v) for v in _intref.tables(4)[1]]))
+MWC = [x if x[0] != 'silu' else _SILU for x in MW]
+EQ = [('eq', T_('int64', [40], -127, 127)), ('es', T_('int64', [5], 0, 2**32 - 1))]
+ET = [('E8', T_('int8', [5, 8])), ('ES', T_('int64', [5], 0, 2**32 - 1))]
+TOK = [('tok', T_('int64', [4], 0, 4)), ('B', ('K', 2)), ('T', ('K', 2))]
+WRAPPED.update({
+    'w_view_t': MW + ET, 'w_view': MW + EQ, 'w_model_of': MW + EQ, 'w_refresh': MW + EQ, 'w_refresh_t': MW + ET,
+    'w_lin': [('w', T_('trit', [6, 8])), ('sc', (1, 2**16)), ('bits', ('K', 16))],
+    'w_glu': MWC + ET + [('q', T_('int8', [4, 8])), ('a', T_('int64', [4], 0, 2**31 - 1))],
+    'w_head_loss': MWC + ET + [('q', T_('int8', [4, 8])), ('a', T_('int64', [4], 0, 2**28)),
+                               ('tgt', T_('int64', [4], 0, 4)), ('B', ('K', 2)), ('T', ('K', 2))],
+    'w_body': MWC + ET + TOK, 'w_forward': MWC + ET + TOK})
+DRAWS = {'w_norm_bwd': 40, 'w_attn_bwd': 40, 'w_body': 4, 'w_forward': 4}
 
 
 @pytest.mark.parametrize('name', sorted(WRAPPED))
 def test_trainer_records(name, tmp_path):
-    """the trainer's functions that take records (TLin with ptrit weights, Norm, Ctx), unchanged, called through
-    entries that build the records: equal to the interpreter (value and the saturation counter)"""
+    """the trainer's functions that take records (TLin with ptrit weights, Norm, Ctx, TModel, the builtin model as a
+    record), unchanged, called through entries that build the records: equal to the interpreter (value and the
+    saturation counter)"""
     src = tmp_path / 'int_tensor_w.tern'
     src.write_text((harness.ROOT / 'examples/int_tensor.tern').read_text() + '\n' +
                    (harness.ROOT / 'tfs/tbuild/trainer_wrap.tern').read_text())
     p = X.compile_tick(src, name, WRAPPED[name], tmp_path / 'out', fn=True)
-    X.fn_lockstep(p, _draws(WRAPPED[name], random.Random(name), n=40 if name in SUM_RULE else 12))
+    X.fn_lockstep(p, _draws(WRAPPED[name], random.Random(name), n=DRAWS.get(name, 12)))
 
 
 PWRAPPED = {  # int_params.tern's functions that take a PState, through tfs/tbuild/params_wrap.tern's entries

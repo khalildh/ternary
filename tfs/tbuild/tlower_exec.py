@@ -8,6 +8,7 @@ and checks it in lockstep against the tern interpreter's run of the same source 
 Python, not tern: it spawns the tern build and the interpreter (tern has no process builtin) and binds the C
 executor through ctypes (tern can't load C).
 """
+import os
 import re
 import subprocess
 import sys
@@ -29,6 +30,16 @@ def _param_arg(n, p):
         return f'{n}={p[0]}:{p[1]}:{p[2]}:{p[3]}'.replace('@:', '@')
     if p[0] == 'K':
         return f'{n}=K:{p[1]}'
+    if p[0] == 'C':                                     # a constant tensor: ('C', dtype, shape, values)
+        import hashlib
+        vals = ' '.join(str(int(x)) for x in np.asarray(p[3]).reshape(-1))
+        f = ROOT / 'build' / 'tlower' / 'const' / (hashlib.sha256(vals.encode()).hexdigest()[:16] + '.txt')
+        if not f.exists():
+            f.parent.mkdir(parents=True, exist_ok=True)
+            tmp = f.with_suffix(f'.{os.getpid()}.tmp')
+            tmp.write_text(vals)
+            tmp.rename(f)
+        return f'{n}=C:{p[1]}:' + 'x'.join(map(str, p[2])) + f':{f}'
     if p[0] == 'T':
         s = 'x'.join(map(str, p[2]))
         return f'{n}=T:{p[1]}:{s}' + (f':{p[3]}:{p[4]}' if len(p) > 3 else '')
@@ -314,6 +325,9 @@ def lockstep(prog, args, mem=None):
 def _tern_value(n, p, v):
     if p[0] == 'K':
         return str(int(p[1]))
+    if p[0] == 'C':
+        a = np.asarray(p[3], np.int64).reshape(-1)
+        return f'reshape(tensor([{", ".join(str(int(x)) for x in a)}], "{p[1]}"), {list(p[2])})'
     if p[0] == 'T' and p[1] == 'int128':                   # 36-bit limbs (literals stop at INT_MAX)
         a = [int(x) for x in np.asarray(v, dtype=object).reshape(-1)]
         sh = list(p[2])

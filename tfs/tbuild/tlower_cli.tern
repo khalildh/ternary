@@ -3,8 +3,8 @@
 #     tlower_cli.tern SRC ENTRY OUTDIR PARAM... [budget=N] [fn=1]
 #
 # A PARAM, one per parameter of ENTRY in order, is NAME=LO:HI (an int register in [LO, HI]), NAME=@SIZE:LO:HI (a
-# memory region of SIZE cells in [LO, HI]; @T:SIZE:LO:HI when the source takes it as an int64 tensor), NAME=K:V (a compile-time constant) or NAME=T:DTYPE:D0xD1..:LO:HI (a tensor register; LO:HI default to the
-# dtype's range). ENTRY is a function whose body is one while loop, or with fn=1 any function (one tick: its value).
+# memory region of SIZE cells in [LO, HI]; @T:SIZE:LO:HI when the source takes it as an int64 tensor), NAME=K:V (a compile-time constant), NAME=T:DTYPE:D0xD1..:LO:HI (a tensor register; LO:HI default to the
+# dtype's range) or NAME=C:DTYPE:D0xD1..:PATH (a constant tensor, its values the whitespace-separated ints in PATH). ENTRY is a function whose body is one while loop, or with fn=1 any function (one tick: its value).
 # OUTDIR gets the program arrays (builder.finish) and layout.txt; tfs/tbuild/tlower_exec.py runs them on the C
 # executor.
 
@@ -34,6 +34,16 @@ for i in 3..len(a) {
         let none: list[int] = []
         let k = parse_int(substr(v, 2, len(v)))
         push(spec, T.spec(kv[0], 3, "", none, k, k))
+    } else if starts_with(v, "C:") {
+        # C:DTYPE:D0xD1..:PATH, the values (whitespace-separated ints) in PATH
+        let p = split(v, ":")
+        let shape: list[int] = []
+        for d in split(p[2], "x") { push(shape, parse_int(d)) }
+        let vals: list[int] = []
+        for w in split(replace(replace(read_file(p[3]), "\n", " "), "\t", " "), " ") {
+            if w != "" { push(vals, parse_int(w)) }
+        }
+        push(spec, T.spec_c(kv[0], p[1], shape, vals))
     } else if starts_with(v, "T:") {
         let p = split(v, ":")
         let shape: list[int] = []

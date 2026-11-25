@@ -51,3 +51,62 @@ fn w_dot16_into(a, b) {
     dot16_into(D, 0, a, b, 16)
     return D[0]
 }
+
+# The builtin model (load_imodel) as a record of the same fields (ints, trits, the BitLinears' integers), made from
+# tensors: one layer, BitLinear scale sc, shift 16. The model-object functions (model, view, view_t, refresh,
+# refresh_t, lin) take it unchanged
+type WBit = { w: trits, scale: int, shift: int, bits: int }
+type WLayer = { attn_norm: ints, q: WBit, k: WBit, v: WBit, o: WBit, attn_subln: ints, mlp_norm: ints, gate: WBit,
+                up: WBit, down: WBit, mlp_subln: ints }
+type WModel = { norm: ints, layers: list[WLayer], silu: ints, rope: ints, n_heads: int }
+
+fn w_bit(w, scale, shift, bits) -> WBit { return WBit { w: to_trits(w), scale: scale, shift: shift, bits: bits } }
+fn w_imodel(norm, silu, rope, H, an, wq, wk, wv, wo, asub, mn, wg, wu, wd, msub, sc) -> WModel {
+    let L = WLayer { attn_norm: to_ints(an), q: w_bit(wq, sc, 16, 16), k: w_bit(wk, sc, 16, 16), v: w_bit(wv, sc, 16, 16),
+                     o: w_bit(wo, sc, 16, 32), attn_subln: to_ints(asub), mlp_norm: to_ints(mn),
+                     gate: w_bit(wg, sc, 16, 16), up: w_bit(wu, sc, 16, 16), down: w_bit(wd, sc, 16, 32),
+                     mlp_subln: to_ints(msub) }
+    return WModel { norm: to_ints(norm), layers: [L], silu: to_ints(silu), rope: to_ints(rope), n_heads: H }
+}
+fn w_view_t(norm, silu, rope, H, an, wq, wk, wv, wo, asub, mn, wg, wu, wd, msub, sc, E8, ES) {
+    let M = w_imodel(norm, silu, rope, H, an, wq, wk, wv, wo, asub, mn, wg, wu, wd, msub, sc)
+    return view_t(M, E8, ES, cast(silu, "int16"), silu, reshape(rope, [-1, 2, 2]))
+}
+fn w_model_of(norm, silu, rope, H, an, wq, wk, wv, wo, asub, mn, wg, wu, wd, msub, sc, eq, es) {
+    return model(w_imodel(norm, silu, rope, H, an, wq, wk, wv, wo, asub, mn, wg, wu, wd, msub, sc), to_ints(eq), to_ints(es))
+}
+fn w_view(norm, silu, rope, H, an, wq, wk, wv, wo, asub, mn, wg, wu, wd, msub, sc, eq, es) {
+    let M = w_imodel(norm, silu, rope, H, an, wq, wk, wv, wo, asub, mn, wg, wu, wd, msub, sc)
+    return view(M, to_ints(eq), to_ints(es), cast(silu, "int16"), silu, reshape(rope, [-1, 2, 2]))
+}
+fn w_refresh(norm, silu, rope, H, an, wq, wk, wv, wo, asub, mn, wg, wu, wd, msub, sc, eq, es) {
+    let M = w_imodel(norm, silu, rope, H, an, wq, wk, wv, wo, asub, mn, wg, wu, wd, msub, sc)
+    return refresh(model(M, to_ints(eq), to_ints(es)), M, to_ints(eq), to_ints(es))
+}
+fn w_refresh_t(norm, silu, rope, H, an, wq, wk, wv, wo, asub, mn, wg, wu, wd, msub, sc, E8, ES) {
+    let M = w_imodel(norm, silu, rope, H, an, wq, wk, wv, wo, asub, mn, wg, wu, wd, msub, sc)
+    return refresh_t(view_t(M, E8, ES, cast(silu, "int16"), silu, reshape(rope, [-1, 2, 2])), M, E8, ES)
+}
+fn w_lin(w, sc, bits) { return lin(w_bit(w, sc, 16, 16), bits) }
+# the model's forward pieces on that model: TM its view, its BitLinears' integers and the GPU's builtin layer both
+fn w_tm(M: WModel, silu, rope, E8, ES) -> TModel { return view_t(M, E8, ES, cast(silu, "int16"), silu, reshape(rope, [-1, 2, 2])) }
+fn w_glu(norm, silu, rope, H, an, wq, wk, wv, wo, asub, mn, wg, wu, wd, msub, sc, E8, ES, q, a) {
+    let M = w_imodel(norm, silu, rope, H, an, wq, wk, wv, wo, asub, mn, wg, wu, wd, msub, sc)
+    let TM = w_tm(M, silu, rope, E8, ES)
+    return glu(TM, TM.layers[0], M.layers[0], w_norm(q, a, a, a, a))
+}
+fn w_body(norm, silu, rope, H, an, wq, wk, wv, wo, asub, mn, wg, wu, wd, msub, sc, E8, ES, tok, B, T) {
+    let M = w_imodel(norm, silu, rope, H, an, wq, wk, wv, wo, asub, mn, wg, wu, wd, msub, sc)
+    let TM = w_tm(M, silu, rope, E8, ES)
+    return body(TM, M, ctx_of(B, T, H, TM.D, reshape(rope, [-1, 2, 2]), shape(E8)[0]), tok)
+}
+fn w_forward(norm, silu, rope, H, an, wq, wk, wv, wo, asub, mn, wg, wu, wd, msub, sc, E8, ES, tok, B, T) {
+    let M = w_imodel(norm, silu, rope, H, an, wq, wk, wv, wo, asub, mn, wg, wu, wd, msub, sc)
+    let TM = w_tm(M, silu, rope, E8, ES)
+    return forward(TM, M, ctx_of(B, T, H, TM.D, reshape(rope, [-1, 2, 2]), shape(E8)[0]), tok)
+}
+fn w_head_loss(norm, silu, rope, H, an, wq, wk, wv, wo, asub, mn, wg, wu, wd, msub, sc, E8, ES, q, a, tgt, B, T) {
+    let M = w_imodel(norm, silu, rope, H, an, wq, wk, wv, wo, asub, mn, wg, wu, wd, msub, sc)
+    let TM = w_tm(M, silu, rope, E8, ES)
+    return head_loss(TM, w_norm(q, a, a, a, a), tgt, ctx_of(B, T, H, TM.D, reshape(rope, [-1, 2, 2]), shape(E8)[0]))
+}
