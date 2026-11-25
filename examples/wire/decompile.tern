@@ -59,6 +59,7 @@ from wire import Net, Layer
 
 let DC_BIG = 1000000000000000           # interval bound (10^15)
 let DC_EXACT = 40000                    # exact value vectors up to this many domain points
+let DC_SUPBITS = 62                     # inputs tracked in an atom's support mask (more: the mask is -1, many)
 
 let P_ATOM = 0
 let P_UN = 1
@@ -310,7 +311,7 @@ fn dc_state_pts(ins: list[InSpec], exact_limit: int, pts: list[list[int]]) -> DS
         push(D.hi, s.hi)
         push(D.glo, 0)
         push(D.ghi, 0)
-        push(D.sup, bit_shl(1, i))
+        if len(ins) <= DC_SUPBITS { push(D.sup, bit_shl(1, i)) } else { push(D.sup, -1) }
         push(D.cost, 0)
         push(D.flags, 0)
         push(D.vw, -1)
@@ -350,9 +351,13 @@ fn a_flags(D: DState, x: Aff) -> int {
     return f
 }
 
+# the inputs x depends on, as a bit mask; -1 (many) when the net has more than DC_SUPBITS inputs
 fn a_sup(D: DState, x: Aff) -> int {
     let s = 0
-    for tc in x.t { s = bit_or(s, D.sup[tc.0]) }
+    for tc in x.t {
+        if D.sup[tc.0] < 0 { return -1 }
+        s = bit_or(s, D.sup[tc.0])
+    }
     return s
 }
 
@@ -477,7 +482,9 @@ fn _new_atom(D: DState, kind: int, l: Aff, g: Aff, key: str) -> int {
     push(D.kind, kind)
     push(D.l, l)
     push(D.g, g)
-    push(D.sup, bit_or(a_sup(D, l), a_sup(D, g)))
+    let sl = a_sup(D, l)
+    let sg = a_sup(D, g)
+    if sl < 0 | sg < 0 { push(D.sup, -1) } else { push(D.sup, bit_or(sl, sg)) }
     push(D.vw, -1)
     if kind == 4 {
         push(D.cost, 1)
@@ -804,7 +811,7 @@ fn _has_prod(D: DState, x: Aff, seen: map[int, int]) -> logic {
 }
 
 fn _semantic(D: DState, r: Aff, sc: int, fl: int) -> Aff {
-    if sc == 0 { return r }
+    if sc == 0 | a_sup(D, r) < 0 { return r }
     let sup = _sup_list(D, a_sup(D, r))
     let size = 1
     for j in sup { size = size * _in_size(D.ins[j]) }
@@ -2201,6 +2208,7 @@ fn _try_table(R: RState, x: Aff, s: str, opts: Opts, fname: str, tabs: list[str]
     let est = dc_ops(s) + 3 * len(_refs(s))      # a shared atom counts as 3 operations
     if opts.tables == false | est <= 8 { return "" }
     let D = R.D
+    if a_sup(D, x) < 0 { return "" }
     let sup = _sup_list(D, a_sup(D, x))
     if len(sup) == 0 { return "" }
     let size = 1
