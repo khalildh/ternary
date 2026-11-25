@@ -32,6 +32,10 @@ walk uses the two principal entity positions of each fact; the remaining
 positions still enter through the earlier sparse cue counts. It does not yet
 learn an arbitrary higher-order rule over all positions.
 
+A later [combined experiment](nary_pair_walk_selection.md) gives one Tern
+memory both this walk and the cue-pair factors, with validation choosing a
+single energy per role.
+
 ## Results
 
 | FB-AUTO model | Extra sparse entries | Five-fold validation MRR | Exploratory test MRR |

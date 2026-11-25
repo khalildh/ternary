@@ -84,11 +84,11 @@ def two_hop(graph, start, target_role=None):
     return scores
 
 
-def build_walk_graph(train, kinds):
+def build_walk_graph(train, kinds, all_roles=False):
     forward = defaultdict(set)
     reverse = defaultdict(set)
     for (role, target, cues), kind in zip(train, kinds):
-        if kind in ("h", "t"):
+        if kind in ("h", "t") or (all_roles and kind == "q"):
             other = cues[0][1]
             forward[(role, other)].add(target)
             reverse[(role, target)].add(other)
@@ -115,7 +115,7 @@ def three_hop(role, known, forward, reverse):
 
 
 def score_modes(role, cues, candidate, prior, counts, graph, typed,
-                pair_counts=None, triple_counts=None, walk=None):
+                pair_counts=None, triple_counts=None, walk=None, pair_walk=False):
     p = min(8, prior[(role, candidate)].bit_length())
     h = min(8, counts[(role, cues[0], candidate)].bit_length())
     q = sum(min(8, counts[(role, cue, candidate)].bit_length()) for cue in cues[1:])
@@ -124,7 +124,7 @@ def score_modes(role, cues, candidate, prior, counts, graph, typed,
     f = 8 * h + 2 * q + p
     other = 2 * q + p
     base = (f, f + u, f + u - t, other, other + u, other + u - t)
-    if walk is not None:
+    if walk is not None and not pair_walk:
         w = min(12, walk[candidate].bit_length())
         return (*base, f + w, f + 2 * w, other + w)
     if pair_counts is None:
@@ -133,6 +133,9 @@ def score_modes(role, cues, candidate, prior, counts, graph, typed,
                for i, cue_a in enumerate(cues) for cue_b in cues[i + 1:])
     paired = (*base, other + pair, other + 2 * pair, other + 4 * pair,
               other + u + pair, other + u + 2 * pair, other + u + 4 * pair)
+    if pair_walk:
+        w = min(12, walk[candidate].bit_length())
+        return (*paired, f + w, f + 2 * w, other + w)
     if triple_counts is None:
         return paired
     triple = sum(min(8, triple_counts[(role, tuple(sorted((a, cues[j], cues[k]))),
@@ -155,8 +158,13 @@ def main():
     parser.add_argument("--pair", action="store_true", help="verify six added two-cue modes")
     parser.add_argument("--triple", action="store_true", help="verify nine added three-cue modes")
     parser.add_argument("--walk", action="store_true", help="verify relation-specific three-hop modes")
+    parser.add_argument("--pair-walk", action="store_true",
+                        help="verify two-cue plus relation-walk modes")
+    parser.add_argument("--all-role-walk", action="store_true",
+                        help="also build qualifier-role three-hop walks")
     args = parser.parse_args()
-    assert sum((args.pair, args.triple, args.walk)) <= 1
+    assert sum((args.pair, args.triple, args.walk, args.pair_walk)) <= 1
+    assert not args.all_role_walk or args.walk
     manifest = json.loads((args.data / "manifest.json").read_text())
     entity_count = manifest["entity_candidates"]
     train = facts(args.data / "train.facts.txt")
@@ -170,7 +178,7 @@ def main():
     pair_counts = (Counter((role, tuple(sorted((cue_a, cue_b))), target)
                            for role, target, cues in train
                            for i, cue_a in enumerate(cues) for cue_b in cues[i + 1:])
-                   if args.pair or args.triple else None)
+                   if args.pair or args.triple or args.pair_walk else None)
     triple_counts = (Counter((role, tuple(sorted((a, cues[j], cues[k]))), target)
                              for role, target, cues in train
                              for i, a in enumerate(cues)
@@ -178,7 +186,8 @@ def main():
                              for k in range(j + 1, len(cues)))
                      if args.triple else None)
     graph, typed = build_graph(train, kinds, entity_count)
-    forward, reverse = build_walk_graph(train, kinds) if args.walk else (None, None)
+    forward, reverse = (build_walk_graph(train, kinds, args.all_role_walk)
+                        if args.walk or args.pair_walk else (None, None))
     logs = {int(row["index"]): row for row in
             (dict(re.findall(r"(\w+)=([\w]+)", line))
              for line in read_log_lines(args.log) if line.startswith("QUERY "))}
@@ -191,20 +200,21 @@ def main():
         sample.extend(rng.sample(indices[2:], min(args.sample_per_kind - 2, len(indices) - 2)))
     sample = sorted(set(sample) | set(args.extra_indices))
     names = ("f0", "f1", "f1tn", "q0", "q1", "q1tn")
-    if args.pair or args.triple:
+    if args.pair or args.triple or args.pair_walk:
         names += ("p1", "p2", "p4", "up1", "up2", "up4")
     if args.triple:
         names += ("t1", "t2", "t4", "pt1", "pt2", "pt4", "upt1", "upt2", "upt4")
-    if args.walk:
+    if args.walk or args.pair_walk:
         names += ("w1", "w2", "qw1")
     negative_own = 0
     for i in sample:
         role, target, cues = test[i]
         untyped = two_hop(graph, cues[0][1])
         typed_scores = two_hop(typed, cues[0], role)
-        walk = three_hop(role, cues[0][1], forward, reverse) if args.walk else None
+        walk = (three_hop(role, cues[0][1], forward, reverse)
+                if args.walk or args.pair_walk else None)
         own = score_modes(role, cues, target, prior, counts, untyped, typed_scores,
-                          pair_counts, triple_counts, walk)
+                          pair_counts, triple_counts, walk, args.pair_walk)
         negative_own += own[2] < 0 or own[5] < 0
         greater = [0] * len(names)
         tied = [0] * len(names)
@@ -212,7 +222,7 @@ def main():
             if candidate == target or candidate in excluded[i]:
                 continue
             scores = score_modes(role, cues, candidate, prior, counts, untyped, typed_scores,
-                                 pair_counts, triple_counts, walk)
+                                 pair_counts, triple_counts, walk, args.pair_walk)
             for mode, score in enumerate(scores):
                 greater[mode] += score > own[mode]
                 tied[mode] += score == own[mode]

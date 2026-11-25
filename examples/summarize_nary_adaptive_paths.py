@@ -15,6 +15,7 @@ import numpy as np
 BASE_MODES = ("f0", "f1", "f1tn", "q0", "q1", "q1tn")
 PAIR_MODES = BASE_MODES + ("p1", "p2", "p4", "up1", "up2", "up4")
 WALK_MODES = BASE_MODES + ("w1", "w2", "qw1")
+PAIR_WALK_MODES = PAIR_MODES + ("w1", "w2", "qw1")
 TRIPLE_MODES = PAIR_MODES + ("t1", "t2", "t4", "pt1", "pt2", "pt4",
                             "upt1", "upt2", "upt4")
 KINDS = ("subject", "object", "qualifier")
@@ -117,11 +118,16 @@ def main():
     parser.add_argument("--pair", action="store_true", help="include six two-cue energies")
     parser.add_argument("--triple", action="store_true", help="include three-cue energies")
     parser.add_argument("--walk", action="store_true", help="include three relation-walk energies")
+    parser.add_argument("--pair-walk", action="store_true",
+                        help="select among two-cue and relation-walk energies")
     parser.add_argument("--baseline-log", type=Path,
                         help="matched prior-model Tern log for factor comparison")
+    parser.add_argument("--alternate-log", type=Path,
+                        help="compare selected ranks with another run on identical queries")
     args = parser.parse_args()
-    assert sum((args.pair, args.triple, args.walk)) <= 1
-    modes = (TRIPLE_MODES if args.triple else
+    assert sum((args.pair, args.triple, args.walk, args.pair_walk)) <= 1
+    modes = (PAIR_WALK_MODES if args.pair_walk else
+             TRIPLE_MODES if args.triple else
              PAIR_MODES if args.pair else
              WALK_MODES if args.walk else BASE_MODES)
     manifest = json.loads((args.data / "manifest.json").read_text())
@@ -165,7 +171,7 @@ def main():
                       test, manifest["statement_counts"]["test"], "selected", "global")},
               "test_elapsed_seconds_tern": int(logged_summary["elapsed_ns"]) / 1e9,
               "caution": "Read the dataset report for test-set development history and protocol limits."}
-    if args.pair or args.triple or args.walk:
+    if args.pair or args.triple or args.walk or args.pair_walk:
         result["validation_crossfit_six_mode_control"] = crossfit(
             valid, manifest["statement_counts"]["valid"], BASE_MODES)
         six_global, six_role = selections(valid, BASE_MODES)
@@ -176,13 +182,13 @@ def main():
         result["test_paired"]["selected_minus_six_mode_control_from_same_ranks"] = (
             paired_statement_bootstrap(test, manifest["statement_counts"]["test"],
                                        "selected", "six_mode_selected"))
-    if args.triple:
+    if args.triple or args.pair_walk:
         result["validation_crossfit_twelve_mode_control"] = crossfit(
             valid, manifest["statement_counts"]["valid"], PAIR_MODES)
     if args.baseline_log:
-        assert args.pair or args.triple or args.walk, "a matched baseline needs added factors"
-        comparison_modes = PAIR_MODES if args.triple else BASE_MODES
-        label = "twelve" if args.triple else "six"
+        assert args.pair or args.triple or args.walk or args.pair_walk, "a matched baseline needs added factors"
+        comparison_modes = PAIR_MODES if args.triple or args.pair_walk else BASE_MODES
+        label = "twelve" if args.triple or args.pair_walk else "six"
         baseline = [fields(line) for line in read_log_lines(args.baseline_log)
                     if line.startswith("QUERY ")]
         assert len(baseline) == len(test)
@@ -195,6 +201,19 @@ def main():
         result["test_paired"][f"selected_minus_{label}_mode_baseline"] = (
             paired_statement_bootstrap(test, manifest["statement_counts"]["test"],
                                        "selected", "baseline_selected"))
+    if args.alternate_log:
+        alternate = [fields(line) for line in read_log_lines(args.alternate_log)
+                     if line.startswith("QUERY ")]
+        assert len(alternate) == len(test)
+        for row, control in zip(test, alternate):
+            assert (row["index"], row["kind"], row["role"]) == (
+                control["index"], control["kind"], control["role"])
+            row["alternate_selected"] = control["selected"]
+        result["alternate_log"] = args.alternate_log.name
+        result["alternate_selected"] = metrics(test, "alternate_selected")
+        result["test_paired"]["selected_minus_alternate"] = (
+            paired_statement_bootstrap(test, manifest["statement_counts"]["test"],
+                                       "selected", "alternate_selected"))
     args.output.write_text(json.dumps(result, indent=2) + "\n")
     fig, ax = plt.subplots(figsize=(7, 3.9))
     for i, (name, label, color) in enumerate((("f0", "fixed factor", "tab:green"),
