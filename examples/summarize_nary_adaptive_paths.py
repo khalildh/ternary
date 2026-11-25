@@ -77,6 +77,26 @@ def crossfit(rows, statement_count):
             "role_gate_mrr": sum(2 / c for _, _, c in ranks) / len(ranks)}
 
 
+def paired_statement_bootstrap(rows, statement_count, left, right):
+    sums = np.zeros(statement_count)
+    sizes = np.zeros(statement_count, dtype=int)
+    statement = -1
+    for row in rows:
+        if row["kind"] == "0":
+            statement += 1
+        sums[statement] += 2 / int(row[left]) - 2 / int(row[right])
+        sizes[statement] += 1
+    assert statement + 1 == statement_count and sizes.sum() == len(rows)
+    rng = np.random.default_rng(20261125)
+    samples = []
+    for _ in range(2000):
+        indices = rng.integers(0, statement_count, statement_count)
+        samples.append(float(sums[indices].sum() / sizes[indices].sum()))
+    return {"delta_mrr": float(sums.sum() / sizes.sum()),
+            "bootstrap_95_percent": [float(x) for x in np.quantile(samples, [0.025, 0.975])],
+            "resamples": 2000, "unit": "statement", "seed": 20261125}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("data", type=Path)
@@ -116,6 +136,11 @@ def main():
               "test": {group: {name: metrics(rows, name)
                                for name in (*MODES, "global", "selected")}
                        for group, rows in groups.items()},
+              "test_paired": {
+                  "selected_minus_fixed_factor": paired_statement_bootstrap(
+                      test, manifest["statement_counts"]["test"], "selected", "f0"),
+                  "selected_minus_global_gate": paired_statement_bootstrap(
+                      test, manifest["statement_counts"]["test"], "selected", "global")},
               "test_elapsed_seconds_tern": int(logged_summary["elapsed_ns"]) / 1e9,
               "caution": "All three test splits were examined during model development; these are exploratory results."}
     args.output.write_text(json.dumps(result, indent=2) + "\n")
@@ -128,7 +153,9 @@ def main():
                width=0.23, label=label, color=color)
     ax.set_xticks([0, 1, 2], [name.capitalize() for name in KINDS])
     ax.set_ylabel("Filtered all-entity MRR")
-    ax.set_ylim(0, 0.7)
+    max_mrr = max(result["test"][group][name]["mrr"]
+                  for group in KINDS for name in ("f0", "global", "selected"))
+    ax.set_ylim(0, min(1, max_mrr * 1.12))
     ax.grid(axis="y", alpha=0.2)
     ax.legend(fontsize=8)
     fig.tight_layout()

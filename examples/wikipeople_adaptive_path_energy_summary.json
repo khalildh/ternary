@@ -260,6 +260,28 @@
       }
     }
   },
+  "test_paired": {
+    "selected_minus_fixed_factor": {
+      "delta_mrr": 0.016926406237293624,
+      "bootstrap_95_percent": [
+        0.013795365726867652,
+        0.020117189018004418
+      ],
+      "resamples": 2000,
+      "unit": "statement",
+      "seed": 20261125
+    },
+    "selected_minus_global_gate": {
+      "delta_mrr": 0.011206082894549817,
+      "bootstrap_95_percent": [
+        0.00819605177060518,
+        0.014230923557961715
+      ],
+      "resamples": 2000,
+      "unit": "statement",
+      "seed": 20261125
+    }
+  },
   "test_elapsed_seconds_tern": 11.037273,
   "caution": "All three test splits were examined during model development; these are exploratory results."
 }
