@@ -470,3 +470,35 @@ def test_global_counter_ticks(tmp_path):
     rng = random.Random(10)
     for _ in range(6):
         X.lockstep(p, dict(n=rng.randint(0, 8), t=rng.randint(0, 100)), {'xs': [rng.randint(0, 100) for _ in range(9)]})
+
+
+ROPE = ('rt', T_('int64', [2, 2, 2], -16384, 16384))
+WRAPPED = {  # the trainer's record-taking functions, through tfs/tbuild/trainer_wrap.tern's entries
+    'w_bitlinear16': [('w', T_('trit', [6, 8])), ('scale', (1, 2**16)), ('shift', ('K', 16)), ('q', T_('int8', [2, 8])),
+                      ('a', T_('int64', [2], 0, 2**31 - 1))],
+    'w_residual': [('x', T_('int32', [2, 6])), ('w', T_('trit', [6, 8])), ('scale', (1, 2**16)), ('shift', ('K', 16)),
+                   ('q', T_('int8', [2, 8])), ('a', T_('int64', [2], 0, 2**31 - 1))],
+    'w_lin_bwd': [('w', T_('trit', [6, 8])), ('scale', ('K', 100)), ('shift', ('K', 16)), ('dy', T_('int32', [2, 6])),
+                  ('q', T_('int8', [2, 8])), ('a', T_('int64', [2], 0, 2**31 - 1)), ('seed', ('K', 5)), ('ctr', (0, 1000))],
+    'w_norm_sr': [('x', T_('int32', [2, 8])), ('q', T_('int8', [2, 8])), ('a', T_('int64', [2], 0, 2**31 - 1)),
+                  ('rms', T_('int64', [2], 1, 2**32)), ('s', T_('int64', [2], 0, 8)), ('r', T_('int64', [2], 1, 2**31))],
+    'w_rope': [('x', T_('int16', [4, 8])), ('B', ('K', 2)), ('T', ('K', 2)), ('H', ('K', 2)), ('D', ('K', 8)), ROPE],
+    'w_rope_bwd': [('dy', T_('int32', [4, 8])), ('B', ('K', 2)), ('T', ('K', 2)), ('H', ('K', 2)), ('D', ('K', 8)), ROPE],
+    'w_attend': [('q', T_('int16', [4, 8])), ('k', T_('int16', [4, 8])), ('v', T_('int16', [4, 8])), ('B', ('K', 2)),
+                 ('T', ('K', 2)), ('H', ('K', 2)), ('D', ('K', 8)), ROPE],
+    'w_loss': [('lg', T_('int32', [4, 5])), ('tgt', T_('int64', [4], 0, 4)), ('B', ('K', 2)), ('T', ('K', 2)),
+               ('rt', T_('int64', [2, 1, 2], -16384, 16384))],
+    'w_unheads': [('y', T_('int64', [2, 2, 2, 4], -2**40, 2**40)), ('B', ('K', 2)), ('T', ('K', 2)), ('H', ('K', 2)),
+                  ('D', ('K', 8)), ROPE],
+}
+
+
+@pytest.mark.parametrize('name', sorted(WRAPPED))
+def test_trainer_records(name, tmp_path):
+    """the trainer's functions that take records (TLin with ptrit weights, Norm, Ctx), unchanged, called through
+    entries that build the records: equal to the interpreter (value and the saturation counter)"""
+    src = tmp_path / 'int_tensor_w.tern'
+    src.write_text((harness.ROOT / 'examples/int_tensor.tern').read_text() + '\n' +
+                   (harness.ROOT / 'tfs/tbuild/trainer_wrap.tern').read_text())
+    p = X.compile_tick(src, name, WRAPPED[name], tmp_path / 'out', fn=True)
+    X.fn_lockstep(p, _draws(WRAPPED[name], random.Random(name), n=12))

@@ -1,0 +1,25 @@
+# Entries for compiling the trainer's functions that take records (examples/int_tensor.tern), appended to a copy of
+# that file by tests/test_tlower.py (so the interpreter and tlower run the same text): each entry builds the records
+# from plain tensors and ints and calls the function unchanged. Not a program on its own.
+
+fn w_norm(q, a, rms, s, r) -> Norm {
+    return Norm { q: q, a: a, rms: rms, s: s, r: r, q64: zeros("int64", [0, 0]) }
+}
+fn w_bitlinear16(w, scale, shift, q, a) {
+    return bitlinear16(TLin { w: cast(w, "ptrit"), scale: scale, shift: shift, bits: 16 }, 0, w_norm(q, a, a, a, a))
+}
+fn w_residual(x, w, scale, shift, q, a) {
+    return residual(x, TLin { w: cast(w, "ptrit"), scale: scale, shift: shift, bits: 32 }, 0, w_norm(q, a, a, a, a))
+}
+fn w_lin_bwd(w, scale, shift, dy, q, a, seed, ctr) {
+    return lin_bwd(TLin { w: cast(w, "ptrit"), scale: scale, shift: shift, bits: 16 }, dy, w_norm(q, a, a, a, a), seed, ctr)
+}
+fn w_norm_sr(x, q, a, rms, s, r) { return norm_sr(x, w_norm(q, a, rms, s, r)) }
+fn w_norm_bwd(x, g, dy, q, a, rms, s, r) { return norm_bwd(x, g, dy, w_norm(q, a, rms, s, r)) }
+fn w_ctx(B, T, H, D, rt, V) { return ctx_of(B, T, H, D, rt, V) }
+fn w_rope(x, B, T, H, D, rt) { return rope(x, ctx_of(B, T, H, D, rt, 4)) }
+fn w_rope_bwd(dy, B, T, H, D, rt) { return rope_bwd(dy, ctx_of(B, T, H, D, rt, 4)) }
+fn w_attend(q, k, v, B, T, H, D, rt) { return attend(q, k, v, ctx_of(B, T, H, D, rt, 4)) }
+fn w_attn_bwd(q, k, v, dO, B, T, H, D, rt) { return attn_bwd(q, k, v, dO, ctx_of(B, T, H, D, rt, 4)) }
+fn w_loss(lg, tgt, B, T, rt) { return loss(lg, tgt, ctx_of(B, T, 1, 2, rt, shape(lg)[1])) }
+fn w_unheads(y, B, T, H, D, rt) { return unheads(y, ctx_of(B, T, H, D, rt, 4)) }

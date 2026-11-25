@@ -823,6 +823,7 @@ fn _die_vals(msg: str) -> list[Val] {
 # let (a, (b, _)) = v
 fn _bind(pat: SX, v: Val, env: map[str, Val], at: SX) {
     let k = sexpr.kind(pat)
+    if k == "" || k == "PWild" { return () }                     # `_`
     if k == "PVar" {
         let nm = sexpr.str_of(sexpr.field(pat, 0))
         if nm != "_" { map_set(env, nm, v) }
@@ -1137,6 +1138,17 @@ fn _stmt(pr: Prog, fr: Frame, x: SX, st: St, depth: int) -> St {
             }
             return st
         }
+    }
+    if k == "Call" && _is_call(x, "push") && sexpr.kind(sexpr.items(sexpr.field(x, 1))[0]) == "Name" {
+        # push(l, v) on a list variable: the list value grows (lists here are local values)
+        let a = sexpr.items(sexpr.field(x, 1))
+        let nm = sexpr.str_of(sexpr.field(a[0], 0))
+        let old = _list_items(map_get_or(st.env, nm, VR(0)), x)
+        let nl: list[Val] = []
+        for y in old { push(nl, y) }
+        push(nl, _val(pr, a[1], st.env, depth))
+        map_set(st.env, nm, VP(nl))
+        return st
     }
     if k == "Call" {
         _val(pr, x, st.env, depth)               # a call for its effects (its value, if any, unused)
@@ -2031,12 +2043,12 @@ fn _rv(r: Ret) -> V {
 
 let TFNS = ["abs", "sign", "min", "max", "clamp", "floordiv", "rshr", "shl", "isqrt", "bitlen", "iexp", "lt", "le",
             "gt", "ge", "eq", "ne", "where", "cast", "tsum", "tmax", "tmin", "take", "rand32", "reshape", "transpose",
-            "tensor", "zeros", "len"]
+            "tensor", "zeros", "len", "contiguous"]
 
 fn _is_tfn(name: str) -> logic { return has(TFNS, name) }
 
 fn _drange(dt: str) -> (int, int) {
-    if dt == "trit" { return (-1, 1) }
+    if dt == "trit" || dt == "ptrit" { return (-1, 1) }       # (ptrit: the same trits, packed on the CPU)
     if dt == "int8" { return (-128, 127) }
     if dt == "int16" { return (-32768, 32767) }
     if dt == "int32" { return (-2147483648, 2147483647) }
@@ -2046,11 +2058,27 @@ fn _drange(dt: str) -> (int, int) {
 }
 
 # x brought into dtype dt: a clip where the interval passes the range (int64: never, by the bound)
-fn _tsat(x: L.IV, dt: str) -> T {
+fn _tsat(x0: L.IV, dt: str) -> T {
+    let x = _ctight(x0)
     if dt == "int64" { return T { x: x, dt: dt } }
     let (lo, hi) = _drange(dt)
     if x.lo >= rational(lo) && x.hi <= rational(hi) { return T { x: x, dt: dt } }
     return T { x: L.clip(x, lo, hi), dt: dt }
+}
+
+# a tensor of constant cells (the builder folded every gate): its interval is its values' (exact)
+fn _ctight(x: L.IV) -> L.IV {
+    if len(x.w.d) == 0 || len(x.w.d) > 65536 { return x }
+    let lo = 0
+    let hi = 0
+    for i in 0..len(x.w.d) {
+        let w = x.w.d[i]
+        if B.is_const(w) == false { return x }
+        let v = B.value(w)
+        if i == 0 || v < lo { lo = v }
+        if i == 0 || v > hi { hi = v }
+    }
+    return L.ivi(x.w, lo, hi)
 }
 
 fn _as_t(v: Val, at: SX) -> T {
@@ -2154,11 +2182,40 @@ fn _tmatmul(a: T, b: T, at: SX) -> T {
     let ka = sa[len(sa) - 1]
     let kb = sb[0]
     if len(sb) == 2 { kb = sb[0] }
-    if ka != kb || len(sb) > 2 { _die(format("{}: '@' of shapes {} and {} is not supported", _at(at), sa, sb)) }
+    if len(sb) > 2 {
+        # batched: (..., m, k) @ (..., k, n), the batch axes equal: the products (..., m, k, n) summed over k
+        if len(sa) != len(sb) || sa[len(sa) - 1] != sb[len(sb) - 2] {
+            _die(format("{}: '@' of shapes {} and {} is not supported", _at(at), sa, sb))
+        }
+        for i in 0..len(sa) - 2 {
+            if sa[i] != sb[i] { _die(format("{}: '@' of shapes {} and {}: batch axes differ", _at(at), sa, sb)) }
+        }
+        let s1: list[int] = []
+        for d in sa { push(s1, d) }
+        push(s1, 1)
+        let s2: list[int] = []
+        for i in 0..len(sb) - 2 { push(s2, sb[i]) }
+        push(s2, 1)
+        push(s2, sb[len(sb) - 2])
+        push(s2, sb[len(sb) - 1])
+        let kk = rational(sa[len(sa) - 1])
+        let pb = big.bmax(big.babs(a.x.lo), big.babs(a.x.hi)) * big.bmax(big.babs(b.x.lo), big.babs(b.x.hi))
+        if _over(_z() - pb * kk, pb * kk) {
+            _die(format("{}: '@': products up to {} summed over {} pass 3 * 2^61 (operands [{}, {}], [{}, {}])", _at(at), pb, kk, a.x.lo, a.x.hi, b.x.lo, b.x.hi))
+        }
+        let p = L.mul(L.rs(a.x, s1), L.rs(b.x, s2))
+        return T { x: L.sumax(p, -2), dt: "int64" }
+    }
+    if ka != kb { _die(format("{}: '@' of shapes {} and {} is not supported", _at(at), sa, sb)) }
     let x = a.x
     if len(sa) == 1 { x = L.rs(x, [1, ka]) }
     let y = b.x
     if len(sb) == 1 { y = L.rs(y, [kb, 1]) }
+    let kk2 = rational(ka)
+    let pb2 = big.bmax(big.babs(x.lo), big.babs(x.hi)) * big.bmax(big.babs(y.lo), big.babs(y.hi))
+    if _over(_z() - pb2 * kk2, pb2 * kk2) {
+        _die(format("{}: '@': products up to {} summed over {} pass 3 * 2^61 (operands [{}, {}], [{}, {}])", _at(at), pb2, kk2, x.lo, x.hi, y.lo, y.hi))
+    }
     let r = L.matmul(x, y)
     let s: list[int] = []
     for i in 0..len(sa) - 1 { push(s, sa[i]) }
@@ -2241,6 +2298,16 @@ fn _note_viol(v: L.IV) {
 
 fn _tcall(pr: Prog, name: str, argx: list[SX], env: map[str, Val], depth: int, at: SX) -> Val {
     let n = len(argx)
+    if name == "tensor" && sexpr.kind(argx[0]) != "ListLit" {
+        # a tensor of a list value (built by push): its ints, rank 1 (or nested lists: rank 2)
+        let lv = _val(pr, argx[0], env, depth)
+        let dt = _strlit(argx[1], at)
+        let xs: list[L.IV] = []
+        let shape: list[int] = []
+        _flat_list(lv, xs, shape, 0, dt, at)
+        if len(xs) == 0 { return VT(T { x: L.zeros(shape), dt: dt }) }
+        return VT(T { x: L.rs(L.stack(xs, 0), shape), dt: dt })
+    }
     if name == "tensor" && sexpr.kind(argx[0]) == "ListLit" && _lit_consts(pr, argx[0]) == false {
         # a rank-1 literal of ints that are wires: their stack, cast into the dtype
         let dt = _strlit(argx[1], at)
@@ -2388,6 +2455,7 @@ fn _tcall(pr: Prog, name: str, argx: list[SX], env: map[str, Val], depth: int, a
         return _tcall_floordiv_t(a, b, dt)
     }
     let t = _as_t(av, at)
+    if name == "contiguous" { return VT(t) }                      # (a dense copy: the same values)
     if name == "abs" { return VT(_tsat(L.absval(t.x), t.dt)) }
     if name == "sign" { return VT(T { x: L.sign(t.x), dt: t.dt }) }
     if name == "clamp" {
@@ -2647,6 +2715,24 @@ fn _tcall_floordiv_t(a: L.IV, b: L.IV, dt: str) -> Val {
 
 # r broadcast to the shape of a and b together (lo.tern's min / max / lin can return one operand as it is)
 fn _bcs(r: L.IV, a: L.IV, b: L.IV) -> L.IV { return L.bc(r, nd.bshape(nd.bshape(a.w.s, b.w.s), r.w.s)) }
+
+fn _list_items(v: Val, at: SX) -> list[Val] {
+    return match v {
+        VP(xs) => xs
+        _ => _die_vals(format("{}: push onto something other than a list", _at(at)))
+    }
+}
+
+fn _flat_list(v: Val, xs: list[L.IV], shape: list[int], d: int, dt: str, at: SX) {
+    match v {
+        VP(items) => {
+            if len(shape) == d { push(shape, len(items)) }
+            for y in items { _flat_list(y, xs, shape, d + 1, dt, at) }
+        }
+        VI(a) => { push(xs, _tsat(_scal_iv(a, "int64", true), dt).x) }
+        _ => { push(xs, L.constk(_die(format("{}: a tensor of something other than ints", _at(at))))) }
+    }
+}
 
 fn _ints(vals: list[int]) -> ints {
     let d = ints_zeros(len(vals))
