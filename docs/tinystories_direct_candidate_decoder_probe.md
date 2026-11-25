@@ -119,3 +119,8 @@ The [training log](../examples/tinystories_direct_candidate_transformer_train.tx
 [mask manifest](../examples/tinystories_direct_candidate_masks.json), and
 [reference checkpoint](../examples/tinystories_direct_candidate_reference_params.npy)
 are included. The two other seed logs and decoded results are included too.
+
+A [learned sparse context-code follow-up](tinystories_learned_sparse_context_codes.md)
+replaces the hand-designed retrieval features with sparse trits derived from
+the transformer's learned hidden state and measures recall, index cost, and
+generation.

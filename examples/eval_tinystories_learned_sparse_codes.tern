@@ -1,0 +1,218 @@
+# Rebuild an inverted index from sparse ternary codes of learned Tern hidden
+# states, then decode only retrieved tokens. The checkpoint stays frozen.
+# Usage: TERN_COMPILER=python uv run python -m tern.compiler \
+#   examples/eval_tinystories_learned_sparse_codes.tern --run -- DATA STEP WIDTH MIN_HITS
+
+import hybrid_model as HM
+
+gpu kernel candidate_head_rows(HF: buf[float32], E: buf[float32], IDs: buf[int64],
+                               ROWS: buf[int64], OUT: buf[float32],
+                               D: uint32, K: uint32, count: uint32) group 64 {
+    let i = global_id()
+    if i >= count * K { return }
+    let token = IDs[i]
+    if token < 0 { OUT[i] = -300000000000000000000000000000000000000.0; return }
+    let row = ROWS[floordiv(i, K)]
+    let sum = float32(0.0)
+    for d in uint32(0)..D {
+        sum = sum + HF[uint64(row) * uint64(D) + uint64(d)] *
+                    E[uint64(token) * uint64(D) + uint64(d)]
+    }
+    OUT[i] = sum
+}
+
+let argv = args()
+assert(len(argv) == 4, "pass compact DATA_DIR, checkpoint, code width, and minimum pair hits")
+let data = argv[0]
+let checkpoint = parse_int(argv[1])
+let code_width = parse_int(argv[2])
+let min_hits = parse_int(argv[3])
+assert(code_width >= 2 & code_width <= 64, "code width must be 2..64")
+assert(min_hits >= 1 & min_hits <= code_width * (code_width - 1) / 2, "invalid hit threshold")
+let cfg = HM.cfg_of(tensor([2574, 64, 1, 4, 16, 1, 1, 64], "int64"))
+let model = HM.ctx(cfg)
+let params = load_tensor(data + format("/params_{}.npy", checkpoint), "float32", 1)
+
+fn read_stories(path: str) -> list[list[int]] {
+    let stories: list[list[int]] = []
+    for line in split(trim(read_file(path)), "\n") {
+        let ids: list[int] = []
+        for field in split(trim(line), " ") { if len(field) > 0 { push(ids, parse_int(field)) } }
+        if len(ids) > 1 { push(stories, ids) }
+    }
+    return stories
+}
+
+fn sparse_code(h: floats, row: int, width: int) -> list[int] {
+    let used: set[int] = set_new()
+    let code: list[int] = []
+    for _ in 0..width {
+        let best = -1
+        let magnitude = -1.0
+        for d in 0..64 {
+            if -set_has(used, d) {
+                let a = abs(h[row * 64 + d])
+                if a > magnitude { best = d; magnitude = a }
+            }
+        }
+        set_add(used, best)
+        let sign = 0
+        if h[row * 64 + best] > 0.0 { sign = 1 }
+        push(code, best * 2 + sign)
+    }
+    sort(code)
+    return code
+}
+
+fn retrieve(code: list[int], index: map[int, list[int]], threshold: int) -> list[int] {
+    let counts: map[int, int] = map_new()
+    for i in 0..len(code) {
+        for j in i + 1..len(code) {
+            let key = code[i] * 128 + code[j]
+            for token in map_get_or(index, key, []) {
+                map_set(counts, token, map_get_or(counts, token, 0) + 1)
+            }
+        }
+    }
+    let out: list[int] = []
+    for token in map_keys(counts) {
+        if map_get_or(counts, token, 0) >= threshold { push(out, token) }
+    }
+    sort(out)
+    return out
+}
+
+let train = read_stories(data + "/train.compact.tokens")
+let valid = read_stories(data + "/valid.compact.tokens")
+let train_hidden = load_tensor(data + "/train_context_hidden.npy", "float32", 1)
+let train_values = to_floats(train_hidden)
+let valid_hidden = load_tensor(data + "/valid_context_hidden.npy", "float32", 1)
+let valid_values = to_floats(valid_hidden)
+let index: map[int, list[int]] = map_new()
+let links: set[int] = set_new()
+let train_row = 0
+let started = clock_ns()
+for story in train {
+    for pos in 1..len(story) {
+        let target = story[pos]
+        let code = sparse_code(train_values, train_row, code_width)
+        for i in 0..len(code) {
+            for j in i + 1..len(code) {
+                let key = code[i] * 128 + code[j]
+                let link = key * 2574 + target
+                if -set_has(links, link) {
+                    set_add(links, link)
+                    let row = map_get_or(index, key, [])
+                    push(row, target)
+                    map_set(index, key, row)
+                }
+            }
+        }
+        train_row = train_row + 1
+    }
+}
+assert(train_row * 64 == len(train_values), "train hidden alignment")
+print(format("INDEX code_width={} min_hits={} contexts={} features={} links={} elapsed_ns={}",
+             code_width, min_hits, train_row, len(map_keys(index)), len(links), clock_ns() - started))
+
+let rows: list[int] = []
+let targets: list[int] = []
+let choices: list[list[int]] = []
+let valid_row = 0
+let covered = 0
+let candidate_total = 0
+let retrieve_started = clock_ns()
+for story in valid {
+    for pos in 1..len(story) {
+        if pos >= 16 {
+            let candidate = retrieve(sparse_code(valid_values, valid_row, code_width), index, min_hits)
+            push(rows, valid_row)
+            push(targets, story[pos])
+            push(choices, candidate)
+            candidate_total = candidate_total + len(candidate)
+            for token in candidate { if token == story[pos] { covered = covered + 1 } }
+        }
+        valid_row = valid_row + 1
+    }
+}
+assert(valid_row * 64 == len(valid_values), "valid hidden alignment")
+let retrieve_elapsed_ns = clock_ns() - retrieve_started
+
+let correct = 0
+let query_started = clock_ns()
+let begin = 0
+while begin < len(rows) {
+    let count = min(32, len(rows) - begin)
+    let K = 1
+    for i in begin..begin + count { K = max(K, len(choices[i])) }
+    let ids = ints_zeros(count * K)
+    let rowids = ints_zeros(count)
+    for i in 0..count * K { ids[i] = -1 }
+    for i in 0..count {
+        rowids[i] = rows[begin + i]
+        for j in 0..len(choices[begin + i]) { ids[i * K + j] = choices[begin + i][j] }
+    }
+    let scores = zeros("float32", [count * K])
+    gpu_batch_begin()
+    launch(candidate_head_rows, (count * K + 63) / 64, valid_hidden, params,
+           tensor_of(ids), tensor_of(rowids), scores, 64, K, count)
+    gpu_batch_end()
+    let values = to_floats(scores)
+    for i in 0..count {
+        let best = -1
+        let best_score = -300000000000000000000000000000000000000.0
+        for j in 0..len(choices[begin + i]) {
+            let token = choices[begin + i][j]
+            let value = values[i * K + j]
+            if value > best_score | (value == best_score & token < best) {
+                best = token; best_score = value
+            }
+        }
+        if best == targets[begin + i] { correct = correct + 1 }
+    }
+    begin = begin + count
+}
+print(format("EVAL queries={} covered={} correct={} candidates_total={} retrieve_elapsed_ns={} score_elapsed_ns={}",
+             len(rows), covered, correct, candidate_total,
+             retrieve_elapsed_ns, clock_ns() - query_started))
+
+for prompt_index in 0..min(3, len(valid)) {
+    let generated: list[int] = []
+    for i in 0..16 { push(generated, valid[prompt_index][i]) }
+    let gen_started = clock_ns()
+    let candidate_sum = 0
+    let empty = 0
+    for _ in 0..100 {
+        let start = max(0, len(generated) - 64)
+        let window = ints_zeros(64)
+        for i in start..len(generated) { window[i - start] = generated[i] }
+        gpu_batch_begin()
+        HM.hidden(model, params, tensor_of(window), HM.no_over())
+        gpu_batch_end()
+        let h = to_floats(model.HF)
+        let row = len(generated) - start - 1
+        let candidate = retrieve(sparse_code(h, row, code_width), index, min_hits)
+        candidate_sum = candidate_sum + len(candidate)
+        if len(candidate) == 0 { empty = empty + 1; break }
+        let scores = zeros("float32", [len(candidate)])
+        gpu_batch_begin()
+        launch(candidate_head_rows, (len(candidate) + 63) / 64, model.HF, params,
+               tensor(candidate, "int64"), tensor([row], "int64"), scores,
+               64, len(candidate), 1)
+        gpu_batch_end()
+        let values = to_floats(scores)
+        let best = -1
+        let best_score = -300000000000000000000000000000000000000.0
+        for j in 0..len(candidate) {
+            let value = values[j]
+            if value > best_score | (value == best_score & candidate[j] < best) {
+                best = candidate[j]; best_score = value
+            }
+        }
+        push(generated, best)
+    }
+    let out: list[str] = []
+    for i in 16..len(generated) { push(out, str(generated[i])) }
+    print(format("GENERATE prompt={} tokens={} candidate_sum={} empty={} elapsed_ns={} ids={}",
+                 prompt_index, len(out), candidate_sum, empty, clock_ns() - gen_started, join(out, ",")))
+}

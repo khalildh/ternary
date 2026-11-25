@@ -1,0 +1,55 @@
+# Export the Tern transformer's learned context vectors, one per next-token
+# position. The retrieval probe quantizes these vectors into sparse trits.
+# Usage: TERN_COMPILER=python uv run python -m tern.compiler \
+#   examples/export_tinystories_context_codes.tern --run -- DATA_DIR CHECKPOINT
+
+import hybrid_model as HM
+
+let argv = args()
+assert(len(argv) == 2, "pass compact DATA_DIR and checkpoint step")
+let data = argv[0]
+let checkpoint = parse_int(argv[1])
+let cfg = HM.cfg_of(tensor([2574, 64, 1, 4, 16, 1, 1, 64], "int64"))
+let model = HM.ctx(cfg)
+let params = load_tensor(data + format("/params_{}.npy", checkpoint), "float32", 1)
+
+fn read_stories(path: str) -> list[list[int]] {
+    let stories: list[list[int]] = []
+    for line in split(trim(read_file(path)), "\n") {
+        let ids: list[int] = []
+        for field in split(trim(line), " ") { if len(field) > 0 { push(ids, parse_int(field)) } }
+        if len(ids) > 1 { push(stories, ids) }
+    }
+    return stories
+}
+
+for split_name in ["train", "valid"] {
+    let stories = read_stories(data + "/" + split_name + ".compact.tokens")
+    let rows: list[float] = []
+    let started = clock_ns()
+    let positions = 0
+    for story in stories {
+        let start = 0
+        while start < len(story) - 1 {
+            let window = ints_zeros(64)
+            for i in 0..64 { if start + i < len(story) { window[i] = story[start + i] } }
+            gpu_batch_begin()
+            HM.hidden(model, params, tensor_of(window), HM.no_over())
+            gpu_batch_end()
+            let h = to_floats(model.HF)
+            let lo = 1
+            if start > 0 { lo = start + 33 }
+            let hi = min(start + 65, len(story))
+            for pos in lo..hi {
+                let offset = (pos - start - 1) * 64
+                for d in 0..64 { push(rows, h[offset + d]) }
+                positions = positions + 1
+            }
+            if start == 0 { start = 32 } else { start = start + 32 }
+        }
+    }
+    assert(len(rows) == positions * 64, "hidden row count")
+    save_tensor(data + "/" + split_name + "_context_hidden.npy", tensor(rows, "float32"))
+    print(format("EXPORTED split={} positions={} values={} elapsed_ns={}",
+                 split_name, positions, len(rows), clock_ns() - started))
+}
