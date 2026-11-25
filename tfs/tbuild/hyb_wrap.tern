@@ -1,0 +1,53 @@
+# An entry for compiling one CPU step of the integer hybrid (examples/hybrid_int_model.tern: cpu_forward,
+# cpu_backward, cpu_update) at a one-layer shape: the parameters as inputs, the step's model and rule state as its
+# value. tfs/tbuild/hyb_lockstep.py compares it with tern/intref_hybrid.py's Trainer.step.
+
+import hybrid_int_model as HM
+
+# t's elements within [lo, hi] (tfs/tbuild/tlower.tern: the cell keeps that domain from here on, a write past it
+# counting into dom)
+fn tl_domain(t, lo, hi) {
+    let f = reshape(cast(t, "int64"), [1, -1])
+    if tmin(tmin(f)) < lo | tmax(tmax(f)) > hi { panic("tl_domain: a value out of its domain") }
+}
+
+# an int128 state's parts at 2^62 (tern/intref_hybrid.py state's r2hi / r2lo)
+fn hi62(r2) { return cast(floordiv(r2, 4611686018427387904), "int64") }
+fn lo62(r2) { return cast(r2 - shl(floordiv(r2, 4611686018427387904), 62), "int64") }
+
+fn hstep(cv, E, Ee, ga, qkv, qkve, o, oe, gm, xy, xye, C, Ce, gf, tok, tgt, lr) {
+    let c = HM.cfg_of(tensor(cv, "int64"))
+    let mats = [HM.mat_of(E, Ee, HM.rseed(0, 0)), HM.mat_of(qkv, qkve, HM.rseed(0, HM.rule_k(c, "qkv", 0))),
+                HM.mat_of(o, oe, HM.rseed(0, HM.rule_k(c, "o", 0))), HM.mat_of(xy, xye, HM.rseed(0, HM.rule_k(c, "xy", 0))),
+                HM.mat_of(C, Ce, HM.rseed(0, HM.rule_k(c, "C", 0)))]
+    let gains = [HM.gain_of(ga, HM.rseed(0, HM.rule_k(c, "ga", 0))), HM.gain_of(gm, HM.rseed(0, HM.rule_k(c, "gm", 0))),
+                 HM.gain_of(gf, HM.rseed(0, HM.rule_k(c, "gf", 0)))]
+    let P = HM.params(mats, gains)
+    let X = HM.ctx(c, false)
+    # the norms' units a (Q24): 2^31 m / (127 rms), m <= sqrt(D) rms g: under 2^31 for gains below 2^17 (D <= 2^12)
+    for l in 0..c.NL {
+        tl_domain(X.HA[l], 0, 2147483647)
+        tl_domain(X.MA[l], 0, 2147483647)
+    }
+    tl_domain(X.FA, 0, 2147483647)
+    let Bw = HM.bwd_bufs(X)
+    HM.cpu_forward(X, P, tok, tgt)
+    HM.cpu_backward(X, P, Bw, tok, 1, 0)
+    let r = HM.cpu_update(X, P, lr, 1)
+    let m0 = P.mats[0]
+    let m1 = P.mats[1]
+    let m2 = P.mats[2]
+    let m3 = P.mats[3]
+    let m4 = P.mats[4]
+    let g0 = P.gains[0]
+    let g1 = P.gains[1]
+    let g2 = P.gains[2]
+    # (the loss, gmul, clips, then per matrix E, qkv, o, xy, C: P, e, momentum, the rule's r2 (hi, lo at 2^62), c, t; per gain ga, gm,
+    # gf: g, momentum, r2, c, t)
+    return (tsum(X.LOSS), r[0], r[1],
+            m0.P, m0.e, m0.M, hi62(m0.st.r2), lo62(m0.st.r2), m0.st.c, m0.st.t, m1.P, m1.e, m1.M, hi62(m1.st.r2), lo62(m1.st.r2), m1.st.c, m1.st.t,
+            m2.P, m2.e, m2.M, hi62(m2.st.r2), lo62(m2.st.r2), m2.st.c, m2.st.t, m3.P, m3.e, m3.M, hi62(m3.st.r2), lo62(m3.st.r2), m3.st.c, m3.st.t,
+            m4.P, m4.e, m4.M, hi62(m4.st.r2), lo62(m4.st.r2), m4.st.c, m4.st.t,
+            g0.g, g0.M, hi62(g0.st.r2), lo62(g0.st.r2), g0.st.c, g0.st.t, g1.g, g1.M, hi62(g1.st.r2), lo62(g1.st.r2), g1.st.c, g1.st.t,
+            g2.g, g2.M, hi62(g2.st.r2), lo62(g2.st.r2), g2.st.c, g2.st.t)
+}

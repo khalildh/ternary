@@ -332,6 +332,8 @@ def lockstep(prog, args, mem=None):
 def _tern_value(n, p, v):
     if p[0] == 'K':
         return str(int(p[1]))
+    if p[0] == 'L':                                      # (a constant list of ints)
+        return '[' + ', '.join(str(int(x)) for x in p[1]) + ']'
     if p[0] == 'C':
         a = np.asarray(p[3], np.int64).reshape(-1)
         return f'reshape(tensor([{", ".join(str(int(x)) for x in a)}], "{p[1]}"), {list(p[2])})'
@@ -470,7 +472,12 @@ def fn_lockstep(prog, cases):
         ng = len(prog.get('garr', []))
         if ng:
             assert g[len(g) - ng:] == glines[kc], ('globals', prog['entry'], args, g[len(g) - ng:], glines[kc])
-        assert g[:len(g) - ng] == want, (prog['entry'], args, g, want)
+        if g[:len(g) - ng] != want:
+            gv = g[:len(g) - ng]
+            d = [i for i in range(min(len(gv), len(want))) if gv[i] != want[i]]
+            raise AssertionError(f'{prog["entry"]} case {kc}: {len(d)} of {len(want)} values differ (lengths '
+                                 f'{len(gv)}, {len(want)}); first at {d[:8]}: circuit {[gv[i] for i in d[:8]]}, '
+                                 f'interpreter {[want[i] for i in d[:8]]}')
     ng = len(prog.get('garr', []))
     return [g[:len(g) - ng] for g in got]
 

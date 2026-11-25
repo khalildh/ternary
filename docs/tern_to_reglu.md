@@ -831,6 +831,61 @@ in `trit_update.params` is proved within 63. Past 128 levels the compile is refu
 Two trainer source changes, both bit-identical, each its own PR: `trit_update`'s K bound (#452) and
 `int_tensor_trainer`'s fdiv as floordiv (#453).
 
+### The hybrid trainer's CPU step
+
+One training step of the integer hybrid, compiled as the trainer has it: `HM.cpu_forward`, `cpu_backward` and
+`cpu_update` with clipping, from `examples/hybrid_int_model.tern` unchanged. The entry
+`tfs/tbuild/hyb_wrap.tern hstep` takes every parameter as an input and returns the whole state after the step.
+`tfs/tbuild/hyb_lockstep.py` runs it in the circuit, in the interpreter, and as `tern/intref_hybrid.py`'s
+`Trainer.step`.
+
+- **Shape:** V 8, D 8, 1 layer, H 2, F 2, KVQ 1, B 1, T 2.
+- **Size:** 1,445,704 gates.
+- **What is compared:** the loss, gmul and the clip count; for every matrix, P, e, the momentum, the rule's r2
+  (hi / lo at 2^62), c and t; for every gain, g, the momentum, r2, c and t.
+- **Result:** on random parameters and batches (several seeds), the circuit equals the interpreter, and both equal
+  the reference.
+
+What tlower needed for it. Each item is checked, or refused when it can't be:
+
+| what | how | refused |
+|---|---|---|
+| strings (`rule_k(c, "qkv", l)`, `kind == "E"`) | a string's text when it is known at compile time; `==` and `+` of known strings are constants | a comparison with a string not known when compiling |
+| module globals (`LRM`, `INFER`, `ATT`, `WCAP`, ... about 80) | a cell made from the global's initializer, in its module, the first time code names it; writes from any function go through the heap, under the path | a global that a top-level statement changes |
+| global int arrays in fn mode | their initial values, writes tracked; registers only in the tick form (state across ticks) | — |
+| views (`cols(t, lo, hi) = transpose(transpose(t)[lo..hi])`, `transpose(X.AC[l])[h]`, `reshape`) | an index map into the cell's elements; a read gathers, a write scatters, no gates. Before, a write through a view chain was silently lost | a slice with bounds not known at compile time (a copy: reads only) |
+| int128 values known at compile time (`ropeint`'s RoPE tables) | exact rationals, `+ - *`, `floordiv`, `shl`, `clamp`, `cast` | mixing a negative one with a value not known |
+| `tconcat`, `shape`, `assign(t[a..b], v)`, `len` of int128, a bare `return` | as the interpreter | — |
+| `&&` / `||` | stop at a decided operand, as the interpreter does | — |
+| logic parameters and returns (`-gpu`) | from the annotations | — |
+
+New relational rules, each the guard the trainer's code already relies on:
+
+- **A row's absmax against its l2 norm.** `floordiv(c·max|P|, q·isqrt(ΣP² + E))` is in [0, ⌊c/q⌋], because
+  max|P|² ≤ ΣP². These are the code units.
+- **The absmax quantizer's product.** `|P|·floordiv(K, max(max|P|, 1))` (or with the l2 norm as the divisor, P
+  signed) is within K.
+- **A normalizing shift.** With `k = max(bitlen(max|w|) − B, 0)`, per row or per column, `|rshr(w, k)| ≤ 2^B`.
+- **A bitlen-guarded product.** With `t = max(bitlen(max|a|) + bitlen(R) − C, 0)`, `|a·floordiv(R, 2^t)| < 2^C`.
+  This is the codes' backward.
+- **An int128's low bits.** `x − shl(floordiv(x, 2^k), k)` is x's low k bits.
+
+These rules read definitions (`rdefs`) kept apart from the case splits' `vdefs`, whose narrowing they would
+otherwise join.
+
+**One declared domain.** The norms' units (`X.HA`, `X.MA`, `X.FA`: 2^31 m / (127 rms)) are declared in
+[0, 2^31 − 1] by `tl_domain` in the entry. In the circuit, a write past that counts into dom. In the interpreter,
+`tl_domain` checks the value at that point.
+
+The true bound is about 2^27 for gains below 2^17: m ≤ √D·rms·g. Proving it needs |x_i| ≤ √n·rms carried through
+the gain's product, which tlower doesn't yet have. Without the declaration, `rshr(col(a)·M.e, 24)` would pass int64
+for row scales up to 2^29.
+
+**A soundness bug found on the way, now fixed.** Two ints whose forms cancel exactly (`k == k`, `y == 2*k` with
+`y = k*2`) compared wrong: 0 where the interpreter has 1. `_fadd` kept the summed interval on a form with no terms
+left, and such a form reads as 0 in the gates. A cancelled form is now its constant. No earlier result depended on
+it, since the digests and the earlier locksteps are unchanged by the fix.
+
 ### The plan, updated
 
 | step | what | check |
@@ -856,4 +911,6 @@ Two trainer source changes, both bit-identical, each its own PR: `trit_update`'s
 - `tfs/tbuild/prog_rows.tern`: memory reads and writes in the unit form.
 - `tfs/tbuild/prog_decode.tern`, `tfs/tbuild/prog_srm.tern`, `tfs/tbuild/tlower_ucmp.tern`: the S unit's decode, the
   U row rule, and their sizes against tick.tern.
+- `tfs/tbuild/hyb_wrap.tern`, `tfs/tbuild/hyb_lockstep.py`: the hybrid trainer's CPU step as one entry, and its
+  lockstep against the interpreter and `tern/intref_hybrid.py`.
 - `tests/test_tlower.py`.

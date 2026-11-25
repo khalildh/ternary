@@ -531,7 +531,14 @@ fn udiv(num, den, qmax) {
     for i in 0..qb {
         let d = den
         if big.shl(den.hi, i) >= big.LIM {
-            d = mink(den, big.int_of(big.shr(num.hi, i)) + 1)
+            let t = big.shr(num.hi, i) + R1
+            if big.shl(t, i) >= big.I64 {
+                # (den 2^i past every remainder: num.hi + 1 in its place, as den clipped to t would pass int64)
+                let lo = mulc(mink(den, big.int_of(t) - 1), bit_shl(1, i))
+                push(dens, select(ge(den, big.int_of(t)), constk(big.int_of(num.hi) + 1), lo).w)
+                continue
+            }
+            d = mink(den, big.int_of(t))
         }
         push(dens, mulc(d, bit_shl(1, i)).w)
     }
