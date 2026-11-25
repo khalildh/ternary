@@ -1154,6 +1154,20 @@ let DBLOCK = parse_int(opt("dblock", "16"))
 # (a cell: a run's kept RUN/diffusion.npy gives the default, diffusion_kept)
 let MASK_ID = [parse_int(opt("mask_id", "7"))]
 let DCAP = parse_int(opt("dcap", "8"))
+# dmode=plm (CPU only, flat head): the diffusion steps are Parallel Language Model steps instead (below, "parallel
+# language model steps")
+let DMODE = opt("dmode", "bd3")
+if DMODE != "bd3" & DMODE != "plm" { panic(format("dmode={}: bd3 or plm", DMODE)) }
+let NAUX = parse_int(opt("naux", "64"))
+let AUX0 = parse_int(opt("aux0", "0"))
+let ABITS = [0]
+let PLM_DET = [0, 0]
+let PLM_NOAUX = [parse_int(opt("plm_noaux", "0"))]   # (eval diagnostics: every auxiliary the mask one)
+let PBETA = parse_int(opt("pbeta", "1"))
+let PLM_NOAR = parse_int(opt("plm_noar", "0"))
+# porder=id: the cells in token-id order (PTP's quantiles; a sampler drawing in id order) instead of the integer
+# sampler's (logit descending)
+let PORDER = opt("porder", "sampler")          # pbeta=2: the decoder scores every other block (the paper's beta 2)
 # dattn= (the GPU's stored attention, attn=stored): the attention of the diffusion steps' doubled windows when they are
 # longer than the AR window (2 dlen > seq, docs/diffusion.md): recompute (the default: by chunks in the AR window's
 # buffers) or stored (the stored-attention buffers sized for windows of 2 dlen rows, HM.set_attn_rows: N H 2 dlen
@@ -1184,9 +1198,11 @@ fn mixed_setup(X: HM.Ctx) {
         panic(format("mixed=: dlen={} must divide the window {}, dblock={} divide dlen, 2 dlen divide B T = {}", DLEN,
                      c.T, DBLOCK, X.N))
     }
-    if MASK_ID[0] < 0 | MASK_ID[0] >= c.V | DCAP < 1 { panic(format("mixed=: mask_id={} (< vocab {}), dcap={} >= 1", MASK_ID[0], c.V, DCAP)) }
+    if DMODE == "plm" { plm_check(X) } else if MASK_ID[0] < 0 | MASK_ID[0] >= c.V | DCAP < 1 { panic(format("mixed=: mask_id={} (< vocab {}), dcap={} >= 1", MASK_ID[0], c.V, DCAP)) }
     if opt("freeze", "0") == "1" { panic("mixed=: with freeze=1 (only the image projector trains)") }
-    push(XDS, HM.mask_ctx(X, 3, DBLOCK, fdiv(X.N, 2 * DLEN), 2 * DLEN))
+    let mk = 3
+    if DMODE == "plm" { mk = 4 }
+    push(XDS, HM.mask_ctx(X, mk, DBLOCK, fdiv(X.N, 2 * DLEN), 2 * DLEN))
     print(format("mixed: every step t with t % {} == 0 is block diffusion: {} windows of {} tokens doubled, blocks of {}, mask id {}, weight cap {}",
                  MIXED, fdiv(X.N, 2 * DLEN), DLEN, DBLOCK, MASK_ID[0], DCAP))
     if XDS[0].rc != X.rc {
@@ -1312,6 +1328,167 @@ fn eval_diff(XD: HM.Ctx, P: HM.Params, path, eval_tokens, seed) -> float {
         cnt = cnt + r[1]
     }
     return float(tot) / 65536.0 / float(max(1, cnt))
+}
+
+# ---------------------------------------------------------------- parallel language model steps
+#
+# dmode=plm (Parallel Language Models via Variational Decoding, arXiv:2610.26693), with integers: a diffusion step's
+# doubled window holds the clean tokens (the encoder: the AR model, scored on the next token) and a decoder copy whose
+# blocks of dblock attend causally to themselves and to the clean blocks before them (HM.mask_ctx mask 4). The decoder
+# row at position i reads an auxiliary token instead of x_i and is scored on x_i (weight 1, every position). The
+# auxiliary is the integer sampler's own random number (hybrid_int_decode.tern sample at temp 1, all tokens): r
+# (24 bits) draws x_i when (r S) >> 24 falls in x_i's cell [lo, lo + w_y) of the weights w = rshr(iexp(l - max), 10)
+# of the encoder's logits at i - 1 in the sampler's order (logit descending, then id); r is drawn uniformly from the
+# r that land there (no gradient through it), and the auxiliary token is aux0 + r >> (24 - log2 naux). A token whose
+# cell holds no r (a weight too small), and position 0 of a window, get the mask auxiliary aux0 + naux. The
+# encoder's distribution covers ids < aux0 (the data's tokens); ids aux0 .. aux0 + naux are inputs only. At
+# inference the same r draws the AR token and feeds the decoder, so self-speculative decoding stays exact.
+# Each step costs an extra forward of the doubled windows (the encoder's logits for the draws).
+fn plm_check(X: HM.Ctx) {
+    let c = X.cfg
+    if GPU { panic("dmode=plm: the CPU's tensor code only (TERN_DEVICE=cpu)") }
+    if c.NG > 0 { panic("dmode=plm: a flat head only") }
+    let k = 0
+    while bit_shl(1, k) < NAUX { k = k + 1 }
+    if bit_shl(1, k) != NAUX | k > 24 { panic(format("naux={}: a power of two <= 2^24", NAUX)) }
+    ABITS[0] = k
+    if AUX0 < 1 | AUX0 + NAUX >= c.V { panic(format("dmode=plm: aux0={} naux={}: the auxiliaries aux0 .. aux0 + naux must fit the vocabulary {}", AUX0, NAUX, c.V)) }
+}
+
+# The doubled windows (B 2L) of a PLM step from B L clean tokens: (tokens, targets); computes the encoder's logits in
+# XD first (a forward of the clean copies)
+fn plm_batch(XD: HM.Ctx, P: HM.Params, tok: tensor[int64, 1], seed, ctr) -> (tensor[int64, 1], tensor[int64, 1]) {
+    let B = XD.cfg.B
+    let L = XD.L
+    let n = 2 * L
+    let N = B * L
+    let cl = reshape(tok, [B, L])
+    let t2 = zeros("int64", [B, n])
+    assign(HM.cols(t2, 0, L), cl)
+    assign(HM.cols(t2, L, n), zeros("int64", [B, L]) + AUX0 + NAUX)
+    HM.logits(XD, P, reshape(t2, [B * n]))
+    let i = reshape(zeros("int64", [B, L]) + HM.range_t(L), [N])
+    let idx = reshape(col(HM.range_t(B)) * n + HM.range_t(L), [N])
+    let lg = cast(contiguous(HM.cols(take(XD.LOG, max(idx - 1, 0)), 0, AUX0)), "int64")     # (N, aux0): row i - 1
+    let w = rshr(iexp(lg - col(tmax(lg))), 10)
+    let S = tsum(w)
+    let y = reshape(cl, [N])
+    let at = HM.range_t(N) * AUX0 + y
+    let ly = take(reshape(lg, [N * AUX0]), at)
+    let j = HM.range_t(AUX0)
+    let before = cast(gt(lg, col(ly)), "int64") + cast(eq(lg, col(ly)), "int64") * cast(lt(j, col(y)), "int64")
+    if PORDER == "id" { before = cast(lt(j + zeros("int64", [N, AUX0]), col(y)), "int64") }
+    let lo = tsum(w * before)
+    let wy = take(reshape(w, [N * AUX0]), at)
+    let rlo = floordiv(shl(lo, 24) + S - 1, S)
+    let rhi = floordiv(shl(lo + wy, 24) + S - 1, S)
+    let r = rlo + floordiv(rand32([N], seed + 4 * 4294967296, ctr) * (rhi - rlo), 4294967296)
+    let ok = gt(cast(gt(rhi, rlo), "int64") * cast(gt(i, 0), "int64"), 0)
+    # (the sampler's u = (r S) >> 24 of every drawn r lies in the target's cell)
+    let u = floordiv(r * S, 16777216)
+    if tsum(cast(ok, "int64") * (cast(lt(u, lo), "int64") + cast(ge(u, lo + wy), "int64"))) != 0 { panic("plm_batch: a draw outside its cell") }
+    let aux = where(ok, AUX0 + floordiv(r, bit_shl(1, 24 - ABITS[0])), AUX0 + NAUX)
+    # (eval diagnostics: the auxiliaries whose whole bucket of r lies in the target's cell, i.e. that name the token
+    # given the encoder's logits)
+    let bw = bit_shl(1, 24 - ABITS[0])
+    let b0 = floordiv(r, bw) * bw
+    let det = cast(ok, "int64") * cast(ge(floordiv(b0 * S, 16777216), lo), "int64") *
+              cast(lt(floordiv((b0 + bw - 1) * S, 16777216), lo + wy), "int64")
+    PLM_DET[0] = PLM_DET[0] + tsum(det)
+    PLM_DET[1] = PLM_DET[1] + tsum(cast(gt(i, 0), "int64"))
+    if PLM_NOAUX[0] == 1 { aux = aux * 0 + AUX0 + NAUX }
+    if PLM_NOAUX[0] == 2 { assign(HM.cols(t2, 0, L), zeros("int64", [B, L])) }     # (diagnostics: a blank prefix)
+    let g2 = zeros("int64", [B, n]) - 1
+    assign(HM.cols(t2, L, n), reshape(aux, [B, L]))
+    assign(HM.cols(g2, 0, L), reshape(where(lt(i, L - 1), take(y, min(HM.range_t(N) + 1, N - 1)), -1), [B, L]))
+    if PLM_NOAR == 1 { assign(HM.cols(g2, 0, L), zeros("int64", [B, L]) - 1) }       # (diagnostics: no encoder loss)
+    let kb = cast(eq(floordiv(i, XD.blk) - PBETA * floordiv(floordiv(i, XD.blk), PBETA), 0), "int64")
+    assign(HM.cols(g2, L, n), reshape(where(gt(kb, 0), y, -1), [B, L]))
+    return (reshape(t2, [B * n]), reshape(g2, [B * n]))
+}
+
+# 1 on the clean rows of XD's doubled windows (N)
+fn plm_clean(XD: HM.Ctx) -> tensor[int64, 1] {
+    return reshape(cast(lt(zeros("int64", [XD.cfg.B, 2 * XD.L]) + HM.range_t(2 * XD.L), XD.L), "int64"), [XD.N])
+}
+
+# One PLM step t on the first half of the step's tokens tok (N): [encoder loss sum Q16, gmul, clips, decoder loss sum
+# Q16, encoder targets, decoder targets]
+fn pstep(XD: HM.Ctx, P: HM.Params, Bw: HM.Bwd, tok: tensor[int64, 1], t, seed, lr) -> list[int] {
+    let h = HM.range_t(fdiv(XD.N, 2))
+    let (t2, g2) = plm_batch(XD, P, contiguous(take(tok, h)), seed, t)
+    ramp_set(t)
+    gpu_batch_begin()
+    HM.forward(XD, P, t2, g2)
+    HM.backward(XD, P, Bw, t2, t, seed)
+    HM.update_queue(XD, P, lr, CLIP)
+    fail_probe(t)
+    gpu_batch_end()
+    let r = HM.update_result(XD, P, lr, CLIP)
+    let cm = plm_clean(XD)
+    let has = cast(ge(g2, 0), "int64")
+    return [tsum(XD.LOSS * cm), r[0], r[1], tsum(XD.LOSS * (1 - cm)), tsum(has * cm), tsum(has * (1 - cm))]
+}
+
+# The decoder on the first eval_tokens of path (batches of the B windows of dlen, batch b drawn with ctr 2^31 + b):
+# [the decoder's loss per token (nats), R (the paper's reconstructed tokens per call: blocks after a window's first,
+# 1 + the decoder's argmax prefix matches after the block's first position), the decoder's argmax accuracy, the
+# accuracy at a block's first position]
+fn eval_plm(XD: HM.Ctx, P: HM.Params, path, eval_tokens, seed) -> list[float] {
+    let n = fdiv(XD.N, 2)
+    let B = XD.cfg.B
+    let L = XD.L
+    let K = XD.blk
+    let tot = 0
+    let cnt = 0
+    let rs = 0
+    let nb = 0
+    let hit = 0
+    let pos = 0
+    let hit0 = 0
+    let buf = ints_zeros(n)
+    let dm = 1 - plm_clean(XD)
+    let hk = ints_zeros(K)
+    let arh = 0
+    let arn = 0
+    for b in 0..max(1, fdiv(eval_tokens, n)) {
+        let w = tokfile.load(path, b * n, n)
+        for i in 0..n { buf[i] = w[i] }
+        let (t2, g2) = plm_batch(XD, P, tensor_of(buf), seed, 2147483648 + b)
+        HM.forward(XD, P, t2, g2)
+        tot = tot + tsum(XD.LOSS * dm)
+        cnt = cnt + tsum(cast(ge(g2, 0), "int64") * dm)
+        HM.logits(XD, P, t2)
+        let pr = to_ints(targmax(contiguous(HM.cols(XD.LOG, 0, AUX0))))
+        for wi in 0..B {
+            for g in 1..fdiv(L, K) {
+                let run = true
+                let len_ = 1
+                for k in 0..K {
+                    let ok = pr[wi * 2 * L + L + g * K + k] == buf[wi * L + g * K + k]
+                    if ok {
+                        hit = hit + 1
+                        hk[k] = hk[k] + 1
+                    }
+                    if k == 0 & ok { hit0 = hit0 + 1 }
+                    if k > 0 {
+                        if run & ok { len_ = len_ + 1 } else { run = false }
+                    }
+                }
+                rs = rs + len_
+                nb = nb + 1
+                pos = pos + K
+            }
+            for i in 0..L - 1 {
+                if pr[wi * 2 * L + i] == buf[wi * L + i + 1] { arh = arh + 1 }
+                arn = arn + 1
+            }
+        }
+    }
+    let out = [float(tot) / 65536.0 / float(max(1, cnt)), float(rs) / float(max(1, nb)), float(hit) / float(max(1, pos)),
+               float(hit0) / float(max(1, nb)), float(arh) / float(max(1, arn))]
+    for k in 0..K { push(out, float(hk[k]) / float(max(1, nb))) }
+    return out
 }
 
 # ---------------------------------------------------------------- images (docs/vlm.md)
@@ -3011,7 +3188,13 @@ fn train(run) {
         let rs = rng                                # the data PRNG after this step (for its resume state)
         if s < steps & s != stop { fill_train(s + 1, 1 - cur) }   # the next batch while the GPU runs this one
         let r = [0, 0, 0]
-        if dif {
+        if dif & DMODE == "plm" {
+            r = pstep(XDS[0], P, Bw, BT[cur], s, seed, lrs)
+            push(recent, r[0])
+            push(recent_n, r[4])
+            push(recent_d, r[3])
+            push(recent_dn, r[5])
+        } else if dif {
             r = dstep(XDS[0], P, Bw, BT[cur], BE[cur], s, seed, lrs)
             push(recent_d, r[0])
             push(recent_dn, r[3])
@@ -3097,7 +3280,11 @@ fn train(run) {
                 print(format("valraw {} | tokens {} | {} (raw K / V)", s, tok_done, vr))
                 append_file(run + "/log.txt", format("valraw {} {} {} {}\n", s, tok_done, vr, secs))
             }
-            if MIXED > 0 & diffusion_valid != "" {
+            if MIXED > 0 & DMODE == "plm" & diffusion_valid != "" {
+                let vp = eval_plm(XDS[0], P, diffusion_valid, eval_tokens, seed)
+                print(format("valp {} | tokens {} | decoder {} | R {} | acc {} | first {}", s, tok_done, vp[0], vp[1], vp[2], vp[3]))
+                append_file(run + "/log.txt", format("valp {} {} {} {} {} {} {}\n", s, tok_done, vp[0], vp[1], vp[2], vp[3], secs))
+            } else if MIXED > 0 & diffusion_valid != "" {
                 let vd = eval_diff(XDS[0], P, diffusion_valid, eval_tokens, seed)
                 print(format("vald {} | tokens {} | {} (the block-diffusion bound)", s, tok_done, vd))
                 append_file(run + "/log.txt", format("vald {} {} {} {}\n", s, tok_done, vd, secs))
@@ -3262,7 +3449,15 @@ if mode == "eval" {
             gpu_batch_end()
             tot = tot + loss_sum(X)
         }
-        if MIXED > 0 {          # mixed= dlen= dblock=: also the block-diffusion bound (seed= as the run's)
+        if MIXED > 0 & DMODE == "plm" {
+            mixed_setup(X)
+            let vp = eval_plm(XDS[0], P, path, parse_int(opt("eval_tokens", "65536")), parse_int(opt("seed", "0")))
+            print(format("eval-plm {} decoder {} R {} acc {} first {} ar-acc {} named-by-aux {}", dir, vp[0], vp[1], vp[2], vp[3], vp[4],
+                         float(PLM_DET[0]) / float(max(1, PLM_DET[1]))))
+            let ks = ""
+            for k in 5..len(vp) { ks = ks + format(" {}", int(vp[k] * 1000.0)) }
+            print("eval-plm accuracy by block position (per mille):" + ks)
+        } else if MIXED > 0 {          # mixed= dlen= dblock=: also the block-diffusion bound (seed= as the run's)
             diffusion_kept(run_file(dir, "diffusion.npy"))
             mixed_setup(X)
             print(format("eval-diffusion {} {} {}", dir, opt("data", "data"),
