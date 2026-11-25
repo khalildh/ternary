@@ -18,7 +18,7 @@ def read(path):
     facts = []
     for line in path.read_text().splitlines():
         parts = line.strip().split(",")
-        assert len(parts) >= 5 and len(parts) % 2 == 1
+        assert len(parts) >= 3 and len(parts) % 2 == 1
         assert parts[0].startswith("Q") and parts[2].startswith("Q")
         facts.append(parts)
     return facts
@@ -30,6 +30,8 @@ def main():
     p.add_argument("output", type=Path)
     p.add_argument("--all-roles", action="store_true",
                    help="emit one query per subject, object, and qualifier value")
+    p.add_argument("--dataset-name", default="WD50K_100/statements",
+                   help="StarE clean dataset subdirectory and format")
     args = p.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     splits = {name: read(args.source / f"{name}.txt")
@@ -79,15 +81,16 @@ def main():
             alternatives = sorted(known[(row[0], tuple(row[3:]))] - {row[1]})
             lines.append(" ".join(map(str, [len(alternatives), *alternatives])))
         (args.output / f"{name}.filter.txt").write_text("\n".join(lines) + "\n")
+    minimum_arity = min(len(fact[3::2]) + 2 for facts in splits.values() for fact in facts)
     manifest = {"source": "https://github.com/migalkin/StarE",
-                "source_commit": SOURCE_COMMIT, "dataset": "WD50K_100/statements",
+                "source_commit": SOURCE_COMMIT, "dataset": args.dataset_name,
                 "source_sha256": {name: hashlib.sha256(
                     (args.source / f"{name}.txt").read_bytes()).hexdigest()
                     for name in splits},
                 "statement_counts": {name: len(facts) for name, facts in splits.items()},
                 "counts": {name: len(encoded[name]) for name in splits},
                 "roles": len(roles), "values": len(values),
-                "entity_candidates": len(values), "minimum_arity": 3,
+                "entity_candidates": len(values), "minimum_arity": minimum_arity,
                 "target": "all entity roles" if args.all_roles else "tail entity"}
     (args.output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print(json.dumps(manifest))

@@ -1,5 +1,7 @@
 # WD50K_100: typed paths and a relation gate
 
+Follow-up: [adaptive candidate energies across three n-ary datasets](nary_adaptive_path_energy.md).
+
 The [untyped two-hop graph](wd50k100_graph_paths.md) improved entity ranking.
 This experiment asks whether paths that retain the **roles** entities played
 in training statements add useful information. Training and scoring remain
@@ -61,6 +63,13 @@ about 2.05 MB for two 64-bit endpoint codes and one 64-bit deduplication key
 per edge. That excludes map/list overhead and is in addition to the untyped
 graph and count tables. The signed Tern test loop took about 22.6 seconds;
 this is Python-backed execution, not optimized native inference.
+
+A later independent rank audit found and corrected an edge case for negative
+signed scores: zero-scored entities outside the sparse candidate set must
+rank above a negative-scored true target. The corrected Tern run preserved
+the reported validation gate, selected test MRR, and cross-fit MRR; some
+rejected signed-mode ranks changed. The committed ranks and summary are from
+the corrected run.
 
 ## Reproduce
 

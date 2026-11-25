@@ -93,7 +93,7 @@
         "hits10": 0.45610723050783464
       }
     },
-    "elapsed_seconds_tern": 22.58224,
+    "elapsed_seconds_tern": 21.484157,
     "gate_minus_untyped": {
       "delta_mrr": 0.017983954322633167,
       "bootstrap_95_percent": [

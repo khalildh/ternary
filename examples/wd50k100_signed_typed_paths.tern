@@ -167,13 +167,14 @@ fn ranks(query: Fact, domain: list[int], prior: map[int, int], counts: map[int, 
                 if s == own { tied = tied+1 }
             }
         }
-        if own == 0 {
+        if own <= 0 {
             for candidate in filtered {
                 if -set_has(active, candidate) { filtered_outside = filtered_outside+1 }
             }
             let outside = entity_count-total
             if -set_has(active, query.value) { outside = outside-1 }
-            tied = tied+outside-filtered_outside
+            if own < 0 { greater = greater+outside-filtered_outside
+            } else { tied = tied+outside-filtered_outside }
         }
         push(out, 2+2*greater+tied)
     }

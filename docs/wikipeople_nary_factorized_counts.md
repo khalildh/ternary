@@ -1,5 +1,7 @@
 # WikiPeople-n: factorized sparse cue–tail memory
 
+Follow-up: [adaptive path energies for all entity-valued roles](nary_adaptive_path_energy.md).
+
 This follow-up to the [sparse retrieval probe](wikipeople_nary_sparse_probe.md)
 tests whether a variable-arity cue can gain useful evidence from qualifiers
 **across different training facts**. The model and evaluation run in

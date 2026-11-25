@@ -1,6 +1,8 @@
 # WD50K_100: mask every entity role
 
 Follow-up: [sparse hyperedge paths for subject/object prediction](wd50k100_graph_paths.md).
+The later [adaptive path-energy experiment](nary_adaptive_path_energy.md)
+also evaluates qualifier targets across three datasets.
 
 The earlier [WD50K_100 probe](wd50k100_factorized_counts.md) predicted only
 the main object. This follow-up masks **each subject, object, and qualifier
