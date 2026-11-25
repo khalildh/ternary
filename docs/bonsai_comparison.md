@@ -203,6 +203,8 @@ France is" → " Paris."; the Fibonacci recursion completed).
 
 ## What next
 
+Grafting a compiled tool onto Bonsai-1.7B (the calculator, no conversion needed): [bonsai_graft.md](bonsai_graft.md).
+
 1. **Multiple choice** for float, `act8_kvq8_hrot` and `ours_kvq8_hrot` (`--tasks`; about 20 minutes per variant here).
 2. **Heal `ours_kvq8_hrot` by distillation from float Bonsai** in the float QAT proxy (`heal.py`'s recipe, KL only),
    to see how much of its +0.096 a few million tokens recover, before any integer work.
