@@ -30,7 +30,7 @@ let VOC = 37
 let NONE = 36
 let D = 32
 let F = 64
-let LMAX = 200
+let LMAX = 264
 
 # ---- data -------------------------------------------------------------------------------------------------------
 
@@ -454,8 +454,151 @@ fn step_train(nsteps: int, seed: int, tern: logic, nmax: int) {
     print(line)
 }
 
+# ---- reasoning tokens: the model writes the chain itself ---------------------------------------------------------
+#
+#     [rules] sam is a lorpus . is sam a snipus ?
+#     every lorpus is a bompus . every bompus is a vumpus . every vumpus is a snipus . yes
+# and for a "no", until the chain runs out:  ... every glimpus is a none . no
+# Trained by next-token prediction at random points of the trace; answered by greedy decoding until "yes" or "no".
+# The stopping and the answer are the model's.
+
+type Q = { prompt: list[int], trace: list[int], yes: logic }
+
+fn question(n: int, k: int, yes: logic) -> Q {
+    let ch = chains(n)
+    let target = ch.cats[k]
+    if yes == false { target = ch.cats[n + rand_int(0, n - 1)] }
+    let p = ch.rules[0..len(ch.rules)]
+    for w in [5, 1, 2, CAT0 + ch.cats[0], 3, 1, 5, 2, CAT0 + target, 4] { push(p, w) }
+    let tr: list[int] = []
+    let i = 0
+    let done = false
+    while done == false {
+        let c = ch.cats[i]
+        if i == n - 1 {
+            for w in [0, CAT0 + c, 1, 2, NONE, 3, 7] { push(tr, w) }
+            done = true
+        } else {
+            let nx = ch.cats[i + 1]
+            for w in [0, CAT0 + c, 1, 2, CAT0 + nx, 3] { push(tr, w) }
+            if nx == target {
+                push(tr, 6)
+                done = true
+            }
+            i = i + 1
+        }
+    }
+    return Q { prompt: p, trace: tr, yes: yes }
+}
+
+# a training batch: chains of n categories, every example cut after j trace tokens (the same j, so equal lengths)
+fn cot_batch(n: int, B: int) -> list[Ex] {
+    let j = rand_int(0, 6 * n)
+    let exs: list[Ex] = []
+    while len(exs) < B {
+        let q = question(n, rand_int(1, n - 1), rand_int(0, 1) == 1)
+        if len(q.trace) > j {
+            let t = q.prompt[0..len(q.prompt)]
+            for x in q.trace[0..j] { push(t, x) }
+            push(exs, Ex { toks: t, ans: q.trace[j], depth: 0 })
+        }
+    }
+    return exs
+}
+
+# greedy decoding of m questions of depth k (chains of k + 2) in lockstep: (right answers, traces exactly right)
+fn cot_eval(md: Model, k: int, m: int) -> (int, int) {
+    let ws = eff_all(md)
+    let g = zero_grads(md)
+    let qs: list[Q] = []
+    for i in 0..m { push(qs, question(k + 2, k, i % 2 == 0)) }
+    let cur: list[list[int]] = []
+    let out: list[list[int]] = []
+    let fin: list[logic] = []
+    for q in qs {
+        push(cur, q.prompt[0..len(q.prompt)])
+        push(out, [])
+        push(fin, false)
+    }
+    let steps = 0
+    let left = m
+    while left > 0 && steps < 6 * (k + 3) + 2 {
+        let exs: list[Ex] = []
+        for i in 0..m { push(exs, Ex { toks: cur[i], ans: 0, depth: 0 }) }
+        let preds: list[int] = []
+        run_p(md, ws, exs, 2, g, false, preds)
+        for i in 0..m {
+            push(cur[i], preds[i])
+            if fin[i] == false {
+                push(out[i], preds[i])
+                if preds[i] == 6 || preds[i] == 7 {
+                    fin[i] = true
+                    left = left - 1
+                }
+            }
+        }
+        steps = steps + 1
+    }
+    let right = 0
+    let exact = 0
+    for i in 0..m {
+        let o = out[i]
+        if len(o) > 0 {
+            let said_yes = o[len(o) - 1] == 6
+            if fin[i] && said_yes == qs[i].yes { right = right + 1 }
+        }
+        if list_eq(o, qs[i].trace) { exact = exact + 1 }
+    }
+    return (right, exact)
+}
+
+fn cot_text(t: list[int]) -> str {
+    let s = ""
+    for x in t { s = s + WORDS[x] + " " }
+    return s
+}
+
+fn cot_train(nsteps: int, seed: int, tern: logic, nmax: int) {
+    let md = step_model(seed, tern)
+    let ad = adam_new(md)
+    let B = 32
+    let t0 = clock_ns()
+    for it in 0..nsteps {
+        let ws = eff_all(md)
+        let g = zero_grads(md)
+        let cur = min(nmax, 2 + (it * (nmax - 2)) / max((nsteps * 6) / 10, 1))
+        let exs = cot_batch(rand_int(2, cur), B)
+        let (loss, right) = run(md, ws, exs, 2, g, true)
+        adam_step(md, ad, g, 0.002, 1.0 / float(B))
+        if (it + 1) % 500 == 0 { print(format("  step {}: loss {}, batch {} / {}, chains up to {}", it + 1, loss / float(B), right, B, cur)) }
+    }
+    print(format("reasoning-token model (2 blocks, trits {}): {} steps in {} s, seed {}", tern, nsteps, (clock_ns() - t0) / 1000000000, seed))
+    rand_seed(999000 + seed)
+    let q = question(5, 3, true)
+    print(format("example: {}", cot_text(q.prompt)))
+    let line = "decoded answers by depth (100 questions each, half yes):"
+    for k in [1, 2, 3, 4, 6, 8, 10, 12] {
+        let (r, e) = cot_eval(md, k, 100)
+        line = line + format("  {}: {}% ({}% traces exact)", k, r, e)
+    }
+    print(line)
+}
+
 fn main() {
     let a = args()
+    if a[0] == "cot" {
+        # cot STEPS SEED NMAX [float]: the model writes its reasoning, then yes / no
+        cot_train(parse_int(a[1]), parse_int(a[2]), len(a) < 5, parse_int(a[3]))
+        return ()
+    }
+    if a[0] == "cotshow" {
+        rand_seed(1)
+        let q = question(4, 2, true)
+        print(cot_text(q.prompt) + "| " + cot_text(q.trace))
+        let q2 = question(4, 2, false)
+        print(cot_text(q2.prompt) + "| " + cot_text(q2.trace))
+        return ()
+    }
     if a[0] == "step" {
         # step STEPS SEED [float]: the step model and the reasoning loop around it
         # step STEPS SEED NMAX [float]
