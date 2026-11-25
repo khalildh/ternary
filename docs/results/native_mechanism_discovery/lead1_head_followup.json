@@ -1,0 +1,70 @@
+{
+  "status": "Discovery follow-up; no confirmation outcomes inspected.",
+  "temporal_result": "Only the generated question BOS at tick 50 transfers the book. The initial operand at tick 20 transfers the number instead.",
+  "observation": "At the BOS query, block-1 head 0 assigns 17508/32768 attention to the original BOOK token; other heads mainly attend to BOS.",
+  "intervention": "Test every head, not just head 0: close the 32 source conditional expressions that return that head output at this one tick. These are source statement windows, not numerical value patches.",
+  "expected": "Head 0 may carry requested-book information; zero-ablation alone could be disruptive, so inspect question syntax, operands, skill results and other heads as controls.",
+  "deviation": "Use verified compiler provenance to partition the source by head output instead of blind source-range bisection. This gives an interpretable partition and is declared before the four intervention results.",
+  "windows": [
+    {
+      "head": 0,
+      "window": [
+        5390757,
+        5390789
+      ],
+      "component": "attn.mix",
+      "node": 678,
+      "source_variable": "attended",
+      "operation": "clip",
+      "elements": [
+        0,
+        32
+      ]
+    },
+    {
+      "head": 1,
+      "window": [
+        5390789,
+        5390821
+      ],
+      "component": "attn.mix",
+      "node": 678,
+      "source_variable": "attended",
+      "operation": "clip",
+      "elements": [
+        32,
+        64
+      ]
+    },
+    {
+      "head": 2,
+      "window": [
+        5390821,
+        5390853
+      ],
+      "component": "attn.mix",
+      "node": 678,
+      "source_variable": "attended",
+      "operation": "clip",
+      "elements": [
+        64,
+        96
+      ]
+    },
+    {
+      "head": 3,
+      "window": [
+        5390853,
+        5390885
+      ],
+      "component": "attn.mix",
+      "node": 678,
+      "source_variable": "attended",
+      "operation": "clip",
+      "elements": [
+        96,
+        128
+      ]
+    }
+  ]
+}

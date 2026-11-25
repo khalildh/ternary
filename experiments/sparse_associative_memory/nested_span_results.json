@@ -1,0 +1,61 @@
+{
+  "corpus": "concept_space_corpus.txt",
+  "seed": 20261109,
+  "width": 256,
+  "matchings": 5,
+  "max_child_span": 5,
+  "distinct_content_spans": 2425,
+  "composition_triples": 17458,
+  "complete_sequence_nodes": 18,
+  "composition_payload_bytes": 116873,
+  "tensor_occupied_cells": 396815,
+  "tensor_counter_payload_bytes": 2777705,
+  "codebook_packed_bytes": 24250,
+  "codebook_working_dense_bytes": 620800,
+  "compressed_memory_file_bytes": 1253270,
+  "memory_file": "nested_span_memory.npz",
+  "fox_query_from_saved_memory": {
+    "query": "fox",
+    "sentences": [
+      "the clever fox hides",
+      "the gray fox runs",
+      "the quick fox jumps",
+      "the red fox runs"
+    ],
+    "visited_span_nodes": 255
+  },
+  "wolf_query_from_saved_memory": {
+    "query": "wolf",
+    "sentences": [
+      "the clever wolf hides",
+      "the gray wolf runs",
+      "the quick wolf jumps",
+      "the red wolf runs"
+    ],
+    "visited_span_nodes": 255
+  },
+  "tensor_parent_recovery": {
+    "clean": {
+      "queries": 120,
+      "top1": 120,
+      "top5": 120
+    },
+    "one_erasure_each": {
+      "queries": 120,
+      "top1": 120,
+      "top5": 120
+    },
+    "one_sign_flip_each": {
+      "queries": 120,
+      "top1": 52,
+      "top5": 75
+    }
+  },
+  "tensor_example_ids": {
+    "left_id": 1744,
+    "right_id": 243,
+    "true_parent_id": 2118,
+    "predicted_parent_id": 2118
+  },
+  "limitations": "Every character substring is stored as a content span; this grows quadratically with sequence length. Reverse containment enumerates complete sequences exactly. The tensor tests parent recovery from two child codes and code-level noise; it does not replace the reverse index for one-cue all-sentence enumeration."
+}

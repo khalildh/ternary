@@ -1,0 +1,71 @@
+# Bounded request/address capture from compiled native forced events only.
+# No URL/DNS/HTTP parsing: their original circuits produce these bytes/markers.
+import wire as W
+import actor_control as C
+
+type Graph = { c:W.Circuit,inputs:list[int],outputs:list[int],features:list[int],state:int }
+fn all(c:W.Circuit,bits:list[int]) -> int {
+    let yes=C.kon(c,1)
+    for b in bits { yes=C.band(c,yes,b) }
+    return yes
+}
+fn build(cap:int,maximum:int,dns_send:int,http_send:int) -> Graph {
+    assert(cap>=0 & maximum>0 & maximum<=512,"provider request capture bounds")
+    let c=W.w_new()
+    # mode,length,address_count,address_valid,ready,ticket,actor,epoch,bytes[],IPv4[]
+    let n=12+maximum
+    let x:list[int]=[]
+    for i in 0..n+11 { push(x,W.w_input(c)) }
+    # event,token,role,owner,ticket,actor,epoch,next_force,next_token,
+    # protected_delivery_valid,protected_delivery_ticket
+    let f:list[int]=[]
+    for i in 0..8 { push(f,W.w_input(c)) }
+    # dnsQ4/T4,httpREQ,dnsbyte(-1absent),httpbyte(-1absent),IP4,IP6,GO,unsupportedTLS/Q6
+    let zero=C.kon(c,0)
+    let one=C.kon(c,1)
+    let owned=all(c,[C.eqk(c,x[n+3],cap),W.w_ge(c,x[n+4],one),W.w_ge(c,x[n+5],zero),W.w_ge(c,x[n+6],one)])
+    let identity=C.bor(c,C.eqk(c,x[7],0),all(c,[W.w_eq(c,x[6],x[n+5]),W.w_eq(c,x[7],x[n+6])]))
+    let forced=all(c,[C.eqk(c,x[n],1),C.eqk(c,x[n+2],1),owned,identity,C.eqk(c,x[4],0)])
+    let same=all(c,[W.w_eq(c,x[5],x[n+4]),W.w_eq(c,x[6],x[n+5]),W.w_eq(c,x[7],x[n+6])])
+    let begin_dns=C.band(c,forced,C.eqk(c,f[0],1))
+    let begin_http=all(c,[forced,C.eqk(c,f[1],1),same,C.eqk(c,x[3],1)])
+    let start=C.bor(c,begin_dns,begin_http)
+    let out:list[int]=[]
+    for i in 0..n { push(out,x[i]) }
+    C.set_if(c,out,0,begin_dns,one)
+    C.set_if(c,out,0,begin_http,C.kon(c,2))
+    C.set_if(c,out,1,start,zero)
+    C.set_if(c,out,4,start,zero)
+    for i in 0..3 { C.set_if(c,out,5+i,begin_dns,x[n+4+i]) }
+    C.set_if(c,out,2,begin_dns,zero)
+    C.set_if(c,out,3,begin_dns,zero)
+    for i in 0..maximum { C.set_if(c,out,8+i,start,zero) }
+    let dns_byte=all(c,[forced,same,C.eqk(c,x[0],1),W.w_ge(c,f[2],zero),W.w_le(c,f[2],C.kon(c,255))])
+    let http_byte=all(c,[forced,same,C.eqk(c,x[0],2),W.w_ge(c,f[3],zero),W.w_le(c,f[3],C.kon(c,255))])
+    let byte=C.choose(c,dns_byte,f[2],f[3])
+    let append=C.band(c,C.bor(c,dns_byte,http_byte),C.eqk(c,x[4],0))
+    let fits=W.w_lt(c,x[1],C.kon(c,maximum))
+    let accepted=C.band(c,append,fits)
+    for i in 0..maximum { C.set_if(c,out,8+i,C.band(c,accepted,C.eqk(c,x[1],i)),byte) }
+    C.set_if(c,out,1,accepted,W.w_addk(c,x[1],1))
+    let ip=all(c,[forced,same,C.eqk(c,f[4],1)])
+    C.set_if(c,out,0,ip,C.kon(c,3));C.set_if(c,out,2,ip,zero);C.set_if(c,out,3,ip,zero)
+    let address=all(c,[forced,same,C.eqk(c,x[0],3),W.w_ge(c,f[2],zero),W.w_le(c,f[2],C.kon(c,255)),W.w_lt(c,x[2],C.kon(c,4))])
+    for i in 0..4 { C.set_if(c,out,8+maximum+i,C.band(c,address,C.eqk(c,x[2],i)),f[2]) }
+    C.set_if(c,out,2,address,W.w_addk(c,x[2],1))
+    let go=all(c,[forced,same,C.eqk(c,f[6],1),C.eqk(c,x[0],3),C.eqk(c,x[2],4)])
+    C.set_if(c,out,3,go,one);C.set_if(c,out,0,go,zero)
+    let ready_dns=all(c,[forced,same,C.eqk(c,out[0],1),W.w_gt(c,out[1],zero),C.eqk(c,x[n+7],1),C.eqk(c,x[n+8],dns_send)])
+    let ready_http=all(c,[forced,same,C.eqk(c,out[0],2),C.eqk(c,out[3],1),W.w_gt(c,out[1],zero),C.eqk(c,x[n+7],1),C.eqk(c,x[n+8],http_send)])
+    C.set_if(c,out,4,ready_dns,one);C.set_if(c,out,4,ready_http,C.kon(c,2))
+    let delivered=all(c,[C.eqk(c,x[n],2),owned,same,W.w_gt(c,x[4],zero),C.eqk(c,x[n+9],1),W.w_eq(c,x[n+10],x[5])])
+    C.set_if(c,out,0,delivered,zero);C.set_if(c,out,1,delivered,zero);C.set_if(c,out,4,delivered,zero)
+    let error=C.bor(c,C.band(c,append,C.inv(c,fits)),all(c,[forced,C.eqk(c,f[1],1),C.inv(c,C.band(c,same,C.eqk(c,x[3],1)))]))
+    error=C.bor(c,error,C.band(c,forced,C.bor(c,C.eqk(c,f[5],1),C.eqk(c,f[7],1))))
+    push(out,error)
+    return Graph { c:c,inputs:x,outputs:out,features:f,state:n }
+}
+fn export(g:Graph,path:str) {
+    C.export_graph(g.c,g.inputs,g.outputs,[g.state,11],path)
+    save_ints(path+"/feature_w.npy",g.features)
+}

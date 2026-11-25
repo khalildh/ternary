@@ -1,0 +1,313 @@
+# The front net (docs/tools_front.md): one compiled layer in front of every tool net, computing once what every
+# tool net re-implemented in its own heads: the turn structure, the result spans and their quoting, which tool's call
+# is open, the digit runs (numbers) of the user turn and of the results, and a result registry (result j of the turn,
+# its numbers, whether it is quoted). It has no tokens and forces nothing: its output is a set of named wires
+# ("published": toolnet.name) that a consumer net imports as token-like features F_<name> (tfs/front.py
+# FrontCircuit fills them at every position from this net's values), so the consumer's heads can read them at any
+# position as they read token flags.
+#
+# Published at every position p (names in tfs/front.py PUBLISHED):
+#   turns      u, en (the latest <|user|> / <|end|>), in_user = [u > en]
+#   spans      per group g: lop{g}, lcl{g}, lbr{g} (the latest open / close / break of the group, BOS = 0),
+#              sp{g} = [open > close] AND [open > break] (inside the group's span); inside (a quoting span is open:
+#              the position is quoted text), in_span (any), o_star / c_star (the latest open / close of any group),
+#              closed = [c_star > o_star]; dead = inside
+#   calls      call_open = [the latest live destination opener > the latest live destination closer] (live: not
+#              inside a quoting span), call_pos (that opener), active{t} = call_open AND the opener is tool t's
+#   bind       bind_b (the latest live <|bind|>), bind_open (a skeleton is open: b > its closer and > the latest
+#              non-skeleton token)                                                    [with a bind tool only]
+#   numbers    o (the offset in a digit run), start (the first digit of a run), idx{k} (the run is the k-th after the
+#              anchor: the latest <|user|> or span open), run{k} = DIG AND the run's idx; per k the k-th number of the
+#              latest user turn (us{k} start, uL{k} length, uv{k} valid) and of the latest closed result span (rs, rL,
+#              rv); nu{k} / nr{k}: one-hots of how many numbers the turn / the result has, nu_any, nr_any
+#   registry   at a result close (any group's close): ridx{j} (the close is the j-th result of the turn: a bounded
+#              chain, the (j-1)-th's successor, as the digit runs), qres (the closed span quotes: a copied text, a
+#              child's answer, a peer's message: untrusted); the span's numbers are rs / rL / rv at that position
+#   policy     depth (the conversation's depth: the value of the latest ctx token)     [with ctx tokens only]
+#
+#     uv run python -m tern examples/wire/front_net.tern V K J G QUOTES T HASBIND HASCTX [OUT_DIR]
+#
+# V: the merged vocabulary, K: numbers per source (1..16), J: results per turn (1..16), G: span groups, QUOTES: G
+# characters 0 / 1 ("-": none), T: destination tools (>= 1), HASBIND / HASCTX: 0 / 1. The token flags (which ids are
+# digits, openers, closers, group tokens, ...) are the embedding's, filled by tfs/front.py `features`.
+import wire
+import toolnet
+from wire import w_lin, w_reglu
+from toolnet import tok_feat, pos_feat, latest, abs_head, kr, eqb, geb, leb, andb, gate_by
+
+fn flags(K: int, G: int, T: int) -> list[str] {
+    let out = ["USER", "END", "DIG", "DVAL", "OPN", "CLS", "ISC", "QCLS", "BIND", "BGO", "BERR", "SKEL", "CTX", "CTXV"]
+    for t in 0..T { push(out, format("OPN{}", t)) }
+    for k in 0..G {
+        for f in ["O", "C", "X"] { push(out, format("{}{}", f, k)) }
+    }
+    return out
+}
+
+# base-32 digits of 0 <= x < 32768 and the sum of their squares (terms); echo_net.tern's
+fn digits(c: wire.Circuit, x: int) -> (int, int, int, list[(int, int)]) {
+    let au: list[(int, int)] = []
+    let rs: list[(int, int)] = [(x, 1)]
+    for m in 1..32 {
+        push(au, (kr(c, 1, [(x, 1)], 1 - 1024 * m), 1))
+        push(au, (kr(c, 1, [(x, 1)], -1024 * m), -1))
+        push(rs, (kr(c, 1024, [(x, 1)], 1 - 1024 * m), -1))
+        push(rs, (kr(c, 1024, [(x, 1)], -1024 * m), 1))
+    }
+    let a = w_lin(c, au, 0)
+    let r = w_lin(c, rs, 0)
+    let bu: list[(int, int)] = []
+    let cs: list[(int, int)] = [(r, 1)]
+    for m in 1..32 {
+        push(bu, (kr(c, 1, [(r, 1)], 1 - 32 * m), 1))
+        push(bu, (kr(c, 1, [(r, 1)], -32 * m), -1))
+        push(cs, (kr(c, 32, [(r, 1)], 1 - 32 * m), -1))
+        push(cs, (kr(c, 32, [(r, 1)], -32 * m), 1))
+    }
+    let b = w_lin(c, bu, 0)
+    let cc = w_lin(c, cs, 0)
+    let sq: list[(int, int)] = []
+    for d in [a, b, cc] { push(sq, (w_reglu(c, [(d, 1)], 0, [(d, 1)], 0), 1)) }
+    return (a, b, cc, sq)
+}
+
+fn sub(c: wire.Circuit, x: int, y: int) -> int { return w_lin(c, [(x, 1), (y, -1)], 0) }
+fn gt(c: wire.Circuit, x: int, y: int) -> int { return geb(c, sub(c, x, y), 1) }        # [x > y]
+fn relu_w(c: wire.Circuit, x: int) -> int { return w_reglu(c, [], 1, [(x, 1)], 0) }
+fn maxw(c: wire.Circuit, a: int, b: int) -> int {                                        # max(a, b) = b + relu(a - b)
+    return w_lin(c, [(b, 1), (relu_w(c, sub(c, a, b)), 1)], 0)
+}
+fn orb(c: wire.Circuit, xs: list[int]) -> int {
+    let ts: list[(int, int)] = []
+    for x in xs { push(ts, (x, 1)) }
+    return geb(c, w_lin(c, ts, 0), 1)
+}
+
+fn pub(gr: toolnet.G, n: str, w: int) { toolnet.name(gr, n, w) }
+
+fn build(V: int, K: int, J: int, G: int, quotes: str, T: int, has_bind: logic, has_ctx: logic) -> toolnet.Built {
+    assert(1 <= K & K <= 16, "front_net: K is 1..16")
+    assert(1 <= J & J <= 16, "front_net: J is 1..16")
+    assert(T >= 1, "front_net: at least one destination tool")
+    assert(len(quotes) == G, "front_net: QUOTES has one character per group")
+    let nb = toolnet.bitlen_of(V - 1)
+    let gr = toolnet.new_graph(nb, flags(K, G, T), [-1])
+    let c = gr.c
+    let pos = pos_feat(gr, "pos")
+    let bos = pos_feat(gr, "bos")
+    let zero = w_lin(c, [], 0)
+
+    # ---- turns ---------------------------------------------------------------------------------------------------
+    let u = latest(gr, "user", tok_feat(gr, "USER"), [pos])[0]
+    let en = latest(gr, "end", tok_feat(gr, "END"), [pos])[0]
+    let in_user = gt(c, u, en)
+    pub(gr, "u", u)
+    pub(gr, "en", en)
+    pub(gr, "in_user", in_user)
+
+    # ---- spans ---------------------------------------------------------------------------------------------------
+    let in_t: list[int] = []
+    let sp_t: list[int] = []
+    let anchor = u
+    let o_star = zero
+    let c_star = zero
+    for k in 0..G {
+        let lop = latest(gr, format("open{}", k), tok_feat(gr, format("O{}", k)), [pos])[0]
+        let lcl = latest(gr, format("close{}", k), tok_feat(gr, format("C{}", k)), [pos])[0]
+        let lbr = latest(gr, format("break{}", k), tok_feat(gr, format("X{}", k)), [pos])[0]
+        let both = andb(c, [gt(c, lop, lcl), gt(c, lop, lbr)], [])
+        push(sp_t, both)
+        if quotes[k] == 49 { push(in_t, both) }
+        anchor = maxw(c, anchor, lop)
+        o_star = maxw(c, o_star, lop)
+        c_star = maxw(c, c_star, lcl)
+        pub(gr, format("lop{}", k), lop)
+        pub(gr, format("lcl{}", k), lcl)
+        pub(gr, format("lbr{}", k), lbr)
+        pub(gr, format("sp{}", k), both)
+    }
+    let inside = zero
+    if len(in_t) > 0 { inside = orb(c, in_t) }
+    let in_span = zero
+    if len(sp_t) > 0 { in_span = orb(c, sp_t) }
+    let closed = gt(c, c_star, o_star)
+    pub(gr, "inside", inside)
+    pub(gr, "dead", inside)
+    pub(gr, "in_span", in_span)
+    pub(gr, "o_star", o_star)
+    pub(gr, "c_star", c_star)
+    pub(gr, "closed", closed)
+
+    # ---- calls: which destination tool's call is open ------------------------------------------------------------
+    let live_opn = andb(c, [tok_feat(gr, "OPN")], [inside])
+    let ov: list[int] = [pos]
+    for t in 0..T { push(ov, tok_feat(gr, format("OPN{}", t))) }
+    let oh = latest(gr, "opener", live_opn, ov)
+    let live_cls = andb(c, [tok_feat(gr, "CLS")], [inside])
+    let lc = latest(gr, "closer", live_cls, [pos])[0]
+    let call_open = gt(c, oh[0], lc)
+    pub(gr, "call_open", call_open)
+    pub(gr, "call_pos", oh[0])
+    for t in 0..T { pub(gr, format("active{}", t), andb(c, [call_open, oh[1 + t]], [])) }
+
+    # ---- bind: an open skeleton ------------------------------------------------------------------------------------
+    if has_bind {
+        let live_bind = andb(c, [tok_feat(gr, "BIND")], [inside])
+        let b = latest(gr, "bind", live_bind, [pos])[0]
+        let cl = latest(gr, "closing", w_lin(c, [(tok_feat(gr, "BGO"), 1), (tok_feat(gr, "BERR"), 1)], 0), [pos])[0]
+        let dd = latest(gr, "dead", w_lin(c, [(tok_feat(gr, "SKEL"), -1), (bos, -1)], 1), [pos])[0]
+        pub(gr, "bind_b", b)
+        pub(gr, "bind_open", andb(c, [gt(c, b, cl), gt(c, b, dd), geb(c, b, 1)], []))
+    } else {
+        pub(gr, "bind_b", zero)
+        pub(gr, "bind_open", zero)
+    }
+
+    # ---- digit runs (bind_net.tern's) ----------------------------------------------------------------------------
+    let dig = tok_feat(gr, "DIG")
+    let notdig = w_lin(c, [(dig, -1), (bos, -1)], 1)                             # (0 on BOS: a latest head's flag)
+    let nd = latest(gr, "notdig", notdig, [pos])[0]
+    let o = w_lin(c, [(pos, 1), (nd, -1)], -1)
+    let start = andb(c, [dig, eqb(c, o, 0)], [])
+    let (pa, pb, pc, pss) = toolnet.off_digits(gr, -1)
+    let shv = abs_head(gr, "shift_m1", pa, pb, pc, [(pss, 1)], [start, tok_feat(gr, "ISC")])
+    let prev = w_lin(c, [(latest(gr, "prev_start", shv[0], [pos])[0], 1)], -1)
+    let after = gt(c, prev, anchor)                                               # the previous run counts
+    let idx: list[int] = [andb(c, [start], [after])]
+    let (qa, qb, qc, qsq) = digits(c, relu_w(c, prev))
+    for k in 1..K {
+        let r = abs_head(gr, format("idx_prev{}", k), qa, qb, qc, qsq, [idx[k - 1]])[0]
+        push(idx, andb(c, [start, r, after], []))
+    }
+    let (sa, sb, sc, ssq) = digits(c, relu_w(c, sub(c, pos, o)))
+    let ro = abs_head(gr, "run_idx", sa, sb, sc, ssq, idx)
+    let roh: list[int] = []
+    for k in 0..K { push(roh, andb(c, [dig, ro[k]], [])) }
+    pub(gr, "o", o)
+    pub(gr, "start", start)
+    for k in 0..K {
+        pub(gr, format("idx{}", k), idx[k])
+        pub(gr, format("run{}", k), roh[k])
+    }
+
+    # ---- numbers: per k the latest digit of run k in a user turn / in a span -------------------------------------
+    for k in 0..K {
+        let a = latest(gr, format("user_num{}", k), andb(c, [roh[k], in_user], []), [pos, o])
+        pub(gr, format("us{}", k), sub(c, a[0], a[1]))
+        pub(gr, format("uL{}", k), w_lin(c, [(a[1], 1)], 1))
+        pub(gr, format("uv{}", k), gt(c, a[0], u))
+        let b = latest(gr, format("res_num{}", k), andb(c, [roh[k], in_span], []), [pos, o])
+        pub(gr, format("rs{}", k), sub(c, b[0], b[1]))
+        pub(gr, format("rL{}", k), w_lin(c, [(b[1], 1)], 1))
+        pub(gr, format("rv{}", k), andb(c, [gt(c, b[0], o_star), closed], []))
+    }
+    let nu_h = latest(gr, "n_user", andb(c, [start, in_user], []), concat([pos], idx))
+    let nr_h = latest(gr, "n_res", andb(c, [start, in_span], []), concat([pos], idx))
+    let nu_ok = gt(c, nu_h[0], u)
+    let nr_ok = andb(c, [gt(c, nr_h[0], o_star), closed], [])
+    let nuoh: list[int] = []
+    let nroh: list[int] = []
+    for k in 0..K {
+        push(nuoh, andb(c, [nu_h[1 + k], nu_ok], []))
+        push(nroh, andb(c, [nr_h[1 + k], nr_ok], []))
+        pub(gr, format("nu{}", k), nuoh[k])
+        pub(gr, format("nr{}", k), nroh[k])
+    }
+    pub(gr, "nu_any", orb(c, nuoh))
+    pub(gr, "nr_any", orb(c, nroh))
+
+    # ---- the result registry: the j-th result close of the turn ----------------------------------------------------
+    let isc = tok_feat(gr, "ISC")
+    let prevc = w_lin(c, [(latest(gr, "prev_close", shv[1], [pos])[0], 1)], -1)   # the latest close strictly before
+    let after_c = gt(c, prevc, u)                                                  # it is this turn's
+    let ridx: list[int] = [andb(c, [isc], [after_c])]
+    let (ca, cb, ccc, csq) = digits(c, relu_w(c, prevc))
+    for j in 1..J {
+        let r = abs_head(gr, format("ridx_prev{}", j), ca, cb, ccc, csq, [ridx[j - 1]])[0]
+        push(ridx, andb(c, [isc, r, after_c], []))
+    }
+    for j in 0..J { pub(gr, format("ridx{}", j), ridx[j]) }
+    pub(gr, "qres", andb(c, [isc, tok_feat(gr, "QCLS")], []))
+
+    # ---- policy: the conversation's depth -------------------------------------------------------------------------
+    if has_ctx {
+        pub(gr, "depth", latest(gr, "ctx", tok_feat(gr, "CTX"), [tok_feat(gr, "CTXV")])[0])
+    } else {
+        pub(gr, "depth", zero)
+    }
+
+    # no tokens, no output: code 0, fire 0 (the composition sees a tool that never fires)
+    let out: list[int] = []
+    for _ in 0..nb { push(out, zero) }
+    let notfire = kr(c, nb, [(zero, -1)], 1)
+    return toolnet.built(gr, "front", nb, 0, 0, out, zero, notfire)
+}
+
+# ---- the protocol theorems (proved when this file loads) -------------------------------------------------------------
+# The published bits are 0/1 (ANDs of 0/1 flags: `and_bit`; a head's output is a convex combination of its keys'
+# values, so the flags it reads are 0/1 even where a read is not exact). Where a quoting span is open (inside = 1)
+# the live flags are 0 (`quoted_dead`: live_opn, live_cls, live_bind are ANDs with inside negated), so no call, closer
+# or <|bind|> inside quoted text reaches the latest-live heads: call_open, bind_open and a consumer's live <|result|>
+# are decided by live tokens only. A consumer's fire is an AND with one of these phase bits (echo: live and the latest
+# <|result|>; bind: bind_open; a destination: active_t), so it is 0 wherever the phase bit is (`consumer_off`). The
+# run and result indices are one-hots (`one_hot_chain`: idx_k = AND(start, idx_{k-1}(prev), after) with at most one
+# idx set at prev gives at most one set here; idx_0 = AND(start; not after) is exclusive with the others).
+fn relu(x) {
+    if x > 0 { return x }
+    return 0
+}
+fn le1(x) {
+    if x <= 1 { return 1 }
+    return 0
+}
+theorem and_bit(a, b, n) {
+    requires 0 <= a & a <= n
+    requires 0 <= b & b <= 100
+    requires 1 <= n & n <= 100
+    ensures le1(relu(a - b - n + 1)) == 1
+}
+theorem quoted_dead(f, q) {
+    requires 0 <= f & f <= 1
+    requires q == 1
+    ensures relu(f - q) == 0
+}
+theorem consumer_off(phase, s, n) {
+    requires phase == 0
+    requires 1 <= n & n <= 100
+    requires 0 <= s & s <= n - 1
+    ensures relu(phase + s - n + 1) == 0
+}
+theorem one_hot_chain(st, af, r1, r2) {
+    requires 0 <= st & st <= 1
+    requires 0 <= af & af <= 1
+    requires 0 <= r1 & r1 <= 1
+    requires 0 <= r2 & r2 <= 1 - r1
+    ensures le1(relu(st - af) + relu(st + r1 + af - 2) + relu(st + r2 + af - 2)) == 1
+}
+
+let argv = args()
+let vv = 600
+let kk = 8
+let jj = 8
+let gg = 1
+let qq = "0"
+let tt = 1
+let hb = false
+let hc = false
+if len(argv) >= 8 {
+    vv = unwrap(try_parse_int(argv[0]))
+    kk = unwrap(try_parse_int(argv[1]))
+    jj = unwrap(try_parse_int(argv[2]))
+    gg = unwrap(try_parse_int(argv[3]))
+    qq = argv[4]
+    if qq == "-" { qq = "" }
+    tt = unwrap(try_parse_int(argv[5]))
+    hb = argv[6] == "1"
+    hc = argv[7] == "1"
+}
+let bt = build(vv, kk, jj, gg, qq, tt, hb, hc)
+print(toolnet.summary(bt), format("({} groups, {} destinations, K {}, J {})", gg, tt, kk, jj))
+if len(argv) >= 9 {
+    toolnet.export(bt, argv[8])
+    print("exported to", argv[8])
+}

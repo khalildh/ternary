@@ -1,0 +1,10 @@
+{
+  "format": "tryte-current24-workflow-pins-v1",
+  "base": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+  "tokenizer_sha256": "0166d81792777697d0e1301d4b985e6300ac1c88936c751bdc11a7c26cfe4303",
+  "tools_sha256": "56ceec1c758e2f92367999fe521fbf9f1aa6e86a3ffbe3ef6e5a664b8899eb28",
+  "session_manifest_sha256": "0025d7ebe55ba4bf0c6fe25d3571120ca81ab07024ec5e68411fa24e48055bea",
+  "calls_manifest_sha256": "54381e3460d783b4f6ae63d2d199b0abd1e9926d2af9b9ff7c0ee09303a62917",
+  "binding_directory": "binding_v2",
+  "binding_manifest_sha256": "7617e40abc1c2b65523c2f7454cc9c77f1d7e3e876e876c70df3f6100b1de4a6"
+}

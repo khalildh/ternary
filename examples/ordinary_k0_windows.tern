@@ -1,0 +1,18 @@
+# Private producer recipes. Frozen321 bucket/manifest schemas are unchanged.
+fn starts(length: int, n: int, recipe: str) -> list[int] {
+    assert(n>0 & n<=512 & length>1,"ordinary window bounds")
+    let out: list[int]=[]
+    if recipe=="whole-document-v1" {
+        assert(length==n+1,"ordinary exact-N whole document")
+        push(out,0)
+        return out
+    }
+    assert(recipe=="grid-only-v1" | recipe=="grid-and-end-v1","ordinary window recipe")
+    let at=0
+    while at+n<length { push(out,at); at=at+n }
+    if recipe=="grid-and-end-v1" && len(out)>0 {
+        let last=length-1-n
+        if out[len(out)-1]!=last { push(out,last) }
+    }
+    return out
+}

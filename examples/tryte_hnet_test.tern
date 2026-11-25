@@ -1,0 +1,82 @@
+import tryte_hnet as H
+import tryte_codec as C
+
+fn parameters() -> H.Params {
+    let e = zeros("float32", [729, 2])
+    for t in 0..729 {
+        let x = 0.3
+        if t % 2 != 0 { x = -0.4 }
+        e[t][0] = x
+        e[t][1] = 0.2
+    }
+    let eye = tensor([[1.0, 0.0], [0.0, 1.0]], "float32")
+    return H.params([e, eye * 0.1, eye, eye, eye, eye, eye, eye * 0.2, e])
+}
+
+# A causal main-network stand-in used ONLY for a causality/correctness test.
+fn main(x: tensor[float32, 2]) -> tensor[float32, 2] {
+    let y = x + 0.0
+    for t in 1..len(x) { assign(y[t], x[t] + y[t - 1] * 0.3) }
+    return y
+}
+
+fn test_prefix_causality() {
+    let p = parameters()
+    let full = H.forward(p, [0, 2, 1, 3, 2, 0, 1, 4], main)
+    for n in 1..9 {
+        let prefix = H.forward(p, slice([0, 2, 1, 3, 2, 0, 1, 4], 0, n), main)
+        assert(tmax(tmax(abs(prefix.logits - full.logits[0..n]))) < 0.000001, "future changed prefix logits")
+        assert_list_eq(prefix.encoded.owners, slice(full.encoded.owners, 0, n))
+    }
+    assert(len(full.encoded.starts) > 1 & len(full.encoded.starts) < 8, "router must exercise both decisions")
+}
+
+fn test_all_symbols_and_controls() {
+    let p = C.new_parser(179334)
+    for b in 0..256 {
+        match C.feed(p, b, 0) {
+            Some(e) => { assert_eq(e.kind, 0); assert_eq(e.value, b) }
+            None => panic("byte must be one symbol")
+        }
+    }
+    for value in [0, 16, 255, 256, 177147, 178389, 179333] {
+        for control in [false, true] {
+            let symbols = C.frame(value, control, 179334)
+            assert_eq(len(symbols), 5)
+            for j in 0..5 {
+                match C.feed(p, symbols[j], 1) {
+                    Some(e) => { assert_eq(j, 4); assert_eq(e.value, value); assert_eq(e.origin, 1) }
+                    None => assert(j < 4, "completed frame missing")
+                }
+            }
+        }
+    }
+    C.finish(p)
+}
+
+fn test_actor_parser_isolation() {
+    let a = C.new_parser(179334)
+    let b = C.new_parser(179334)
+    let symbols = C.frame(177147, true, 1 + 179333)
+    let ignored = C.feed(a, symbols[0], 1)
+    let other = C.feed(b, 99, 0)
+    C.reset(b)
+    for j in 1..5 {
+        match C.feed(a, symbols[j], 1) {
+            Some(e) => assert_eq(e.value, 177147)
+            None => assert(j < 4, "frame must complete")
+        }
+    }
+    C.finish(a)
+    C.finish(b)
+}
+
+fn test_zero_vectors_finite() {
+    let p = parameters()
+    assign(p.embedding, 0.0)
+    let r = H.forward(p, [0, 1, 728], main)
+    assert_eq(r.encoded.probability[0], 1.0)
+    assert_eq(r.encoded.probability[1], 0.5)
+    assert_eq(len(r.encoded.starts), 3)
+    assert_eq(tmax(tmax(abs(r.logits))), 0.0)
+}

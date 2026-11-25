@@ -1,0 +1,611 @@
+{
+  "plan_sha256": "725633006225fcacad164fec75005585e04f3a17b0abb9c1d9dae97170820c98",
+  "lease": "root-byte-mixed-block2-recovery-20261116",
+  "final_outer": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/byte-mixed1024-20261116/outer-01024",
+  "next_iteration": 1024,
+  "environment": {
+    "TERN_DEVICE": "gpu",
+    "TERN_NO_GPU": "0",
+    "TERN_THREADS": "4",
+    "TERN_GC_MAX_MB": "256",
+    "TERN_GC_STATS": "1",
+    "TERN_METAL_HEAP_WINDOW_MB": "16",
+    "TERN_LINE_BUFFERED": "1",
+    "TERN_TRYTE_VERIFY_RETRY": "1",
+    "TERN_TRYTE_REPLAY_PERIOD": "2"
+  },
+  "status": "completed_requested_updates",
+  "unigram_before": {
+    "bytes": 9062,
+    "bpb": 4.863899613296578
+  },
+  "language_only_unigram_before": {
+    "bytes": 9062,
+    "bpb": 4.863899613296578
+  },
+  "before": {
+    "bytes": 9062,
+    "bpb": 4.932319833263042,
+    "chunks": 1760,
+    "seconds": 2.788656,
+    "path": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/byte-mixed1024-20261116/language-before"
+  },
+  "skills_before": {
+    "supervised_symbols": 1508,
+    "correct_symbols": 41,
+    "teacher_forced_frames": 276,
+    "teacher_forced_exact_frames": 0,
+    "nats_per_supervised_symbol": 7.29983936280286,
+    "path": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/byte-mixed1024-20261116/skills-before"
+  },
+  "workflow_before": {
+    "status": "completed",
+    "scope": "model-selected, prompt-only; strict exact native/prose reference, not semantic equivalence",
+    "cases": [
+      {
+        "case": 34,
+        "status": 5,
+        "stopped": false,
+        "consumed_model_frames": 0,
+        "consumed_forced_frames": 0,
+        "assembled_frames": 0,
+        "structurally_valid_assembled_frames": 0,
+        "rejected_symbols": [
+          32,
+          -1,
+          -1,
+          -1,
+          -1
+        ],
+        "charged_calls": 0,
+        "successful_compiled_tickets": 0,
+        "ledger": [],
+        "native_reference_events": 57,
+        "exact_native_prefix_events": 0,
+        "native_reference_exact": false,
+        "raw_answer_reference_exact": false,
+        "strict_complete_reference": false,
+        "first_native_model_token": null,
+        "prefill_seconds": 4.188347,
+        "generation_seconds": 0.177751,
+        "raw_generated_bytes": 768
+      }
+    ],
+    "path": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/byte-mixed1024-20261116/workflow-before"
+  },
+  "scheduled_windows": 384,
+  "applied_updates": 384,
+  "supervised_bytes": 254757,
+  "supervised_symbols": 285397,
+  "after": {
+    "bytes": 9062,
+    "bpb": 4.895554546012253,
+    "chunks": 1982,
+    "seconds": 1.679158,
+    "path": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/byte-mixed1024-20261116/language-after"
+  },
+  "skills_after": {
+    "supervised_symbols": 1508,
+    "correct_symbols": 757,
+    "teacher_forced_frames": 276,
+    "teacher_forced_exact_frames": 0,
+    "nats_per_supervised_symbol": 2.7249253535771976,
+    "path": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/byte-mixed1024-20261116/skills-after"
+  },
+  "workflow_after": {
+    "status": "completed",
+    "scope": "model-selected, prompt-only; strict exact native/prose reference, not semantic equivalence",
+    "cases": [
+      {
+        "case": 34,
+        "status": 2,
+        "stopped": false,
+        "consumed_model_frames": 0,
+        "consumed_forced_frames": 0,
+        "assembled_frames": 1,
+        "structurally_valid_assembled_frames": 0,
+        "rejected_symbols": [
+          257,
+          261,
+          258,
+          257,
+          261
+        ],
+        "charged_calls": 0,
+        "successful_compiled_tickets": 0,
+        "ledger": [],
+        "native_reference_events": 57,
+        "exact_native_prefix_events": 0,
+        "native_reference_exact": false,
+        "raw_answer_reference_exact": false,
+        "strict_complete_reference": false,
+        "first_native_model_token": null,
+        "prefill_seconds": 3.879478,
+        "generation_seconds": 0.004881,
+        "raw_generated_bytes": 0
+      }
+    ],
+    "path": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/byte-mixed1024-20261116/workflow-after"
+  },
+  "unigram_after": {
+    "bytes": 9062,
+    "bpb": 4.904338874710528
+  },
+  "language_only_unigram_after": {
+    "bytes": 9062,
+    "bpb": 4.864411267107007
+  },
+  "original": {
+    "bytes": 9062,
+    "bpb": 1.297390466970441,
+    "seconds": 3.0041979999999997
+  },
+  "source_counts": {
+    "skills": {
+      "scheduled_windows": 192,
+      "applied_updates": 192,
+      "supervised_bytes": 3275,
+      "supervised_symbols": 33390
+    },
+    "language": {
+      "scheduled_windows": 192,
+      "applied_updates": 192,
+      "supervised_bytes": 251482,
+      "supervised_symbols": 252007
+    }
+  },
+  "wall_seconds": 290.22059491695836,
+  "exact_window_schedule_and_supervised_counts": true,
+  "exact_cumulative_unigrams": true,
+  "exact_before_after_reference_spans": true,
+  "prompt_only_generation_boundaries_verified": true,
+  "finite_changed_outer_arrays": {
+    "embedding": 40702,
+    "enc": 16384,
+    "wq": 16384,
+    "wk": 16384,
+    "down": 98304,
+    "up": 98304,
+    "residual": 16384,
+    "dec": 16384,
+    "head": 93312
+  },
+  "training_compute_seconds": 237.104903,
+  "checkpoint_sha256": {
+    "architecture.npy": "435c10480edac8c983399629a675e6b7eaabf1abcd7baf8eefaa6a49986fee3f",
+    "dec.npy": "5b408aecebd8a6a1dce1f069115dff176408bf284bd775e6377bb6709c16f029",
+    "documents.npy": "ddef2e6d8ff0b3d53aeccea64d92e57d2c9498ccc520670ca113241406973e33",
+    "down.npy": "822181cd60105eb46b6849221e234974749c128f1cdba540b1afec1ec27545f7",
+    "embedding.npy": "f2513e879801650a7fc8a6ad59572937de537e89cc8d118636370892bdaefc93",
+    "enc.npy": "c28618a2c6afa6afb7edbcc2cd8738103e145577c1e6dc70d279ce5c0f3f8755",
+    "head.npy": "434a77250c0e89afc2cb801ebcbb7476412255d688b2576832ff54e258321043",
+    "language_unigram_counts.npy": "cc009bd4c660f14178338228d5df5b2e1d4dd71b709324fec6e7d4046eb9e024",
+    "residual.npy": "d7fc5ce49540710d1c6ac5474d5ee5eca770b7b60b1d2e08cce37d7e7e8daec2",
+    "unigram_counts.npy": "50b7b23fff4ab4c4897b63dd24b5822246dbcb39c55ab6c2a81bb39d7177b18e",
+    "up.npy": "761baa28399ccbac39ba9bcb7df275a896aa941e449ee81f30aea1acaec46a5d",
+    "wk.npy": "91eefb4c483ca57db39a52fd319f3ffd1c71a08e54e74956eb595a5fc5ec55f3",
+    "wq.npy": "d8a77677a288143d833a6df88ab602feb20e7dce61a2cc84932e68efc25eef2f"
+  },
+  "guards": {
+    "original-language-guard": {
+      "returncode": 0,
+      "seconds": 4.539153958205134,
+      "min_free_percent": 28,
+      "peak_group_rss_kib": 3213264,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "26707": {
+          "rss_kib": 432,
+          "identity": "Mon Nov 16 16:08:38 2026"
+        },
+        "26709": {
+          "rss_kib": 0,
+          "identity": "Mon Nov 16 16:08:38 2026"
+        }
+      }
+    },
+    "outer-00704-guard": {
+      "returncode": 0,
+      "seconds": 23.780247833114117,
+      "min_free_percent": 39,
+      "peak_group_rss_kib": 1340512,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "22344": {
+          "rss_kib": 1184,
+          "identity": "Mon Nov 16 16:04:32 2026"
+        },
+        "22346": {
+          "rss_kib": 1339264,
+          "identity": "Mon Nov 16 16:04:32 2026"
+        }
+      }
+    },
+    "outer-00832-guard": {
+      "returncode": 0,
+      "seconds": 18.699635540833697,
+      "min_free_percent": 39,
+      "peak_group_rss_kib": 1415328,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "23862": {
+          "rss_kib": 480,
+          "identity": "Mon Nov 16 16:05:59 2026"
+        },
+        "23864": {
+          "rss_kib": 1414848,
+          "identity": "Mon Nov 16 16:05:59 2026"
+        }
+      }
+    },
+    "workflow-after-guard": {
+      "returncode": 0,
+      "seconds": 8.946798958117142,
+      "min_free_percent": 29,
+      "peak_group_rss_kib": 1025072,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "26532": {
+          "rss_kib": 464,
+          "identity": "Mon Nov 16 16:08:29 2026"
+        },
+        "26535": {
+          "rss_kib": 108080,
+          "identity": "Mon Nov 16 16:08:29 2026"
+        }
+      }
+    },
+    "outer-00992-guard": {
+      "returncode": 0,
+      "seconds": 23.6782245838549,
+      "min_free_percent": 37,
+      "peak_group_rss_kib": 1079904,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "25609": {
+          "rss_kib": 480,
+          "identity": "Mon Nov 16 16:07:40 2026"
+        },
+        "25611": {
+          "rss_kib": 901520,
+          "identity": "Mon Nov 16 16:07:40 2026"
+        }
+      }
+    },
+    "outer-00896-guard": {
+      "returncode": 0,
+      "seconds": 17.980733457952738,
+      "min_free_percent": 40,
+      "peak_group_rss_kib": 1013936,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "24548": {
+          "rss_kib": 1184,
+          "identity": "Mon Nov 16 16:06:41 2026"
+        },
+        "24550": {
+          "rss_kib": 1012752,
+          "identity": "Mon Nov 16 16:06:41 2026"
+        }
+      }
+    },
+    "outer-00928-guard": {
+      "returncode": 0,
+      "seconds": 20.118972499854863,
+      "min_free_percent": 39,
+      "peak_group_rss_kib": 1079216,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "24943": {
+          "rss_kib": 480,
+          "identity": "Mon Nov 16 16:06:59 2026"
+        },
+        "24945": {
+          "rss_kib": 966560,
+          "identity": "Mon Nov 16 16:06:59 2026"
+        }
+      }
+    },
+    "workflow-before-guard": {
+      "returncode": 0,
+      "seconds": 9.221315792063251,
+      "min_free_percent": 30,
+      "peak_group_rss_kib": 1536912,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "21822": {
+          "rss_kib": 464,
+          "identity": "Mon Nov 16 16:04:01 2026"
+        },
+        "21824": {
+          "rss_kib": 118608,
+          "identity": "Mon Nov 16 16:04:01 2026"
+        }
+      }
+    },
+    "outer-00800-guard": {
+      "returncode": 0,
+      "seconds": 21.415477250004187,
+      "min_free_percent": 43,
+      "peak_group_rss_kib": 1000736,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "23515": {
+          "rss_kib": 1184,
+          "identity": "Mon Nov 16 16:05:38 2026"
+        },
+        "23517": {
+          "rss_kib": 999552,
+          "identity": "Mon Nov 16 16:05:38 2026"
+        }
+      }
+    },
+    "language-before-guard": {
+      "returncode": 0,
+      "seconds": 3.502005707938224,
+      "min_free_percent": 36,
+      "peak_group_rss_kib": 430496,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "21721": {
+          "rss_kib": 464,
+          "identity": "Mon Nov 16 16:03:55 2026"
+        },
+        "21723": {
+          "rss_kib": 429808,
+          "identity": "Mon Nov 16 16:03:55 2026"
+        }
+      }
+    },
+    "outer-00736-guard": {
+      "returncode": 0,
+      "seconds": 20.738923375029117,
+      "min_free_percent": 42,
+      "peak_group_rss_kib": 1056720,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "22700": {
+          "rss_kib": 1184,
+          "identity": "Mon Nov 16 16:04:56 2026"
+        },
+        "22702": {
+          "rss_kib": 1055536,
+          "identity": "Mon Nov 16 16:04:56 2026"
+        }
+      }
+    },
+    "language-after-guard": {
+      "returncode": 0,
+      "seconds": 2.2454194999299943,
+      "min_free_percent": 42,
+      "peak_group_rss_kib": 411568,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "26455": {
+          "rss_kib": 1184,
+          "identity": "Mon Nov 16 16:08:25 2026"
+        },
+        "26458": {
+          "rss_kib": 410384,
+          "identity": "Mon Nov 16 16:08:25 2026"
+        }
+      }
+    },
+    "outer-01024-guard": {
+      "returncode": 0,
+      "seconds": 20.920193874975666,
+      "min_free_percent": 39,
+      "peak_group_rss_kib": 798832,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "26030": {
+          "rss_kib": 480,
+          "identity": "Mon Nov 16 16:08:04 2026"
+        },
+        "26032": {
+          "rss_kib": 798352,
+          "identity": "Mon Nov 16 16:08:04 2026"
+        }
+      }
+    },
+    "outer-00768-guard": {
+      "returncode": 0,
+      "seconds": 21.172310166992247,
+      "min_free_percent": 42,
+      "peak_group_rss_kib": 1095264,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "23128": {
+          "rss_kib": 1184,
+          "identity": "Mon Nov 16 16:05:17 2026"
+        },
+        "23130": {
+          "rss_kib": 1094080,
+          "identity": "Mon Nov 16 16:05:17 2026"
+        }
+      }
+    },
+    "skills-before-guard": {
+      "returncode": 0,
+      "seconds": 1.887434417149052,
+      "min_free_percent": 36,
+      "peak_group_rss_kib": 411984,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "21783": {
+          "rss_kib": 1184,
+          "identity": "Mon Nov 16 16:03:59 2026"
+        },
+        "21785": {
+          "rss_kib": 410800,
+          "identity": "Mon Nov 16 16:03:59 2026"
+        }
+      }
+    },
+    "outer-00672-guard": {
+      "returncode": 0,
+      "seconds": 22.407033333089203,
+      "min_free_percent": 34,
+      "peak_group_rss_kib": 958048,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "21985": {
+          "rss_kib": 1184,
+          "identity": "Mon Nov 16 16:04:10 2026"
+        },
+        "21987": {
+          "rss_kib": 956800,
+          "identity": "Mon Nov 16 16:04:10 2026"
+        }
+      }
+    },
+    "skills-after-guard": {
+      "returncode": 0,
+      "seconds": 1.868514999980107,
+      "min_free_percent": 42,
+      "peak_group_rss_kib": 384288,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "26496": {
+          "rss_kib": 1184,
+          "identity": "Mon Nov 16 16:08:27 2026"
+        },
+        "26498": {
+          "rss_kib": 383104,
+          "identity": "Mon Nov 16 16:08:27 2026"
+        }
+      }
+    },
+    "outer-00960-guard": {
+      "returncode": 0,
+      "seconds": 20.745790083892643,
+      "min_free_percent": 37,
+      "peak_group_rss_kib": 1400368,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "25291": {
+          "rss_kib": 480,
+          "identity": "Mon Nov 16 16:07:19 2026"
+        },
+        "25293": {
+          "rss_kib": 1399040,
+          "identity": "Mon Nov 16 16:07:19 2026"
+        }
+      }
+    },
+    "outer-00864-guard": {
+      "returncode": 0,
+      "seconds": 23.060469208983704,
+      "min_free_percent": 37,
+      "peak_group_rss_kib": 1409120,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "24160": {
+          "rss_kib": 480,
+          "identity": "Mon Nov 16 16:06:18 2026"
+        },
+        "24163": {
+          "rss_kib": 1317888,
+          "identity": "Mon Nov 16 16:06:18 2026"
+        }
+      }
+    }
+  },
+  "os_time_memory": {
+    "original-language-guard": {
+      "max_rss_bytes": 3306586112,
+      "peak_footprint_bytes": 3895414216
+    },
+    "outer-00704-guard": {
+      "max_rss_bytes": 1371471872,
+      "peak_footprint_bytes": 1512802080
+    },
+    "outer-00832-guard": {
+      "max_rss_bytes": 1448869888,
+      "peak_footprint_bytes": 1712965552
+    },
+    "workflow-after-guard": {
+      "max_rss_bytes": 1113243648,
+      "peak_footprint_bytes": 2662435720
+    },
+    "outer-00992-guard": {
+      "max_rss_bytes": 1104609280,
+      "peak_footprint_bytes": 1246463584
+    },
+    "outer-00896-guard": {
+      "max_rss_bytes": 1037090816,
+      "peak_footprint_bytes": 1178240536
+    },
+    "outer-00928-guard": {
+      "max_rss_bytes": 1103937536,
+      "peak_footprint_bytes": 1245513312
+    },
+    "workflow-before-guard": {
+      "max_rss_bytes": 1671757824,
+      "peak_footprint_bytes": 2666384240
+    },
+    "outer-00800-guard": {
+      "max_rss_bytes": 1023590400,
+      "peak_footprint_bytes": 1164985928
+    },
+    "language-before-guard": {
+      "max_rss_bytes": 440483840,
+      "peak_footprint_bytes": 583615592
+    },
+    "outer-00736-guard": {
+      "max_rss_bytes": 1080918016,
+      "peak_footprint_bytes": 1221887560
+    },
+    "language-after-guard": {
+      "max_rss_bytes": 420347904,
+      "peak_footprint_bytes": 559989888
+    },
+    "outer-01024-guard": {
+      "max_rss_bytes": 817577984,
+      "peak_footprint_bytes": 1089816040
+    },
+    "outer-00768-guard": {
+      "max_rss_bytes": 1120370688,
+      "peak_footprint_bytes": 1261553200
+    },
+    "skills-before-guard": {
+      "max_rss_bytes": 423837696,
+      "peak_footprint_bytes": 563364968
+    },
+    "outer-00672-guard": {
+      "max_rss_bytes": 979828736,
+      "peak_footprint_bytes": 1120814568
+    },
+    "skills-after-guard": {
+      "max_rss_bytes": 457015296,
+      "peak_footprint_bytes": 596608104
+    },
+    "outer-00960-guard": {
+      "max_rss_bytes": 1432895488,
+      "peak_footprint_bytes": 1700169600
+    },
+    "outer-00864-guard": {
+      "max_rss_bytes": 1441726464,
+      "peak_footprint_bytes": 1620461440
+    }
+  }
+}

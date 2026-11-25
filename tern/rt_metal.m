@@ -441,37 +441,82 @@ static void need_gpu(const char *what) {
 // time in proportion to its length (~25 us per MB here: 3-4 ms for a 64 MB tensor and its result,
 // per call), more than many of the products themselves; a window costs that once (~15 ms).
 void rt_gc_heap(char **base, size_t *len);
-#define HEAP_WIN ((size_t)256 << 20)
-static id<MTLBuffer> heap_win[4096];
+#define HEAP_WIN_DEFAULT ((size_t)256 << 20)
+static id<MTLBuffer> heap_win[4096];  // covers the 64GiB reserved heap at a 16MiB stride
 static pthread_mutex_t heap_win_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t heap_win_once = PTHREAD_ONCE_INIT;
+static size_t heap_win_stride = HEAP_WIN_DEFAULT;
+static size_t heap_win_bytes, heap_win_count;
+static int heap_win_trace;
+
+static void init_heap_window(void) {
+    const char *option = getenv("TERN_METAL_HEAP_WINDOW_MB");
+    if (option && *option) {
+        char *end = NULL;
+        long mb = strtol(option, &end, 10);
+        if (*end || mb < 16 || mb > 256 || (mb & (mb - 1)))
+            rt_error("TERN_METAL_HEAP_WINDOW_MB must be a power of two from 16 through 256");
+        heap_win_stride = (size_t)mb << 20;
+    }
+    const char *trace = getenv("TERN_METAL_HEAP_TRACE");
+    heap_win_trace = trace && !strcmp(trace, "1");
+}
+
+static size_t heap_window_stride(void) {
+    pthread_once(&heap_win_once, init_heap_window);
+    return heap_win_stride;
+}
 
 static id<MTLBuffer> heap_view(const void *p, size_t n, NSUInteger *off) {
-    char *base, *q = (char *)p;
+    char *base;
     size_t len;
     rt_gc_heap(&base, &len);
-    if (!base || q < base || n > HEAP_WIN || (size_t)(q - base) + n > len) return nil;
-    size_t i = (size_t)(q - base) / HEAP_WIN, wl = 2 * HEAP_WIN;
+    uintptr_t q = (uintptr_t)p, hb = (uintptr_t)base;
+    size_t stride = heap_window_stride();
+    if (!base || q < hb || q - hb > len || n > stride || n > len - (q - hb)) return nil;
+    size_t offset = q - hb, i = offset / stride, start = i * stride;
     if (i >= sizeof heap_win / sizeof heap_win[0]) return nil;
-    if (i * HEAP_WIN + wl > len) wl = len - i * HEAP_WIN;
-    if ((size_t)(q - base) + n > i * HEAP_WIN + wl) return nil;
+    size_t wl = len - start;
+    if (wl > 2 * stride) wl = 2 * stride;
+    if (offset - start > wl || n > wl - (offset - start)) return nil;
     pthread_mutex_lock(&heap_win_lock);
     id<MTLBuffer> b = heap_win[i];
     if (!b) {
         int64_t t0 = now_ns();
-        b = heap_win[i] = [device newBufferWithBytesNoCopy:base + i * HEAP_WIN
+        b = heap_win[i] = [device newBufferWithBytesNoCopy:base + start
                                                     length:wl
                                                    options:MTLResourceStorageModeShared
                                                deallocator:nil];
         if (metal_log) fprintf(stderr, "tern: GPU view of heap window %zu in %.1f ms\n", i, (now_ns() - t0) / 1e6);
+        if (heap_win_trace && b) {
+            heap_win_count++;
+            heap_win_bytes += wl;
+            if (heap_win_count <= 128)
+                fprintf(stderr, "tern: Metal heap window stride=%zu index=%zu length=%zu retained_windows=%zu retained_window_bytes=%zu device_allocated_bytes=%llu\n",
+                        stride, i, wl, heap_win_count, heap_win_bytes,
+                        [device respondsToSelector:@selector(currentAllocatedSize)] ? (unsigned long long)device.currentAllocatedSize : 0);
+        }
     }
     pthread_mutex_unlock(&heap_win_lock);
     if (!b) return nil;
-    *off = (NSUInteger)(q - (base + i * HEAP_WIN));
+    *off = (NSUInteger)(offset - start);
     return b;
 }
 
+typedef struct {
+    const char *kernel, *argument;
+    int argument_length, rank;
+    const int64_t *shape;
+} mapping_diagnostic_t;
+static id<MTLBuffer> view_described(const void *p, size_t n, NSUInteger *off, const mapping_diagnostic_t *diagnostic);
 static id<MTLBuffer> view(const void *p, size_t n, NSUInteger *off);
 id<MTLBuffer> rt_metal_view(const void *p, size_t n, NSUInteger *off) { return view(p, n, off); }
+// Only enrich a mapping failure; binding/allocation and successful execution are unchanged.
+id<MTLBuffer> rt_metal_view_named(const void *p, size_t n, NSUInteger *off, const char *kernel,
+                                const char *argument, int argument_length, int rank, const int64_t *shape) {
+    mapping_diagnostic_t diagnostic = {kernel, argument, argument_length, rank, shape};
+    return view_described(p, n, off, &diagnostic);
+}
 
 // for tern/rt_gpu_lang.m (the same system device): a heap window holding [p, p + n), or NULL
 void *rt_metal_heap_view(const void *p, size_t n, size_t *off) {
@@ -496,6 +541,9 @@ void rt_metal_views_reset(void) {
 }
 
 static id<MTLBuffer> view(const void *p, size_t n, NSUInteger *off) {
+    return view_described(p, n, off, NULL);
+}
+static id<MTLBuffer> view_described(const void *p, size_t n, NSUInteger *off, const mapping_diagnostic_t *diagnostic) {
     rt_batch_keep(p);
     id<MTLBuffer> w = heap_view(p, n, off);
     if (w) return w;
@@ -510,7 +558,28 @@ static id<MTLBuffer> view(const void *p, size_t n, NSUInteger *off) {
                                                 length:end - base
                                                options:MTLResourceStorageModeShared
                                            deallocator:nil];
-    if (!b) rt_error("metal: cannot map memory for the GPU");
+    if (!b) {
+        char *heap_base; size_t heap_length;
+        rt_gc_heap(&heap_base, &heap_length);
+        uintptr_t q = (uintptr_t)p, hb = (uintptr_t)heap_base;
+        int resident = heap_base && q >= hb && q - hb <= heap_length && n <= heap_length - (q - hb);
+        size_t stride = heap_window_stride();
+        int crosses = resident && n && (q - hb) / stride != (q - hb + n - 1) / stride;
+        fprintf(stderr, "metal: mapping failure tensor kernel=%s argument=%.*s shape=[",
+                diagnostic ? diagnostic->kernel : "unknown", diagnostic ? diagnostic->argument_length : 7,
+                diagnostic ? diagnostic->argument : "unknown");
+        if (diagnostic) for (int i = 0; i < diagnostic->rank && i < 6; i++)
+            fprintf(stderr, "%s%lld", i ? "," : "", (long long)diagnostic->shape[i]);
+        fprintf(stderr, "] base=%p end=%p bytes=%zu map_length=%zu offset=%zu heap_resident=%d cross_window=%d heap_window=%zu max_buffer_length=%llu",
+                (void *)base, (void *)end, n, (size_t)(end - base), (size_t)*off, resident, crosses,
+                stride, (unsigned long long)device.maxBufferLength);
+        if ([device respondsToSelector:@selector(currentAllocatedSize)])
+            fprintf(stderr, " current_allocated_size=%llu", (unsigned long long)device.currentAllocatedSize);
+        if ([device respondsToSelector:@selector(recommendedMaxWorkingSetSize)])
+            fprintf(stderr, " recommended_max_working_set_size=%llu", (unsigned long long)device.recommendedMaxWorkingSetSize);
+        fputc('\n', stderr);
+        rt_error("metal: cannot map memory for the GPU");
+    }
     if (cache && vc_n < 256) {
         if (!vc_bufs) vc_bufs = [NSMutableArray new];
         vc_base[vc_n] = base, vc_end[vc_n] = end, vc_n++;

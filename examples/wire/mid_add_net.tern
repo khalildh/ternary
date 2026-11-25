@@ -1,0 +1,25 @@
+# Bounded addition from six exact token-ID features, then one-hot result wires.
+# No arithmetic or answer lookup in the Python runner. The input is the last
+# six *visible* tokens: BOS CODEBOOK NUMBER PLUS NUMBER EQ. The transformer
+# learns the requested codebook; this circuit does not know either codebook.
+import wire
+import toolnet
+from wire import w_lin
+from toolnet import tok_feat, eqb, geb, leb, andb, gate_by
+
+let g = toolnet.new_graph(7, ["t0", "t1", "t2", "t3", "t4", "t5"], [])
+let c = g.c
+let a = w_lin(c, [(tok_feat(g, "t2"), 1)], -7)
+let b = w_lin(c, [(tok_feat(g, "t4"), 1)], -7)
+let s = w_lin(c, [(a, 1), (b, 1)], 0)
+let book = w_lin(c, [(eqb(c, tok_feat(g, "t1"), 1), 1), (eqb(c, tok_feat(g, "t1"), 2), 1)], 0)
+let valid = andb(c, [eqb(c, tok_feat(g, "t0"), 0), book,
+                     eqb(c, tok_feat(g, "t3"), 3), eqb(c, tok_feat(g, "t5"), 4),
+                     geb(c, a, 0), leb(c, a, 30), geb(c, b, 0), leb(c, b, 30), leb(c, s, 30)], [])
+toolnet.name(g, "valid", valid)
+toolnet.name(g, "sum", gate_by(c, s, valid))
+for j in 0..31 { toolnet.name(g, format("y{}", j), andb(c, [valid, eqb(c, s, j)], [])) }
+let token = w_lin(c, [(s, 1)], 7)
+toolnet.name(g, "token", gate_by(c, token, valid))
+let z = w_lin(c, [], 0)
+toolnet.export(toolnet.built(g, "mid_add", 7, 0, 0, [z,z,z,z,z,z,z], z, z), args()[0])

@@ -1,0 +1,285 @@
+# Bounded actor control compiled to exact trit-weight ReGLU layers.
+# The runner only copies input/output wires. Decisions below are circuit outputs.
+# ABI 1: integer events and span references; payload storage and model caches are
+# external device buffers. This core is not a BPE/action-protocol parser.
+import wire as W
+
+let VERSION = 1
+let GLOBAL = 8
+let NF = 15
+let FREE = 0
+let READY = 1
+let WAITING = 2
+let DONE = 3
+let FAILED = 4
+let CANCELLED = 5
+let TOOLWAIT = 6
+# globals: actors,current,model_work,calls,turns,run_status,quantum_used,clock
+# slot: status,parent,depth,context,task_ref,task_len,answer_ref,answer_len,
+#       inbox_count,cache_pos,pending_kind,pending_ref,pending_len,pending_from,reserved
+# then inbox_capacity triples (sender,span_ref,span_len), in FIFO order.
+# events: init=0,token=1,spawning=2,recv=3,wait=4,answer=5,cancel=6,
+#         call=7,result=8,fail=9,yield=10,ack_pending=11,feed_cache=12,append_runtime=13,
+#         continue=14,error=15,discover=17 (arg=compiled descriptor page count),
+#         latent_work=18 (one authorized forward, no token/context/KV append)
+# event record: kind,actor,arg0,arg1,tool_id (all nonnegative except actor)
+# outputs: next state, followed by error,dispatch_kind,actor,arg0,arg1,tool_id
+# dispatch: none=0,model=1,tool=2,finished=3,idle=4
+# pending: none=0,child=1,msg=2,status=3,ret=4,error=5
+type Config = { actors: int, inbox: int, depth: int, context: int, work: int, calls: int, quantum: int, turns: int }
+type Controller = { c: W.Circuit, cfg: Config, inputs: list[int], outputs: list[int], size: int }
+
+fn standard() -> Config { return Config { actors: 8, inbox: 8, depth: 2, context: 1024, work: 4096, calls: 32, quantum: 8, turns: 10000 } }
+fn stride(cfg: Config) -> int { return NF + 3 * cfg.inbox }
+fn size(cfg: Config) -> int { return GLOBAL + cfg.actors * stride(cfg) }
+fn at(cfg: Config, actor: int, field: int) -> int { return GLOBAL + actor * stride(cfg) + field }
+fn kon(c: W.Circuit, x: int) -> int { return W.w_const(c, x) }
+fn eqk(c: W.Circuit, x: int, k: int) -> int { return W.w_eq(c, x, kon(c, k)) }
+fn band(c: W.Circuit, a: int, b: int) -> int { return W.w_mul(c, a, b) }
+fn bor(c: W.Circuit, a: int, b: int) -> int { return W.w_max(c, a, b) }
+fn inv(c: W.Circuit, x: int) -> int { return W.w_sub(c, kon(c, 1), x) }
+fn choose(c: W.Circuit, bit: int, yes: int, no: int) -> int { return W.w_select(c, bit, yes, no) }
+fn live(c: W.Circuit, s: int) -> int { return bor(c, bor(c, eqk(c, s, READY), eqk(c, s, WAITING)), eqk(c, s, TOOLWAIT)) }
+
+fn pick(c: W.Circuit, cfg: Config, s: list[int], actor: int, field: int) -> int {
+    let parts: list[int] = []
+    for j in 0..cfg.actors { push(parts, band(c, eqk(c, actor, j), s[at(cfg, j, field)])) }
+    return W.w_sum(c, parts)
+}
+
+# A parent always has a smaller id. This computes descendant membership with
+# no host traversal and no data-dependent graph construction at runtime.
+fn descendants(c: W.Circuit, cfg: Config, s: list[int], target: int) -> list[int] {
+    let ds: list[int] = []
+    for j in 0..cfg.actors {
+        let ps: list[int] = []
+        for k in 0..j { push(ps, band(c, eqk(c, s[at(cfg, j, 1)], k), ds[k])) }
+        push(ds, bor(c, eqk(c, target, j), W.w_sum(c, ps)))
+    }
+    return ds
+}
+
+fn set_if(c: W.Circuit, out: list[int], index: int, cond: int, value: int) {
+    out[index] = choose(c, cond, value, out[index])
+}
+
+fn build(cfg: Config) -> Controller {
+    assert(cfg.actors > 0 & cfg.actors <= 64 & cfg.inbox > 0 & cfg.inbox <= 64, "actor bounds")
+    assert(cfg.depth >= 0 & cfg.context > 1 & cfg.work > 0 & cfg.calls >= 0 & cfg.quantum > 0 & cfg.turns > 0, "actor limits")
+    let c = W.w_new()
+    let n = size(cfg)
+    let ins: list[int] = []
+    for i in 0..n + 5 { push(ins, W.w_input(c)) }
+    let out: list[int] = []
+    for i in 0..n { push(out, ins[i]) }
+    let ev = ins[n]
+    let actor = ins[n + 1]
+    let arg = ins[n + 2]
+    let arglen = ins[n + 3]
+    let tool = ins[n + 4]
+    let zero = kon(c, 0)
+    let one = kon(c, 1)
+    let init = band(c, eqk(c, ev, 0), eqk(c, ins[0], 0))
+    let running = band(c, eqk(c, ins[5], 0), W.w_gt(c, ins[0], zero))
+    let valid_id = band(c, W.w_ge(c, actor, zero), W.w_lt(c, actor, ins[0]))
+    let st = pick(c, cfg, ins, actor, 0)
+    let current = W.w_eq(c, ins[1], actor)
+    let known = band(c, W.w_ge(c, ev, one), band(c, W.w_le(c, ev, kon(c, 18)),
+        inv(c, bor(c, eqk(c, ev, 8), eqk(c, ev, 16)))))
+    let active = band(c, band(c, running, valid_id), band(c, known, band(c, current, eqk(c, st, READY))))
+    let result = band(c, band(c, running, valid_id), band(c, eqk(c, ev, 8), eqk(c, st, TOOLWAIT)))
+    let external_feed = band(c, band(c, running, valid_id), eqk(c, ev, 12))
+    let accepted = bor(c, external_feed, bor(c, active, bor(c, result, init)))
+    let error = band(c, inv(c, accepted), inv(c, eqk(c, ins[5], 0)))
+    error = choose(c, band(c, running, inv(c, bor(c, external_feed, bor(c, active, result)))), kon(c, 1), error)
+    let token0 = band(c, active, eqk(c, ev, 1))
+    let latent0 = band(c, active, eqk(c, ev, 18))
+    let work0 = bor(c, token0, latent0)
+    let budget = band(c, work0, W.w_ge(c, ins[2], kon(c, cfg.work)))
+    let append0 = band(c, active, eqk(c, ev, 13))
+    let context_len = pick(c, cfg, ins, actor, 3)
+    let append_ok = band(c, W.w_ge(c, arglen, zero), W.w_le(c, W.w_add(c, context_len, arglen), kon(c, cfg.context)))
+    let appended = band(c, append0, append_ok)
+    let feed0 = external_feed
+    let feed_ok = band(c, W.w_ge(c, arglen, zero), W.w_le(c, W.w_add(c, pick(c, cfg, ins, actor, 9), arglen), context_len))
+    let fed = band(c, feed0, feed_ok)
+    let context_fail = bor(c, band(c, token0, W.w_ge(c, context_len, kon(c, cfg.context))), band(c, append0, inv(c, append_ok)))
+    let token = band(c, token0, inv(c, bor(c, budget, context_fail)))
+    let latent_work = band(c, latent0, inv(c, budget))
+    let model_work = bor(c, token, latent_work)
+    let spawn0 = band(c, active, eqk(c, ev, 2))
+    let spawning = band(c, spawn0, band(c, W.w_lt(c, ins[0], kon(c, cfg.actors)),
+        band(c, W.w_lt(c, pick(c, cfg, ins, actor, 2), kon(c, cfg.depth)),
+        band(c, W.w_gt(c, arglen, zero), W.w_lt(c, arglen, kon(c, cfg.context - 1))))))
+    let finish = band(c, active, eqk(c, ev, 5))
+    let fail = band(c, active, eqk(c, ev, 9))
+    fail = bor(c, fail, context_fail)
+    let call0 = band(c, active, eqk(c, ev, 7))
+    let call = band(c, call0, W.w_lt(c, ins[3], kon(c, cfg.calls)))
+    let cancel0 = band(c, active, eqk(c, ev, 6))
+    let cancel = band(c, cancel0, band(c, W.w_lt(c, arg, ins[0]),
+        band(c, W.w_ge(c, arg, zero), W.w_eq(c, pick(c, cfg, ins, arg, 1), actor))))
+    error = choose(c, band(c, spawn0, inv(c, spawning)), kon(c, 2), error)
+    error = choose(c, band(c, call0, inv(c, call)), kon(c, 3), error)
+    error = choose(c, band(c, cancel0, inv(c, cancel)), kon(c, 4), error)
+    error = choose(c, context_fail, kon(c, 5), error)
+    error = choose(c, band(c, feed0, inv(c, feed_ok)), kon(c, 6), error)
+    error = choose(c, band(c, active, eqk(c, ev, 15)), arg, error)
+    let ds = descendants(c, cfg, ins, actor)
+    let dc = descendants(c, cfg, ins, arg)
+    let parent = pick(c, cfg, ins, actor, 1)
+    let send = band(c, finish, band(c, W.w_ge(c, parent, zero), live(c, pick(c, cfg, ins, parent, 0))))
+
+    for j in 0..cfg.actors {
+        let base = at(cfg, j, 0)
+        let me = eqk(c, actor, j)
+        let fresh = band(c, spawning, eqk(c, ins[0], j))
+        let root = band(c, init, kon(c, if_int(j == 0)))
+        let born = bor(c, fresh, root)
+        let receive = band(c, send, eqk(c, parent, j))
+        let count = ins[base + 8]
+        let enqueue = band(c, receive, W.w_lt(c, count, kon(c, cfg.inbox)))
+        let want_recv = band(c, active, band(c, me, bor(c, eqk(c, ev, 3), eqk(c, ev, 4))))
+        let auto_pop = band(c, receive, band(c, eqk(c, ins[base], WAITING), bor(c, W.w_gt(c, count, zero), enqueue)))
+        let pop = bor(c, band(c, want_recv, W.w_gt(c, count, zero)), auto_pop)
+        let children: list[int] = []
+        for k in 0..cfg.actors {
+            push(children, band(c, eqk(c, ins[at(cfg, k, 1)], j), live(c, ins[at(cfg, k, 0)])))
+        }
+        let wait = band(c, want_recv, band(c, eqk(c, ev, 4), band(c, eqk(c, count, 0), W.w_gt(c, W.w_sum(c, children), zero))))
+        let killed = band(c, live(c, ins[base]), bor(c,
+            band(c, bor(c, finish, fail), band(c, ds[j], inv(c, me))), band(c, cancel, dc[j])))
+        set_if(c, out, base, band(c, me, finish), kon(c, DONE))
+        set_if(c, out, base, band(c, me, fail), kon(c, FAILED))
+        set_if(c, out, base, wait, kon(c, WAITING))
+        set_if(c, out, base, band(c, me, call), kon(c, TOOLWAIT))
+        set_if(c, out, base, band(c, me, result), kon(c, READY))
+        set_if(c, out, base, band(c, receive, eqk(c, ins[base], WAITING)), kon(c, READY))
+        set_if(c, out, base, killed, kon(c, CANCELLED))
+        set_if(c, out, base + 3, band(c, token, me), W.w_addk(c, ins[base + 3], 1))
+        set_if(c, out, base + 3, band(c, appended, me), W.w_add(c, ins[base + 3], arglen))
+        set_if(c, out, base + 9, band(c, fed, me), W.w_add(c, ins[base + 9], arglen))
+        set_if(c, out, base + 6, band(c, finish, me), arg)
+        set_if(c, out, base + 7, band(c, finish, me), arglen)
+        out[base + 8] = W.w_add(c, W.w_sub(c, count, pop), enqueue)
+        for k in 0..cfg.inbox {
+            for f in 0..3 {
+                let idx = base + NF + 3 * k + f
+                let shifted = zero
+                if k + 1 < cfg.inbox { shifted = ins[idx + 3] }
+                set_if(c, out, idx, pop, shifted)
+                let value = actor
+                if f == 1 { value = arg }
+                if f == 2 { value = arglen }
+                set_if(c, out, idx, band(c, enqueue, eqk(c, W.w_sub(c, count, pop), k)), value)
+            }
+        }
+        set_if(c, out, base + 10, band(c, active, band(c, me, eqk(c, ev, 11))), zero)
+        set_if(c, out, base + 10, pop, kon(c, 2))
+        set_if(c, out, base + 11, pop, choose(c, W.w_gt(c, count, zero), ins[base + NF + 1], arg))
+        set_if(c, out, base + 12, pop, choose(c, W.w_gt(c, count, zero), ins[base + NF + 2], arglen))
+        set_if(c, out, base + 13, pop, choose(c, W.w_gt(c, count, zero), ins[base + NF], actor))
+        set_if(c, out, base + 10, band(c, me, result), kon(c, 4))
+        set_if(c, out, base + 11, band(c, me, result), arg)
+        set_if(c, out, base + 12, band(c, me, result), arglen)
+        set_if(c, out, base + 10, band(c, spawning, me), kon(c, 1))
+        set_if(c, out, base + 11, band(c, spawning, me), ins[0])
+        set_if(c, out, base + 10, band(c, cancel, me), kon(c, 4))
+        set_if(c, out, base + 11, band(c, cancel, me), zero)
+        set_if(c, out, base + 12, band(c, cancel, me), zero)
+        let discovery = band(c, active, band(c, me, eqk(c, ev, 17)))
+        set_if(c, out, base + 10, discovery, kon(c, 6))
+        set_if(c, out, base + 11, discovery, ins[base + 14])
+        let page = W.w_addk(c, ins[base + 14], 1)
+        set_if(c, out, base + 14, discovery, choose(c, W.w_ge(c, page, W.w_max(c, arg, one)), zero, page))
+        set_if(c, out, base + 10, band(c, want_recv, band(c, inv(c, pop), inv(c, wait))), kon(c, 3))
+        set_if(c, out, base + 10, band(c, me, W.w_gt(c, error, zero)), kon(c, 5))
+        set_if(c, out, base + 11, band(c, me, W.w_gt(c, error, zero)), error)
+        for f in 0..stride(cfg) { set_if(c, out, base + f, born, zero) }
+        set_if(c, out, base, born, kon(c, READY))
+        set_if(c, out, base + 1, born, choose(c, root, kon(c, -1), actor))
+        set_if(c, out, base + 2, fresh, W.w_addk(c, pick(c, cfg, ins, actor, 2), 1))
+        set_if(c, out, base + 3, born, W.w_addk(c, arglen, 1))
+        set_if(c, out, base + 4, born, arg)
+        set_if(c, out, base + 5, born, arglen)
+    }
+    set_if(c, out, 0, spawning, W.w_addk(c, ins[0], 1))
+    set_if(c, out, 0, init, one)
+    set_if(c, out, 1, init, zero)
+    out[2] = W.w_add(c, ins[2], model_work)
+    out[3] = W.w_add(c, ins[3], call)
+    let q = W.w_add(c, ins[6], model_work)
+    let rotate = bor(c, band(c, active, eqk(c, ev, 10)), bor(c, W.w_ge(c, q, kon(c, cfg.quantum)),
+        inv(c, eqk(c, pick(c, cfg, out, ins[1], 0), READY))))
+    let next = kon(c, -1)
+    # Scan cyclic order after the current id, or current first within its quantum.
+    for off in 0..cfg.actors + 1 {
+        let pos = W.w_addk(c, ins[1], off)
+        pos = choose(c, W.w_ge(c, pos, kon(c, cfg.actors)), W.w_addk(c, pos, -cfg.actors), pos)
+        let candidate = band(c, eqk(c, pick(c, cfg, out, pos, 0), READY),
+            bor(c, inv(c, rotate), kon(c, if_int(off > 0))))
+        next = choose(c, band(c, eqk(c, next, -1), candidate), pos, next)
+    }
+    # A lone runnable actor keeps its slot when its quantum expires.
+    next = choose(c, band(c, eqk(c, next, -1), eqk(c, pick(c, cfg, out, ins[1], 0), READY)), ins[1], next)
+    out[1] = choose(c, bor(c, active, result), next, out[1])
+    out[6] = choose(c, rotate, zero, q)
+    out[4] = W.w_add(c, ins[4], band(c, bor(c, active, result), rotate))
+    out[7] = W.w_add(c, ins[7], bor(c, external_feed, bor(c, active, result)))
+    let exhausted = bor(c, budget, W.w_gt(c, out[4], kon(c, cfg.turns)))
+    set_if(c, out, 5, band(c, running, exhausted), kon(c, 2))
+    set_if(c, out, 5, band(c, finish, eqk(c, actor, 0)), one)
+    set_if(c, out, 5, band(c, fail, eqk(c, actor, 0)), kon(c, 3))
+    let pending: list[int] = []
+    for j in 0..cfg.actors { push(pending, eqk(c, out[at(cfg, j, 0)], TOOLWAIT)) }
+    let idle = eqk(c, out[1], -1)
+    set_if(c, out, 5, band(c, eqk(c, out[5], 0), band(c, running, band(c, idle, eqk(c, W.w_sum(c, pending), 0)))), kon(c, 4))
+    let stopped = W.w_gt(c, out[5], zero)
+    for j in 0..cfg.actors { set_if(c, out, at(cfg, j, 0), band(c, stopped, live(c, out[at(cfg, j, 0)])), kon(c, CANCELLED)) }
+    set_if(c, out, 1, stopped, kon(c, -1))
+    set_if(c, out, 6, stopped, zero)
+    for i in 0..n { out[i] = choose(c, accepted, out[i], ins[i]) }
+    let dispatch = choose(c, W.w_gt(c, out[5], zero), kon(c, 3), choose(c, call, kon(c, 2), choose(c, idle, kon(c, 4), one)))
+    push(out, error)
+    push(out, dispatch)
+    push(out, choose(c, call, actor, out[1]))
+    push(out, arg)
+    push(out, arglen)
+    push(out, tool)
+    return Controller { c: c, cfg: cfg, inputs: ins, outputs: out, size: n }
+}
+
+fn if_int(x: logic) -> int { if x { return 1 }; return 0 }
+
+fn export_graph(c: W.Circuit, inputs: list[int], outputs: list[int], shape: list[int], d: str) {
+    let cw: list[int] = []
+    let cv: list[int] = []
+    let ow: list[int] = []
+    let od: list[int] = []
+    let left: list[int] = []
+    let gate: list[int] = []
+    for w in 0..W.w_size(c) {
+        if c.kind[w] == 1 { push(cw, w); push(cv, c.cval[w]) }
+        if c.kind[w] == 2 {
+            let row = len(ow)
+            push(ow, w)
+            push(od, c.depth[w])
+            for t in c.left[w] { push(left, row); push(left, t.0); push(left, t.1) }
+            for t in c.gate[w] { push(gate, row); push(gate, t.0); push(gate, t.1) }
+        }
+    }
+    save_ints(d + "/meta.npy", concat([VERSION, W.w_size(c), len(inputs), len(outputs), W.w_layers(c)], shape))
+    save_ints(d + "/input_w.npy", inputs)
+    save_ints(d + "/output_w.npy", outputs)
+    save_ints(d + "/const_w.npy", cw)
+    save_ints(d + "/const_v.npy", cv)
+    save_ints(d + "/op_w.npy", ow)
+    save_ints(d + "/op_d.npy", od)
+    save_ints(d + "/op_l.npy", left)
+    save_ints(d + "/op_g.npy", gate)
+}
+
+fn export(net: Controller, d: str) {
+    export_graph(net.c, net.inputs, net.outputs, [net.cfg.actors, net.cfg.inbox], d)
+    save_ints(d + "/limits.npy", [net.cfg.actors, net.cfg.inbox, net.cfg.depth, net.cfg.context, net.cfg.work, net.cfg.calls, net.cfg.quantum, net.cfg.turns])
+}

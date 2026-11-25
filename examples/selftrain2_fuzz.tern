@@ -1,0 +1,95 @@
+# The split, fuzzer v2, tool and serializer of the verified self-training loop, step 2b (docs/verified_selftrain.md
+# "Step 2b"; tfs/selftrain2_spec.py is the Python spec, and the ReGLU circuit tfs/selftrain2.py computes the same in
+# gates). A second, independent reference: tests/test_selftrain2.py checks its output against the spec.
+#
+#   uv run python -m tern examples/selftrain2_fuzz.tern K INST N     # the examples of ticks 0..N-1 of stream INST
+#
+# Tasks: a OP b, a, b in 0..K-1, add, or sub with a >= b. Split: tasks ranked by SHA-256 of
+# "selftrain-v2-split:K:a:op:b"; the first nd = round(0.15 n) are dev, the next nd sealed, the rest TRAIN.
+# Fuzzer v2: u = lowbias32(prng_key(FUZZ_SEED, n + INST 2^20)) mod 2^16; the task TRAIN[u mod |TRAIN|].
+# Tokens: values 0..2K-2, ADD = 2K-1, SUB = 2K. One line per tick: "n a op b r | tok0 tok1 tok2 | tgt0 tgt1 tgt2".
+
+import sha256
+
+let FUZZ_VERSION = 2
+let FUZZ_SEED = 1579121169 + FUZZ_VERSION * 4294967296     # 0x5E1F7A11 + (version << 32)
+
+# floor(a / b) for a >= 0, b > 0 (tern's `/` rounds to nearest)
+fn fdiv(a: int, b: int) -> int {
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+
+# x * c mod 2^32 for 0 <= x, c < 2^32, in 16-bit halves (within the 40-trit range)
+fn mul32(x: int, c: int) -> int {
+    let lo = bit_and(x, 65535)
+    let hi = bit_shr(x, 16)
+    return bit_and(lo * c + bit_shl(bit_and(hi * c, 65535), 16), 4294967295)
+}
+
+fn lowbias32(x: int) -> int {
+    let y = bit_xor(x, bit_shr(x, 16))
+    y = mul32(y, 2146121005)
+    y = bit_xor(y, bit_shr(y, 15))
+    y = mul32(y, 2221713035)
+    return bit_xor(y, bit_shr(y, 16))
+}
+
+fn prng_key(seed: int, ctr: int) -> int {
+    let lo = bit_and(seed, 4294967295)
+    return bit_xor(lowbias32(bit_xor(lo, lowbias32(bit_and(ctr, 4294967295)))), bit_and(bit_shr(seed, 32), 4294967295))
+}
+
+# the tool: calc's a OP b (op 0 add, 1 sub)
+fn calc(a: int, op: int, b: int) -> int {
+    if op == 1 { return a - b }
+    return a + b
+}
+
+let av = args()
+let K = parse_int(av[0])
+let inst = parse_int(av[1])
+let n_ticks = parse_int(av[2])
+
+# the split: "hex a op b" strings sort by their hash (64 hex digits, unique), then the rank order's tail is TRAIN
+let keyed = []
+for op in 0..2 {
+    for a in 0..K {
+        for b in 0..K {
+            if op == 0 || a >= b {
+                let h = sha256.hex(format("selftrain-v2-split:{}:{}:{}:{}", K, a, op, b))
+                push(keyed, format("{} {} {} {}", h, a, op, b))
+            }
+        }
+    }
+}
+sort(keyed)
+let n_all = len(keyed)
+let nd = fdiv(15 * n_all + 50, 100)
+let ta = []
+let to = []
+let tb = []
+for i in 2 * nd..n_all {
+    let f = split(keyed[i], " ")
+    push(ta, parse_int(f[1]))
+    push(to, parse_int(f[2]))
+    push(tb, parse_int(f[3]))
+}
+let nt = len(ta)
+let ADD = 2 * K - 1
+let SUB = 2 * K
+
+for n in 0..n_ticks {
+    let key = prng_key(FUZZ_SEED, n + inst * 1048576)
+    let u = bit_and(lowbias32(bit_and(key, 4294967295)), 65535)
+    let j = u - nt * fdiv(u, nt)
+    let a = ta[j]
+    let op = to[j]
+    let b = tb[j]
+    let r = calc(a, op, b)
+    if r < 0 || r > 2 * K - 2 { print("error: the answer is not one value token") }
+    let o = ADD
+    if op == 1 { o = SUB }
+    print(format("{} {} {} {} {} | {} {} {} | {} {} {}", n, a, op, b, r, a, o, b, o, b, r))
+}

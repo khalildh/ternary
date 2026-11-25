@@ -1,0 +1,302 @@
+gpu: Apple M4 Pro
+gpu: fused tensor op, 44116164 elements, 2 ops, 1 outputs (wrap 197 us, total 111855 us, GPU 10979 us)
+gpu: fused tensor op, 179334 elements, 3 ops, 1 outputs (wrap 21 us, total 556 us, GPU 80 us)
+gpu: fused tensor op, 179334 elements, 3 ops, 1 outputs (wrap 13 us, total 544 us, GPU 77 us)
+gpu: fused tensor op, 123904 elements, 2 ops, 1 outputs (wrap 30 us, total 571 us, GPU 72 us)
+gpu: fused tensor op, 123904 elements, 2 ops, 1 outputs (wrap 9 us, total 200 us, GPU 72 us)
+gpu: fused tensor op, 128000 elements, 2 ops, 1 outputs (wrap 30 us, total 696 us, GPU 61 us)
+gpu: fused tensor op, 128000 elements, 2 ops, 1 outputs (wrap 9 us, total 211 us, GPU 59 us)
+gpu: fused tensor op, 44116164 elements, 2 ops, 1 outputs (wrap 51 us, total 11515 us, GPU 10889 us)
+gpu: fused tensor op, 179334 elements, 3 ops, 1 outputs (wrap 7 us, total 486 us, GPU 31 us)
+gpu: fused tensor op, 179334 elements, 3 ops, 1 outputs (wrap 17 us, total 596 us, GPU 31 us)
+gpu: fused tensor op, 137728512 elements, 3 ops, 1 outputs (wrap 92 us, total 69958 us, GPU 31132 us)
+gpu: fused tensor op, 1769472 elements, 3 ops, 1 outputs (wrap 37 us, total 1184 us, GPU 583 us)
+gpu: fused tensor op, 589824 elements, 3 ops, 1 outputs (wrap 9 us, total 646 us, GPU 199 us)
+gpu: fused tensor op, 122880 elements, 3 ops, 1 outputs (wrap 6 us, total 425 us, GPU 47 us)
+gpu: fused tensor op, 4915200 elements, 3 ops, 1 outputs (wrap 18 us, total 2057 us, GPU 1574 us)
+gpu: fused tensor op, 1769472 elements, 3 ops, 1 outputs (wrap 24 us, total 1147 us, GPU 584 us)
+gpu: fused tensor op, 589824 elements, 3 ops, 1 outputs (wrap 9 us, total 595 us, GPU 198 us)
+gpu: fused tensor op, 122880 elements, 3 ops, 1 outputs (wrap 13 us, total 470 us, GPU 47 us)
+gpu: fused tensor op, 4915200 elements, 3 ops, 1 outputs (wrap 59 us, total 26946 us, GPU 1593 us)
+gpu: fused tensor op, 1769472 elements, 3 ops, 1 outputs (wrap 17 us, total 1116 us, GPU 577 us)
+gpu: fused tensor op, 589824 elements, 3 ops, 1 outputs (wrap 17 us, total 704 us, GPU 200 us)
+gpu: fused tensor op, 122880 elements, 3 ops, 1 outputs (wrap 7 us, total 472 us, GPU 47 us)
+gpu: fused tensor op, 4915200 elements, 3 ops, 1 outputs (wrap 7 us, total 2059 us, GPU 1587 us)
+gpu: fused tensor op, 1769472 elements, 3 ops, 1 outputs (wrap 16 us, total 1131 us, GPU 587 us)
+gpu: fused tensor op, 589824 elements, 3 ops, 1 outputs (wrap 8 us, total 587 us, GPU 202 us)
+gpu: fused tensor op, 122880 elements, 3 ops, 1 outputs (wrap 6 us, total 410 us, GPU 48 us)
+gpu: fused tensor op, 4915200 elements, 3 ops, 1 outputs (wrap 15 us, total 2116 us, GPU 1582 us)
+gpu: fused tensor op, 1769472 elements, 3 ops, 1 outputs (wrap 15 us, total 1099 us, GPU 580 us)
+gpu: fused tensor op, 589824 elements, 3 ops, 1 outputs (wrap 9 us, total 660 us, GPU 195 us)
+gpu: fused tensor op, 122880 elements, 3 ops, 1 outputs (wrap 7 us, total 413 us, GPU 47 us)
+gpu: fused tensor op, 4915200 elements, 3 ops, 1 outputs (wrap 8 us, total 2073 us, GPU 1584 us)
+gpu: fused tensor op, 1769472 elements, 3 ops, 1 outputs (wrap 13 us, total 1099 us, GPU 581 us)
+gpu: fused tensor op, 589824 elements, 3 ops, 1 outputs (wrap 14 us, total 668 us, GPU 195 us)
+gpu: fused tensor op, 122880 elements, 3 ops, 1 outputs (wrap 7 us, total 411 us, GPU 47 us)
+gpu: fused tensor op, 4915200 elements, 3 ops, 1 outputs (wrap 51 us, total 30001 us, GPU 1590 us)
+gpu: fused tensor op, 1769472 elements, 3 ops, 1 outputs (wrap 28 us, total 1063 us, GPU 579 us)
+gpu: fused tensor op, 589824 elements, 3 ops, 1 outputs (wrap 26 us, total 523 us, GPU 195 us)
+gpu: fused tensor op, 122880 elements, 3 ops, 1 outputs (wrap 17 us, total 460 us, GPU 47 us)
+gpu: fused tensor op, 4915200 elements, 3 ops, 1 outputs (wrap 17 us, total 2273 us, GPU 1786 us)
+gpu: fused tensor op, 1769472 elements, 3 ops, 1 outputs (wrap 31 us, total 1142 us, GPU 582 us)
+gpu: fused tensor op, 589824 elements, 3 ops, 1 outputs (wrap 18 us, total 635 us, GPU 197 us)
+gpu: fused tensor op, 122880 elements, 3 ops, 1 outputs (wrap 13 us, total 459 us, GPU 46 us)
+gpu: fused tensor op, 4915200 elements, 3 ops, 1 outputs (wrap 27 us, total 2070 us, GPU 1596 us)
+gpu: fused tensor op, 1769472 elements, 3 ops, 1 outputs (wrap 30 us, total 1051 us, GPU 579 us)
+gpu: fused tensor op, 589824 elements, 3 ops, 1 outputs (wrap 23 us, total 638 us, GPU 198 us)
+gpu: fused tensor op, 122880 elements, 3 ops, 1 outputs (wrap 14 us, total 233 us, GPU 47 us)
+gpu: fused tensor op, 4915200 elements, 3 ops, 1 outputs (wrap 22 us, total 2022 us, GPU 1858 us)
+gpu: fused tensor op, 1769472 elements, 3 ops, 1 outputs (wrap 21 us, total 855 us, GPU 672 us)
+gpu: fused tensor op, 589824 elements, 3 ops, 1 outputs (wrap 16 us, total 626 us, GPU 196 us)
+gpu: fused tensor op, 122880 elements, 3 ops, 1 outputs (wrap 12 us, total 457 us, GPU 47 us)
+gpu: fused tensor op, 4915200 elements, 3 ops, 1 outputs (wrap 80 us, total 34646 us, GPU 1586 us)
+gpu: fused tensor op, 1769472 elements, 3 ops, 1 outputs (wrap 22 us, total 891 us, GPU 699 us)
+gpu: fused tensor op, 589824 elements, 3 ops, 1 outputs (wrap 21 us, total 476 us, GPU 308 us)
+gpu: fused tensor op, 122880 elements, 3 ops, 1 outputs (wrap 13 us, total 479 us, GPU 48 us)
+gpu: fused tensor op, 4915200 elements, 3 ops, 1 outputs (wrap 20 us, total 2542 us, GPU 2359 us)
+gpu: fused tensor op, 1769472 elements, 3 ops, 1 outputs (wrap 22 us, total 1038 us, GPU 581 us)
+gpu: fused tensor op, 589824 elements, 3 ops, 1 outputs (wrap 23 us, total 631 us, GPU 196 us)
+gpu: fused tensor op, 122880 elements, 3 ops, 1 outputs (wrap 21 us, total 500 us, GPU 49 us)
+gpu: fused tensor op, 4915200 elements, 3 ops, 1 outputs (wrap 24 us, total 2044 us, GPU 1582 us)
+gpu: fused tensor op, 589824 elements, 3 ops, 1 outputs (wrap 16 us, total 607 us, GPU 195 us)
+gpu: fused tensor op, 188928 elements, 3 ops, 1 outputs (wrap 12 us, total 248 us, GPU 112 us)
+gpu: fused tensor op, 137728512 elements, 6 ops, 1 outputs (wrap 227 us, total 86149 us, GPU 37567 us)
+etrit: the trit update's state of /Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/mixed_896_v1/input (step 314629)
+gpu: fused tensor op, 137728512 elements, 6 ops, 1 outputs (wrap 327 us, total 105452 us, GPU 43480 us)
+gpu: fused tensor op, 137728512 elements, 2 ops, 1 outputs (wrap 55 us, total 71739 us, GPU 8926 us)
+etrit: E ternary (96805919 of 137728512 nonzero), trit update egamma=0.000125 etau=0.05 efrac=5 elr=0: eta 328 gamma 8 (Q16) frac 5, row scales frozen
+gpu: fused tensor op, 589824 elements, 3 ops, 1 outputs (wrap 68 us, total 20112 us, GPU 59 us)
+gpu: fused tensor op, 589824 elements, 2 ops, 1 outputs (wrap 19 us, total 556 us, GPU 29 us)
+gpu: fused tensor op, 589824 elements, 2 ops, 1 outputs (wrap 11 us, total 10308 us, GPU 61 us)
+gpu: fused tensor op, 589824 elements, 3 ops, 1 outputs (wrap 11 us, total 559 us, GPU 58 us)
+etrit: E's step in the GPU batch (etrit_row; a fresh update's first step on the CPU)
+tern: the integer GEMM kernels from tern/gpu/igemm.tern
+tern: the attention kernels from tern/gpu/iattn.tern
+tern: the tensor @ kernels from tern/gpu/tmm.tern
+tern: the matrix-unit kernels from tern/gpu/imma.tern
+tern: metal ready on Apple M4 Pro in 20.2 ms
+tern: GPU view of heap window 16 in 0.0 ms
+gpu: kernel hybrid_int_kernels.w2h, 3 x 768 x 1 groups of 256 x 1 x 1, queued
+tern: GPU batch of 1 ops in 1 command buffers: encoded in 8128.7 us, wait 135674.9 us; GPU busy 108.0 us from 143554.4 us to 143662.4 us
+gpu: kernel hybrid_int_kernels.w2h, 3 x 179334 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 2304 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 768 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 160 x 1 groups of 256 x 1 x 1, queued
+tern: GPU view of heap window 10 in 0.1 ms
+gpu: kernel hybrid_int_kernels.w2h, 25 x 768 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 2304 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 768 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 160 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 25 x 768 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 2304 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 768 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 160 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 25 x 768 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 2304 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 768 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 160 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 25 x 768 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 2304 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 768 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 160 x 1 groups of 256 x 1 x 1, queued
+tern: GPU view of heap window 11 in 0.0 ms
+gpu: kernel hybrid_int_kernels.w2h, 25 x 768 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 2304 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 768 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 160 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 25 x 768 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 2304 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 768 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 160 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 25 x 768 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 2304 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 768 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 160 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 25 x 768 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 2304 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 768 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 160 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 25 x 768 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 2304 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 768 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 160 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 25 x 768 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 2304 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 768 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 160 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 25 x 768 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 2304 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 768 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 160 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 25 x 768 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 768 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.w2h, 3 x 246 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.embed, 75 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.i8h, 3 x 25 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 12 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.norm_fwd, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 36 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.rope_tern_sg, 25 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.attn_s, 1 x 1 x 8 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.softmax, 32 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.attn_v, 2 x 1 x 8 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.quant, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 12 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.norm_fwd, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 3 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.codes, 1 x 1 x 1 groups of 64 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.pair1, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 12 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.norm_fwd, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 36 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.rope_tern_sg, 25 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.attn_s, 1 x 1 x 8 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.softmax, 32 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.attn_v, 2 x 1 x 8 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.quant, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 12 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.norm_fwd, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 3 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.codes, 1 x 1 x 1 groups of 64 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.pair1, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 12 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.norm_fwd, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 36 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.rope_tern_sg, 25 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.attn_s, 1 x 1 x 8 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.softmax, 32 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.attn_v, 2 x 1 x 8 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.quant, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 12 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.norm_fwd, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 3 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.codes, 1 x 1 x 1 groups of 64 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.pair1, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 12 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.norm_fwd, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 36 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.rope_tern_sg, 25 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.attn_s, 1 x 1 x 8 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.softmax, 32 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.attn_v, 2 x 1 x 8 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.quant, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 12 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.norm_fwd, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 3 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.codes, 1 x 1 x 1 groups of 64 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.pair1, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 12 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.norm_fwd, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 36 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.rope_tern_sg, 25 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.attn_s, 1 x 1 x 8 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.softmax, 32 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.attn_v, 2 x 1 x 8 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.quant, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 12 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.norm_fwd, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 3 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.codes, 1 x 1 x 1 groups of 64 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.pair1, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 12 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.norm_fwd, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 36 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.rope_tern_sg, 25 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.attn_s, 1 x 1 x 8 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.softmax, 32 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.attn_v, 2 x 1 x 8 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.quant, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 12 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.norm_fwd, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 3 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.codes, 1 x 1 x 1 groups of 64 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.pair1, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 12 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.norm_fwd, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 36 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.rope_tern_sg, 25 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.attn_s, 1 x 1 x 8 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.softmax, 32 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.attn_v, 2 x 1 x 8 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.quant, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 12 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.norm_fwd, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 3 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.codes, 1 x 1 x 1 groups of 64 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.pair1, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 12 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.norm_fwd, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 36 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.rope_tern_sg, 25 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.attn_s, 1 x 1 x 8 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.softmax, 32 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.attn_v, 2 x 1 x 8 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.quant, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 12 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.norm_fwd, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 3 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.codes, 1 x 1 x 1 groups of 64 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.pair1, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 12 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.norm_fwd, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 36 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.rope_tern_sg, 25 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.attn_s, 1 x 1 x 8 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.softmax, 32 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.attn_v, 2 x 1 x 8 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.quant, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 12 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.norm_fwd, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 3 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.codes, 1 x 1 x 1 groups of 64 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.pair1, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 12 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.norm_fwd, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 36 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.rope_tern_sg, 25 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.attn_s, 1 x 1 x 8 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.softmax, 32 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.attn_v, 2 x 1 x 8 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.quant, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 12 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.norm_fwd, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 3 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.codes, 1 x 1 x 1 groups of 64 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.pair1, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 12 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.norm_fwd, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 36 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.rope_tern_sg, 25 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.attn_s, 1 x 1 x 8 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.softmax, 32 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.attn_v, 2 x 1 x 8 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.quant, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 12 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.norm_fwd, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 3 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.codes, 1 x 1 x 1 groups of 64 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.pair1, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 12 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.norm_fwd, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 36 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.rope_tern_sg, 25 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.attn_s, 1 x 1 x 8 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.softmax, 32 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.attn_v, 2 x 1 x 8 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.quant, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 12 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.norm_fwd, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 3 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.codes, 1 x 1 x 1 groups of 64 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.pair1, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 12 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.norm_fwd, 4 x 1 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immh, 4 x 1 x 1 groups of 128 x 1 x 1, queued
+tern: GPU view of heap window 14 in 0.0 ms
+gpu: kernel hybrid_int_kernels.eperm, 3 x 179334 x 1 groups of 256 x 1 x 1, queued
+tern: GPU view of heap window 12 in 0.1 ms
+tern: GPU view of heap window 19 in 0.0 ms
+gpu: kernel hybrid_int_kernels.hgather, 3 x 224 x 1 groups of 256 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.immg, 42 x 1 x 1 groups of 128 x 1 x 1, queued
+gpu: kernel hybrid_int_kernels.xent2g, 25 x 1 x 1 groups of 256 x 1 x 1, queued
+tern: GPU batch of 216 ops in 25 command buffers: encoded in 48389.8 us, wait 378770.1 us; GPU busy 59510.4 us from 21260.8 us to 427044.5 us

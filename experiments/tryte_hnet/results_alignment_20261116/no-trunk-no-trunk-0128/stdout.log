@@ -1,0 +1,65 @@
+step=0 iteration=96 replay=0 doc=96 bytes=2034 byte_nll=7310.631383224581 control_nll=0.0 chunks=201 symbols=2034 seconds=0.896334
+boundary=0.3187533852870791 embedding=0.0 hidden=0.0 boundary_accuracy=0.911952779144122 target_rms=0.0 input_rms=0.020210353244586924 gradient=1.8668616481382725
+step=1 iteration=97 replay=0 doc=97 bytes=239 byte_nll=1052.2760433766312 control_nll=0.0 chunks=16 symbols=239 seconds=0.088562
+boundary=0.49202389756344 embedding=0.0 hidden=0.0 boundary_accuracy=0.7983193277310925 target_rms=0.0 input_rms=0.0201232943155442 gradient=2.109149668278831
+step=2 iteration=98 replay=0 doc=98 bytes=1465 byte_nll=5376.844968736227 control_nll=31.934764335781054 chunks=274 symbols=2035 seconds=0.785302
+boundary=0.3584819707784323 embedding=0.0 hidden=0.0 boundary_accuracy=0.8716814159292036 target_rms=0.0 input_rms=0.020243552653656727 gradient=2.784068717203489
+step=3 iteration=99 replay=0 doc=99 bytes=2041 byte_nll=7516.627227808499 control_nll=0.0 chunks=157 symbols=2041 seconds=0.792725
+boundary=0.3604872085710766 embedding=0.0 hidden=0.0 boundary_accuracy=0.8671568627450981 target_rms=0.0 input_rms=0.02016456738803103 gradient=1.4880777805644043
+step=4 iteration=100 replay=0 doc=100 bytes=2043 byte_nll=7507.113103134703 control_nll=0.0 chunks=254 symbols=2043 seconds=0.86785
+boundary=0.31955353190077307 embedding=0.0 hidden=0.0 boundary_accuracy=0.9270323212536729 target_rms=0.0 input_rms=0.020209707800125452 gradient=1.5351838547406262
+step=5 iteration=101 replay=0 doc=101 bytes=838 byte_nll=3010.5653443250976 control_nll=0.0 chunks=132 symbols=838 seconds=0.37766
+boundary=0.32078215476859 embedding=0.0 hidden=0.0 boundary_accuracy=0.9127837514934289 target_rms=0.0 input_rms=0.0201353708606978 gradient=1.4552145324364278
+step=6 iteration=102 replay=0 doc=102 bytes=650 byte_nll=2821.544800742668 control_nll=96.56406181261231 chunks=138 symbols=700 seconds=0.29716
+boundary=0.6009622537442552 embedding=0.0 hidden=0.0 boundary_accuracy=0.6008583690987125 target_rms=0.0 input_rms=0.020197415220980352 gradient=3.750003763038019
+step=7 iteration=103 replay=0 doc=103 bytes=2037 byte_nll=7899.320263910123 control_nll=0.0 chunks=320 symbols=2037 seconds=0.829485
+boundary=0.35557236821064236 embedding=0.0 hidden=0.0 boundary_accuracy=0.9361493123772102 target_rms=0.0 input_rms=0.020155368742402386 gradient=1.879043049699756
+step=8 iteration=104 replay=0 doc=104 bytes=917 byte_nll=3422.1290526421176 control_nll=0.0 chunks=118 symbols=917 seconds=0.364261
+boundary=0.3368555113234358 embedding=0.0 hidden=0.0 boundary_accuracy=0.9399563318777293 target_rms=0.0 input_rms=0.020212950996982462 gradient=1.3554604022321426
+step=9 iteration=105 replay=0 doc=105 bytes=2041 byte_nll=9791.582064766324 control_nll=0.0 chunks=138 symbols=2041 seconds=0.784748
+boundary=0.48847858049909315 embedding=0.0 hidden=0.0 boundary_accuracy=0.821078431372549 target_rms=0.0 input_rms=0.020119536249679285 gradient=7.024043894793314
+step=10 iteration=106 replay=0 doc=106 bytes=2041 byte_nll=7380.673822835102 control_nll=0.0 chunks=299 symbols=2041 seconds=0.82355
+boundary=0.2970720279668356 embedding=0.0 hidden=0.0 boundary_accuracy=0.9563725490196079 target_rms=0.0 input_rms=0.020145941629136317 gradient=1.4034493804436006
+step=11 iteration=107 replay=0 doc=107 bytes=2035 byte_nll=7918.670626624851 control_nll=0.0 chunks=334 symbols=2035 seconds=0.845732
+boundary=0.3674099008073031 embedding=0.0 hidden=0.0 boundary_accuracy=0.8942969518190758 target_rms=0.0 input_rms=0.02013151995416832 gradient=1.2511797099027444
+step=12 iteration=108 replay=0 doc=108 bytes=2044 byte_nll=7330.433578399901 control_nll=0.0 chunks=295 symbols=2044 seconds=0.808877
+boundary=0.2950188852516502 embedding=0.0 hidden=0.0 boundary_accuracy=0.9402838962310328 target_rms=0.0 input_rms=0.02016815339521414 gradient=1.417788658974772
+step=13 iteration=109 replay=0 doc=109 bytes=1417 byte_nll=4781.376708020535 control_nll=0.0 chunks=319 symbols=2040 seconds=0.807062
+boundary=0.2856595152329493 embedding=0.0 hidden=0.0 boundary_accuracy=0.9534085335948994 target_rms=0.0 input_rms=0.02017033059314588 gradient=1.9683692129615653
+step=14 iteration=110 replay=0 doc=110 bytes=671 byte_nll=2807.1400387398253 control_nll=98.06132986558606 chunks=250 symbols=800 seconds=0.348047
+boundary=0.5328418595825457 embedding=0.0 hidden=0.0 boundary_accuracy=0.785982478097622 target_rms=0.0 input_rms=0.020182237427648856 gradient=4.433192462657907
+step=15 iteration=111 replay=0 doc=111 bytes=868 byte_nll=2920.289239085017 control_nll=0.0 chunks=86 symbols=868 seconds=0.338251
+boundary=0.441279588270066 embedding=0.0 hidden=0.0 boundary_accuracy=0.8615916955017301 target_rms=0.0 input_rms=0.020037900977211958 gradient=5.3571692075819275
+step=16 iteration=112 replay=0 doc=112 bytes=1207 byte_nll=5008.310398115766 control_nll=35.378169457772216 chunks=126 symbols=1223 seconds=0.470177
+boundary=0.46706774439054144 embedding=0.0 hidden=0.0 boundary_accuracy=0.8216039279869067 target_rms=0.0 input_rms=0.020095153332818333 gradient=1.9732623465126666
+step=17 iteration=113 replay=0 doc=113 bytes=281 byte_nll=1037.2442920729209 control_nll=0.0 chunks=24 symbols=281 seconds=0.103211
+boundary=0.5107670204985976 embedding=0.0 hidden=0.0 boundary_accuracy=0.7821428571428571 target_rms=0.0 input_rms=0.020099212493281216 gradient=2.03149570757972
+step=18 iteration=114 replay=0 doc=114 bytes=227 byte_nll=940.8089887132378 control_nll=32.30612736854332 chunks=31 symbols=233 seconds=0.098724
+boundary=0.4483156449975741 embedding=0.0 hidden=0.0 boundary_accuracy=0.7974137931034483 target_rms=0.0 input_rms=0.020155057920990024 gradient=2.0941629082707944
+step=19 iteration=115 replay=0 doc=115 bytes=1903 byte_nll=7926.956284155914 control_nll=0.0 chunks=194 symbols=1903 seconds=0.73208
+boundary=0.415223666058614 embedding=0.0 hidden=0.0 boundary_accuracy=0.841745531019979 target_rms=0.0 input_rms=0.020095940756576947 gradient=1.5776204852464701
+step=20 iteration=116 replay=0 doc=116 bytes=2043 byte_nll=7453.7523467920255 control_nll=0.0 chunks=315 symbols=2043 seconds=0.816548
+boundary=0.29212771994246983 embedding=0.0 hidden=0.0 boundary_accuracy=0.951028403525955 target_rms=0.0 input_rms=0.02015984850440543 gradient=1.5642386943150381
+step=21 iteration=117 replay=0 doc=117 bytes=1768 byte_nll=5948.489322358767 control_nll=32.51034810248424 chunks=335 symbols=2037 seconds=0.826693
+boundary=0.25975163003947466 embedding=0.0 hidden=0.0 boundary_accuracy=0.9710216110019646 target_rms=0.0 input_rms=0.020173196217387623 gradient=1.7790281153514933
+step=22 iteration=118 replay=0 doc=118 bytes=131 byte_nll=476.8341411001099 control_nll=34.76907144920894 chunks=20 symbols=138 seconds=0.069148
+boundary=0.44958729470689957 embedding=0.0 hidden=0.0 boundary_accuracy=0.8175182481751825 target_rms=0.0 input_rms=0.020148367034521535 gradient=2.945529282810791
+step=23 iteration=119 replay=0 doc=119 bytes=248 byte_nll=1077.0775906164317 control_nll=32.33152533980781 chunks=41 symbols=286 seconds=0.14725
+boundary=0.45151896764455446 embedding=0.0 hidden=0.0 boundary_accuracy=0.8175438596491228 target_rms=0.0 input_rms=0.020134529386205503 gradient=2.819143202152689
+step=24 iteration=120 replay=0 doc=120 bytes=1942 byte_nll=7887.732186874191 control_nll=0.0 chunks=210 symbols=1942 seconds=0.76667
+boundary=0.4215020573879752 embedding=0.0 hidden=0.0 boundary_accuracy=0.844925296239052 target_rms=0.0 input_rms=0.020072416038362455 gradient=1.5972471086376194
+step=25 iteration=121 replay=0 doc=121 bytes=515 byte_nll=1744.1471231888281 control_nll=0.0 chunks=99 symbols=515 seconds=0.213015
+boundary=0.26799816746259403 embedding=0.0 hidden=0.0 boundary_accuracy=0.9552529182879378 target_rms=0.0 input_rms=0.02015661736231095 gradient=1.8395337508777638
+step=26 iteration=122 replay=0 doc=122 bytes=222 byte_nll=791.3587911125833 control_nll=96.94492194898064 chunks=69 symbols=374 seconds=0.154267
+boundary=0.38265211558302803 embedding=0.0 hidden=0.0 boundary_accuracy=0.8739946380697051 target_rms=0.0 input_rms=0.020156816031066987 gradient=2.0285463827009864
+step=27 iteration=123 replay=0 doc=123 bytes=1013 byte_nll=3515.12633230376 control_nll=0.0 chunks=199 symbols=1013 seconds=0.434509
+boundary=0.26354971394725235 embedding=0.0 hidden=0.0 boundary_accuracy=0.9634387351778656 target_rms=0.0 input_rms=0.02013904403683824 gradient=1.5424389527165747
+step=28 iteration=124 replay=0 doc=124 bytes=352 byte_nll=1591.7784629640046 control_nll=99.5152246066863 chunks=159 symbols=437 seconds=0.205602
+boundary=0.6081429562988384 embedding=0.0 hidden=0.0 boundary_accuracy=0.7178899082568807 target_rms=0.0 input_rms=0.020090769325939752 gradient=4.854199391638121
+step=29 iteration=125 replay=0 doc=125 bytes=343 byte_nll=1207.3094518876194 control_nll=35.11227192628728 chunks=62 symbols=350 seconds=0.144435
+boundary=0.469003682974679 embedding=0.0 hidden=0.0 boundary_accuracy=0.836676217765043 target_rms=0.0 input_rms=0.020048658592139054 gradient=2.9498884896366544
+step=30 iteration=126 replay=0 doc=126 bytes=2042 byte_nll=7151.49460429882 control_nll=0.0 chunks=291 symbols=2042 seconds=0.814085
+boundary=0.25765146784082926 embedding=0.0 hidden=0.0 boundary_accuracy=0.965703086722195 target_rms=0.0 input_rms=0.02011680493807012 gradient=3.683871271918979
+step=31 iteration=127 replay=0 doc=127 bytes=299 byte_nll=1208.6482815755874 control_nll=96.32546569126447 chunks=101 symbols=535 seconds=0.223346
+boundary=0.3985973042996388 embedding=0.0 hidden=0.0 boundary_accuracy=0.8595505617977528 target_rms=0.0 input_rms=0.02009732430545204 gradient=2.0743201337882935
+done updates_budget=32 seconds=16.285701

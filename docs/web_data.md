@@ -203,6 +203,172 @@ uv run python -m phase0.next_pile build --tokens 1.3B   # train / valid .bin + .
   of token and mask files, 5.6 GB of caches (tok/, text/).
 - `hybrid_int_train train RUN data=data/next-pile vocab=177147 ...` trains on it.
 
+### next-pile2 (`data/next-pile2`, built 2026-10-30)
+
+The corpus of the pretrain after next6 (docs/next_pretraining.md "Data for the next run": the plan and why), at the
+2B budget: 2,001,067,381 train tokens (1,959M trained targets), 1,500.8M fresh and 500.3M (25.0 %) replayed from
+data/next-pile; 2.24M mixed valid tokens; next-pile's layout (uint32 ids of the 3^11 tokenizer, train / valid
+`.bin` + `.mask.bin`, `valid_<source>.bin`, long_docs.npy, meta.json, README.md, READY), so `hybrid_int_train ...
+data=data/next-pile2` reads it unchanged, plus `train.docsrc.bin` (uint32 per train document: a line of
+`docsrc.txt`, its source; `replay:<source>` for the replay) for `examples/long_starts.tern`, and the long stages'
+windows `s8_starts.npy` (8192 x 1, 219,727 steps) and `s32_starts.npy` (32768 x 1, 6,104 steps).
+
+```sh
+uv run --with pyarrow python -m phase0.next_pile2 fetch      # data/next-pile2/raw: ~4.2 GB transferred
+uv run --with pyarrow python -m phase0.next_pile2 text --workers 2   # text/: converters, then the tern generators
+uv run python -m phase0.next_pile2 tokenize --workers 2      # tok/ (examples/tokenize.tern; ~10 min in all)
+uv run python -m phase0.next_pile2 seen                      # tok/seen.npz: next-pile's documents (30 s)
+uv run python -m phase0.next_pile2 followers                 # tok/followers.npz = next-pile's
+uv run python -m phase0.next_pile2 build --tokens 2B         # replay 0.25, max-repeat 1, inject 0.06 (90 s)
+uv run python -m tern.compiler examples/long_starts.tern -o build/long_starts
+./build/long_starts data/next-pile2 8192 1 219727 71 long=0.30 recall=0.03 cap=books:0.35 \
+    out=data/next-pile2/s8_starts.npy
+./build/long_starts data/next-pile2 32768 1 6104 72 long=0.60 recall=0.10 cap=books:0.50 recall_min=8193 \
+    out=data/next-pile2/s32_starts.npy
+```
+
+- **Code:** `phase0/next_pile2.py` (fetch, stages), `next_pile2_src.py` (the source table: planned tokens, licenses),
+  `next_pile2_text.py` (converters), `next_pile2_io.py` (readers, the evaluation filter), `next_pile2_books.py` (the
+  pre-1929 / Gutenberg dedup), `next_pile2_stages.py` (text stage, generators), `next_pile2_build.py` (tokenize,
+  seen, build), `next_pile2_meta.py`; tests in tests/test_next_pile2.py (+ the docsrc case of
+  tests/test_long_starts.py). The generators are next-pile's tern programs with new seeds; `recall.tern` takes its
+  length range (main.tern's `LO HI`: 8000 32000 for the `_long` sources).
+- **Fresh by construction:** each converter drops a document whose text is in data/mix / data/next's text files
+  (what next-pile could take: by exact hash; cosmopedia 162,830, python 552,953, math 164,802, wikipedia 73,847, chat
+  46,044, gutenberg 2,289 documents), and the build drops a document whose token ids (a 64-bit hash with its length)
+  equal a next-pile train document's (with its injected `<|back|>` corrections removed) or valid document's, or an
+  earlier one of this build: 1,725 selfcorrect, 1,615 search, 538 cot traces (the short ones repeat), 1,059 chat and
+  1,869 chatraw conversations; plus the within-run duplicates (commits 970, prm800k 1,128 texts, ~3,000 short
+  traces / chats). next-pile's per-source token files' documents its train.bin never took are fresh too (python,
+  math, wikipedia, cosmopedia, fineweb-edu, chat, wiki_*: up to 54M tokens for python).
+- **Evaluations:** a document is dropped when it holds >= 50 % (or >= 200) of the distinct 13-word sequences of an
+  item of data/tasks/*.jsonl (bench/tasks.py's words; 31,310 items, 3.3M sequences). Measured on samples: every
+  held-out Gutenberg book and 64 % of FineWeb-Edu's held-out documents (the recall evaluations' filler) are caught,
+  no fresh book, DOAB or FineWeb-Edu document; a single shared 13-gram instead flagged ~10 % of the books and DOAB
+  documents for license notes, Bible verses and publishers' lists. Dropped: fineweb-edu 18, chatraw 17, math 1,
+  wikipedia 1, books1929 1.
+- **Pre-1929 books vs Gutenberg:** 8-word sequences, 1 in 32 kept by hash; a book with >= 25 % of its kept sequences
+  in Gutenberg's (data/mix's shards 0-1 and this build's 2-3) or an earlier pre-1929 book's is a duplicate: 12 of
+  1,129 (unrelated books share <= 9 %, measured on 150).
+- **Replay:** 671,956 whole next-pile train documents (500.3M tokens) drawn uniformly over its distinct texts without
+  its generated sources (136,943 left out; they come fresh with new seeds) and 8,220 documents matched to no source;
+  their masks are recomputed by next-pile's rule (the same bytes), no new errors injected.
+- **Passes** (next6's one epoch + this run): every replayed text at most 4 (next-pile had it <= 3 times; 517 texts it
+  held >= 4 times are left out). Of next-pile's 1.61M distinct texts 808k get 1 pass, 697k 2, 105k 3, 1,303 4, and
+  148 short ones more (duplicates inside next-pile itself, up to 36 for a pile-v5 item: next6 already saw them so).
+- **Long documents:** 561.8M tokens (28.1 %) in documents of >= 8k tokens, 323.1M (16.1 %) in >= 32k; 45,892 of >= 4k
+  (long_docs.npy). S8 draws its 65,918 long windows from the 17,540 non-recall documents of >= 8k (books 67 % of
+  their windows, capped at 35 %: 23,071; 12,264 distinct documents) and 6,592 recall windows from 5,588 documents;
+  S32 its 3,662 from the 3,130 of >= 32k (books 88 %, capped at 50 %; 1,502 distinct) and 610 from the 1,829 recall
+  documents of 8k-32k. 147,217 / 1,832 mix windows.
+- **The recall rule** (long_starts' `recall_whole=1`, docs/long_context_phase.md §1 item 1): no window starts inside
+  a recall document other than at its first token, so a window never holds a recall document's question without its
+  planted key. The first s8 / s32 files (kept as `s8_starts.v1.npy` / `s32_starts.v1.npy`, with `.v1.json` / `.v1.log`;
+  `recall_whole=0` remakes them byte for byte) had 10,489 / 50 windows starting part-way into a recall document
+  (S8: passkey_long 2,994, bookqa_long 2,911, mqar_long 2,684, passkey 709, bookqa 622, mqar 569); the current
+  files (same seeds and shares) have none, checked with numpy against train.bin: every recall window at a recall
+  document's first token and within T. The rule leaves 1,842 (S8) / 13 (S32) recall documents longer than T out of
+  the long pool and redraws 4,509 / 60 mix starts. Recall-document tokens fall from 6.39 % to 2.47 % of S8's window
+  tokens (the `_long` documents, 8k-32k tokens, can only be cut at 8k, so S8 no longer reads them; S32 does, whole
+  from their start) and from 6.79 % to 6.58 % of S32's; the kinds' counts are unchanged.
+- **Repeats** (windows starting in a document × T / its length, all kinds): S8's most read is an arxiv paper of 659k
+  tokens, 302 windows, 3.75 passes (a 1.59M-token Gutenberg book 270 windows, 1.39 passes); S32's the same arxiv
+  paper, 52 windows, 2.58 passes. The arxiv paper is not an outlier: with books capped at 35 %, every non-book
+  document of >= 8k gets about 42,847 × 8,192 / 126M ≈ 2.8 passes from S8's long windows, plus ~0.6 from mix
+  windows. Within the ~4 epochs that cost little against fresh data; a lower book share or more long non-book text
+  would lower it.
+- **Downloads:** FineWeb-Edu shards 6-11, Wikipedia en shard 1, FineMath 4+ shard 2, SmolTalk magpie-ultra shard 1,
+  Gutenberg shards 2-3 (shards 0-1 hold only ~600 books next-pile did not take: 55M tokens of the 140M planned),
+  arxiv-papers-0007, public_library_1929_dolma-0025, doab-0004, CommitPackFT data/python, PRM800K phase 1-2 train,
+  MATH-500 (left out of PRM800K), stack-edu-0094 (TypeScript: stack-edu's files are sorted by language) and the first
+  ~170 MB of lines of one file each of Markdown, C, C++, C#, Go, Java, JavaScript, PHP, Rust, Shell, Swift (streamed,
+  0.43 GB): ~4.2 GB transferred. stack-edu files that are generated (a "do not edit" header), hold a line of >= 1000
+  characters or exceed 1 MB are dropped (they were the longest documents: embedded assets, generated C).
+- **PRM800K:** phase 1 (alternatives per step) as `wrong step` + `Check: this step is wrong. Redo.` + the chosen
+  step; phase 2 (rated up to the first wrong step) as its steps, the wrong one, `Check: this step is wrong. Redo
+  from the start.` and a fully correct rated solution of the problem (else MATH's reference); at most 4 per problem.
+- **Disk:** 29 GB in data/next-pile2: 10.2 GB of train / valid / mask / starts files, 7.0 GB text/, 6.8 GB tok/,
+  5.4 GB raw/ (2.3 GB of it stack-edu's uncompressed prefixes). Memory: the converters ~0.6 GB per worker; build
+  peaks at 14 GB RSS, most of it the memory-mapped token files (91 s).
+
+### next-pile2b (`data/next-pile2b`, built 2026-11-02)
+
+next-pile2 plus 112.9M tokens of multi-turn chat whose follow-ups depend on earlier turns (docs/next_pretraining.md
+"next-pile2b": why, the generator's families). 2,113,968,845 train tokens (2,042M trained targets), 2,421,606
+documents. next-pile2's documents, masks and docsrc entries are byte for byte unchanged and in their order (checked:
+the concatenation of next-pile2-labelled documents hashes equal to next-pile2's train.bin and train.mask.bin); the new
+ones sit at seeded random positions (`mix_data.interleave`: each decile of the run holds 10.0 ± 0.1 % of each new
+source). Same layout as next-pile2: `docsrc.txt` keeps next-pile2's 44 names and adds `ultrachat_mt`, `oasst2_mt`,
+`refer`; valid: next-pile2's files copied, plus `valid_<new source>.bin` (~0.2M tokens each); `long_docs.npy`
+recomputed (>= 4k); `s8_starts.npy` (233,509 = 219,727 + 112.9M / 8192 windows) and `s32_starts.npy` (6,104) from
+`long_starts` with next-pile2's seeds and shares (`rebuild.sh`); none starts inside a recall document.
+
+```sh
+uv run python -m phase0.next_pile2_add seen          # work/seen.npz: 238k next-pile2 chat documents decoded (34 s)
+uv run --with pyarrow python -m phase0.next_pile2_add text      # UltraChat, OASST2, refer.tern (~80 s)
+uv run python -m phase0.next_pile2_add tokenize --workers 2     # (~15 s)
+uv run python -m phase0.next_pile2_add splice        # 14 s, 0.85 GB peak RSS (base ranges copied with plain reads)
+uv run python -m phase0.next_pile2_add starts        # long_starts s8 / s32 (85 s)
+```
+
+- **Dedupe:** UltraChat by a hash of the first user message's letters and digits (lower case) against every chat
+  document of next-pile2 (sources chat, chatraw, replay:chat, replay:pile, and valid / valid_chat / valid_chatraw,
+  decoded with the tokenizer): 4 dropped (train_sft shards 1-2 were read first and sufficed; shard 0 is where
+  pile-v5 and chatraw drew from). OASST2 by the same hash of the whole thread: 591 dropped (pile-v5's best paths),
+  130 exact within-source duplicates. The evaluation filter of next-pile2 (13-word sequences of data/tasks) dropped
+  none.
+- **UltraChat:** 77,281 conversations of >= 2 user turns written (5 single-turn, 2 over 24k characters dropped),
+  70,086 picked (80.0M tokens, 5.1 bytes / token); 78 % of their tokens are trained targets.
+- **OASST2:** 30,110 threads (every root-to-leaf path, assistant replies in rank order, <= 8 per tree; en, es, fr,
+  de, pt, pt-BR, it; deleted and review-failed messages left out; cut after the last assistant turn, >= 2 user turns),
+  28,875 kept: 12.9M tokens, all of them (the 10-20M target's low end: a thread shares its first turns with its tree's
+  other paths, so more paths per tree would mostly repeat text).
+- **refer:** 231,133 dialogues generated (seed 110; 96 MB, 4.45 bytes / token), 214,369 picked (20.0M tokens);
+  49 % of their tokens are trained targets.
+- **Code:** `phase0/next_pile2_add.py`; tests in tests/test_next_pile2_add.py (the generator's answers recomputed,
+  its template variety, compiled = interpreted; the splice on a tiny pile; the OASST2 thread builder).
+
+### next-pile2c (`data/next-pile2c`, built 2026-11-02)
+
+next-pile2b plus 59.4M tokens of multi-turn chat whose later turns lean on the earlier ones: questions about one
+passage that refer back ("what happened next?", "who was he?"), code refined over execution results and reviews,
+instructions that stack on the previous reply. 2,173,379,786 train tokens (2,084M trained targets), 2,472,922
+documents. Same procedure and checks as next-pile2b (`phase0/next_pile2_add.py --pile c`, the same splice code):
+next-pile2b's documents, masks and docsrc entries byte for byte unchanged and in their order, the new ones at seeded
+random positions; `docsrc.txt` adds `coqa_mt`, `quac_mt`, `codefb_mt`, `smoltalk2_if`; valid: next-pile2b's files plus
+`valid_<new source>.bin` (~0.2M tokens each, carved from the train splits); `s8_starts.npy` 240,761 = 233,509 +
+59.4M / 8192 windows, `s32_starts.npy` 6,104 (`rebuild.sh`); none starts inside a recall document.
+
+| source | train tokens | docs | trained | license | what |
+|---|---:|---:|---:|---|---|
+| `coqa_mt` | 2.7M | 4,536 | 14 % | CC BY-SA 4.0 (Wikipedia, literature passages) / Apache-2.0 (CNN passages) | CoQA train, only the passages of permissive domains (MCTest's MSR-LA and RACE's licenses: 2,261 rows dropped); passage + first question in the first user turn, then question / answer turns; "unknown" answers as a short honest reply |
+| `quac_mt` | 9.7M | 10,950 | 16 % | CC BY-SA 4.0 (quac.ai; the HF card says MIT) | QuAC train v0.2 (the official JSON: the HF loader is a script): title, background and section text as the passage, the teacher's excerpts as answers ("Yes." / "No." prefixed for yes / no questions), CANNOTANSWER as one of 8 wordings of "The text doesn't say." |
+| `codefb_mt` | 35.0M | 25,688 | 82 % | Apache-2.0; **partly generated by GPT-4-0613 / GPT-3.5-turbo-0613** (OpenAI's terms apply, the card says) | m-a-p/Code-Feedback conversations of >= 2 user turns in a seeded shuffle (execution results, reviews, "add comments", "optimize it"); 3,833 rows dropped whose follow-ups all read as a new task (> 600 characters, not an execution result: packed single-turn rows) |
+| `smoltalk2_if` | 12.0M | 10,142 | 92 % | Apache-2.0 (turns by Qwen3-235B-A22B, replies by Qwen3-32B, both Apache-2.0; first prompts from Tulu 3 Personas IF, ODC-BY) | HuggingFaceTB/smoltalk2 SFT `multi_turn_reasoning_if_think` (28,217 rows, 3 user turns of verifiable constraints: "add a postscript", "capitalize every word"); the `<think>` traces stripped: the pile's general chat has none (think markers are for the reasoning sources) |
+
+```sh
+uv run --with pyarrow python -m phase0.next_pile2_add --pile c tasks   # data/tasks/coqa_mt.jsonl, before text
+uv run python -m phase0.next_pile2_add --pile c seen                   # 554k next-pile2b chat documents (190 s)
+uv run --with pyarrow python -m phase0.next_pile2_add --pile c text    # (~100 s)
+uv run python -m phase0.next_pile2_add --pile c tokenize --workers 2
+uv run python -m phase0.next_pile2_add --pile c splice                 # 10 s
+uv run python -m phase0.next_pile2_add --pile c starts                 # (85 s)
+```
+
+- **Dedupe:** the first user message's hash (as next-pile2b) against every chat document of next-pile2b: next-pile2's
+  sources and valid files as before plus `ultrachat_mt`, `oasst2_mt`, `refer` and their valid files (554k documents
+  decoded): 2 Code-Feedback and 1 SmolTalk2 conversation dropped; within each source 8 (CoQA), 38 (QuAC), 253
+  (Code-Feedback), 8 (SmolTalk2) duplicates dropped.
+- **Evaluation filter:** written after data/tasks/coqa_mt.jsonl, so the train documents sharing its passages are out:
+  38 CoQA and 330 QuAC train dialogues dropped (mostly QuAC articles whose background appears in a dev dialogue).
+- **Sizes:** CoQA + QuAC 12.4M (the 15-20M target's low side: all of their permissive train dialogues; 0.4M more are
+  the valid files); Code-Feedback 35.0M of 37.2M written (of ~100M); SmolTalk2 12.0M of 14.8M written (~34M without
+  traces). CoQA and QuAC train only the short answers (14-16 % of their tokens), the passages being user text.
+- **Held-out evaluation:** data/tasks/coqa_mt.jsonl, 1,279 items from the dev splits only (300 CoQA validation
+  dialogues of the permissive domains, 979 QuAC val): per dialogue one answerable question at its third turn or later
+  (seeded), the dialogue so far in the chat template through `<|assistant|>` as `context`, the gold answer as
+  `continuation`, every annotator's answer in `answers`. In data/tasks/MANIFEST.json.
+
 ## Training on a corpus
 
 Every trainer takes `--corpus NAME` (default: `$TERN_CORPUS`, else `tinystories`), reads its token files and takes

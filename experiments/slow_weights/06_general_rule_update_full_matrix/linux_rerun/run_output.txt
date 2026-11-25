@@ -1,0 +1,6 @@
+seed 0 done 28.4 s
+seed 1 done 56.6 s
+seed 2 done 84.8 s
+seed 3 done 112.7 s
+seed 4 done 140.5 s
+total_wall_s 140.55

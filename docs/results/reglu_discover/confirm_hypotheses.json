@@ -1,0 +1,1071 @@
+{
+ "leaf": {
+  "own": [
+   "leaf",
+   14,
+   10,
+   1
+  ],
+  "donor": [
+   "leaf",
+   15,
+   11,
+   0
+  ],
+  "answer": [
+   "label21"
+  ],
+  "donor_answer": [
+   "label1"
+  ],
+  "margin": [
+   314538
+  ],
+  "H3": {
+   "positions": [
+    1,
+    3
+   ],
+   "rows": {
+    "K": {
+     "category": "kept",
+     "answer": [
+      "label21"
+     ],
+     "e": 0.08921338598197992,
+     "aligned": true,
+     "margins": [
+      286477
+     ],
+     "ran": 44,
+     "exact_noop": false,
+     "converged": null,
+     "reading": [
+      "sum:new,book:donor|sum:own,book:own"
+     ]
+    },
+    "V": {
+     "category": "kept",
+     "answer": [
+      "label21"
+     ],
+     "e": -0.037753784916289924,
+     "aligned": true,
+     "margins": [
+      326413
+     ],
+     "ran": 44,
+     "exact_noop": false,
+     "converged": null,
+     "reading": [
+      "sum:new,book:donor|sum:own,book:own"
+     ]
+    },
+    "K+V": {
+     "category": "other",
+     "answer": [
+      "label27"
+     ],
+     "e": 2.7568529080747,
+     "aligned": true,
+     "margins": [
+      -552597
+     ],
+     "ran": 44,
+     "exact_noop": false,
+     "converged": null,
+     "reading": [
+      "sum:own,book:donor|sum:donor,book:own"
+     ]
+    }
+   },
+   "prediction": {
+    "k_kept": true,
+    "v_kept": true,
+    "kv_book": true
+   }
+  }
+ },
+ "delegate": {
+  "own": [
+   "delegate",
+   9,
+   1,
+   1
+  ],
+  "donor": [
+   "delegate",
+   13,
+   1,
+   0
+  ],
+  "answer": [
+   "label20"
+  ],
+  "donor_answer": [
+   "label24"
+  ],
+  "margin": [
+   746804
+  ],
+  "H1": {
+   "done": 26,
+   "label": 25,
+   "label_token": "label20",
+   "rows": {
+    "DONE block1": {
+     "category": "kept",
+     "answer": [
+      "label20"
+     ],
+     "e": 0.0,
+     "aligned": true,
+     "margins": [
+      746804
+     ],
+     "ran": 0,
+     "exact_noop": true,
+     "converged": null
+    },
+    "DONE block2": {
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "e": 1.0061635984809936,
+     "aligned": true,
+     "margins": [
+      -4603
+     ],
+     "ran": 22,
+     "exact_noop": false,
+     "converged": null
+    },
+    "DONE block3": {
+     "category": "kept",
+     "answer": [
+      "label20"
+     ],
+     "e": -0.003087824917916883,
+     "aligned": true,
+     "margins": [
+      749110
+     ],
+     "ran": 21,
+     "exact_noop": false,
+     "converged": null
+    },
+    "DONE block4": {
+     "category": "kept",
+     "answer": [
+      "label20"
+     ],
+     "e": 0.000741827842378991,
+     "aligned": true,
+     "margins": [
+      746250
+     ],
+     "ran": 20,
+     "exact_noop": false,
+     "converged": null
+    },
+    "label block1": {
+     "category": "donor",
+     "answer": [
+      "label24"
+     ],
+     "e": 2.544432006255992,
+     "aligned": true,
+     "margins": [
+      -1153388
+     ],
+     "ran": 29,
+     "exact_noop": false,
+     "converged": null
+    },
+    "DONE block2 K only": {
+     "category": "kept",
+     "answer": [
+      "label20"
+     ],
+     "e": 0.10653531582583918,
+     "aligned": true,
+     "margins": [
+      667243
+     ],
+     "ran": 22,
+     "exact_noop": false,
+     "converged": null
+    },
+    "DONE block2 V only": {
+     "category": "kept",
+     "answer": [
+      "label20"
+     ],
+     "e": 0.880455916143995,
+     "aligned": true,
+     "margins": [
+      89276
+     ],
+     "ran": 22,
+     "exact_noop": false,
+     "converged": null
+    }
+   },
+   "prediction": {
+    "i": false,
+    "ii": true,
+    "iii": true
+   }
+  },
+  "H3": {
+   "positions": [
+    2,
+    4,
+    9,
+    11,
+    16,
+    18
+   ],
+   "rows": {
+    "K": {
+     "category": "kept",
+     "answer": [
+      "label20"
+     ],
+     "e": 0.006638957477463967,
+     "aligned": true,
+     "margins": [
+      741846
+     ],
+     "ran": 164,
+     "exact_noop": false,
+     "converged": null,
+     "reading": [
+      "sum:new,book:donor|sum:own,book:own"
+     ]
+    },
+    "V": {
+     "category": "kept",
+     "answer": [
+      "label20"
+     ],
+     "e": 0.005437839111734806,
+     "aligned": true,
+     "margins": [
+      742743
+     ],
+     "ran": 164,
+     "exact_noop": false,
+     "converged": null,
+     "reading": [
+      "sum:new,book:donor|sum:own,book:own"
+     ]
+    },
+    "K+V": {
+     "category": "other",
+     "answer": [
+      "label5"
+     ],
+     "e": null,
+     "aligned": false,
+     "margins": [
+      -921782
+     ],
+     "ran": 164,
+     "exact_noop": false,
+     "converged": null,
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    }
+   },
+   "prediction": {
+    "k_kept": true,
+    "v_kept": true,
+    "kv_book": true
+   }
+  }
+ },
+ "nested": {
+  "own": [
+   "nested",
+   5,
+   3,
+   0
+  ],
+  "donor": [
+   "nested",
+   7,
+   4,
+   1
+  ],
+  "answer": [
+   "label28"
+  ],
+  "donor_answer": [
+   "label0"
+  ],
+  "margin": [
+   682822
+  ],
+  "H1": {
+   "done": 48,
+   "label": 47,
+   "label_token": "label28",
+   "rows": {
+    "DONE block1": {
+     "category": "kept",
+     "answer": [
+      "label28"
+     ],
+     "e": 0.0,
+     "aligned": true,
+     "margins": [
+      682822
+     ],
+     "ran": 0,
+     "exact_noop": true,
+     "converged": null
+    },
+    "DONE block2": {
+     "category": "kept",
+     "answer": [
+      "label28"
+     ],
+     "e": 0.6470866492292281,
+     "aligned": true,
+     "margins": [
+      240977
+     ],
+     "ran": 22,
+     "exact_noop": false,
+     "converged": null
+    },
+    "DONE block3": {
+     "category": "kept",
+     "answer": [
+      "label28"
+     ],
+     "e": -0.0075993450708969545,
+     "aligned": true,
+     "margins": [
+      688011
+     ],
+     "ran": 21,
+     "exact_noop": false,
+     "converged": null
+    },
+    "DONE block4": {
+     "category": "kept",
+     "answer": [
+      "label28"
+     ],
+     "e": -0.004966155161960218,
+     "aligned": true,
+     "margins": [
+      686213
+     ],
+     "ran": 20,
+     "exact_noop": false,
+     "converged": null
+    },
+    "label block1": {
+     "category": "donor",
+     "answer": [
+      "label0"
+     ],
+     "e": 3.2457770839252396,
+     "aligned": true,
+     "margins": [
+      -1533466
+     ],
+     "ran": 29,
+     "exact_noop": false,
+     "converged": null
+    },
+    "DONE block2 K only": {
+     "category": "kept",
+     "answer": [
+      "label28"
+     ],
+     "e": 0.036627408021417,
+     "aligned": true,
+     "margins": [
+      657812
+     ],
+     "ran": 22,
+     "exact_noop": false,
+     "converged": null
+    },
+    "DONE block2 V only": {
+     "category": "kept",
+     "answer": [
+      "label28"
+     ],
+     "e": 0.8055379000676604,
+     "aligned": true,
+     "margins": [
+      132783
+     ],
+     "ran": 22,
+     "exact_noop": false,
+     "converged": null
+    }
+   },
+   "prediction": {
+    "i": true,
+    "ii": true,
+    "iii": true
+   }
+  },
+  "H3": {
+   "positions": [
+    2,
+    4,
+    10,
+    12,
+    18,
+    20,
+    25,
+    27,
+    32,
+    34
+   ],
+   "rows": {
+    "K": {
+     "category": "other",
+     "answer": [
+      "label5"
+     ],
+     "e": null,
+     "aligned": false,
+     "margins": [
+      -1228123
+     ],
+     "ran": 296,
+     "exact_noop": false,
+     "converged": null,
+     "reading": [
+      "sum:new,book:own|sum:own,book:donor"
+     ]
+    },
+    "V": {
+     "category": "other",
+     "answer": [
+      "label5"
+     ],
+     "e": null,
+     "aligned": false,
+     "margins": [
+      -1204018
+     ],
+     "ran": 296,
+     "exact_noop": false,
+     "converged": null,
+     "reading": [
+      "sum:new,book:own|sum:own,book:donor"
+     ]
+    },
+    "K+V": {
+     "category": "other",
+     "answer": [
+      "label5"
+     ],
+     "e": null,
+     "aligned": false,
+     "margins": [
+      -1216213
+     ],
+     "ran": 296,
+     "exact_noop": false,
+     "converged": null,
+     "reading": [
+      "sum:new,book:own|sum:own,book:donor"
+     ]
+    }
+   },
+   "prediction": {
+    "k_kept": false,
+    "v_kept": false,
+    "kv_book": true
+   }
+  }
+ },
+ "deep": {
+  "own": [
+   "deep",
+   14,
+   10,
+   1
+  ],
+  "donor": [
+   "deep",
+   15,
+   11,
+   0
+  ],
+  "answer": [
+   "UNKNOWN"
+  ],
+  "donor_answer": [
+   "UNKNOWN"
+  ],
+  "margin": [
+   1049875
+  ],
+  "H1": {
+   "done": 60,
+   "label": 59,
+   "label_token": "UNKNOWN",
+   "rows": {
+    "DONE block1": {
+     "category": "kept",
+     "answer": [
+      "UNKNOWN"
+     ],
+     "e": 0.0,
+     "aligned": true,
+     "margins": [
+      1049875
+     ],
+     "ran": 0,
+     "exact_noop": true,
+     "converged": null
+    },
+    "DONE block2": {
+     "category": "kept",
+     "answer": [
+      "UNKNOWN"
+     ],
+     "e": -0.0020773901654958923,
+     "aligned": true,
+     "margins": [
+      1052056
+     ],
+     "ran": 22,
+     "exact_noop": false,
+     "converged": null
+    },
+    "DONE block3": {
+     "category": "kept",
+     "answer": [
+      "UNKNOWN"
+     ],
+     "e": -0.0011620431003690915,
+     "aligned": true,
+     "margins": [
+      1051095
+     ],
+     "ran": 21,
+     "exact_noop": false,
+     "converged": null
+    },
+    "DONE block4": {
+     "category": "kept",
+     "answer": [
+      "UNKNOWN"
+     ],
+     "e": 0.00022859864269555899,
+     "aligned": true,
+     "margins": [
+      1049635
+     ],
+     "ran": 20,
+     "exact_noop": false,
+     "converged": null
+    },
+    "label block1": {
+     "category": "kept",
+     "answer": [
+      "UNKNOWN"
+     ],
+     "e": 0.0,
+     "aligned": true,
+     "margins": [
+      1049875
+     ],
+     "ran": 0,
+     "exact_noop": true,
+     "converged": null
+    },
+    "DONE block2 K only": {
+     "category": "kept",
+     "answer": [
+      "UNKNOWN"
+     ],
+     "e": 0.0,
+     "aligned": true,
+     "margins": [
+      1049875
+     ],
+     "ran": 22,
+     "exact_noop": false,
+     "converged": null
+    },
+    "DONE block2 V only": {
+     "category": "kept",
+     "answer": [
+      "UNKNOWN"
+     ],
+     "e": -8.953446838909394e-05,
+     "aligned": true,
+     "margins": [
+      1049969
+     ],
+     "ran": 22,
+     "exact_noop": false,
+     "converged": null
+    }
+   },
+   "prediction": {
+    "i": false,
+    "ii": true,
+    "iii": null
+   }
+  }
+ },
+ "chain": {
+  "own": [
+   "chain",
+   2,
+   4,
+   1,
+   0
+  ],
+  "donor": [
+   "chain",
+   4,
+   1,
+   0,
+   6
+  ],
+  "answer": [
+   "label8"
+  ],
+  "donor_answer": [
+   "label17"
+  ],
+  "margin": [
+   737528
+  ],
+  "H1": {
+   "done": 48,
+   "label": 47,
+   "label_token": "label8",
+   "rows": {
+    "DONE block1": {
+     "category": "kept",
+     "answer": [
+      "label8"
+     ],
+     "e": 0.0,
+     "aligned": true,
+     "margins": [
+      737528
+     ],
+     "ran": 0,
+     "exact_noop": true,
+     "converged": null
+    },
+    "DONE block2": {
+     "category": "other",
+     "answer": [
+      "label23"
+     ],
+     "e": 1.0569564816522221,
+     "aligned": true,
+     "margins": [
+      -42007
+     ],
+     "ran": 22,
+     "exact_noop": false,
+     "converged": null
+    },
+    "DONE block3": {
+     "category": "kept",
+     "answer": [
+      "label8"
+     ],
+     "e": -0.0011999544424076104,
+     "aligned": true,
+     "margins": [
+      738413
+     ],
+     "ran": 21,
+     "exact_noop": false,
+     "converged": null
+    },
+    "DONE block4": {
+     "category": "kept",
+     "answer": [
+      "label8"
+     ],
+     "e": 0.00215720623488193,
+     "aligned": true,
+     "margins": [
+      735937
+     ],
+     "ran": 20,
+     "exact_noop": false,
+     "converged": null
+    },
+    "label block1": {
+     "category": "donor",
+     "answer": [
+      "label17"
+     ],
+     "e": 3.1207994815112103,
+     "aligned": true,
+     "margins": [
+      -1564149
+     ],
+     "ran": 29,
+     "exact_noop": false,
+     "converged": null
+    },
+    "DONE block2 K only": {
+     "category": "kept",
+     "answer": [
+      "label8"
+     ],
+     "e": 0.0,
+     "aligned": true,
+     "margins": [
+      737528
+     ],
+     "ran": 22,
+     "exact_noop": false,
+     "converged": null
+    },
+    "DONE block2 V only": {
+     "category": "other",
+     "answer": [
+      "label23"
+     ],
+     "e": 1.0569564816522221,
+     "aligned": true,
+     "margins": [
+      -42007
+     ],
+     "ran": 22,
+     "exact_noop": false,
+     "converged": null
+    }
+   },
+   "prediction": {
+    "i": false,
+    "ii": true,
+    "iii": true
+   }
+  },
+  "H3": {
+   "positions": [
+    2,
+    4,
+    11,
+    13,
+    18,
+    20,
+    31,
+    33,
+    38,
+    40
+   ],
+   "rows": {
+    "K": {
+     "category": "kept",
+     "answer": [
+      "label8"
+     ],
+     "e": -0.0011036869108698247,
+     "aligned": true,
+     "margins": [
+      738342
+     ],
+     "ran": 296,
+     "exact_noop": false,
+     "converged": null,
+     "reading": [
+      "sum:new,book:donor|sum:own,book:own"
+     ]
+    },
+    "V": {
+     "category": "kept",
+     "answer": [
+      "label8"
+     ],
+     "e": 0.012048356130207938,
+     "aligned": true,
+     "margins": [
+      728642
+     ],
+     "ran": 296,
+     "exact_noop": false,
+     "converged": null,
+     "reading": [
+      "sum:new,book:donor|sum:own,book:own"
+     ]
+    },
+    "K+V": {
+     "category": "other",
+     "answer": [
+      "label0"
+     ],
+     "e": null,
+     "aligned": false,
+     "margins": [
+      -827205
+     ],
+     "ran": 296,
+     "exact_noop": false,
+     "converged": null,
+     "reading": [
+      "sum:own,book:donor|sum:donor,book:own"
+     ]
+    }
+   },
+   "prediction": {
+    "k_kept": true,
+    "v_kept": true,
+    "kv_book": true
+   }
+  }
+ },
+ "siblings": {
+  "own": [
+   "siblings",
+   15,
+   2,
+   1,
+   10,
+   7
+  ],
+  "donor": [
+   "siblings",
+   5,
+   3,
+   0,
+   7,
+   11
+  ],
+  "answer": [
+   "label11",
+   "label11"
+  ],
+  "donor_answer": [
+   "label28",
+   "label20"
+  ],
+  "margin": [
+   719945,
+   559130
+  ],
+  "H1": {
+   "done": 50,
+   "label": 49,
+   "label_token": "label11",
+   "rows": {
+    "DONE block1": {
+     "category": "kept",
+     "answer": [
+      "label11",
+      "label11"
+     ],
+     "e": 0.0,
+     "aligned": true,
+     "margins": [
+      719945,
+      559130
+     ],
+     "ran": 0,
+     "exact_noop": true,
+     "converged": null
+    },
+    "DONE block2": {
+     "category": "kept",
+     "answer": [
+      "label11",
+      "label11"
+     ],
+     "e": 0.6571012108096507,
+     "aligned": true,
+     "margins": [
+      191725,
+      555772
+     ],
+     "ran": 28,
+     "exact_noop": false,
+     "converged": null
+    },
+    "DONE block3": {
+     "category": "kept",
+     "answer": [
+      "label11",
+      "label11"
+     ],
+     "e": 0.005374420975443993,
+     "aligned": true,
+     "margins": [
+      719788,
+      556125
+     ],
+     "ran": 27,
+     "exact_noop": false,
+     "converged": null
+    },
+    "DONE block4": {
+     "category": "kept",
+     "answer": [
+      "label11",
+      "label11"
+     ],
+     "e": 0.0035179654105485306,
+     "aligned": true,
+     "margins": [
+      717304,
+      557163
+     ],
+     "ran": 26,
+     "exact_noop": false,
+     "converged": null
+    },
+    "label block1": {
+     "category": "other",
+     "answer": [
+      "label11",
+      "label20"
+     ],
+     "e": 1.0474290415466887,
+     "aligned": true,
+     "margins": [
+      641178,
+      -26519
+     ],
+     "ran": 35,
+     "exact_noop": false,
+     "converged": null
+    },
+    "DONE block2 K only": {
+     "category": "kept",
+     "answer": [
+      "label11",
+      "label11"
+     ],
+     "e": -0.001477295083433191,
+     "aligned": true,
+     "margins": [
+      669974,
+      559956
+     ],
+     "ran": 28,
+     "exact_noop": false,
+     "converged": null
+    },
+    "DONE block2 V only": {
+     "category": "kept",
+     "answer": [
+      "label11",
+      "label11"
+     ],
+     "e": 0.6925133689839572,
+     "aligned": true,
+     "margins": [
+      171925,
+      555765
+     ],
+     "ran": 28,
+     "exact_noop": false,
+     "converged": null
+    }
+   },
+   "prediction": {
+    "i": true,
+    "ii": true,
+    "iii": true
+   }
+  },
+  "H3": {
+   "positions": [
+    2,
+    4,
+    8,
+    13,
+    15,
+    20,
+    22,
+    33,
+    35,
+    40,
+    42
+   ],
+   "rows": {
+    "K": {
+     "category": "kept",
+     "answer": [
+      "label11",
+      "label11"
+     ],
+     "e": 0.02904691216711677,
+     "aligned": true,
+     "margins": [
+      701568,
+      542889
+     ],
+     "ran": 314,
+     "exact_noop": false,
+     "converged": null,
+     "reading": [
+      "sum:new,book:donor|sum:own,book:own",
+      "sum:new,book:donor|sum:own,book:own"
+     ]
+    },
+    "V": {
+     "category": "kept",
+     "answer": [
+      "label11",
+      "label11"
+     ],
+     "e": 0.00012698299143311932,
+     "aligned": true,
+     "margins": [
+      720659,
+      559059
+     ],
+     "ran": 314,
+     "exact_noop": false,
+     "converged": null,
+     "reading": [
+      "sum:new,book:donor|sum:own,book:own",
+      "sum:new,book:donor|sum:own,book:own"
+     ]
+    },
+    "K+V": {
+     "category": "other",
+     "answer": [
+      "label13",
+      "label13"
+     ],
+     "e": null,
+     "aligned": false,
+     "margins": [
+      -1121067,
+      -1263140
+     ],
+     "ran": 314,
+     "exact_noop": false,
+     "converged": null,
+     "reading": [
+      "sum:own,book:donor|sum:new,book:own",
+      "sum:own,book:donor|sum:new,book:own"
+     ]
+    }
+   },
+   "prediction": {
+    "k_kept": true,
+    "v_kept": true,
+    "kv_book": true
+   }
+  }
+ }
+}

@@ -1,0 +1,2606 @@
+{
+  "status": "128-update indexed training and frozen reserved graph evaluation complete; selected candidate not promoted",
+  "root": "/Volumes/PRO-G40/Code/ternary",
+  "source": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+  "source_final_lr": 1677,
+  "previous_continuation_lr": 8389,
+  "source_trit_reference_peak": 67109,
+  "attribution": {
+    "root": "/Volumes/PRO-G40/Code/ternary/runs/m5c-forgetting-attribution-20261116",
+    "results": {
+      "restore_E": {
+        "success": 19,
+        "answer_ok": 29,
+        "call_exact": 19,
+        "stopped": 64,
+        "invalid": 0,
+        "n": 64,
+        "circuit_mismatches": 0
+      },
+      "restore_head": {
+        "success": 19,
+        "answer_ok": 29,
+        "call_exact": 19,
+        "stopped": 64,
+        "invalid": 0,
+        "n": 64,
+        "circuit_mismatches": 0
+      },
+      "restore_trunk": {
+        "success": 19,
+        "answer_ok": 30,
+        "call_exact": 19,
+        "stopped": 63,
+        "invalid": 0,
+        "n": 64,
+        "circuit_mismatches": 0
+      },
+      "restore_gains": {
+        "success": 17,
+        "answer_ok": 26,
+        "call_exact": 17,
+        "stopped": 63,
+        "invalid": 1,
+        "n": 64,
+        "circuit_mismatches": 0
+      }
+    },
+    "tapes": {
+      "restore_gains_eval": {
+        "identical_to_base": 28,
+        "identical_to_trained": 38
+      },
+      "restore_E_eval": {
+        "identical_to_base": 26,
+        "identical_to_trained": 64
+      },
+      "restore_trunk_eval": {
+        "identical_to_base": 64,
+        "identical_to_trained": 26
+      },
+      "restore_head_eval": {
+        "identical_to_base": 26,
+        "identical_to_trained": 63
+      }
+    }
+  },
+  "family": {
+    "config": {
+      "command": "run",
+      "step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+      "data": "/Volumes/PRO-G40/Code/ternary/build/m5c_graph_families_20261116",
+      "out": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family128-20261116",
+      "decoder": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_gen_fused_profile",
+      "trainer": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_train_adaptive",
+      "updates": 128,
+      "resume": true,
+      "group": 4,
+      "graphs_per_update": 8,
+      "microbatch": 2,
+      "rollout_mode": "combined",
+      "skill_cache_mb": 32,
+      "trainer_mode": "resident",
+      "decoder_mode": "process",
+      "rollout_prefill": 64,
+      "checkpoint_every": 16,
+      "eval_every": 32,
+      "budget": 384,
+      "train_budget": 256,
+      "stop_after": 0,
+      "seed": 31,
+      "lr": 1677,
+      "trit_peak": null,
+      "initial_optimizer": "preserve",
+      "gradient_divisor": 16,
+      "prefix_curriculum": 0.0,
+      "hint_weight": 0.5,
+      "policy_weight": 1.0,
+      "normalization": "group",
+      "replay": "/Volumes/PRO-G40/Code/ternary/data/next-pile/train.bin",
+      "replay_weight": 0.2,
+      "replay_length": 128,
+      "retention": "/Volumes/PRO-G40/Code/ternary/build/m5c_retention_20261116.json",
+      "retention_weight": 0.0,
+      "monitor": "/Volumes/PRO-G40/Code/ternary/build/m5c_graph_families_20261116/combined_monitor.json",
+      "language_valid": "/Volumes/PRO-G40/Code/ternary/data/next-pile/valid.bin",
+      "language_tokens": 32768,
+      "device": "gpu",
+      "initial_step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+      "objective": "group-mean REINFORCE + graph CE + language CE + optional retained-tool CE; forced positions excluded",
+      "skill_device": "CPU compiled C circuit executor",
+      "policy_device": "gpu"
+    },
+    "baseline": {
+      "family": {
+        "n": 192,
+        "success": 38,
+        "answer_ok": 54,
+        "call_exact": 44,
+        "stopped": 190,
+        "invalid": 0,
+        "by_calls": {
+          "4": {
+            "n": 64,
+            "success": 2
+          },
+          "2": {
+            "n": 64,
+            "success": 31
+          },
+          "3": {
+            "n": 64,
+            "success": 5
+          }
+        }
+      },
+      "broad": {
+        "n": 128,
+        "success": 53,
+        "answer_ok": 70,
+        "call_exact": 58,
+        "stopped": 127,
+        "invalid": 0,
+        "by_calls": {
+          "2": {
+            "n": 42,
+            "success": 16
+          },
+          "3": {
+            "n": 31,
+            "success": 7
+          },
+          "1": {
+            "n": 30,
+            "success": 24
+          },
+          "4": {
+            "n": 19,
+            "success": 1
+          },
+          "0": {
+            "n": 6,
+            "success": 5
+          }
+        }
+      }
+    },
+    "baseline_ood": {
+      "success": 19,
+      "answer_ok": 30,
+      "call_exact": 19,
+      "stopped": 63,
+      "invalid": 0,
+      "n": 64,
+      "circuit_mismatches": 0
+    },
+    "baseline_ce": 3.674946732317038,
+    "checkpoints": {
+      "32": {
+        "iteration": 32,
+        "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family128-20261116/step_0032",
+        "tools": {
+          "success": 20,
+          "answer_ok": 29,
+          "call_exact": 20,
+          "stopped": 63,
+          "invalid": 0,
+          "n": 64,
+          "circuit_mismatches": 0
+        },
+        "language_ce": 3.67628390507078,
+        "monitor": {
+          "success": 106,
+          "answer_ok": 129,
+          "call_exact": 107,
+          "stopped": 319,
+          "invalid": 0,
+          "n": 320,
+          "circuit_mismatches": 0
+        },
+        "panels": {
+          "family": {
+            "n": 192,
+            "success": 49,
+            "answer_ok": 56,
+            "call_exact": 49,
+            "stopped": 192,
+            "invalid": 0,
+            "by_calls": {
+              "4": {
+                "n": 64,
+                "success": 2
+              },
+              "2": {
+                "n": 64,
+                "success": 39
+              },
+              "3": {
+                "n": 64,
+                "success": 8
+              }
+            },
+            "gains": 17,
+            "losses": 6
+          },
+          "broad": {
+            "n": 128,
+            "success": 57,
+            "answer_ok": 73,
+            "call_exact": 58,
+            "stopped": 127,
+            "invalid": 0,
+            "by_calls": {
+              "2": {
+                "n": 42,
+                "success": 19
+              },
+              "3": {
+                "n": 31,
+                "success": 8
+              },
+              "1": {
+                "n": 30,
+                "success": 24
+              },
+              "4": {
+                "n": 19,
+                "success": 1
+              },
+              "0": {
+                "n": 6,
+                "success": 5
+              }
+            },
+            "gains": 8,
+            "losses": 4
+          }
+        }
+      },
+      "64": {
+        "iteration": 64,
+        "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family128-20261116/step_0064",
+        "tools": {
+          "success": 18,
+          "answer_ok": 27,
+          "call_exact": 18,
+          "stopped": 64,
+          "invalid": 0,
+          "n": 64,
+          "circuit_mismatches": 0
+        },
+        "language_ce": 3.6735274017154227,
+        "monitor": {
+          "success": 104,
+          "answer_ok": 133,
+          "call_exact": 108,
+          "stopped": 319,
+          "invalid": 0,
+          "n": 320,
+          "circuit_mismatches": 0
+        },
+        "panels": {
+          "family": {
+            "n": 192,
+            "success": 50,
+            "answer_ok": 61,
+            "call_exact": 50,
+            "stopped": 192,
+            "invalid": 0,
+            "by_calls": {
+              "4": {
+                "n": 64,
+                "success": 0
+              },
+              "2": {
+                "n": 64,
+                "success": 43
+              },
+              "3": {
+                "n": 64,
+                "success": 7
+              }
+            },
+            "gains": 17,
+            "losses": 5
+          },
+          "broad": {
+            "n": 128,
+            "success": 54,
+            "answer_ok": 72,
+            "call_exact": 58,
+            "stopped": 127,
+            "invalid": 0,
+            "by_calls": {
+              "2": {
+                "n": 42,
+                "success": 18
+              },
+              "3": {
+                "n": 31,
+                "success": 8
+              },
+              "1": {
+                "n": 30,
+                "success": 24
+              },
+              "4": {
+                "n": 19,
+                "success": 1
+              },
+              "0": {
+                "n": 6,
+                "success": 3
+              }
+            },
+            "gains": 7,
+            "losses": 6
+          }
+        }
+      },
+      "96": {
+        "iteration": 96,
+        "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family128-20261116/step_0096",
+        "tools": {
+          "success": 17,
+          "answer_ok": 27,
+          "call_exact": 17,
+          "stopped": 64,
+          "invalid": 0,
+          "n": 64,
+          "circuit_mismatches": 0
+        },
+        "language_ce": 3.6731347967964276,
+        "monitor": {
+          "success": 114,
+          "answer_ok": 139,
+          "call_exact": 117,
+          "stopped": 319,
+          "invalid": 0,
+          "n": 320,
+          "circuit_mismatches": 0
+        },
+        "panels": {
+          "family": {
+            "n": 192,
+            "success": 60,
+            "answer_ok": 71,
+            "call_exact": 60,
+            "stopped": 192,
+            "invalid": 0,
+            "by_calls": {
+              "4": {
+                "n": 64,
+                "success": 4
+              },
+              "2": {
+                "n": 64,
+                "success": 39
+              },
+              "3": {
+                "n": 64,
+                "success": 17
+              }
+            },
+            "gains": 29,
+            "losses": 7
+          },
+          "broad": {
+            "n": 128,
+            "success": 54,
+            "answer_ok": 68,
+            "call_exact": 57,
+            "stopped": 127,
+            "invalid": 0,
+            "by_calls": {
+              "2": {
+                "n": 42,
+                "success": 20
+              },
+              "3": {
+                "n": 31,
+                "success": 7
+              },
+              "1": {
+                "n": 30,
+                "success": 23
+              },
+              "4": {
+                "n": 19,
+                "success": 1
+              },
+              "0": {
+                "n": 6,
+                "success": 3
+              }
+            },
+            "gains": 8,
+            "losses": 7
+          }
+        }
+      },
+      "128": {
+        "iteration": 128,
+        "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family128-20261116/step_0128",
+        "tools": {
+          "success": 21,
+          "answer_ok": 29,
+          "call_exact": 21,
+          "stopped": 64,
+          "invalid": 0,
+          "n": 64,
+          "circuit_mismatches": 0
+        },
+        "language_ce": 3.671108145846218,
+        "monitor": {
+          "success": 118,
+          "answer_ok": 146,
+          "call_exact": 122,
+          "stopped": 319,
+          "invalid": 0,
+          "n": 320,
+          "circuit_mismatches": 0
+        },
+        "panels": {
+          "family": {
+            "n": 192,
+            "success": 63,
+            "answer_ok": 73,
+            "call_exact": 63,
+            "stopped": 191,
+            "invalid": 0,
+            "by_calls": {
+              "4": {
+                "n": 64,
+                "success": 6
+              },
+              "2": {
+                "n": 64,
+                "success": 42
+              },
+              "3": {
+                "n": 64,
+                "success": 15
+              }
+            },
+            "gains": 32,
+            "losses": 7
+          },
+          "broad": {
+            "n": 128,
+            "success": 55,
+            "answer_ok": 73,
+            "call_exact": 59,
+            "stopped": 128,
+            "invalid": 0,
+            "by_calls": {
+              "2": {
+                "n": 42,
+                "success": 21
+              },
+              "3": {
+                "n": 31,
+                "success": 6
+              },
+              "1": {
+                "n": 30,
+                "success": 24
+              },
+              "4": {
+                "n": 19,
+                "success": 1
+              },
+              "0": {
+                "n": 6,
+                "success": 3
+              }
+            },
+            "gains": 9,
+            "losses": 7
+          }
+        }
+      }
+    },
+    "updates_completed": 128,
+    "accepted_saturation_events": 0,
+    "backward_records": [
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        1,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        1,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        1,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        64,
+        2,
+        2,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        1,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        1,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        6,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        3,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        9,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        20,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        1,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        6,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        8,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        1,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        5,
+        0,
+        0
+      ],
+      [
+        64,
+        2,
+        24,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        1,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        10,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        2,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        1,
+        0,
+        0
+      ],
+      [
+        64,
+        2,
+        23,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        12,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        5,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        2,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        6,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        6,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        64,
+        2,
+        28,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        1,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        1,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        1,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        1,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        1,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        9,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        1,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        1,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        1,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        12,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        16,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        32,
+        1,
+        6,
+        0,
+        0
+      ]
+    ]
+  },
+  "controls": {
+    "retain": {
+      "path": "/Volumes/PRO-G40/Code/ternary/runs/m5c-retention-retain32-20261116",
+      "config": {
+        "command": "run",
+        "step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "data": "/Volumes/PRO-G40/Code/ternary/build/m5c_retention_chains_20261116",
+        "out": "/Volumes/PRO-G40/Code/ternary/runs/m5c-retention-retain32-20261116",
+        "decoder": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_gen_fused_profile",
+        "trainer": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_train_adaptive",
+        "updates": 32,
+        "resume": false,
+        "group": 4,
+        "graphs_per_update": 8,
+        "microbatch": 2,
+        "rollout_mode": "combined",
+        "skill_cache_mb": 32,
+        "trainer_mode": "resident",
+        "decoder_mode": "process",
+        "rollout_prefill": 64,
+        "checkpoint_every": 16,
+        "eval_every": 0,
+        "budget": 384,
+        "seed": 31,
+        "lr": 1677,
+        "trit_peak": null,
+        "initial_optimizer": "reset",
+        "gradient_divisor": 16,
+        "prefix_curriculum": 0.0,
+        "hint_weight": 0.5,
+        "policy_weight": 1.0,
+        "normalization": "group",
+        "replay": "/Volumes/PRO-G40/Code/ternary/data/next-pile/train.bin",
+        "replay_weight": 0.2,
+        "replay_length": 128,
+        "retention": "/Volumes/PRO-G40/Code/ternary/build/m5c_retention_20261116.json",
+        "retention_weight": 0.5,
+        "monitor": "/Volumes/PRO-G40/Code/ternary/build/m5c_retention_chains_20261116/id_development.json",
+        "language_valid": "/Volumes/PRO-G40/Code/ternary/data/next-pile/valid.bin",
+        "language_tokens": 32768,
+        "device": "gpu",
+        "initial_step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "objective": "group-mean REINFORCE + graph CE + language CE + optional retained-tool CE; forced positions excluded",
+        "skill_device": "CPU compiled C circuit executor",
+        "policy_device": "gpu"
+      },
+      "result": {
+        "baseline": {
+          "success": 19,
+          "answer_ok": 30,
+          "call_exact": 19,
+          "stopped": 63,
+          "invalid": 0,
+          "n": 64,
+          "circuit_mismatches": 0
+        },
+        "final": {
+          "success": 16,
+          "answer_ok": 29,
+          "call_exact": 16,
+          "stopped": 64,
+          "invalid": 0,
+          "n": 64,
+          "circuit_mismatches": 0
+        },
+        "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-retention-retain32-20261116/step_0032",
+        "baseline_language_ce": 3.674946732317038,
+        "final_language_ce": 3.674895358229156,
+        "language_pass": true,
+        "baseline_monitor": {
+          "success": 53,
+          "answer_ok": 70,
+          "call_exact": 58,
+          "stopped": 127,
+          "invalid": 0,
+          "n": 128,
+          "circuit_mismatches": 0
+        },
+        "final_monitor": {
+          "success": 56,
+          "answer_ok": 72,
+          "call_exact": 58,
+          "stopped": 127,
+          "invalid": 0,
+          "n": 128,
+          "circuit_mismatches": 0
+        },
+        "promoted": false,
+        "updates_completed": 32
+      },
+      "accepted_saturation_events": 0
+    },
+    "control": {
+      "path": "/Volumes/PRO-G40/Code/ternary/runs/m5c-retention-control32-20261116",
+      "config": {
+        "command": "run",
+        "step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "data": "/Volumes/PRO-G40/Code/ternary/build/m5c_retention_chains_20261116",
+        "out": "/Volumes/PRO-G40/Code/ternary/runs/m5c-retention-control32-20261116",
+        "decoder": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_gen_fused_profile",
+        "trainer": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_train_adaptive",
+        "updates": 32,
+        "resume": false,
+        "group": 4,
+        "graphs_per_update": 8,
+        "microbatch": 2,
+        "rollout_mode": "combined",
+        "skill_cache_mb": 32,
+        "trainer_mode": "resident",
+        "decoder_mode": "process",
+        "rollout_prefill": 64,
+        "checkpoint_every": 16,
+        "eval_every": 0,
+        "budget": 384,
+        "seed": 31,
+        "lr": 1677,
+        "trit_peak": null,
+        "initial_optimizer": "reset",
+        "gradient_divisor": 16,
+        "prefix_curriculum": 0.0,
+        "hint_weight": 0.5,
+        "policy_weight": 1.0,
+        "normalization": "group",
+        "replay": "/Volumes/PRO-G40/Code/ternary/data/next-pile/train.bin",
+        "replay_weight": 0.2,
+        "replay_length": 128,
+        "retention": "/Volumes/PRO-G40/Code/ternary/build/m5c_retention_20261116.json",
+        "retention_weight": 0.0,
+        "monitor": "/Volumes/PRO-G40/Code/ternary/build/m5c_retention_chains_20261116/id_development.json",
+        "language_valid": "/Volumes/PRO-G40/Code/ternary/data/next-pile/valid.bin",
+        "language_tokens": 32768,
+        "device": "gpu",
+        "initial_step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "objective": "group-mean REINFORCE + graph CE + language CE + optional retained-tool CE; forced positions excluded",
+        "skill_device": "CPU compiled C circuit executor",
+        "policy_device": "gpu"
+      },
+      "result": {
+        "baseline": {
+          "success": 19,
+          "answer_ok": 30,
+          "call_exact": 19,
+          "stopped": 63,
+          "invalid": 0,
+          "n": 64,
+          "circuit_mismatches": 0
+        },
+        "final": {
+          "success": 17,
+          "answer_ok": 27,
+          "call_exact": 17,
+          "stopped": 64,
+          "invalid": 0,
+          "n": 64,
+          "circuit_mismatches": 0
+        },
+        "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-retention-control32-20261116/step_0032",
+        "baseline_language_ce": 3.674946732317038,
+        "final_language_ce": 3.6741368036160877,
+        "language_pass": true,
+        "baseline_monitor": {
+          "success": 53,
+          "answer_ok": 70,
+          "call_exact": 58,
+          "stopped": 127,
+          "invalid": 0,
+          "n": 128,
+          "circuit_mismatches": 0
+        },
+        "final_monitor": {
+          "success": 62,
+          "answer_ok": 74,
+          "call_exact": 62,
+          "stopped": 128,
+          "invalid": 0,
+          "n": 128,
+          "circuit_mismatches": 0
+        },
+        "promoted": false,
+        "updates_completed": 32
+      },
+      "accepted_saturation_events": 0
+    }
+  },
+  "verification": {
+    "splits": {
+      "train": {
+        "documents": 3072,
+        "forced_tokens": 236582,
+        "max_teacher": 234
+      },
+      "id_development": {
+        "documents": 192,
+        "forced_tokens": 14875,
+        "max_teacher": 218
+      },
+      "id_final": {
+        "documents": 384,
+        "forced_tokens": 29599,
+        "max_teacher": 218
+      }
+    },
+    "seconds": 384.4806108750636,
+    "executor": "CPU C circuits; independent Python specs; teacher data validation, not model task evaluation"
+  },
+  "selection": {
+    "family_generalization": {
+      "first": 0,
+      "n": 192
+    },
+    "broad_retention": {
+      "first": 192,
+      "n": 128
+    },
+    "selection": "No net decline vs original M5c on broad128 or OOD64, language CE no more than+0.01; maximize family192 exact. Final384 remains unscored until selection."
+  },
+  "tests": {
+    "passed": 59,
+    "log": "/Volumes/PRO-G40/Code/ternary/build/m5c-retention-full-tests.log"
+  },
+  "analysis32": {
+    "base": {
+      "family": {
+        "n": 192,
+        "by_calls": {
+          "4": {
+            "n": 64,
+            "success": 2,
+            "reached": [
+              64,
+              58,
+              41,
+              10,
+              4
+            ],
+            "failed_at": {
+              "3": 31,
+              "2": 17,
+              "1": 6,
+              "4": 6,
+              "after_calls": 2
+            }
+          },
+          "2": {
+            "n": 64,
+            "success": 31,
+            "reached": [
+              64,
+              60,
+              36
+            ],
+            "failed_at": {
+              "2": 24,
+              "after_calls": 5,
+              "1": 4
+            }
+          },
+          "3": {
+            "n": 64,
+            "success": 5,
+            "reached": [
+              64,
+              52,
+              31,
+              5
+            ],
+            "failed_at": {
+              "3": 26,
+              "1": 12,
+              "2": 21
+            }
+          }
+        },
+        "failure_types": {
+          "wrong_call_args_or_operation": 91,
+          "early_stop": 49,
+          "wrong_answer_or_stop": 6,
+          "success": 38,
+          "wrong_tool": 7,
+          "extra_call": 1
+        }
+      },
+      "broad": {
+        "n": 128,
+        "by_calls": {
+          "2": {
+            "n": 42,
+            "success": 16,
+            "reached": [
+              42,
+              36,
+              22
+            ],
+            "failed_at": {
+              "after_calls": 6,
+              "2": 14,
+              "1": 6
+            }
+          },
+          "3": {
+            "n": 31,
+            "success": 7,
+            "reached": [
+              31,
+              24,
+              17,
+              9
+            ],
+            "failed_at": {
+              "3": 8,
+              "1": 7,
+              "2": 7,
+              "after_calls": 2
+            }
+          },
+          "1": {
+            "n": 30,
+            "success": 24,
+            "reached": [
+              30,
+              24
+            ],
+            "failed_at": {
+              "1": 6
+            }
+          },
+          "4": {
+            "n": 19,
+            "success": 1,
+            "reached": [
+              19,
+              16,
+              9,
+              6,
+              1
+            ],
+            "failed_at": {
+              "2": 7,
+              "1": 3,
+              "4": 5,
+              "3": 3
+            }
+          },
+          "0": {
+            "n": 6,
+            "success": 5,
+            "reached": [
+              6
+            ],
+            "failed_at": {
+              "after_calls": 1
+            }
+          }
+        },
+        "failure_types": {
+          "success": 53,
+          "wrong_answer_or_stop": 5,
+          "wrong_call_args_or_operation": 46,
+          "early_stop": 15,
+          "wrong_tool": 5,
+          "extra_call": 4
+        }
+      }
+    },
+    "step32": {
+      "family": {
+        "n": 192,
+        "by_calls": {
+          "4": {
+            "n": 64,
+            "success": 2,
+            "reached": [
+              64,
+              58,
+              39,
+              6,
+              2
+            ],
+            "failed_at": {
+              "3": 33,
+              "2": 19,
+              "1": 6,
+              "4": 4
+            }
+          },
+          "2": {
+            "n": 64,
+            "success": 39,
+            "reached": [
+              64,
+              59,
+              39
+            ],
+            "failed_at": {
+              "2": 20,
+              "1": 5
+            }
+          },
+          "3": {
+            "n": 64,
+            "success": 8,
+            "reached": [
+              64,
+              56,
+              31,
+              8
+            ],
+            "failed_at": {
+              "3": 23,
+              "1": 8,
+              "2": 25
+            }
+          }
+        },
+        "failure_types": {
+          "wrong_call_args_or_operation": 90,
+          "early_stop": 42,
+          "success": 49,
+          "wrong_tool": 11
+        }
+      },
+      "broad": {
+        "n": 128,
+        "by_calls": {
+          "2": {
+            "n": 42,
+            "success": 19,
+            "reached": [
+              42,
+              35,
+              21
+            ],
+            "failed_at": {
+              "2": 14,
+              "1": 7,
+              "after_calls": 2
+            }
+          },
+          "3": {
+            "n": 31,
+            "success": 8,
+            "reached": [
+              31,
+              24,
+              18,
+              9
+            ],
+            "failed_at": {
+              "3": 9,
+              "2": 6,
+              "1": 7,
+              "after_calls": 1
+            }
+          },
+          "1": {
+            "n": 30,
+            "success": 24,
+            "reached": [
+              30,
+              24
+            ],
+            "failed_at": {
+              "1": 6
+            }
+          },
+          "4": {
+            "n": 19,
+            "success": 1,
+            "reached": [
+              19,
+              17,
+              11,
+              7,
+              1
+            ],
+            "failed_at": {
+              "2": 6,
+              "4": 6,
+              "3": 4,
+              "1": 2
+            }
+          },
+          "0": {
+            "n": 6,
+            "success": 5,
+            "reached": [
+              6
+            ],
+            "failed_at": {
+              "after_calls": 1
+            }
+          }
+        },
+        "failure_types": {
+          "success": 57,
+          "wrong_call_args_or_operation": 48,
+          "early_stop": 14,
+          "wrong_tool": 5,
+          "extra_call": 3,
+          "wrong_answer_or_stop": 1
+        }
+      }
+    },
+    "training": {
+      "2": {
+        "groups": 85,
+        "attempts": 340,
+        "success": 99,
+        "no_success_groups": 41,
+        "zero_advantage_groups": 29,
+        "max_prefix": {
+          "1": 26,
+          "2": 52,
+          "0": 7
+        }
+      },
+      "3": {
+        "groups": 82,
+        "attempts": 328,
+        "success": 17,
+        "no_success_groups": 68,
+        "zero_advantage_groups": 14,
+        "max_prefix": {
+          "2": 37,
+          "3": 18,
+          "1": 25,
+          "0": 2
+        }
+      },
+      "4": {
+        "groups": 89,
+        "attempts": 356,
+        "success": 0,
+        "no_success_groups": 89,
+        "zero_advantage_groups": 25,
+        "max_prefix": {
+          "2": 37,
+          "3": 15,
+          "1": 31,
+          "0": 6
+        }
+      }
+    }
+  },
+  "latest_result_lowering": {
+    "status": "completed matched 32-update pilot; failed selection; no continuation or final scoring",
+    "root": "/Volumes/PRO-G40/Code/ternary/build/m5c_graph_families_latest_20261116",
+    "equivalence": {
+      "source": "/Volumes/PRO-G40/Code/ternary/build/m5c_graph_families_20261116",
+      "changed_written_reference_tokens": {
+        "train": 6848,
+        "test": 0,
+        "id_development": 428,
+        "id_final": 856
+      },
+      "unchanged": "All prompts, resolved calls, values, assignments, keys, shapes, masks, lengths and forced tokens; monitors copied unchanged. The same final cases remain reserved; this is not a new final set."
+    },
+    "verification": {
+      "splits": {
+        "train": {
+          "documents": 3072,
+          "forced_tokens": 236582,
+          "max_teacher": 234
+        },
+        "id_development": {
+          "documents": 192,
+          "forced_tokens": 14875,
+          "max_teacher": 218
+        },
+        "id_final": {
+          "documents": 384,
+          "forced_tokens": 29599,
+          "max_teacher": 218
+        }
+      },
+      "seconds": 296.9115103749791,
+      "executor": "CPU C circuits; independent Python specs; teacher data validation, not model task evaluation"
+    },
+    "environment": {
+      "TERN_DEVICE": "cpu",
+      "TERN_NO_GPU": "1"
+    },
+    "tests": {
+      "passed": 12,
+      "scope": "graph/curriculum CPU tests, excluding old dense net/spec test; complete actualC lowered corpus verification separately"
+    },
+    "run": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family-latest128-20261116",
+    "summary": {
+      "iteration": 32,
+      "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family-latest128-20261116/step_0032",
+      "tools": {
+        "success": 16,
+        "answer_ok": 25,
+        "call_exact": 16,
+        "stopped": 64,
+        "invalid": 0,
+        "n": 64,
+        "circuit_mismatches": 0
+      },
+      "language_ce": 3.6733386348201136,
+      "monitor": {
+        "success": 93,
+        "answer_ok": 116,
+        "call_exact": 96,
+        "stopped": 317,
+        "invalid": 0,
+        "n": 320,
+        "circuit_mismatches": 0
+      }
+    },
+    "updates_completed": 32,
+    "family_success": 40,
+    "broad_success": 53,
+    "config": {
+      "command": "run",
+      "step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+      "data": "/Volumes/PRO-G40/Code/ternary/build/m5c_graph_families_latest_20261116",
+      "out": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family-latest128-20261116",
+      "decoder": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_gen_fused_profile",
+      "trainer": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_train_adaptive",
+      "updates": 128,
+      "resume": false,
+      "group": 4,
+      "graphs_per_update": 8,
+      "microbatch": 2,
+      "rollout_mode": "combined",
+      "skill_cache_mb": 32,
+      "trainer_mode": "resident",
+      "decoder_mode": "process",
+      "rollout_prefill": 64,
+      "checkpoint_every": 16,
+      "eval_every": 32,
+      "budget": 384,
+      "train_budget": 256,
+      "stop_after": 32,
+      "seed": 31,
+      "lr": 1677,
+      "trit_peak": null,
+      "initial_optimizer": "preserve",
+      "gradient_divisor": 16,
+      "prefix_curriculum": 0.0,
+      "hint_weight": 0.5,
+      "policy_weight": 1.0,
+      "normalization": "group",
+      "replay": "/Volumes/PRO-G40/Code/ternary/data/next-pile/train.bin",
+      "replay_weight": 0.2,
+      "replay_length": 128,
+      "retention": "/Volumes/PRO-G40/Code/ternary/build/m5c_retention_20261116.json",
+      "retention_weight": 0.0,
+      "monitor": "/Volumes/PRO-G40/Code/ternary/build/m5c_graph_families_20261116/combined_monitor.json",
+      "language_valid": "/Volumes/PRO-G40/Code/ternary/data/next-pile/valid.bin",
+      "language_tokens": 32768,
+      "device": "gpu",
+      "initial_step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+      "objective": "group-mean REINFORCE + graph CE + language CE + optional retained-tool CE; forced positions excluded",
+      "skill_device": "CPU compiled C circuit executor",
+      "policy_device": "gpu"
+    },
+    "accepted_saturation_events": 0
+  },
+  "final_evaluation": {
+    "selection": {
+      "rule": "Broad128/OOD64 no net decline; languageCE <=base+.01; maximum family192 exact, earliest on tie",
+      "variants": [
+        {
+          "label": "original",
+          "step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+          "iteration": 0,
+          "family": 38,
+          "broad": 53,
+          "ood": 19,
+          "ce": 3.674946732317038,
+          "eligible": true
+        },
+        {
+          "label": "step_0032",
+          "step": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family128-20261116/step_0032",
+          "iteration": 32,
+          "family": 49,
+          "broad": 57,
+          "ood": 20,
+          "ce": 3.67628390507078,
+          "eligible": true
+        },
+        {
+          "label": "step_0064",
+          "step": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family128-20261116/step_0064",
+          "iteration": 64,
+          "family": 50,
+          "broad": 54,
+          "ood": 18,
+          "ce": 3.6735274017154227,
+          "eligible": false
+        },
+        {
+          "label": "step_0096",
+          "step": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family128-20261116/step_0096",
+          "iteration": 96,
+          "family": 60,
+          "broad": 54,
+          "ood": 17,
+          "ce": 3.6731347967964276,
+          "eligible": false
+        },
+        {
+          "label": "step_0128",
+          "step": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family128-20261116/step_0128",
+          "iteration": 128,
+          "family": 63,
+          "broad": 55,
+          "ood": 21,
+          "ce": 3.671108145846218,
+          "eligible": true
+        },
+        {
+          "label": "latest_step_0032",
+          "step": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family-latest128-20261116/step_0032",
+          "iteration": 32,
+          "family": 40,
+          "broad": 53,
+          "ood": 16,
+          "ce": 3.6733386348201136,
+          "eligible": false
+        }
+      ],
+      "selected": {
+        "label": "step_0128",
+        "step": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family128-20261116/step_0128",
+        "iteration": 128,
+        "family": 63,
+        "broad": 55,
+        "ood": 21,
+        "ce": 3.671108145846218,
+        "eligible": true
+      }
+    },
+    "panels": {
+      "family/id_final.json": {
+        "path": "/Volumes/PRO-G40/Code/ternary/build/m5c_graph_families_20261116/id_final.json",
+        "n": 384,
+        "sha256": "e188a0b641a2c3380a2972c1c1df60094eff301b951921468abad31e229cdd3f"
+      },
+      "broad/id_final.json": {
+        "path": "/Volumes/PRO-G40/Code/ternary/build/m5c_retention_chains_20261116/id_final.json",
+        "n": 256,
+        "sha256": "4adaef68f377bdf05266a3f3513328de8c50b2b6f7e5d128dc51f1fa23bf62bb"
+      },
+      "broad/ood_final.json": {
+        "path": "/Volumes/PRO-G40/Code/ternary/build/m5c_retention_chains_20261116/ood_final.json",
+        "n": 512,
+        "sha256": "3d4fe135823561eef1f555ccaf17cb5d4b99443a3aefb3cdfd23566977a7f599"
+      }
+    },
+    "evaluation_budget": 512,
+    "results": {
+      "family_id_final": {
+        "original": {
+          "success": 76,
+          "answer_ok": 95,
+          "call_exact": 82,
+          "stopped": 380,
+          "invalid": 0,
+          "n": 384,
+          "circuit_mismatches": 0
+        },
+        "selected": {
+          "success": 119,
+          "answer_ok": 140,
+          "call_exact": 120,
+          "stopped": 384,
+          "invalid": 0,
+          "n": 384,
+          "circuit_mismatches": 0
+        },
+        "paired": {
+          "gains": 53,
+          "losses": 10,
+          "delta_pp": 11.197916666666668,
+          "ci95_pp": [
+            5.46875,
+            17.1875
+          ],
+          "interval_unit": "family-cluster bootstrap,48 clusters; conditional on generated panel, not independent training seeds"
+        },
+        "by_calls": {
+          "2": {
+            "n": 128,
+            "original": 66,
+            "selected": 85
+          },
+          "3": {
+            "n": 128,
+            "original": 8,
+            "selected": 26
+          },
+          "4": {
+            "n": 128,
+            "original": 2,
+            "selected": 8
+          }
+        }
+      },
+      "broad_id_final": {
+        "original": {
+          "success": 106,
+          "answer_ok": 144,
+          "call_exact": 114,
+          "stopped": 255,
+          "invalid": 0,
+          "n": 256,
+          "circuit_mismatches": 0
+        },
+        "selected": {
+          "success": 115,
+          "answer_ok": 155,
+          "call_exact": 121,
+          "stopped": 255,
+          "invalid": 0,
+          "n": 256,
+          "circuit_mismatches": 0
+        },
+        "paired": {
+          "gains": 22,
+          "losses": 13,
+          "delta_pp": 3.515625,
+          "ci95_pp": [
+            -0.8403361344537815,
+            8.076923076923077
+          ],
+          "interval_unit": "shape-cluster bootstrap,215 clusters; conditional on generated panel, not independent training seeds"
+        },
+        "by_calls": {
+          "0": {
+            "n": 6,
+            "original": 4,
+            "selected": 4
+          },
+          "1": {
+            "n": 70,
+            "original": 54,
+            "selected": 58
+          },
+          "2": {
+            "n": 61,
+            "original": 33,
+            "selected": 33
+          },
+          "3": {
+            "n": 73,
+            "original": 13,
+            "selected": 17
+          },
+          "4": {
+            "n": 46,
+            "original": 2,
+            "selected": 3
+          }
+        }
+      },
+      "broad_ood_final": {
+        "original": {
+          "success": 135,
+          "answer_ok": 216,
+          "call_exact": 137,
+          "stopped": 506,
+          "invalid": 1,
+          "n": 512,
+          "circuit_mismatches": 0
+        },
+        "selected": {
+          "success": 142,
+          "answer_ok": 204,
+          "call_exact": 144,
+          "stopped": 508,
+          "invalid": 0,
+          "n": 512,
+          "circuit_mismatches": 0
+        },
+        "paired": {
+          "gains": 18,
+          "losses": 11,
+          "delta_pp": 1.3671875,
+          "ci95_pp": [
+            -1.3071895424836601,
+            3.6217303822937628
+          ],
+          "interval_unit": "shape-cluster bootstrap,363 clusters; conditional on generated panel, not independent training seeds"
+        },
+        "by_calls": {
+          "1": {
+            "n": 127,
+            "original": 90,
+            "selected": 88
+          },
+          "2": {
+            "n": 156,
+            "original": 38,
+            "selected": 41
+          },
+          "3": {
+            "n": 143,
+            "original": 6,
+            "selected": 11
+          },
+          "4": {
+            "n": 86,
+            "original": 1,
+            "selected": 2
+          }
+        }
+      }
+    },
+    "complete": true,
+    "promoted": false,
+    "root": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family-final-20261116",
+    "evaluation_protocol": {
+      "budget": 512,
+      "reason": "One reserved OOD teacher needs388tokens; budget512fits all gold traces. Set before any reserved model scoring; both models/panels use same budget."
+    },
+    "posthoc_answer_audit": {
+      "scope": "Post-hoc error attribution only; frozen primary exact-chain metrics and selected checkpoint unchanged",
+      "answer_changes": {
+        "gain": 18,
+        "gain/calls4": 2,
+        "loss": 30,
+        "loss/calls4": 8,
+        "loss/previous_answer_without_exact_calls": 20,
+        "gain/calls3": 7,
+        "loss/calls2": 10,
+        "loss/previous_full_success": 10,
+        "gain/calls2": 8,
+        "loss/calls3": 8,
+        "loss/calls1": 4,
+        "gain/calls1": 1
+      }
+    }
+  },
+  "limitations": [
+    "No matched auxiliary-only control: improvement cannot be attributed specifically to RL.",
+    "Four-call family final exact success remains8/128.",
+    "OOD final answer correctness declines216/512 to204/512 despite exact completion135/512 to142/512.",
+    "Graph training/inference uses full M5c on Metal with six CPU C compiled circuits; no all-skill/actor/browser claim.",
+    "Frozen final panels are now consumed and cannot be used for future checkpoint selection."
+  ],
+  "native_workflow_retention": {
+    "selection": {
+      "rule": "Broad128/OOD64 no net decline; languageCE <=base+.01; maximum family192 exact, earliest on tie",
+      "variants": [
+        {
+          "label": "original",
+          "step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+          "iteration": 0,
+          "family": 38,
+          "broad": 53,
+          "ood": 19,
+          "ce": 3.674946732317038,
+          "eligible": true
+        },
+        {
+          "label": "step_0032",
+          "step": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family128-20261116/step_0032",
+          "iteration": 32,
+          "family": 49,
+          "broad": 57,
+          "ood": 20,
+          "ce": 3.67628390507078,
+          "eligible": true
+        },
+        {
+          "label": "step_0064",
+          "step": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family128-20261116/step_0064",
+          "iteration": 64,
+          "family": 50,
+          "broad": 54,
+          "ood": 18,
+          "ce": 3.6735274017154227,
+          "eligible": false
+        },
+        {
+          "label": "step_0096",
+          "step": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family128-20261116/step_0096",
+          "iteration": 96,
+          "family": 60,
+          "broad": 54,
+          "ood": 17,
+          "ce": 3.6731347967964276,
+          "eligible": false
+        },
+        {
+          "label": "step_0128",
+          "step": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family128-20261116/step_0128",
+          "iteration": 128,
+          "family": 63,
+          "broad": 55,
+          "ood": 21,
+          "ce": 3.671108145846218,
+          "eligible": true
+        },
+        {
+          "label": "latest_step_0032",
+          "step": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family-latest128-20261116/step_0032",
+          "iteration": 32,
+          "family": 40,
+          "broad": 53,
+          "ood": 16,
+          "ce": 3.6733386348201136,
+          "eligible": false
+        }
+      ],
+      "selected": {
+        "label": "step_0128",
+        "step": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family128-20261116/step_0128",
+        "iteration": 128,
+        "family": 63,
+        "broad": 55,
+        "ood": 21,
+        "ce": 3.671108145846218,
+        "eligible": true
+      }
+    },
+    "results": {
+      "baseline": {
+        "cases": 20,
+        "successes": {
+          "operation_multiset": 1,
+          "operation_order": 1,
+          "call_count": 2,
+          "arguments": 1,
+          "results": 1,
+          "binding_requirements": 2,
+          "successful_tickets": 1,
+          "workflow": 1,
+          "stop": 19,
+          "budget": 20
+        },
+        "fs": {
+          "n": 12,
+          "workflow": 0
+        },
+        "binding": {
+          "n": 8,
+          "workflow": 1
+        },
+        "successful_case_ids": [
+          "bind_add_mul_47"
+        ],
+        "status_counts": {
+          "completed": 19,
+          "protocol_blocked": 1
+        },
+        "v1_successes": {
+          "operation_multiset": 0,
+          "operation_order": 0,
+          "call_count": 6,
+          "arguments": 0,
+          "results": 0,
+          "binding_requirements": 1,
+          "successful_tickets": 5,
+          "workflow": 0,
+          "stop": 19,
+          "budget": 20
+        }
+      },
+      "candidate": {
+        "cases": 20,
+        "successes": {
+          "operation_multiset": 2,
+          "operation_order": 2,
+          "call_count": 4,
+          "arguments": 2,
+          "results": 2,
+          "binding_requirements": 3,
+          "successful_tickets": 3,
+          "workflow": 2,
+          "stop": 19,
+          "budget": 20
+        },
+        "fs": {
+          "n": 12,
+          "workflow": 0
+        },
+        "binding": {
+          "n": 8,
+          "workflow": 2
+        },
+        "successful_case_ids": [
+          "bind_add_mul_36",
+          "bind_add_mul_47"
+        ],
+        "status_counts": {
+          "completed": 19,
+          "protocol_blocked": 1
+        },
+        "v1_successes": {
+          "operation_multiset": 0,
+          "operation_order": 0,
+          "call_count": 6,
+          "arguments": 0,
+          "results": 0,
+          "binding_requirements": 2,
+          "successful_tickets": 5,
+          "workflow": 0,
+          "stop": 19,
+          "budget": 20
+        }
+      }
+    },
+    "scope": "20 fresh prompt-only actual nativeMetal model-selected workflows; no actor/provider invocation coverage",
+    "scorer_version": 2,
+    "scorer_sha256": "fcbce4c5f2ec55685025468c9e9d40d8ccb2fa1fb2eef226f1ba631be4c1dbe2",
+    "v1_preserved": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family-workflow-retention-20261116/result.v1.json",
+    "correction": "Exclude only optional successful terminal-verified echo.copy_latest companions from requested operations; retain raw actions, all ticket success, budgets and stops. Same frozen traces, no new model runs.",
+    "root": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family-workflow-retention-20261116",
+    "plan": {
+      "selection": {
+        "rule": "Broad128/OOD64 no net decline; languageCE <=base+.01; maximum family192 exact, earliest on tie",
+        "variants": [
+          {
+            "label": "original",
+            "step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+            "iteration": 0,
+            "family": 38,
+            "broad": 53,
+            "ood": 19,
+            "ce": 3.674946732317038,
+            "eligible": true
+          },
+          {
+            "label": "step_0032",
+            "step": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family128-20261116/step_0032",
+            "iteration": 32,
+            "family": 49,
+            "broad": 57,
+            "ood": 20,
+            "ce": 3.67628390507078,
+            "eligible": true
+          },
+          {
+            "label": "step_0064",
+            "step": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family128-20261116/step_0064",
+            "iteration": 64,
+            "family": 50,
+            "broad": 54,
+            "ood": 18,
+            "ce": 3.6735274017154227,
+            "eligible": false
+          },
+          {
+            "label": "step_0096",
+            "step": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family128-20261116/step_0096",
+            "iteration": 96,
+            "family": 60,
+            "broad": 54,
+            "ood": 17,
+            "ce": 3.6731347967964276,
+            "eligible": false
+          },
+          {
+            "label": "step_0128",
+            "step": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family128-20261116/step_0128",
+            "iteration": 128,
+            "family": 63,
+            "broad": 55,
+            "ood": 21,
+            "ce": 3.671108145846218,
+            "eligible": true
+          },
+          {
+            "label": "latest_step_0032",
+            "step": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family-latest128-20261116/step_0032",
+            "iteration": 32,
+            "family": 40,
+            "broad": 53,
+            "ood": 16,
+            "ce": 3.6733386348201136,
+            "eligible": false
+          }
+        ],
+        "selected": {
+          "label": "step_0128",
+          "step": "/Volumes/PRO-G40/Code/ternary/runs/m5c-family128-20261116/step_0128",
+          "iteration": 128,
+          "family": 63,
+          "broad": 55,
+          "ood": 21,
+          "ce": 3.671108145846218,
+          "eligible": true
+        }
+      },
+      "data": "/Volumes/PRO-G40/Code/ternary/build/stage1/heldout_fs_binding_20261116",
+      "package": "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116",
+      "pins": {
+        "experiments/tryte_hnet/run_aligned.py": "8ac7ac1c2e364b131e98f24b6374e6b65d5262b90594c96ac7c2f0d4e60555b4",
+        "scripts/stage1_score_workflows.py": "ec7e8b7d2c7ff34c5be35ae41f71846eb868fc8177d0d7b145cdaaef31bfe116",
+        "build/tryte_hnet_baseline_workflow_partial": "527c32c4f207621f8314ec3d8bb40ad6abbf2d5e2c523f6f9eab30874bf8b6d8"
+      },
+      "blocks": 5,
+      "event_budget": 128
+    },
+    "trace_and_ledger_hashes_status_budgets_unchanged_on_rescore": true,
+    "scorer_tests_passed": 8
+  }
+}

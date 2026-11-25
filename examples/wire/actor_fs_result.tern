@@ -1,0 +1,158 @@
+# fs64-common-v1 native returns -> protected ordinary-byte token result bodies.
+# No host conversion. The filesystem is actor-private in-memory state, not disk.
+import wire as W
+import actor_control as C
+
+type Collector = { c: W.Circuit,inputs: list[int],outputs: list[int],size: int }
+fn text(c: W.Circuit,chars: list[int],condition: int,value: str,byte_ids: list[int]) {
+    assert(len(value) <= len(chars),"FS result chunk bound")
+    for j in 0..len(value) { C.set_if(c,chars,j,condition,C.kon(c,byte_ids[value[j]])) }
+}
+# State active,length,actor,epoch,ticket,error,terminal,op,mode,items,last_index,path_bytes.
+# Tail event(open0/token1/finish2/cancel3),role,actor,epoch,ticket,token,
+# terminal_cap,status,post_force,grant,op,terminal_error. Writes stay private until ready1.
+# Output state + count,offset,32 token IDs,ready,frame,length,end,role,app_error.
+fn build(lo: int,byte_ids: list[int],actor_lo: int,capacity: int,actors: int,max_ticket: int) -> Collector {
+    assert(len(byte_ids) == 256 & capacity >= 32 & actors > 0 & max_ticket > 0,"FS result profile")
+    let c = W.w_new()
+    let n = 12
+    let x: list[int] = []
+    for i in 0..n+12 { push(x,W.w_input(c)) }
+    let out: list[int] = []
+    for i in 0..n { push(out,x[i]) }
+    let zero = C.kon(c,0)
+    let one = C.kon(c,1)
+    let event = x[n]
+    let native = x[n+5]
+    let scope = C.band(c,C.eqk(c,x[n+9],1),C.band(c,W.w_eq(c,x[n+2],x[2]),
+        C.band(c,W.w_eq(c,x[n+3],x[3]),C.band(c,W.w_eq(c,x[n+4],x[4]),W.w_eq(c,x[n+10],x[7])))))
+    let open = C.band(c,C.eqk(c,event,0),C.band(c,C.eqk(c,x[0],0),C.band(c,C.eqk(c,x[n+9],1),
+        C.band(c,W.w_ge(c,x[n+2],zero),C.band(c,W.w_lt(c,x[n+2],C.kon(c,actors)),
+        C.band(c,W.w_ge(c,x[n+3],one),C.band(c,W.w_le(c,x[n+3],C.kon(c,4294967295)),
+        C.band(c,W.w_ge(c,x[n+4],one),C.band(c,W.w_le(c,x[n+4],C.kon(c,max_ticket)),
+        C.band(c,W.w_ge(c,x[n+10],zero),W.w_le(c,x[n+10],C.kon(c,3))))))))))))
+    let values = [one,zero,x[n+2],x[n+3],x[n+4],zero,zero,x[n+10],zero,zero,C.kon(c,-1),zero]
+    for j in 0..n { C.set_if(c,out,j,open,values[j]) }
+    let token_source = C.band(c,C.eqk(c,event,1),C.band(c,C.eqk(c,x[0],1),C.band(c,scope,C.eqk(c,x[n+1],1))))
+    let token = C.band(c,token_source,C.eqk(c,x[6],0))
+    let op_write = C.eqk(c,x[7],0)
+    let op_read = C.eqk(c,x[7],1)
+    let op_list = C.eqk(c,x[7],2)
+    let op_delete = C.eqk(c,x[7],3)
+    let body = C.eqk(c,x[8],1)
+    let byte = C.kon(c,-1)
+    for b in 0..256 { byte = C.choose(c,C.eqk(c,native,byte_ids[b]),C.kon(c,b),byte) }
+    let is_byte = W.w_ge(c,byte,zero)
+    let read_data = C.band(c,op_read,C.band(c,C.inv(c,body),C.eqk(c,native,lo+6)))
+    let read_byte = C.band(c,op_read,C.band(c,body,is_byte))
+    let read_done = C.band(c,op_read,C.band(c,body,C.eqk(c,native,lo+7)))
+    let list_byte = C.band(c,op_list,C.band(c,body,C.band(c,is_byte,W.w_lt(c,x[11],C.kon(c,64)))))
+    let list_done = C.band(c,op_list,C.band(c,C.eqk(c,native,lo+7),
+        C.bor(c,C.eqk(c,x[9],0),W.w_gt(c,x[11],zero))))
+    let missing = C.band(c,C.bor(c,op_read,op_delete),C.band(c,C.inv(c,body),C.eqk(c,native,lo+8)))
+    let failed = C.eqk(c,native,lo+9)
+    let chars: list[int] = []
+    for j in 0..32 { push(chars,zero) }
+    let count = zero
+    let ack = zero
+    let item = zero
+    for i in 0..32 {
+        let fresh = C.band(c,op_write,C.eqk(c,native,lo+10+i))
+        let saved = C.band(c,op_write,C.eqk(c,native,lo+42+i))
+        let deleted = C.band(c,op_delete,C.eqk(c,native,lo+107+i))
+        for candidate in [(fresh,"new:"+str(i)),(saved,"ok:"+str(i)),(deleted,"deleted:"+str(i))] {
+            text(c,chars,candidate.0,candidate.1,byte_ids)
+            count = C.choose(c,candidate.0,C.kon(c,len(candidate.1)),count)
+            ack = C.bor(c,ack,candidate.0)
+        }
+        let ordered = C.band(c,W.w_gt(c,C.kon(c,i),x[10]),C.band(c,W.w_lt(c,x[9],C.kon(c,32)),
+            C.bor(c,C.eqk(c,x[9],0),W.w_gt(c,x[11],zero))))
+        let begin = C.band(c,op_list,C.band(c,C.eqk(c,native,lo+74+i),ordered))
+        let first = C.band(c,begin,C.eqk(c,x[9],0))
+        let next = C.band(c,begin,C.inv(c,C.eqk(c,x[9],0)))
+        let initial = "[{\"index\":"+str(i)+",\"path\":\""
+        let following = "\"},{\"index\":"+str(i)+",\"path\":\""
+        text(c,chars,first,initial,byte_ids)
+        text(c,chars,next,following,byte_ids)
+        count = C.choose(c,first,C.kon(c,len(initial)),C.choose(c,next,C.kon(c,len(following)),count))
+        item = C.bor(c,item,begin)
+        C.set_if(c,out,10,C.band(c,token,begin),C.kon(c,i))
+    }
+    # JSON path escaping uses exact bytes: quote/backslash -> two bytes;
+    # control bytes including NUL -> \u00HH; valid non-ASCII UTF8 is unchanged.
+    let slash = C.bor(c,C.eqk(c,byte,34),C.eqk(c,byte,92))
+    let control = C.band(c,W.w_ge(c,byte,zero),W.w_lt(c,byte,C.kon(c,32)))
+    let escaped = C.choose(c,control,C.kon(c,6),C.choose(c,slash,C.kon(c,2),one))
+    let low = C.kon(c,byte_ids[48])
+    let hex = "0123456789abcdef"
+    for b in 0..16 { low = C.choose(c,C.bor(c,C.eqk(c,byte,b),C.eqk(c,byte,b+16)),C.kon(c,byte_ids[hex[b]]),low) }
+    let byte_chars = [C.choose(c,C.bor(c,control,slash),C.kon(c,byte_ids[92]),native),
+        C.choose(c,control,C.kon(c,byte_ids[117]),native),C.kon(c,byte_ids[48]),C.kon(c,byte_ids[48]),
+        C.choose(c,W.w_ge(c,byte,C.kon(c,16)),C.kon(c,byte_ids[49]),C.kon(c,byte_ids[48])),low]
+    for j in 0..6 { C.set_if(c,chars,j,list_byte,byte_chars[j]) }
+    count = C.choose(c,list_byte,escaped,count)
+    C.set_if(c,chars,0,read_byte,native)
+    count = C.choose(c,read_byte,one,count)
+    let empty_list = C.band(c,list_done,C.eqk(c,x[9],0))
+    text(c,chars,empty_list,"[]",byte_ids)
+    text(c,chars,C.band(c,list_done,C.inv(c,C.eqk(c,x[9],0))),"\"}]",byte_ids)
+    count = C.choose(c,list_done,C.choose(c,C.eqk(c,x[9],0),C.kon(c,2),C.kon(c,3)),count)
+    let recognized = zero
+    for flag in [ack,item,read_data,read_byte,read_done,list_byte,list_done,missing,failed] { recognized = C.bor(c,recognized,flag) }
+    let clean = C.eqk(c,x[5],0)
+    let bounded = W.w_le(c,W.w_add(c,x[1],count),C.kon(c,capacity))
+    let append = C.band(c,token,C.band(c,clean,C.band(c,W.w_gt(c,count,zero),bounded)))
+    C.set_if(c,out,1,append,W.w_add(c,x[1],count))
+    C.set_if(c,out,5,C.band(c,token,C.band(c,clean,C.inv(c,recognized))),one)
+    C.set_if(c,out,5,C.band(c,token_source,C.band(c,clean,C.inv(c,C.eqk(c,x[6],0)))),one)
+    C.set_if(c,out,5,C.band(c,token,C.band(c,clean,C.band(c,W.w_gt(c,count,zero),C.inv(c,bounded)))),C.kon(c,2))
+    C.set_if(c,out,5,C.band(c,token,C.band(c,clean,failed)),C.kon(c,4))
+    C.set_if(c,out,5,C.band(c,token,C.band(c,clean,missing)),C.kon(c,5))
+    C.set_if(c,out,8,C.band(c,token,C.bor(c,read_data,item)),one)
+    C.set_if(c,out,9,C.band(c,token,item),W.w_addk(c,x[9],1))
+    C.set_if(c,out,11,C.band(c,token,item),zero)
+    C.set_if(c,out,11,C.band(c,token,list_byte),W.w_addk(c,x[11],1))
+    C.set_if(c,out,6,C.band(c,token,C.bor(c,missing,C.bor(c,ack,C.bor(c,read_done,list_done)))),one)
+    C.set_if(c,out,6,C.band(c,token,failed),C.kon(c,2))
+    let native_terminal = C.band(c,W.w_eq(c,x[n+7],x[6]),
+        C.band(c,W.w_ge(c,x[6],one),W.w_le(c,x[6],C.kon(c,2))))
+    # Canonical FS frontend aborts drain their reset internally. Their actual
+    # consumed terminal event can therefore arrive without a visible ERR token.
+    let frontend_error = C.band(c,C.eqk(c,x[n+7],2),C.band(c,
+        W.w_ge(c,x[n+11],C.kon(c,100)),W.w_le(c,x[n+11],C.kon(c,106))))
+    let finish = C.band(c,C.eqk(c,event,2),C.band(c,C.eqk(c,x[0],1),C.band(c,scope,
+        C.band(c,C.eqk(c,x[n+1],1),C.band(c,C.eqk(c,x[n+6],0),C.band(c,C.eqk(c,x[n+8],0),
+        C.bor(c,native_terminal,frontend_error)))))))
+    let cancel = C.band(c,C.eqk(c,event,3),C.band(c,C.eqk(c,x[0],1),
+        C.band(c,W.w_eq(c,x[n+2],x[2]),W.w_eq(c,x[n+3],x[3]))))
+    C.set_if(c,out,0,C.bor(c,finish,cancel),zero)
+    let failure_code = C.choose(c,C.band(c,frontend_error,clean),
+        C.choose(c,C.eqk(c,x[n+11],106),C.kon(c,6),C.kon(c,4)),x[5])
+    let successful = C.eqk(c,failure_code,0)
+    C.set_if(c,out,5,C.band(c,finish,frontend_error),failure_code)
+    C.set_if(c,out,6,C.band(c,finish,frontend_error),C.kon(c,2))
+    let failure = C.band(c,finish,C.inv(c,successful))
+    let error_count = C.kon(c,15)
+    text(c,chars,failure,"native_protocol",byte_ids)
+    for err in [(2,"result_budget"),(4,"filesystem_error"),(5,"not_found"),(6,"tool_history_budget")] {
+        let selected = C.band(c,failure,C.eqk(c,failure_code,err.0))
+        text(c,chars,selected,err.1,byte_ids)
+        error_count = C.choose(c,selected,C.kon(c,len(err.1)),error_count)
+    }
+    let write_count = C.choose(c,failure,error_count,C.choose(c,append,count,zero))
+    let write_offset = C.choose(c,failure,zero,x[1])
+    push(out,write_count);push(out,write_offset)
+    for value in chars { push(out,value) }
+    let length = C.choose(c,failure,error_count,x[1])
+    C.set_if(c,out,1,failure,error_count)
+    push(out,finish)
+    push(out,C.choose(c,successful,C.kon(c,actor_lo+10),C.kon(c,actor_lo+11)))
+    push(out,C.choose(c,finish,length,zero))
+    push(out,C.kon(c,actor_lo+9))
+    push(out,C.kon(c,7))
+    let code = C.choose(c,successful,zero,C.kon(c,125))
+    for err in [(2,126),(4,127),(5,128),(6,130)] { code = C.choose(c,C.eqk(c,failure_code,err.0),C.kon(c,err.1),code) }
+    push(out,C.choose(c,finish,code,zero))
+    return Collector { c: c,inputs: x,outputs: out,size: n }
+}
+fn export(net: Collector,directory: str) { C.export_graph(net.c,net.inputs,net.outputs,[net.size],directory) }

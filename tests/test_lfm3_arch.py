@@ -387,10 +387,12 @@ def test_gate_decoder_is_the_forward(ck):
 
 # ---------------------------------------------------------------- both: mixed=, runs, files
 
-@pytest.mark.parametrize("device", ["cpu", "gpu"])
-def test_mixed_gate_rope_glob(tmp_path, device):
+@pytest.mark.parametrize("device,lrec", [("cpu", []), ("gpu", []), ("gpu", ["layer_recompute=1"])],
+                         ids=["cpu", "gpu", "gpu-layer-recompute"])
+def test_mixed_gate_rope_glob(tmp_path, device, lrec):
     """mixed=2 (block diffusion's bd3 steps, RoPE at t mod L) with gate=1 and rope_glob=partial and windows: the tensor
-    code and the kernels' simulation == the spec, 4 steps."""
+    code and the kernels' simulation == the spec, 4 steps; and with the layers' activations recomputed in the backward
+    (layer_recompute=1: the same integers, the saturation counts included)."""
     import test_hybrid_mixed as TM
     m = dict(mixed=2, dlen=8, dblock=4)
     d = make_dir(tmp_path / "m", cfg=[70, 32, 2, 2, 6, 4, 2, 16], batches=3, seed=45)
@@ -402,7 +404,7 @@ def test_mixed_gate_rope_glob(tmp_path, device):
     lines, state = TM.reference(d, 4, 8, 2, m=m, window=win, rope_glob=RG["partial"])
     assert np.abs(state["1.g"]).max() > 0
     out = run(interp(PROG, "steps", d, 4, 8, 2, 0, IH.LR, f"window_heads={d / 'win.npy'}", "rope_glob=partial",
-                     "rope_glob_theta=1000000", *[f"{k}={v}" for k, v in m.items()]), {"TERN_DEVICE": device})
+                     "rope_glob_theta=1000000", *[f"{k}={v}" for k, v in m.items()], *lrec), {"TERN_DEVICE": device})
     assert lines_of(out) == lines
     check_state(state, d / "tern")
 

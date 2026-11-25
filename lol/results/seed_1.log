@@ -1,0 +1,19 @@
+lol_int: D 32 H 4 F 64 prelude 1 core 4 library 4 coda 1 W 8 S 4 T 15 V 13 B 32 fixed 0
+step 500: depth 4 train acc 293 p 215 eval acc 511 p 371 bias [3488, 1312, -2528, 672]
+step 1000: depth 4 train acc 620 p 487 eval acc 709 p 544 bias [1184, -8192, 9504, 7744]
+step 1500: depth 4 train acc 777 p 657 eval acc 870 p 764 bias [3776, -3424, 5184, 7072]
+step 2000: depth 4 train acc 857 p 769 eval acc 881 p 789 bias [6656, -4672, 6976, 6720]
+step 2500: depth 4 train acc 842 p 757 eval acc 822 p 733 bias [6976, -10080, 8256, 11648]
+step 3000: depth 4 train acc 861 p 778 eval acc 928 p 864 bias [10528, -8864, 9696, 8928]
+use depth 0: [73, 128, 2, 53]
+use depth 1: [51, 72, 95, 166]
+use depth 2: [57, 0, 87, 112]
+use depth 3: [85, 11, 116, 172]
+op copy: mode path [3, 0, 2, 2] share 133
+op reverse: mode path [0, 1, 2, 2] share 250
+op add1: mode path [0, 2, 0, 0] share 535
+op rotate: mode path [3, 1, 2, 2] share 382
+force copy: own [780, 674, 117, 710] follows [780, 218, 734, 214]
+force reverse: own [747, 650, 86, 659] follows [204, 650, 204, 306]
+force add1: own [614, 607, 724, 621] follows [242, 178, 724, 193]
+force rotate: own [795, 646, 81, 701] follows [138, 194, 168, 701]

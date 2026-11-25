@@ -1,0 +1,5192 @@
+{
+ "S1_seen": [
+  {
+   "req": "what is subtract <n1> from <n2> then take its opposite ?",
+   "nums": [
+    6,
+    -1
+   ],
+   "answer": 7,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=-1,n1=6) -> r1=0",
+    "result r1=0"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out whichever is greater , <n1> or <n2> then increment it ?",
+   "nums": [
+    11,
+    7
+   ],
+   "answer": 12,
+   "ok": true,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=7,n1=11) -> r1=12",
+    "result r1=12"
+   ],
+   "direct_ok": true
+  },
+  {
+   "req": "please compute the total of <n1> and <n2> and give double the outcome .",
+   "nums": [
+    -3,
+    2
+   ],
+   "answer": -2,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=2,n1=-3) -> r1=-5",
+    "result r1=-5"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out subtract <n1> from <n2> and leave it ?",
+   "nums": [
+    9,
+    -4
+   ],
+   "answer": -13,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=-4,n1=9) -> r1=13",
+    "result r1=13"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out whichever is greater , <n1> or <n2> then decrement it ?",
+   "nums": [
+    11,
+    1
+   ],
+   "answer": 10,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=1,n1=11) -> r1=1",
+    "result r1=1"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is the minimum of <n1> and <n2> then step it down ?",
+   "nums": [
+    0,
+    1
+   ],
+   "answer": -1,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=1,n1=0) -> r1=0",
+    "result r1=0"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me <n1> modulo <n2> then increment it .",
+   "nums": [
+    16,
+    3
+   ],
+   "answer": 2,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=3,n1=16) -> r1=-26",
+    "result r1=-26"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute add <n1> to <n2> and double it .",
+   "nums": [
+    6,
+    18
+   ],
+   "answer": 48,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=18,n1=6) -> r1=36",
+    "result r1=36"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out <n1> groups of <n2> and double it ?",
+   "nums": [
+    -5,
+    6
+   ],
+   "answer": -60,
+   "ok": true,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=6,n1=-5) -> r1=-60",
+    "result r1=-60"
+   ],
+   "direct_ok": true
+  },
+  {
+   "req": "tell me multiply <n1> by <n2> and negate it .",
+   "nums": [
+    2,
+    8
+   ],
+   "answer": -16,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=8,n1=2) -> r1=0",
+    "result r1=0"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute <n1> plus <n2> and report the additive inverse .",
+   "nums": [
+    6,
+    4
+   ],
+   "answer": -10,
+   "ok": true,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=4,n1=6) -> r1=-10",
+    "result r1=-10"
+   ],
+   "direct_ok": true
+  },
+  {
+   "req": "please compute <n1> take away <n2> and leave it .",
+   "nums": [
+    8,
+    5
+   ],
+   "answer": 3,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=5,n1=8) -> r1=-6",
+    "result r1=-6"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is add <n1> to <n2> with nothing further ?",
+   "nums": [
+    3,
+    14
+   ],
+   "answer": 17,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=14,n1=3) -> r1=84",
+    "result r1=84"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me the lesser of <n1> and <n2> then step it up .",
+   "nums": [
+    4,
+    2
+   ],
+   "answer": 3,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=2,n1=4) -> r1=9",
+    "result r1=9"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me <n1> take away <n2> then step it down .",
+   "nums": [
+    -3,
+    9
+   ],
+   "answer": -13,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=9,n1=-3) -> r1=-27",
+    "result r1=-27"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out subtract <n1> from <n2> with nothing further ?",
+   "nums": [
+    4,
+    7
+   ],
+   "answer": 3,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=7,n1=4) -> r1=8",
+    "result r1=8"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute <n1> less <n2> then take twice that .",
+   "nums": [
+    7,
+    7
+   ],
+   "answer": 0,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=7,n1=7) -> r1=98",
+    "result r1=98"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out the bigger of <n1> and <n2> and then that number to the power of 2 ?",
+   "nums": [
+    3,
+    8
+   ],
+   "answer": 64,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=8,n1=3) -> r1=-5",
+    "result r1=-5"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out subtract <n1> from <n2> with no change ?",
+   "nums": [
+    7,
+    8
+   ],
+   "answer": 1,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=8,n1=7) -> r1=56",
+    "result r1=56"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is the total of <n1> and <n2> with no change ?",
+   "nums": [
+    -1,
+    1
+   ],
+   "answer": 0,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=1,n1=-1) -> r1=-2",
+    "result r1=-2"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute add <n1> to <n2> and negate it .",
+   "nums": [
+    3,
+    -2
+   ],
+   "answer": -1,
+   "ok": true,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=-2,n1=3) -> r1=-1",
+    "result r1=-1"
+   ],
+   "direct_ok": true
+  },
+  {
+   "req": "please compute the maximum of <n1> and <n2> then increment it .",
+   "nums": [
+    17,
+    8
+   ],
+   "answer": 18,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=8,n1=17) -> r1=625",
+    "result r1=625"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is <n1> plus <n2> and double it ?",
+   "nums": [
+    20,
+    1
+   ],
+   "answer": 42,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=1,n1=20) -> r1=1",
+    "result r1=1"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out the bigger of <n1> and <n2> and then that number to the power of 2 ?",
+   "nums": [
+    2,
+    2
+   ],
+   "answer": 4,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=2,n1=2) -> r1=1",
+    "result r1=1"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out whichever is greater , <n1> or <n2> then step it down ?",
+   "nums": [
+    20,
+    2
+   ],
+   "answer": 19,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=2,n1=20) -> r1=-18",
+    "result r1=-18"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me <n1> take away <n2> and report the additive inverse .",
+   "nums": [
+    0,
+    2
+   ],
+   "answer": 2,
+   "ok": true,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=2,n1=0) -> r1=2",
+    "result r1=2"
+   ],
+   "direct_ok": true
+  },
+  {
+   "req": "can you work out <n1> take away <n2> and give double the outcome ?",
+   "nums": [
+    9,
+    7
+   ],
+   "answer": 4,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=7,n1=9) -> r1=16",
+    "result r1=16"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out <n1> groups of <n2> and report the additive inverse ?",
+   "nums": [
+    5,
+    6
+   ],
+   "answer": -30,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=6,n1=5) -> r1=29",
+    "result r1=29"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute <n1> groups of <n2> then step it up .",
+   "nums": [
+    7,
+    5
+   ],
+   "answer": 36,
+   "ok": true,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=5,n1=7) -> r1=36",
+    "result r1=36"
+   ],
+   "direct_ok": true
+  },
+  {
+   "req": "tell me the minimum of <n1> and <n2> with nothing further .",
+   "nums": [
+    3,
+    3
+   ],
+   "answer": 3,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=3,n1=3) -> r1=6",
+    "result r1=6"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out the minimum of <n1> and <n2> and then the next integer after that ?",
+   "nums": [
+    7,
+    4
+   ],
+   "answer": 5,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=4,n1=7) -> r1=22",
+    "result r1=22"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me the maximum of <n1> and <n2> and report the additive inverse .",
+   "nums": [
+    -1,
+    5
+   ],
+   "answer": -5,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=5,n1=-1) -> r1=5",
+    "result r1=5"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute the residue of <n1> after dividing by <n2> and then that number to the power of 2 .",
+   "nums": [
+    9,
+    2
+   ],
+   "answer": 1,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=2,n1=9) -> r1=49",
+    "result r1=49"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute the residue of <n1> after dividing by <n2> and report the additive inverse .",
+   "nums": [
+    10,
+    7
+   ],
+   "answer": -3,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=7,n1=10) -> r1=2",
+    "result r1=2"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is add <n1> to <n2> and double it ?",
+   "nums": [
+    6,
+    14
+   ],
+   "answer": 40,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=14,n1=6) -> r1=7",
+    "result r1=7"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out multiply <n1> by <n2> then step it up ?",
+   "nums": [
+    -5,
+    4
+   ],
+   "answer": -19,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=4,n1=-5) -> r1=1",
+    "result r1=1"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me the residue of <n1> after dividing by <n2> then decrement it .",
+   "nums": [
+    13,
+    1
+   ],
+   "answer": -1,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=1,n1=13) -> r1=1",
+    "result r1=1"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me the total of <n1> and <n2> and double it .",
+   "nums": [
+    9,
+    9
+   ],
+   "answer": 36,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=9,n1=9) -> r1=-81",
+    "result r1=-81"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out whichever is lower , <n1> or <n2> then decrement it ?",
+   "nums": [
+    7,
+    7
+   ],
+   "answer": 6,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=7,n1=7) -> r1=-14",
+    "result r1=-14"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute the residue of <n1> after dividing by <n2> and then the integer just before that .",
+   "nums": [
+    17,
+    2
+   ],
+   "answer": 0,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=2,n1=17) -> r1=361",
+    "result r1=361"
+   ],
+   "direct_ok": false
+  }
+ ],
+ "S2_seen": [
+  {
+   "req": "tell me <n1> modulo <n2> with no change ; next the earlier result times <n3> and leave it .",
+   "nums": [
+    19,
+    4,
+    7
+   ],
+   "answer": 21,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot0(n1=19,n2=4) -> r1=76",
+    "ask span[10:17] in=r1(76) 'the earlier result times <n3> and leave it'",
+    "  call slot2(n3=7,in=76) -> r1=-76",
+    "  result r1=-76",
+    "  -> r2=-76 (ok)",
+    "result r2=-76"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out the residue of <n1> after dividing by <n2> then step it up , then the maximum of the earlier result and <n3> then take its opposite ?",
+   "nums": [
+    14,
+    1,
+    5
+   ],
+   "answer": -5,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=14,n2=1) -> r1=2",
+    "ask span[18:29] in=r1(2) 'the maximum of the earlier result and <n3> then take its opposite'",
+    "  call slot2(n3=5,in=2) -> r1=3",
+    "  result r1=3",
+    "  -> r2=3 (ok)",
+    "result r2=3"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is <n1> times <n2> and give double the outcome ; next the total of the earlier result and <n3> and negate it ?",
+   "nums": [
+    7,
+    1,
+    5
+   ],
+   "answer": -19,
+   "ok": false,
+   "units": 5,
+   "tree": [
+    "reason_more",
+    "call slot0(n1=7,n2=1) -> r1=8",
+    "call slot2(n3=5,r1=8) -> r2=80",
+    "result r2=80"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute the maximum of <n1> and <n2> and report the additive inverse , then the residue of the earlier result after dividing by <n3> and then that number to the power of 2 .",
+   "nums": [
+    9,
+    9,
+    6
+   ],
+   "answer": 9,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot0(n1=9,n2=9) -> r1=0",
+    "ask span[15:33] in=r1(0) 'the residue of the earlier result after dividing by <n3> and then that number to the power of 2'",
+    "  call slot2(n3=6,in=0) -> r1=1",
+    "  result r1=1",
+    "  -> r2=1 (ok)",
+    "result r2=1"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute <n1> groups of <n2> then take its opposite , then whichever is lower , the earlier result or <n3> and square it .",
+   "nums": [
+    20,
+    9,
+    6
+   ],
+   "answer": 32400,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=20,n2=9) -> r1=20",
+    "ask span[12:23] in=r1(20) 'whichever is lower , the earlier result or <n3> and square it'",
+    "  call slot2(n3=6,in=20) -> r1=20",
+    "  result r1=20",
+    "  -> r2=20 (ok)",
+    "result r2=20"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me the bigger of <n1> and <n2> then take its opposite , then the earlier result less <n3> then step it down .",
+   "nums": [
+    8,
+    9,
+    4
+   ],
+   "answer": -14,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot0(n1=8,n2=9) -> r1=-9",
+    "ask span[14:22] in=r1(-9) 'the earlier result less <n3> then step it down'",
+    "  call slot2(n3=4,in=-9) -> r1=5",
+    "  result r1=5",
+    "  -> r2=5 (ok)",
+    "result r2=5"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out add <n1> to <n2> with nothing further ; next the total of the earlier result and <n3> and square it ?",
+   "nums": [
+    4,
+    10,
+    4
+   ],
+   "answer": 324,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot0(n1=4,n2=10) -> r1=40",
+    "ask span[13:23] in=r1(40) 'the total of the earlier result and <n3> and square it'",
+    "  call slot2(n3=4,in=40) -> r1=-36",
+    "  result r1=-36",
+    "  -> r2=-36 (ok)",
+    "result r2=-36"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out the leftover when <n1> goes into <n2> and report the additive inverse , after that , the minimum of the earlier result and <n3> and square it ?",
+   "nums": [
+    7,
+    0,
+    8
+   ],
+   "answer": 0,
+   "ok": true,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot0(n1=7,n2=0) -> r1=0",
+    "ask span[20:30] in=r1(0) 'the minimum of the earlier result and <n3> and square it'",
+    "  call slot2(n3=8,in=0) -> r1=0",
+    "  result r1=0",
+    "  -> r2=0 (ok)",
+    "result r2=0"
+   ],
+   "direct_ok": true
+  },
+  {
+   "req": "can you work out the total of <n1> and <n2> and leave it , then whichever is greater , the earlier result or <n3> then step it down ?",
+   "nums": [
+    4,
+    3,
+    9
+   ],
+   "answer": 8,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot0(n1=4,n2=3) -> r1=-1",
+    "ask span[15:27] in=r1(-1) 'whichever is greater , the earlier result or <n3> then step it down'",
+    "  call slot2(n3=9,in=-1) -> r1=-2",
+    "  result r1=-2",
+    "  -> r2=-2 (ok)",
+    "result r2=-2"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute multiply <n1> by <n2> and double it , after that , whichever is lower , the earlier result or <n3> then step it down .",
+   "nums": [
+    13,
+    8,
+    2
+   ],
+   "answer": 1,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot0(n1=13,n2=8) -> r1=10",
+    "ask span[13:25] in=r1(10) 'whichever is lower , the earlier result or <n3> then step it down'",
+    "  call slot2(n3=2,in=10) -> r1=40",
+    "  result r1=40",
+    "  -> r2=40 (ok)",
+    "result r2=40"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me <n1> groups of <n2> and report the additive inverse , after that , whichever is greater , the earlier result or <n3> with no change .",
+   "nums": [
+    19,
+    6,
+    4
+   ],
+   "answer": 4,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot0(n1=19,n2=6) -> r1=19",
+    "ask span[15:26] in=r1(19) 'whichever is greater , the earlier result or <n3> with no change'",
+    "  call slot2(n3=4,in=19) -> r1=-76",
+    "  result r1=-76",
+    "  -> r2=-76 (ok)",
+    "result r2=-76"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me the leftover when <n1> goes into <n2> and report the additive inverse ; next subtract <n3> from the earlier result and leave it .",
+   "nums": [
+    6,
+    3,
+    5
+   ],
+   "answer": -8,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot0(n1=6,n2=3) -> r1=-3",
+    "ask span[16:24] in=r1(-3) 'subtract <n3> from the earlier result and leave it'",
+    "  call slot2(n3=5,in=-3) -> r1=-14",
+    "  result r1=-14",
+    "  -> r2=-14 (ok)",
+    "result r2=-14"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me the residue of <n1> after dividing by <n2> and then that number to the power of 2 , after that , the bigger of the earlier result and <n3> then step it up .",
+   "nums": [
+    10,
+    8,
+    9
+   ],
+   "answer": 10,
+   "ok": true,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot0(n1=10,n2=8) -> r1=2",
+    "ask span[23:34] in=r1(2) 'the bigger of the earlier result and <n3> then step it up'",
+    "  call slot2(n3=9,in=2) -> r1=10",
+    "  result r1=10",
+    "  -> r2=10 (ok)",
+    "result r2=10"
+   ],
+   "direct_ok": true
+  },
+  {
+   "req": "please compute the lesser of <n1> and <n2> with nothing further ; next the bigger of the earlier result and <n3> then step it down .",
+   "nums": [
+    14,
+    3,
+    8
+   ],
+   "answer": 7,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=14,n2=3) -> r1=14",
+    "ask span[13:24] in=r1(14) 'the bigger of the earlier result and <n3> then step it down'",
+    "  call slot2(n3=8,in=14) -> r1=14",
+    "  result r1=14",
+    "  -> r2=14 (ok)",
+    "result r2=14"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute the maximum of <n1> and <n2> and then that number to the power of 2 ; next the earlier result modulo <n3> and then the next integer after that .",
+   "nums": [
+    13,
+    2,
+    2
+   ],
+   "answer": 2,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot0(n1=13,n2=2) -> r1=-26",
+    "ask span[19:30] in=r1(-26) 'the earlier result modulo <n3> and then the next integer after that'",
+    "  call slot2(n3=2,in=-26) -> r1=4",
+    "  result r1=4",
+    "  -> r2=4 (ok)",
+    "result r2=4"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute <n1> less <n2> then raise that to the second power ; next the earlier result times <n3> then take its opposite .",
+   "nums": [
+    -4,
+    9,
+    5
+   ],
+   "answer": -845,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot0(n1=-4,n2=9) -> r1=36",
+    "ask span[14:22] in=r1(36) 'the earlier result times <n3> then take its opposite'",
+    "  call slot2(n3=5,in=36) -> r1=-31",
+    "  result r1=-31",
+    "  -> r2=-31 (ok)",
+    "result r2=-31"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out whichever is greater , <n1> or <n2> then increment it ; next the lesser of the earlier result and <n3> then step it up ?",
+   "nums": [
+    2,
+    1,
+    5
+   ],
+   "answer": 4,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot0(n1=2,n2=1) -> r1=3",
+    "ask span[16:27] in=r1(3) 'the lesser of the earlier result and <n3> then step it up'",
+    "  call slot2(n3=5,in=3) -> r1=14",
+    "  result r1=14",
+    "  -> r2=14 (ok)",
+    "result r2=14"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me the leftover when <n1> goes into <n2> then increment it , after that , whichever is lower , the earlier result or <n3> with nothing further .",
+   "nums": [
+    7,
+    18,
+    9
+   ],
+   "answer": 5,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot0(n1=7,n2=18) -> r1=5",
+    "ask span[16:27] in=r1(5) 'whichever is lower , the earlier result or <n3> with nothing further'",
+    "  call slot2(n3=9,in=5) -> r1=16",
+    "  result r1=16",
+    "  -> r2=16 (ok)",
+    "result r2=16"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute the lesser of <n1> and <n2> then step it down , then whichever is greater , the earlier result or <n3> and negate it .",
+   "nums": [
+    15,
+    8,
+    5
+   ],
+   "answer": -7,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot0(n1=15,n2=8) -> r1=64",
+    "ask span[14:25] in=r1(64) 'whichever is greater , the earlier result or <n3> and negate it'",
+    "  call slot2(n3=5,in=64) -> r1=-64",
+    "  result r1=-64",
+    "  -> r2=-64 (ok)",
+    "result r2=-64"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out the leftover when <n1> goes into <n2> and then that number to the power of 2 ; next the earlier result take away <n3> and report the additive inverse ?",
+   "nums": [
+    8,
+    11,
+    7
+   ],
+   "answer": -2,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot0(n1=8,n2=11) -> r1=-6",
+    "ask span[19:32] in=r1(-6) '2 ; next the earlier result take away <n3> and report the additive inverse'",
+    "  call slot2(n3=7,in=-6) -> r1=-43",
+    "  result r1=-43",
+    "  -> r2=-43 (ok)",
+    "result r2=-43"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is whichever is greater , <n1> or <n2> with no change ; next the lesser of the earlier result and <n3> and then the integer just before that ?",
+   "nums": [
+    12,
+    2,
+    8
+   ],
+   "answer": 7,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=12,n2=2) -> r1=20",
+    "ask span[14:28] in=r1(20) 'the lesser of the earlier result and <n3> and then the integer just before that'",
+    "  call slot2(n3=8,in=20) -> r1=-24",
+    "  result r1=-24",
+    "  -> r2=-24 (ok)",
+    "result r2=-24"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out whichever is greater , <n1> or <n2> and then the integer just before that , after that , whichever is lower , the earlier result or <n3> and then that number to the power of 2 ?",
+   "nums": [
+    18,
+    9,
+    2
+   ],
+   "answer": 4,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=18,n2=9) -> r1=18",
+    "ask span[22:39] in=r1(18) 'whichever is lower , the earlier result or <n3> and then that number to the power of 2'",
+    "  call slot2(n3=2,in=18) -> r1=18",
+    "  result r1=18",
+    "  -> r2=18 (ok)",
+    "result r2=18"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out whichever is lower , <n1> or <n2> and then the next integer after that , after that , the bigger of the earlier result and <n3> with no change ?",
+   "nums": [
+    3,
+    3,
+    6
+   ],
+   "answer": 6,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot0(n1=3,n2=3) -> r1=9",
+    "ask span[22:32] in=r1(9) 'the bigger of the earlier result and <n3> with no change'",
+    "  call slot2(n3=6,in=9) -> r1=9",
+    "  result r1=9",
+    "  -> r2=9 (ok)",
+    "result r2=9"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me the total of <n1> and <n2> and report the additive inverse ; next the minimum of the earlier result and <n3> with no change .",
+   "nums": [
+    11,
+    9,
+    2
+   ],
+   "answer": -20,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot0(n1=11,n2=9) -> r1=12",
+    "ask span[15:25] in=r1(12) 'the minimum of the earlier result and <n3> with no change'",
+    "  call slot2(n3=2,in=12) -> r1=-14",
+    "  result r1=-14",
+    "  -> r2=-14 (ok)",
+    "result r2=-14"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out the maximum of <n1> and <n2> and negate it , then the leftover when <n3> goes into the earlier result and then that number to the power of 2 ?",
+   "nums": [
+    1,
+    9,
+    1
+   ],
+   "answer": 0,
+   "ok": true,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot0(n1=1,n2=9) -> r1=-1",
+    "ask span[15:32] in=r1(-1) 'the leftover when <n3> goes into the earlier result and then that number to the power of 2'",
+    "  call slot2(n3=1,in=-1) -> r1=0",
+    "  result r1=0",
+    "  -> r2=0 (ok)",
+    "result r2=0"
+   ],
+   "direct_ok": true
+  },
+  {
+   "req": "can you work out the maximum of <n1> and <n2> then decrement it , then the bigger of the earlier result and <n3> then raise that to the second power ?",
+   "nums": [
+    -4,
+    1,
+    3
+   ],
+   "answer": 9,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot0(n1=-4,n2=1) -> r1=-6",
+    "ask span[15:29] in=r1(-6) 'the bigger of the earlier result and <n3> then raise that to the second power'",
+    "  call slot2(n3=3,in=-6) -> r1=2",
+    "  result r1=2",
+    "  -> r2=2 (ok)",
+    "result r2=2"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out the total of <n1> and <n2> then take its opposite ; next the maximum of the earlier result and <n3> and negate it ?",
+   "nums": [
+    -2,
+    9,
+    7
+   ],
+   "answer": -7,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot0(n1=-2,n2=9) -> r1=49",
+    "ask span[16:26] in=r1(49) 'the maximum of the earlier result and <n3> and negate it'",
+    "  call slot2(n3=7,in=49) -> r1=-56",
+    "  result r1=-56",
+    "  -> r2=-56 (ok)",
+    "result r2=-56"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me the total of <n1> and <n2> and negate it ; next the earlier result groups of <n3> and negate it .",
+   "nums": [
+    8,
+    2,
+    2
+   ],
+   "answer": 20,
+   "ok": false,
+   "units": 4,
+   "tree": [
+    "call slot5(n2=2,n1=8) -> r1=64",
+    "call slot2(n3=2,r1=64) -> r2=63",
+    "result r2=63"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is <n1> less <n2> then raise that to the second power , after that , the earlier result take away <n3> and negate it ?",
+   "nums": [
+    2,
+    3,
+    1
+   ],
+   "answer": 0,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot0(n1=2,n2=3) -> r1=12",
+    "ask span[16:24] in=r1(12) 'the earlier result take away <n3> and negate it'",
+    "  call slot2(n3=1,in=12) -> r1=121",
+    "  result r1=121",
+    "  -> r2=121 (ok)",
+    "result r2=121"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute the bigger of <n1> and <n2> and then that number to the power of 2 ; next the earlier result modulo <n3> then increment it .",
+   "nums": [
+    12,
+    1,
+    6
+   ],
+   "answer": 1,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot0(n1=12,n2=1) -> r1=0",
+    "ask span[19:26] in=r1(0) 'the earlier result modulo <n3> then increment it'",
+    "  call slot2(n3=6,in=0) -> r1=5",
+    "  result r1=5",
+    "  -> r2=5 (ok)",
+    "result r2=5"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute the minimum of <n1> and <n2> and leave it , after that , whichever is greater , the earlier result or <n3> then raise that to the second power .",
+   "nums": [
+    2,
+    1,
+    2
+   ],
+   "answer": 4,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot0(n1=2,n2=1) -> r1=1",
+    "ask span[15:30] in=r1(1) 'whichever is greater , the earlier result or <n3> then raise that to the second power'",
+    "  call slot2(n3=2,in=1) -> r1=3",
+    "  result r1=3",
+    "  -> r2=3 (ok)",
+    "result r2=3"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me the leftover when <n1> goes into <n2> with nothing further ; next the earlier result groups of <n3> and negate it .",
+   "nums": [
+    8,
+    8,
+    2
+   ],
+   "answer": 0,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=8,n2=8) -> r1=16",
+    "ask span[14:22] in=r1(16) 'the earlier result groups of <n3> and negate it'",
+    "  call slot2(n3=2,in=16) -> r1=18",
+    "  result r1=18",
+    "  -> r2=18 (ok)",
+    "result r2=18"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute the maximum of <n1> and <n2> and then the next integer after that ; next the earlier result take away <n3> and leave it .",
+   "nums": [
+    11,
+    3,
+    6
+   ],
+   "answer": 6,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=11,n2=3) -> r1=11",
+    "ask span[17:25] in=r1(11) 'the earlier result take away <n3> and leave it'",
+    "  call slot2(n3=6,in=11) -> r1=11",
+    "  result r1=11",
+    "  -> r2=11 (ok)",
+    "result r2=11"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out <n1> take away <n2> with nothing further , then the total of the earlier result and <n3> with nothing further ?",
+   "nums": [
+    15,
+    2,
+    5
+   ],
+   "answer": 18,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=15,n2=2) -> r1=1",
+    "ask span[13:23] in=r1(1) 'the total of the earlier result and <n3> with nothing further'",
+    "  call slot2(n3=5,in=1) -> r1=0",
+    "  result r1=0",
+    "  -> r2=0 (ok)",
+    "result r2=0"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out <n1> modulo <n2> and then that number to the power of 2 ; next whichever is lower , the earlier result or <n3> and leave it ?",
+   "nums": [
+    11,
+    8,
+    8
+   ],
+   "answer": 8,
+   "ok": false,
+   "units": 5,
+   "tree": [
+    "reason_more",
+    "call slot0(n1=11,n2=8) -> r1=-3",
+    "call slot2(n3=8,r1=-3) -> r2=24",
+    "result r2=24"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me the minimum of <n1> and <n2> with no change , after that , the lesser of the earlier result and <n3> and square it .",
+   "nums": [
+    15,
+    8,
+    3
+   ],
+   "answer": 9,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot0(n1=15,n2=8) -> r1=64",
+    "ask span[15:25] in=r1(64) 'the lesser of the earlier result and <n3> and square it'",
+    "  call slot2(n3=3,in=64) -> r1=63",
+    "  result r1=63",
+    "  -> r2=63 (ok)",
+    "result r2=63"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out the residue of <n1> after dividing by <n2> and then that number to the power of 2 , after that , the residue of the earlier result after dividing by <n3> then step it up ?",
+   "nums": [
+    12,
+    3,
+    5
+   ],
+   "answer": 1,
+   "ok": false,
+   "units": 5,
+   "tree": [
+    "reason_more",
+    "call slot0(n1=12,n2=3) -> r1=-15",
+    "call slot2(n3=5,r1=-15) -> r2=0",
+    "result r2=0"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me the minimum of <n1> and <n2> and then that number to the power of 2 ; next the residue of the earlier result after dividing by <n3> and leave it .",
+   "nums": [
+    8,
+    1,
+    5
+   ],
+   "answer": 1,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot0(n1=8,n2=1) -> r1=0",
+    "ask span[19:31] in=r1(0) 'the residue of the earlier result after dividing by <n3> and leave it'",
+    "  call slot2(n3=5,in=0) -> r1=10",
+    "  result r1=10",
+    "  -> r2=10 (ok)",
+    "result r2=10"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is <n1> take away <n2> and report the additive inverse , then the maximum of the earlier result and <n3> then decrement it ?",
+   "nums": [
+    19,
+    2,
+    5
+   ],
+   "answer": 4,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=19,n2=2) -> r1=4",
+    "ask span[13:23] in=r1(4) 'the maximum of the earlier result and <n3> then decrement it'",
+    "  call slot2(n3=5,in=4) -> r1=16",
+    "  result r1=16",
+    "  -> r2=16 (ok)",
+    "result r2=16"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute the residue of <n1> after dividing by <n2> and square it ; next whichever is lower , the earlier result or <n3> then step it up .",
+   "nums": [
+    7,
+    4,
+    8
+   ],
+   "answer": 9,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot0(n1=7,n2=4) -> r1=16",
+    "ask span[15:27] in=r1(16) 'whichever is lower , the earlier result or <n3> then step it up'",
+    "  call slot2(n3=8,in=16) -> r1=17",
+    "  result r1=17",
+    "  -> r2=17 (ok)",
+    "result r2=17"
+   ],
+   "direct_ok": false
+  }
+ ],
+ "S3_seen": [
+  {
+   "req": "tell me whichever is greater , <n1> or <n2> and square it , then the earlier result plus <n3> with no change , after that , multiply the earlier result by <n4> and double it .",
+   "nums": [
+    0,
+    6,
+    7,
+    2
+   ],
+   "answer": 172,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=0,n2=6) -> r1=36",
+    "call slot2(n3=7,r1=36) -> r2=1296",
+    "ask span[26:34] in=r2(1296) 'multiply the earlier result by <n4> and double it'",
+    "  call slot1(n4=2,in=1296) -> r1=1298",
+    "  result r1=1298",
+    "  -> r3=1298 (ok)",
+    "result r3=1298"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute the bigger of <n1> and <n2> then step it up ; next the total of the earlier result and <n3> and double it , after that , the minimum of the earlier result and <n4> and square it .",
+   "nums": [
+    12,
+    7,
+    6,
+    7
+   ],
+   "answer": 49,
+   "ok": true,
+   "units": 9,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=12,n2=7) -> r1=85",
+    "call slot2(n3=6,r1=85) -> r2=511",
+    "ask span[29:39] in=r2(511) 'the minimum of the earlier result and <n4> and square it'",
+    "  call slot1(n4=7,in=511) -> r1=49",
+    "  result r1=49",
+    "  -> r3=49 (ok)",
+    "result r3=49"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me <n1> times <n2> then decrement it , after that , add <n3> to the earlier result then raise that to the second power , after that , the maximum of the earlier result and <n4> and square it .",
+   "nums": [
+    8,
+    5,
+    7,
+    6
+   ],
+   "answer": 4477456,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=8,n2=5) -> r1=-3",
+    "call slot2(n3=7,r1=-3) -> r2=2",
+    "ask span[29:39] in=r2(2) 'the maximum of the earlier result and <n4> and square it'",
+    "  call slot1(n4=6,in=2) -> r1=36",
+    "  result r1=36",
+    "  -> r3=36 (ok)",
+    "result r3=36"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me <n1> modulo <n2> and square it ; next subtract <n3> from the earlier result then raise that to the second power , then the maximum of the earlier result and <n4> with no change .",
+   "nums": [
+    1,
+    8,
+    5,
+    4
+   ],
+   "answer": 16,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=1,n2=8) -> r1=49",
+    "call slot2(n3=5,r1=49) -> r2=1936",
+    "ask span[25:35] in=r2(1936) 'the maximum of the earlier result and <n4> with no change'",
+    "  call slot1(n4=4,in=1936) -> r1=1936",
+    "  result r1=1936",
+    "  -> r3=1936 (ok)",
+    "result r3=1936"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me the bigger of <n1> and <n2> then step it up ; next the earlier result modulo <n3> and then the next integer after that , then the leftover when <n4> goes into the earlier result with nothing further .",
+   "nums": [
+    12,
+    1,
+    9,
+    7
+   ],
+   "answer": 5,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "call slot2(n2=1,n1=12) -> r1=1",
+    "call slot2(n3=9,r1=1) -> r2=0",
+    "ask span[28:39] in=r2(0) 'the leftover when <n4> goes into the earlier result with nothing further'",
+    "  call slot1(n4=7,in=0) -> r1=1",
+    "  result r1=1",
+    "  -> r3=1 (ok)",
+    "result r3=1"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute <n1> plus <n2> with no change ; next the earlier result less <n3> with nothing further ; next subtract <n4> from the earlier result and then that number to the power of 2 .",
+   "nums": [
+    16,
+    9,
+    9,
+    9
+   ],
+   "answer": 49,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=16,n2=9) -> r1=256",
+    "call slot2(n3=9,r1=256) -> r2=65536",
+    "ask span[23:34] in=r2(65536) 'the earlier result and then that number to the power of 2'",
+    "  call slot2(in=65536,in=65536) -> r1=4294967296",
+    "  result r1=4294967296",
+    "  -> r3=4294967296 (ok)",
+    "result r3=4294967296"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is whichever is greater , <n1> or <n2> and leave it , then the earlier result less <n3> then take twice that ; next the total of the earlier result and <n4> and give double the outcome ?",
+   "nums": [
+    -4,
+    2,
+    1,
+    9
+   ],
+   "answer": 22,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "call slot4(n2=2,n1=-4) -> r1=0",
+    "call slot2(n3=1,r1=0) -> r2=1",
+    "ask span[25:37] in=r2(1) 'the total of the earlier result and <n4> and give double the outcome'",
+    "  call slot1(n4=9,in=1) -> r1=20",
+    "  result r1=20",
+    "  -> r3=20 (ok)",
+    "result r3=20"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute whichever is greater , <n1> or <n2> with no change , then the lesser of the earlier result and <n3> then decrement it ; next the residue of the earlier result after dividing by <n4> then step it up .",
+   "nums": [
+    3,
+    8,
+    1,
+    4
+   ],
+   "answer": 1,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=3,n2=8) -> r1=8",
+    "call slot2(n3=1,r1=8) -> r2=8",
+    "ask span[27:40] in=r2(8) 'the residue of the earlier result after dividing by <n4> then step it up'",
+    "  call slot1(n4=4,in=8) -> r1=64",
+    "  result r1=64",
+    "  -> r3=64 (ok)",
+    "result r3=64"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute the lesser of <n1> and <n2> then increment it , after that , the residue of the earlier result after dividing by <n3> and then the integer just before that ; next the earlier result modulo <n4> and square it .",
+   "nums": [
+    -1,
+    6,
+    3,
+    3
+   ],
+   "answer": 4,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=-1,n2=6) -> r1=25",
+    "call slot2(n3=3,r1=25) -> r2=784",
+    "ask span[27:41] in=r2(784) 'the integer just before that ; next the earlier result modulo <n4> and square it'",
+    "  call slot5(in=784,in=784) -> r1=0",
+    "  result r1=0",
+    "  -> r3=0 (ok)",
+    "result r3=0"
+   ],
+   "direct_ok": true
+  },
+  {
+   "req": "what is <n1> times <n2> then take its opposite , then multiply the earlier result by <n3> and then the integer just before that ; next the residue of the earlier result after dividing by <n4> then decrement it ?",
+   "nums": [
+    -3,
+    2,
+    9,
+    5
+   ],
+   "answer": 2,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "call slot4(n2=2,n1=-3) -> r1=1",
+    "call slot2(n3=9,r1=1) -> r2=0",
+    "ask span[29:38] in=r2(0) 'the earlier result after dividing by <n4> then decrement it'",
+    "  call slot1(in=0,in=0) -> r1=1",
+    "  result r1=1",
+    "  -> r3=1 (ok)",
+    "result r3=1"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out <n1> times <n2> then step it down , then the maximum of the earlier result and <n3> then increment it , then whichever is greater , the earlier result or <n4> then decrement it ?",
+   "nums": [
+    9,
+    7,
+    9,
+    6
+   ],
+   "answer": 62,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=9,n2=7) -> r1=62",
+    "call slot2(n3=9,r1=62) -> r2=557",
+    "ask span[26:37] in=r2(557) 'whichever is greater , the earlier result or <n4> then decrement it'",
+    "  call slot1(n4=6,in=557) -> r1=556",
+    "  result r1=556",
+    "  -> r3=556 (ok)",
+    "result r3=556"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me the minimum of <n1> and <n2> then raise that to the second power , then add <n3> to the earlier result with no change , then the maximum of the earlier result and <n4> and negate it .",
+   "nums": [
+    7,
+    4,
+    6,
+    3
+   ],
+   "answer": -22,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=7,n2=4) -> r1=49",
+    "call slot2(n3=6,r1=49) -> r2=2401",
+    "ask span[31:38] in=r2(2401) 'the earlier result and <n4> and negate it'",
+    "  call slot1(n4=3,in=2401) -> r1=-2404",
+    "  result r1=-2404",
+    "  -> r3=-2404 (ok)",
+    "result r3=-2404"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute multiply <n1> by <n2> and give double the outcome ; next whichever is greater , the earlier result or <n3> then raise that to the second power , then the earlier result modulo <n4> and then the next integer after that .",
+   "nums": [
+    8,
+    2,
+    5,
+    5
+   ],
+   "answer": 5,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "call slot5(n2=2,n1=8) -> r1=3",
+    "call slot2(n3=5,r1=3) -> r2=30",
+    "ask span[26:42] in=r2(30) 'the second power , then the earlier result modulo <n4> and then the next integer after that'",
+    "  call slot0(in=30,in=30) -> r1=30",
+    "  result r1=30",
+    "  -> r3=30 (ok)",
+    "result r3=30"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me <n1> times <n2> and then the next integer after that , after that , subtract <n3> from the earlier result and then the integer just before that , then whichever is lower , the earlier result or <n4> then raise that to the second power .",
+   "nums": [
+    18,
+    4,
+    8,
+    6
+   ],
+   "answer": 36,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=4,n1=18) -> r1=-15",
+    "call slot2(n3=8,r1=-15) -> r2=22",
+    "ask span[24:46] in=r2(22) 'the integer just before that , then whichever is lower , the earlier result or <n4> then raise that to the second power'",
+    "  call slot5(in=22,in=22) -> r1=88",
+    "  call slot2(r1=88,r1=88) -> r2=-1",
+    "  result r2=-1",
+    "  -> r3=-1 (ok)",
+    "result r3=-1"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out the total of <n1> and <n2> then take its opposite ; next whichever is lower , the earlier result or <n3> then decrement it , after that , the lesser of the earlier result and <n4> then increment it ?",
+   "nums": [
+    16,
+    1,
+    9,
+    6
+   ],
+   "answer": -17,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=16,n2=1) -> r1=-17",
+    "call slot2(n3=9,r1=-17) -> r2=8",
+    "ask span[32:42] in=r2(8) 'the lesser of the earlier result and <n4> then increment it'",
+    "  call slot1(n4=6,in=8) -> r1=-8",
+    "  result r1=-8",
+    "  -> r3=-8 (ok)",
+    "result r3=-8"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute <n1> take away <n2> and report the additive inverse ; next the earlier result take away <n3> and double it , after that , the earlier result groups of <n4> then step it up .",
+   "nums": [
+    1,
+    6,
+    9,
+    3
+   ],
+   "answer": -23,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=1,n2=6) -> r1=-10",
+    "call slot2(n3=9,r1=-10) -> r2=38",
+    "ask span[26:35] in=r2(38) 'the earlier result groups of <n4> then step it up'",
+    "  call slot2(n4=3,in=38) -> r1=-70",
+    "  result r1=-70",
+    "  -> r3=-70 (ok)",
+    "result r3=-70"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out the leftover when <n1> goes into <n2> then step it up , then subtract <n3> from the earlier result with nothing further , then the earlier result times <n4> with no change ?",
+   "nums": [
+    6,
+    9,
+    1,
+    7
+   ],
+   "answer": 21,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=6,n2=9) -> r1=8",
+    "call slot2(n3=1,r1=8) -> r2=7",
+    "ask span[28:35] in=r2(7) 'the earlier result times <n4> with no change'",
+    "  call slot1(n4=7,in=7) -> r1=28",
+    "  result r1=28",
+    "  -> r3=28 (ok)",
+    "result r3=28"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me the minimum of <n1> and <n2> then decrement it , then the residue of the earlier result after dividing by <n3> and negate it , after that , the earlier result take away <n4> with nothing further .",
+   "nums": [
+    17,
+    4,
+    4,
+    3
+   ],
+   "answer": -6,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=17,n2=4) -> r1=4",
+    "call slot2(n3=4,r1=4) -> r2=4",
+    "ask span[30:38] in=r2(4) 'the earlier result take away <n4> with nothing further'",
+    "  call slot1(n4=3,in=4) -> r1=-3",
+    "  result r1=-3",
+    "  -> r3=-3 (ok)",
+    "result r3=-3"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute the maximum of <n1> and <n2> then increment it , after that , the earlier result take away <n3> and leave it , after that , the earlier result take away <n4> and give double the outcome .",
+   "nums": [
+    17,
+    8,
+    8,
+    6
+   ],
+   "answer": 8,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=17,n2=8) -> r1=-9",
+    "call slot2(n3=8,r1=-9) -> r2=-17",
+    "ask span[28:38] in=r2(-17) 'the earlier result take away <n4> and give double the outcome'",
+    "  call slot1(n4=6,in=-17) -> r1=46",
+    "  result r1=46",
+    "  -> r3=46 (ok)",
+    "result r3=46"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out <n1> less <n2> then take twice that , after that , the earlier result take away <n3> and square it ; next the earlier result groups of <n4> and then the integer just before that ?",
+   "nums": [
+    5,
+    2,
+    3,
+    5
+   ],
+   "answer": 44,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=5,n2=2) -> r1=1",
+    "call slot2(n3=3,r1=1) -> r2=0",
+    "ask span[26:38] in=r2(0) 'the earlier result groups of <n4> and then the integer just before that'",
+    "  call slot1(n4=5,in=0) -> r1=1",
+    "  result r1=1",
+    "  -> r3=1 (ok)",
+    "result r3=1"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me the total of <n1> and <n2> and double it , then the earlier result less <n3> with nothing further , then subtract <n4> from the earlier result and square it .",
+   "nums": [
+    1,
+    6,
+    8,
+    5
+   ],
+   "answer": 1,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "call slot2(n2=6,n1=1) -> r1=14",
+    "call slot2(n3=8,r1=14) -> r2=44",
+    "ask span[23:31] in=r2(44) 'subtract <n4> from the earlier result and square it'",
+    "  call slot1(n4=5,in=44) -> r1=-5",
+    "  result r1=-5",
+    "  -> r3=-5 (ok)",
+    "result r3=-5"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute the bigger of <n1> and <n2> then increment it ; next whichever is lower , the earlier result or <n3> and then the next integer after that ; next the leftover when <n4> goes into the earlier result and then the next integer after that .",
+   "nums": [
+    14,
+    4,
+    6,
+    5
+   ],
+   "answer": 3,
+   "ok": false,
+   "units": 10,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=14,n2=4) -> r1=100",
+    "call slot2(n3=6,r1=100) -> r2=8836",
+    "ask span[24:46] in=r2(8836) 'the next integer after that ; next the leftover when <n4> goes into the earlier result and then the next integer after that'",
+    "  call slot1(in=8836,in=8836) -> r1=78074896",
+    "  call slot2(r1=78074896,r1=78074896) -> r2=0",
+    "  result r2=0",
+    "  -> r3=0 (ok)",
+    "result r3=0"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is <n1> take away <n2> then decrement it ; next the lesser of the earlier result and <n3> and then the integer just before that , after that , add <n4> to the earlier result and double it ?",
+   "nums": [
+    15,
+    2,
+    9,
+    8
+   ],
+   "answer": 32,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "reason_more",
+    "call slot0(n1=15,n2=2) -> r1=34",
+    "call slot2(n3=9,r1=34) -> r2=306",
+    "ask span[30:38] in=r2(306) 'add <n4> to the earlier result and double it'",
+    "  call slot1(n4=8,in=306) -> r1=7",
+    "  result r1=7",
+    "  -> r3=7 (ok)",
+    "result r3=7"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out the bigger of <n1> and <n2> and then the next integer after that , after that , subtract <n3> from the earlier result and then the integer just before that , after that , the earlier result times <n4> with nothing further ?",
+   "nums": [
+    18,
+    3,
+    4,
+    8
+   ],
+   "answer": 112,
+   "ok": false,
+   "units": 4,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=18,n2=3) -> r1=0",
+    "call slot2(n3=4,r1=0) -> r2=None"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me subtract <n1> from <n2> and report the additive inverse , then multiply the earlier result by <n3> and double it , then the minimum of the earlier result and <n4> then raise that to the second power .",
+   "nums": [
+    5,
+    14,
+    1,
+    6
+   ],
+   "answer": 324,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "call slot2(n2=14,n1=5) -> r1=14",
+    "call slot2(n3=1,r1=14) -> r2=14",
+    "ask span[24:38] in=r2(14) 'the minimum of the earlier result and <n4> then raise that to the second power'",
+    "  call slot1(n4=6,in=14) -> r1=64",
+    "  result r1=64",
+    "  -> r3=64 (ok)",
+    "result r3=64"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out whichever is greater , <n1> or <n2> then raise that to the second power , after that , the residue of the earlier result after dividing by <n3> then step it down , after that , the earlier result take away <n4> and then that number to the power of 2 ?",
+   "nums": [
+    17,
+    6,
+    6,
+    1
+   ],
+   "answer": 1,
+   "ok": false,
+   "units": 10,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=17,n2=6) -> r1=289",
+    "call slot2(n3=6,r1=289) -> r2=83521",
+    "ask span[25:52] in=r2(83521) 'the earlier result after dividing by <n3> then step it down , after that , the earlier result take away <n4> and then that number to the power'",
+    "  call slot2(n3=6,in=83521) -> r1=6975757441",
+    "  call slot1(n4=1,r1=6975757441) -> r2=13951514884",
+    "  result r2=13951514884",
+    "  -> r3=13951514884 (ok)",
+    "result r3=13951514884"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute <n1> plus <n2> and report the additive inverse , after that , the earlier result groups of <n3> then take its opposite , then the minimum of the earlier result and <n4> then raise that to the second power .",
+   "nums": [
+    6,
+    2,
+    3,
+    6
+   ],
+   "answer": 36,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "call slot5(n2=2,n1=6) -> r1=13",
+    "call slot2(n3=3,r1=13) -> r2=100",
+    "ask span[29:40] in=r2(100) 'the earlier result and <n4> then raise that to the second power'",
+    "  call slot1(n4=6,in=100) -> r1=-600",
+    "  result r1=-600",
+    "  -> r3=-600 (ok)",
+    "result r3=-600"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me the minimum of <n1> and <n2> and then that number to the power of 2 ; next add <n3> to the earlier result and then that number to the power of 2 ; next add <n4> to the earlier result then take its opposite .",
+   "nums": [
+    10,
+    7,
+    7,
+    6
+   ],
+   "answer": -3142,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=10,n2=7) -> r1=3",
+    "call slot2(n3=7,r1=3) -> r2=1",
+    "ask span[36:45] in=r2(1) 'add <n4> to the earlier result then take its opposite'",
+    "  call slot1(n4=6,in=1) -> r1=1",
+    "  result r1=1",
+    "  -> r3=1 (ok)",
+    "result r3=1"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me whichever is greater , <n1> or <n2> then decrement it , then the minimum of the earlier result and <n3> then raise that to the second power , then the leftover when <n4> goes into the earlier result and leave it .",
+   "nums": [
+    3,
+    8,
+    7,
+    4
+   ],
+   "answer": 1,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=3,n2=8) -> r1=9",
+    "call slot2(n3=7,r1=9) -> r2=49",
+    "ask span[26:42] in=r2(49) 'the second power , then the leftover when <n4> goes into the earlier result and leave it'",
+    "  call slot4(in=49,in=49) -> r1=-49",
+    "  result r1=-49",
+    "  -> r3=-49 (ok)",
+    "result r3=-49"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me <n1> plus <n2> with nothing further , after that , whichever is greater , the earlier result or <n3> then increment it , after that , the earlier result less <n4> and leave it .",
+   "nums": [
+    7,
+    6,
+    8,
+    3
+   ],
+   "answer": 11,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "call slot2(n2=6,n1=7) -> r1=41",
+    "call slot2(n3=8,r1=41) -> r2=327",
+    "ask span[28:35] in=r2(327) 'the earlier result less <n4> and leave it'",
+    "  call slot1(n4=3,in=327) -> r1=0",
+    "  result r1=0",
+    "  -> r3=0 (ok)",
+    "result r3=0"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out the total of <n1> and <n2> then take twice that , then the maximum of the earlier result and <n3> then step it up , then whichever is greater , the earlier result or <n4> and square it ?",
+   "nums": [
+    9,
+    7,
+    3,
+    1
+   ],
+   "answer": 1089,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=9,n2=7) -> r1=81",
+    "call slot2(n3=3,r1=81) -> r2=6561",
+    "ask span[30:41] in=r2(6561) 'whichever is greater , the earlier result or <n4> and square it'",
+    "  call slot1(n4=1,in=6561) -> r1=1",
+    "  result r1=1",
+    "  -> r3=1 (ok)",
+    "result r3=1"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is the minimum of <n1> and <n2> and then the next integer after that ; next the bigger of the earlier result and <n3> and report the additive inverse , after that , the residue of the earlier result after dividing by <n4> then decrement it ?",
+   "nums": [
+    19,
+    5,
+    3,
+    7
+   ],
+   "answer": 0,
+   "ok": false,
+   "units": 10,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=19,n2=5) -> r1=25",
+    "call slot2(n3=3,r1=25) -> r2=9",
+    "ask span[27:46] in=r2(9) 'the additive inverse , after that , the residue of the earlier result after dividing by <n4> then decrement it'",
+    "  call slot2(n3=3,in=9) -> r1=9",
+    "  call slot0(n4=7,r1=9) -> r2=1",
+    "  result r2=1",
+    "  -> r3=1 (ok)",
+    "result r3=1"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is <n1> times <n2> and leave it , after that , the earlier result groups of <n3> and double it , then the lesser of the earlier result and <n4> and leave it ?",
+   "nums": [
+    18,
+    3,
+    6,
+    7
+   ],
+   "answer": 7,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "call slot2(n2=3,n1=18) -> r1=0",
+    "call slot2(n3=6,r1=0) -> r2=0",
+    "ask span[26:33] in=r2(0) 'the earlier result and <n4> and leave it'",
+    "  call slot1(n4=7,in=0) -> r1=0",
+    "  result r1=0",
+    "  -> r3=0 (ok)",
+    "result r3=0"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is the lesser of <n1> and <n2> with no change , after that , multiply the earlier result by <n3> then take twice that , after that , the earlier result less <n4> and negate it ?",
+   "nums": [
+    18,
+    5,
+    7,
+    9
+   ],
+   "answer": -61,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=18,n2=5) -> r1=25",
+    "call slot2(n3=7,r1=25) -> r2=49",
+    "ask span[29:36] in=r2(49) 'the earlier result less <n4> and negate it'",
+    "  call slot1(n4=9,in=49) -> r1=9",
+    "  result r1=9",
+    "  -> r3=9 (ok)",
+    "result r3=9"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute multiply <n1> by <n2> and give double the outcome , after that , the earlier result less <n3> with nothing further ; next the earlier result times <n4> with nothing further .",
+   "nums": [
+    15,
+    8,
+    7,
+    8
+   ],
+   "answer": 1864,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "call slot4(n2=8,n1=15) -> r1=8",
+    "call slot2(n3=7,r1=8) -> r2=1",
+    "ask span[25:32] in=r2(1) 'the earlier result times <n4> with nothing further'",
+    "  call slot1(n4=8,in=1) -> r1=16",
+    "  result r1=16",
+    "  -> r3=16 (ok)",
+    "result r3=16"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is <n1> times <n2> with nothing further , then multiply the earlier result by <n3> then take twice that , then the lesser of the earlier result and <n4> and then the next integer after that ?",
+   "nums": [
+    9,
+    5,
+    4,
+    1
+   ],
+   "answer": 2,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "call slot2(n2=5,n1=9) -> r1=14",
+    "call slot2(n3=4,r1=14) -> r2=18",
+    "ask span[25:36] in=r2(18) 'the earlier result and <n4> and then the next integer after that'",
+    "  call slot1(n4=1,in=18) -> r1=361",
+    "  result r1=361",
+    "  -> r3=361 (ok)",
+    "result r3=361"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is <n1> less <n2> and then the integer just before that , then add <n3> to the earlier result and square it , then the earlier result modulo <n4> then take its opposite ?",
+   "nums": [
+    8,
+    2,
+    1,
+    5
+   ],
+   "answer": -1,
+   "ok": false,
+   "units": 4,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=8,n2=2) -> r1=0",
+    "call slot2(n3=1,r1=0) -> r2=None"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute the maximum of <n1> and <n2> then raise that to the second power ; next the total of the earlier result and <n3> and report the additive inverse , after that , the bigger of the earlier result and <n4> then step it up .",
+   "nums": [
+    14,
+    6,
+    4,
+    2
+   ],
+   "answer": 3,
+   "ok": false,
+   "units": 10,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=14,n2=6) -> r1=15",
+    "call slot2(n3=4,r1=15) -> r2=16",
+    "ask span[27:45] in=r2(16) 'the additive inverse , after that , the bigger of the earlier result and <n4> then step it up'",
+    "  call slot1(in=16,in=16) -> r1=257",
+    "  call slot2(r1=257,r1=257) -> r2=258",
+    "  result r2=258",
+    "  -> r3=258 (ok)",
+    "result r3=258"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me <n1> groups of <n2> and double it , after that , the lesser of the earlier result and <n3> with nothing further ; next the total of the earlier result and <n4> and double it .",
+   "nums": [
+    9,
+    3,
+    2,
+    2
+   ],
+   "answer": 8,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "call slot2(n2=3,n1=9) -> r1=54",
+    "call slot2(n3=2,r1=54) -> r2=216",
+    "ask span[29:36] in=r2(216) 'the earlier result and <n4> and double it'",
+    "  call slot1(n4=2,in=216) -> r1=47524",
+    "  result r1=47524",
+    "  -> r3=47524 (ok)",
+    "result r3=47524"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me the bigger of <n1> and <n2> and report the additive inverse , after that , whichever is greater , the earlier result or <n3> then decrement it ; next whichever is greater , the earlier result or <n4> then increment it .",
+   "nums": [
+    16,
+    2,
+    8,
+    7
+   ],
+   "answer": 8,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=16,n2=2) -> r1=-16",
+    "call slot2(n3=8,r1=-16) -> r2=-8",
+    "ask span[31:42] in=r2(-8) 'whichever is greater , the earlier result or <n4> then increment it'",
+    "  call slot1(n4=7,in=-8) -> r1=6",
+    "  result r1=6",
+    "  -> r3=6 (ok)",
+    "result r3=6"
+   ],
+   "direct_ok": false
+  }
+ ],
+ "S4_seen": [
+  {
+   "req": "what is <n1> modulo <n2> and report the additive inverse ; next the minimum of the earlier result and <n3> then raise that to the second power , then multiply the earlier result by <n4> and negate it ; next the maximum of the earlier result and <n5> and then that number to the power of 2 ?",
+   "nums": [
+    16,
+    6,
+    8,
+    9,
+    1
+   ],
+   "answer": 1,
+   "ok": true,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=6,n1=16) -> r1=256",
+    "call slot2(n3=8,r1=256) -> r2=65536",
+    "ask span[29:56] in=r2(65536) 'multiply the earlier result by <n4> and negate it ; next the maximum of the earlier result and <n5> and then that number to the power of 2'",
+    "  call slot2(n4=9,in=65536) -> r1=4294967296",
+    "  call slot1(n5=1,r1=4294967296) -> r2=1",
+    "  result r2=1",
+    "  -> r3=1 (ok)",
+    "result r3=1"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out <n1> plus <n2> then raise that to the second power , after that , the earlier result times <n3> and negate it , after that , the leftover when <n4> goes into the earlier result then increment it , then the lesser of the earlier result and <n5> with nothing further ?",
+   "nums": [
+    5,
+    2,
+    3,
+    1,
+    6
+   ],
+   "answer": 1,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=2,n1=5) -> r1=-4",
+    "call slot2(n3=3,r1=-4) -> r2=6",
+    "ask span[30:54] in=r2(6) 'the leftover when <n4> goes into the earlier result then increment it , then the lesser of the earlier result and <n5> with nothing further'",
+    "  call slot1(n4=1,in=6) -> r1=7",
+    "  call slot1(n5=6,r1=7) -> r2=13",
+    "  result r2=13",
+    "  -> r3=13 (ok)",
+    "result r3=13"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out subtract <n1> from <n2> and then that number to the power of 2 , after that , the total of the earlier result and <n3> then raise that to the second power , then the earlier result times <n4> then decrement it , then whichever is greater , the earlier result or <n5> and then the integer just before that ?",
+   "nums": [
+    9,
+    16,
+    1,
+    5,
+    3
+   ],
+   "answer": 12498,
+   "ok": false,
+   "units": 10,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=9,n2=16) -> r1=145",
+    "call slot3(n3=1,r1=145) -> r2=144",
+    "ask span[33:63] in=r2(144) 'the second power , then the earlier result times <n4> then decrement it , then whichever is greater , the earlier result or <n5> and then the integer just before that'",
+    "  call slot0(in=144,in=144) -> r1=0",
+    "  call slot2(r1=0,r1=0) -> r2=1",
+    "  result r2=1",
+    "  -> r3=1 (ok)",
+    "result r3=1"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute <n1> groups of <n2> with no change , after that , the earlier result groups of <n3> and then the next integer after that , after that , the earlier result times <n4> then take twice that , then the earlier result take away <n5> and negate it .",
+   "nums": [
+    9,
+    1,
+    2,
+    6,
+    9
+   ],
+   "answer": -219,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=1,n1=9) -> r1=-8",
+    "call slot2(n3=2,r1=-8) -> r2=10",
+    "ask span[30:38] in=r2(10) 'the earlier result times <n4> then take twice that'",
+    "  call slot1(n4=6,in=10) -> r1=60",
+    "  result r1=60",
+    "  -> r3=60 (ok)",
+    "call slot2(n5=9,r3=60) -> r4=-51",
+    "result r4=-51"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out the minimum of <n1> and <n2> and then the integer just before that ; next the leftover when <n3> goes into the earlier result and then the integer just before that ; next whichever is greater , the earlier result or <n4> and then that number to the power of 2 ; next whichever is lower , the earlier result or <n5> and then that number to the power of 2 ?",
+   "nums": [
+    -2,
+    3,
+    6,
+    4,
+    6
+   ],
+   "answer": 36,
+   "ok": false,
+   "units": 6,
+   "tree": [
+    "call slot0(n2=3,n1=-2) -> r1=-1",
+    "call slot2(r1=-1,r1=-1) -> r2=-1",
+    "call slot1(n4=4,r2=-1) -> r3=16",
+    "call slot0(n5=6,r3=16) -> r4=-22",
+    "result r4=-22"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is the total of <n1> and <n2> with no change , after that , the earlier result less <n3> and square it ; next whichever is lower , the earlier result or <n4> then raise that to the second power ; next the earlier result times <n5> with nothing further ?",
+   "nums": [
+    0,
+    6,
+    1,
+    2,
+    7
+   ],
+   "answer": 28,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot5(n2=6,n1=0) -> r1=36",
+    "call slot2(n3=1,r1=36) -> r2=72",
+    "ask span[25:50] in=r2(72) 'whichever is lower , the earlier result or <n4> then raise that to the second power ; next the earlier result times <n5> with nothing further'",
+    "  call slot0(n4=2,in=72) -> r1=73",
+    "  call slot1(n5=7,r1=73) -> r2=511",
+    "  result r2=511",
+    "  -> r3=511 (ok)",
+    "result r3=511"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me <n1> less <n2> and negate it , then the minimum of the earlier result and <n3> with no change ; next the maximum of the earlier result and <n4> and then that number to the power of 2 ; next subtract <n5> from the earlier result and leave it .",
+   "nums": [
+    0,
+    2,
+    2,
+    6,
+    4
+   ],
+   "answer": 32,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "call slot2(n2=2,n1=0) -> r1=-2",
+    "call slot2(n3=2,r1=-2) -> r2=-4",
+    "ask span[42:50] in=r2(-4) 'subtract <n5> from the earlier result and leave it'",
+    "  call slot2(in=-4,in=-4) -> r1=0",
+    "  result r1=0",
+    "  -> r3=0 (ok)",
+    "result r3=0"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out the leftover when <n1> goes into <n2> then decrement it , then the earlier result times <n3> with nothing further , after that , add <n4> to the earlier result and then that number to the power of 2 , after that , the lesser of the earlier result and <n5> and then that number to the power of 2 ?",
+   "nums": [
+    8,
+    12,
+    4,
+    8,
+    8
+   ],
+   "answer": 64,
+   "ok": true,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=12,n1=8) -> r1=64",
+    "call slot2(n3=4,r1=64) -> r2=16",
+    "ask span[28:63] in=r2(16) 'add <n4> to the earlier result and then that number to the power of 2 , after that , the lesser of the earlier result and <n5> and then that number to the power of 2'",
+    "  call slot2(n4=8,in=16) -> r1=64",
+    "  call slot2(n5=8,r1=64) -> r2=64",
+    "  result r2=64",
+    "  -> r3=64 (ok)",
+    "result r3=64"
+   ],
+   "direct_ok": true
+  },
+  {
+   "req": "tell me the minimum of <n1> and <n2> and leave it , then multiply the earlier result by <n3> then take twice that , after that , add <n4> to the earlier result and leave it ; next the earlier result plus <n5> and square it .",
+   "nums": [
+    3,
+    4,
+    4,
+    7,
+    2
+   ],
+   "answer": 1089,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=4,n1=3) -> r1=49",
+    "call slot2(n3=4,r1=49) -> r2=2809",
+    "ask span[27:45] in=r2(2809) 'add <n4> to the earlier result and leave it ; next the earlier result plus <n5> and square it'",
+    "  call slot1(n4=7,in=2809) -> r1=7",
+    "  call slot1(n5=2,n5=2) -> r2=2",
+    "  result r2=2",
+    "  -> r3=2 (ok)",
+    "result r3=2"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is <n1> times <n2> then take its opposite ; next the earlier result take away <n3> and double it ; next the maximum of the earlier result and <n4> then decrement it , then the residue of the earlier result after dividing by <n5> with nothing further ?",
+   "nums": [
+    16,
+    3,
+    3,
+    6,
+    1
+   ],
+   "answer": 0,
+   "ok": true,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=3,n1=16) -> r1=-26",
+    "call slot2(n3=3,r1=-26) -> r2=58",
+    "ask span[25:47] in=r2(58) 'the earlier result and <n4> then decrement it , then the residue of the earlier result after dividing by <n5> with nothing further'",
+    "  call slot2(n4=6,in=58) -> r1=-104",
+    "  call slot1(n5=1,r1=-104) -> r2=0",
+    "  result r2=0",
+    "  -> r3=0 (ok)",
+    "result r3=0"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute <n1> times <n2> then increment it , then the earlier result modulo <n3> then decrement it , after that , the earlier result groups of <n4> and double it , then whichever is lower , the earlier result or <n5> with nothing further .",
+   "nums": [
+    -2,
+    6,
+    9,
+    7,
+    3
+   ],
+   "answer": 3,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "call slot2(n2=6,n1=-2) -> r1=16",
+    "call slot2(n3=9,r1=16) -> r2=625",
+    "ask span[33:44] in=r2(625) 'whichever is lower , the earlier result or <n5> with nothing further'",
+    "  call slot1(in=625,in=625) -> r1=625",
+    "  result r1=625",
+    "  -> r3=625 (ok)",
+    "result r3=625"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me multiply <n1> by <n2> and then the next integer after that ; next whichever is greater , the earlier result or <n3> and then the integer just before that , then whichever is greater , the earlier result or <n4> then take its opposite , after that , subtract <n5> from the earlier result and then the integer just before that .",
+   "nums": [
+    9,
+    2,
+    3,
+    3,
+    9
+   ],
+   "answer": -28,
+   "ok": false,
+   "units": 6,
+   "tree": [
+    "call slot2(n2=2,n1=9) -> r1=-8",
+    "call slot2(r1=-8,r1=-8) -> r2=-1",
+    "call slot1(n4=3,r2=-1) -> r3=2",
+    "call slot2(n5=9,r3=2) -> r4=6",
+    "result r4=6"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute subtract <n1> from <n2> then take twice that , then the maximum of the earlier result and <n3> with no change , after that , the residue of the earlier result after dividing by <n4> and then the next integer after that , after that , the earlier result groups of <n5> and negate it .",
+   "nums": [
+    8,
+    20,
+    5,
+    9,
+    9
+   ],
+   "answer": -63,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot5(n2=20,n1=8) -> r1=161",
+    "call slot2(n3=5,r1=161) -> r2=-312",
+    "ask span[27:56] in=r2(-312) 'the residue of the earlier result after dividing by <n4> and then the next integer after that , after that , the earlier result groups of <n5> and negate it'",
+    "  call slot1(n4=9,in=-312) -> r1=9",
+    "  call slot1(n5=9,r1=9) -> r2=9",
+    "  result r2=9",
+    "  -> r3=9 (ok)",
+    "result r3=9"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out the residue of <n1> after dividing by <n2> and negate it ; next whichever is greater , the earlier result or <n3> and square it ; next the minimum of the earlier result and <n4> then increment it ; next whichever is greater , the earlier result or <n5> and then the integer just before that ?",
+   "nums": [
+    8,
+    6,
+    3,
+    6,
+    3
+   ],
+   "answer": 6,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=6,n1=8) -> r1=7",
+    "call slot2(n3=3,r1=7) -> r2=4",
+    "ask span[31:59] in=r2(4) 'the minimum of the earlier result and <n4> then increment it ; next whichever is greater , the earlier result or <n5> and then the integer just before that'",
+    "  call slot5(n4=6,in=4) -> r1=16",
+    "  call slot2(n5=3,r1=16) -> r2=4",
+    "  result r2=4",
+    "  -> r3=4 (ok)",
+    "result r3=4"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is <n1> times <n2> then increment it , then the minimum of the earlier result and <n3> and then that number to the power of 2 ; next add <n4> to the earlier result and give double the outcome ; next the residue of the earlier result after dividing by <n5> and square it ?",
+   "nums": [
+    7,
+    4,
+    9,
+    1,
+    3
+   ],
+   "answer": 4,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=4,n1=7) -> r1=9",
+    "call slot2(n3=9,r1=9) -> r2=0",
+    "ask span[29:39] in=r2(0) 'add <n4> to the earlier result and give double the outcome'",
+    "  call slot1(n4=1,in=0) -> r1=1",
+    "  result r1=1",
+    "  -> r3=1 (ok)",
+    "call slot2(n5=3,r3=1) -> r4=1",
+    "result r4=1"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is whichever is lower , <n1> or <n2> and leave it , then the bigger of the earlier result and <n3> and square it , then add <n4> to the earlier result then take twice that , then the maximum of the earlier result and <n5> then decrement it ?",
+   "nums": [
+    1,
+    5,
+    1,
+    5,
+    4
+   ],
+   "answer": 11,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=5,n1=1) -> r1=12",
+    "call slot2(n3=1,r1=12) -> r2=26",
+    "ask span[27:49] in=r2(26) 'add <n4> to the earlier result then take twice that , then the maximum of the earlier result and <n5> then decrement it'",
+    "  call slot1(n4=5,in=26) -> r1=31",
+    "  call slot1(n5=4,r1=31) -> r2=35",
+    "  result r2=35",
+    "  -> r3=35 (ok)",
+    "result r3=35"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out the residue of <n1> after dividing by <n2> and then the next integer after that ; next the earlier result less <n3> then take its opposite ; next add <n4> to the earlier result then take twice that , after that , the bigger of the earlier result and <n5> with nothing further ?",
+   "nums": [
+    2,
+    6,
+    6,
+    6,
+    1
+   ],
+   "answer": 18,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=6,n1=2) -> r1=8",
+    "call slot5(n3=6,r1=8) -> r2=-48",
+    "ask span[32:56] in=r2(-48) 'add <n4> to the earlier result then take twice that , after that , the bigger of the earlier result and <n5> with nothing further'",
+    "  call slot1(n4=6,in=-48) -> r1=-84",
+    "  call slot1(n5=1,r1=-84) -> r2=-166",
+    "  result r2=-166",
+    "  -> r3=-166 (ok)",
+    "result r3=-166"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is <n1> modulo <n2> and then that number to the power of 2 , then the earlier result take away <n3> and double it , after that , the maximum of the earlier result and <n4> then step it up , after that , the earlier result plus <n5> and leave it ?",
+   "nums": [
+    -4,
+    8,
+    9,
+    4,
+    9
+   ],
+   "answer": 24,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot5(n2=8,n1=-4) -> r1=9",
+    "call slot2(n3=9,r1=9) -> r2=10",
+    "ask span[29:40] in=r2(10) 'the maximum of the earlier result and <n4> then step it up'",
+    "  call slot1(n4=4,in=10) -> r1=4",
+    "  result r1=4",
+    "  -> r3=4 (ok)",
+    "call slot2(n5=9,r3=4) -> r4=5",
+    "result r4=5"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute <n1> less <n2> and then the integer just before that , then the total of the earlier result and <n3> and report the additive inverse ; next the bigger of the earlier result and <n4> then step it up , after that , the residue of the earlier result after dividing by <n5> then take its opposite .",
+   "nums": [
+    0,
+    9,
+    4,
+    6,
+    9
+   ],
+   "answer": -7,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot5(n2=9,n1=0) -> r1=81",
+    "call slot2(n3=4,r1=81) -> r2=-78",
+    "ask span[29:58] in=r2(-78) 'the bigger of the earlier result and <n4> then step it up , after that , the residue of the earlier result after dividing by <n5> then take its opposite'",
+    "  call slot1(n4=6,in=-78) -> r1=72",
+    "  call slot2(n5=9,r1=72) -> r2=-64",
+    "  result r2=-64",
+    "  -> r3=-64 (ok)",
+    "result r3=-64"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out <n1> plus <n2> and double it , then the maximum of the earlier result and <n3> and then the integer just before that , then the earlier result less <n4> then step it down , after that , the lesser of the earlier result and <n5> and then that number to the power of 2 ?",
+   "nums": [
+    18,
+    4,
+    5,
+    5,
+    3
+   ],
+   "answer": 9,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot5(n2=4,n1=18) -> r1=16",
+    "call slot2(n3=5,r1=16) -> r2=42",
+    "ask span[29:58] in=r2(42) 'the earlier result less <n4> then step it down , after that , the lesser of the earlier result and <n5> and then that number to the power of 2'",
+    "  call slot2(n4=5,in=42) -> r1=94",
+    "  call slot2(n5=3,r1=94) -> r2=194",
+    "  result r2=194",
+    "  -> r3=194 (ok)",
+    "result r3=194"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me multiply <n1> by <n2> then increment it , then the earlier result less <n3> and then that number to the power of 2 ; next the minimum of the earlier result and <n4> with nothing further , after that , add <n5> to the earlier result then raise that to the second power .",
+   "nums": [
+    7,
+    2,
+    7,
+    7,
+    5
+   ],
+   "answer": 144,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "call slot2(n2=2,n1=7) -> r1=15",
+    "call slot2(n3=7,r1=15) -> r2=106",
+    "ask span[42:54] in=r2(106) 'add <n5> to the earlier result then raise that to the second power'",
+    "  call slot2(in=106,in=106) -> r1=11237",
+    "  result r1=11237",
+    "  -> r3=11237 (ok)",
+    "result r3=11237"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out the total of <n1> and <n2> then raise that to the second power , then the leftover when <n3> goes into the earlier result then step it down , after that , the earlier result take away <n4> then raise that to the second power , after that , the earlier result groups of <n5> then take its opposite ?",
+   "nums": [
+    11,
+    3,
+    4,
+    8,
+    6
+   ],
+   "answer": -486,
+   "ok": false,
+   "units": 6,
+   "tree": [
+    "call slot2(n2=3,n1=11) -> r1=196",
+    "call slot5(r1=196,r1=196) -> r2=0",
+    "call slot1(n4=8,r2=0) -> r3=64",
+    "call slot2(n5=6,r3=64) -> r4=4900",
+    "result r4=4900"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute the minimum of <n1> and <n2> and square it , then the earlier result times <n3> then take twice that , after that , the maximum of the earlier result and <n4> and then the integer just before that , after that , the total of the earlier result and <n5> and report the additive inverse .",
+   "nums": [
+    10,
+    9,
+    9,
+    5,
+    9
+   ],
+   "answer": -1466,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=9,n1=10) -> r1=9",
+    "call slot2(n3=9,r1=9) -> r2=8",
+    "ask span[29:57] in=r2(8) 'the earlier result and <n4> and then the integer just before that , after that , the total of the earlier result and <n5> and report the additive inverse'",
+    "  call slot2(n4=5,in=8) -> r1=7",
+    "  call slot1(n5=9,r1=7) -> r2=126",
+    "  result r2=126",
+    "  -> r3=126 (ok)",
+    "result r3=126"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me add <n1> to <n2> and then that number to the power of 2 , after that , the lesser of the earlier result and <n3> and then the integer just before that , then the residue of the earlier result after dividing by <n4> and then that number to the power of 2 ; next the minimum of the earlier result and <n5> and then the next integer after that .",
+   "nums": [
+    9,
+    1,
+    6,
+    5,
+    1
+   ],
+   "answer": 1,
+   "ok": false,
+   "units": 7,
+   "tree": [
+    "call slot2(n2=1,n1=9) -> r1=0",
+    "call slot2(n3=6,r1=0) -> r2=0",
+    "ask span[29:54] in=r2(0) 'the integer just before that , then the residue of the earlier result after dividing by <n4> and then that number to the power of 2'",
+    "  call slot2(n3=6,in=0) -> r1=0",
+    "  call slot1(n4=5,r1=0) -> r2=None",
+    "  -> r3=None (exec_err)"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out add <n1> to <n2> then take twice that , after that , the lesser of the earlier result and <n3> and square it , then multiply the earlier result by <n4> then increment it ; next the earlier result groups of <n5> then take its opposite ?",
+   "nums": [
+    4,
+    14,
+    5,
+    2,
+    1
+   ],
+   "answer": -51,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=14,n1=4) -> r1=16",
+    "call slot2(n3=5,r1=16) -> r2=25",
+    "ask span[29:49] in=r2(25) 'multiply the earlier result by <n4> then increment it ; next the earlier result groups of <n5> then take its opposite'",
+    "  call slot2(n4=2,in=25) -> r1=4",
+    "  call slot1(n5=1,r1=4) -> r2=3",
+    "  result r2=3",
+    "  -> r3=3 (ok)",
+    "result r3=3"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out <n1> times <n2> then step it up ; next the earlier result times <n3> then decrement it ; next the earlier result modulo <n4> and then that number to the power of 2 , after that , the lesser of the earlier result and <n5> and then that number to the power of 2 ?",
+   "nums": [
+    19,
+    1,
+    7,
+    8,
+    7
+   ],
+   "answer": 49,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=1,n1=19) -> r1=18",
+    "call slot2(n3=7,r1=18) -> r2=125",
+    "ask span[23:57] in=r2(125) 'the earlier result modulo <n4> and then that number to the power of 2 , after that , the lesser of the earlier result and <n5> and then that number to the power of 2'",
+    "  call slot2(n4=8,in=125) -> r1=999",
+    "  call slot1(n5=7,r1=999) -> r2=6994",
+    "  result r2=6994",
+    "  -> r3=6994 (ok)",
+    "result r3=6994"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out <n1> less <n2> then decrement it , after that , the lesser of the earlier result and <n3> then increment it , after that , the lesser of the earlier result and <n4> and square it , then the earlier result times <n5> then step it down ?",
+   "nums": [
+    16,
+    6,
+    4,
+    8,
+    1
+   ],
+   "answer": 24,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot5(n2=6,n1=16) -> r1=95",
+    "call slot2(n3=4,r1=95) -> r2=198",
+    "ask span[29:50] in=r2(198) 'the lesser of the earlier result and <n4> and square it , then the earlier result times <n5> then step it down'",
+    "  call slot1(n4=8,in=198) -> r1=-191",
+    "  call slot2(n5=1,r1=-191) -> r2=-380",
+    "  result r2=-380",
+    "  -> r3=-380 (ok)",
+    "result r3=-380"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me the maximum of <n1> and <n2> and leave it ; next the leftover when <n3> goes into the earlier result then increment it ; next the earlier result groups of <n4> and negate it ; next the earlier result plus <n5> and give double the outcome .",
+   "nums": [
+    19,
+    8,
+    2,
+    7,
+    8
+   ],
+   "answer": -12,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot5(n2=8,n1=19) -> r1=-152",
+    "call slot2(n3=2,r1=-152) -> r2=2",
+    "ask span[27:47] in=r2(2) 'the earlier result groups of <n4> and negate it ; next the earlier result plus <n5> and give double the outcome'",
+    "  call slot2(n4=7,in=2) -> r1=7",
+    "  call slot1(n5=8,r1=7) -> r2=8",
+    "  result r2=8",
+    "  -> r3=8 (ok)",
+    "result r3=8"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out the residue of <n1> after dividing by <n2> with nothing further ; next multiply the earlier result by <n3> then step it up , then the residue of the earlier result after dividing by <n4> then step it up , then the earlier result modulo <n5> and report the additive inverse ?",
+   "nums": [
+    4,
+    8,
+    3,
+    8,
+    1
+   ],
+   "answer": 0,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot3(n2=8,n1=4) -> r1=-8",
+    "call slot2(n3=3,r1=-8) -> r2=2",
+    "ask span[29:54] in=r2(2) 'the residue of the earlier result after dividing by <n4> then step it up , then the earlier result modulo <n5> and report the additive inverse'",
+    "  call slot1(n4=8,in=2) -> r1=36",
+    "  call slot2(n5=1,r1=36) -> r2=1",
+    "  result r2=1",
+    "  -> r3=1 (ok)",
+    "result r3=1"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute the residue of <n1> after dividing by <n2> then step it up , after that , the earlier result take away <n3> and give double the outcome ; next the earlier result groups of <n4> then take twice that , then the bigger of the earlier result and <n5> and then the next integer after that .",
+   "nums": [
+    20,
+    6,
+    1,
+    8,
+    6
+   ],
+   "answer": 65,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=6,n1=20) -> r1=20",
+    "call slot2(n3=1,r1=20) -> r2=20",
+    "ask span[31:57] in=r2(20) 'the earlier result groups of <n4> then take twice that , then the bigger of the earlier result and <n5> and then the next integer after that'",
+    "  call slot2(n4=8,in=20) -> r1=20",
+    "  call slot1(r1=20,r1=20) -> r2=800",
+    "  result r2=800",
+    "  -> r3=800 (ok)",
+    "result r3=800"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me multiply <n1> by <n2> then take twice that ; next add <n3> to the earlier result then take twice that ; next whichever is greater , the earlier result or <n4> and square it , after that , the earlier result less <n5> and square it .",
+   "nums": [
+    19,
+    3,
+    2,
+    5,
+    1
+   ],
+   "answer": 2896915329,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=3,n1=19) -> r1=1",
+    "call slot2(n3=2,r1=1) -> r2=1",
+    "ask span[24:38] in=r2(1) 'whichever is greater , the earlier result or <n4> and square it , after that'",
+    "  call slot1(n4=5,in=1) -> r1=10",
+    "  result r1=10",
+    "  -> r3=10 (ok)",
+    "call slot2(n5=1,r3=10) -> r4=0",
+    "result r4=0"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute the maximum of <n1> and <n2> then increment it ; next the earlier result modulo <n3> and negate it , after that , the maximum of the earlier result and <n4> and negate it , then the maximum of the earlier result and <n5> and then the integer just before that .",
+   "nums": [
+    -5,
+    8,
+    8,
+    1,
+    8
+   ],
+   "answer": 7,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=8,n1=-5) -> r1=2",
+    "call slot2(n3=8,r1=2) -> r2=0",
+    "ask span[25:52] in=r2(0) 'the maximum of the earlier result and <n4> and negate it , then the maximum of the earlier result and <n5> and then the integer just before that'",
+    "  call slot1(n4=1,in=0) -> r1=2",
+    "  call slot2(n5=8,r1=2) -> r2=0",
+    "  result r2=0",
+    "  -> r3=0 (ok)",
+    "result r3=0"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me whichever is lower , <n1> or <n2> then raise that to the second power , then the maximum of the earlier result and <n3> and then the integer just before that ; next the residue of the earlier result after dividing by <n4> then decrement it , then the earlier result times <n5> with nothing further .",
+   "nums": [
+    19,
+    9,
+    6,
+    3,
+    9
+   ],
+   "answer": 9,
+   "ok": false,
+   "units": 10,
+   "tree": [
+    "call slot1(n2=9,n1=19) -> r1=172",
+    "call slot2(n3=6,r1=172) -> r2=171",
+    "ask span[28:57] in=r2(171) 'the integer just before that ; next the residue of the earlier result after dividing by <n4> then decrement it , then the earlier result times <n5> with nothing further'",
+    "  call slot4(in=171,in=171) -> r1=-1",
+    "  call slot4(r1=-1,r1=-1) -> r2=-1",
+    "  call slot4(n4=3,r2=-1) -> r3=1",
+    "  result r3=1",
+    "  -> r3=1 (ok)",
+    "result r3=1"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out <n1> less <n2> with no change , then the minimum of the earlier result and <n3> with no change , after that , the bigger of the earlier result and <n4> and leave it , then subtract <n5> from the earlier result and double it ?",
+   "nums": [
+    5,
+    1,
+    4,
+    3,
+    5
+   ],
+   "answer": -2,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot5(n2=1,n1=5) -> r1=0",
+    "call slot2(n3=4,r1=0) -> r2=None"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out the maximum of <n1> and <n2> then step it up , after that , add <n3> to the earlier result and then that number to the power of 2 ; next the lesser of the earlier result and <n4> then step it up , then the leftover when <n5> goes into the earlier result then take its opposite ?",
+   "nums": [
+    13,
+    5,
+    3,
+    6,
+    4
+   ],
+   "answer": -3,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot3(n2=5,n1=13) -> r1=-8",
+    "call slot2(n3=3,r1=-8) -> r2=25",
+    "ask span[29:61] in=r2(25) 'the power of 2 ; next the lesser of the earlier result and <n4> then step it up , then the leftover when <n5> goes into the earlier result then take its opposite'",
+    "  call slot4(in=25,in=25) -> r1=26",
+    "  call slot2(r1=26,r1=26) -> r2=2704",
+    "  result r2=2704",
+    "  -> r3=2704 (ok)",
+    "result r3=2704"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out <n1> groups of <n2> and report the additive inverse , after that , the lesser of the earlier result and <n3> and then the integer just before that , then the bigger of the earlier result and <n4> then step it up ; next the earlier result plus <n5> then take its opposite ?",
+   "nums": [
+    12,
+    5,
+    1,
+    1,
+    9
+   ],
+   "answer": -11,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=5,n1=12) -> r1=49",
+    "call slot2(n3=1,r1=49) -> r2=2304",
+    "ask span[27:56] in=r2(2304) 'the integer just before that , then the bigger of the earlier result and <n4> then step it up ; next the earlier result plus <n5> then take its opposite'",
+    "  call slot4(in=2304,in=2304) -> r1=2303",
+    "  call slot4(r1=2303,r1=2303) -> r2=2302",
+    "  result r2=2302",
+    "  -> r3=2302 (ok)",
+    "result r3=2302"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute subtract <n1> from <n2> and square it , then add <n3> to the earlier result then take twice that ; next the maximum of the earlier result and <n4> then increment it , after that , the earlier result less <n5> and report the additive inverse .",
+   "nums": [
+    5,
+    -1,
+    7,
+    4,
+    1
+   ],
+   "answer": -86,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=-1,n1=5) -> r1=36",
+    "call slot2(n3=7,r1=36) -> r2=841",
+    "ask span[26:36] in=r2(841) 'the earlier result and <n4> then increment it , after that'",
+    "  call slot1(n4=4,in=841) -> r1=-837",
+    "  result r1=-837",
+    "  -> r3=-837 (ok)",
+    "call slot2(n5=1,r3=-837) -> r4=702244",
+    "result r4=702244"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out <n1> modulo <n2> and negate it , then the minimum of the earlier result and <n3> and leave it , then the earlier result plus <n4> with no change , after that , the minimum of the earlier result and <n5> and then that number to the power of 2 ?",
+   "nums": [
+    1,
+    2,
+    4,
+    1,
+    1
+   ],
+   "answer": 0,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot3(n2=2,n1=1) -> r1=3",
+    "call slot2(n3=4,r1=3) -> r2=3",
+    "ask span[25:47] in=r2(3) 'the earlier result plus <n4> with no change , after that , the minimum of the earlier result and <n5> and then that'",
+    "  call slot2(n4=1,in=3) -> r1=1",
+    "  call slot2(n5=1,r1=1) -> r2=1",
+    "  result r2=1",
+    "  -> r3=1 (ok)",
+    "result r3=1"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is <n1> plus <n2> with nothing further , after that , the earlier result times <n3> then step it down , after that , the earlier result modulo <n4> then decrement it ; next the residue of the earlier result after dividing by <n5> with no change ?",
+   "nums": [
+    8,
+    8,
+    8,
+    4,
+    2
+   ],
+   "answer": 0,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=8,n1=8) -> r1=64",
+    "call slot2(n3=8,r1=64) -> r2=64",
+    "ask span[25:47] in=r2(64) 'the earlier result modulo <n4> then decrement it ; next the residue of the earlier result after dividing by <n5> with no change'",
+    "  call slot2(n4=4,in=64) -> r1=16",
+    "  call slot1(n5=2,r1=16) -> r2=31",
+    "  result r2=31",
+    "  -> r3=31 (ok)",
+    "result r3=31"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me the leftover when <n1> goes into <n2> then increment it ; next the lesser of the earlier result and <n3> with no change , after that , the total of the earlier result and <n4> then take twice that , then the residue of the earlier result after dividing by <n5> and then that number to the power of 2 .",
+   "nums": [
+    4,
+    3,
+    7,
+    3,
+    7
+   ],
+   "answer": 0,
+   "ok": false,
+   "units": 7,
+   "tree": [
+    "call slot5(n2=3,n1=4) -> r1=3",
+    "call slot2(n3=7,r1=3) -> r2=1",
+    "ask span[32:61] in=r2(1) 'the earlier result and <n4> then take twice that , then the residue of the earlier result after dividing by <n5> and then that number to the power of 2'",
+    "  call slot2(n4=3,in=1) -> r1=0",
+    "  call slot2(n5=7,r1=0) -> r2=None",
+    "  -> r3=None (exec_err)"
+   ],
+   "direct_ok": false
+  }
+ ],
+ "S4_heldout_wording": [
+  {
+   "req": "please work out add <n1> to <n2> with nothing further ; after that the lesser of the earlier result and <n3> then decrement it ; then the earlier result groups of <n4> and double it , next , the lesser of the earlier result and <n5> then step it up .",
+   "nums": [
+    7,
+    -4,
+    4,
+    2,
+    1
+   ],
+   "answer": 2,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=-4,n1=7) -> r1=-5",
+    "call slot2(n3=4,r1=-5) -> r2=-6",
+    "ask span[26:49] in=r2(-6) 'the earlier result groups of <n4> and double it , next , the lesser of the earlier result and <n5> then step it up'",
+    "  call slot2(n4=2,in=-6) -> r1=-7",
+    "  call slot1(n5=1,r1=-7) -> r2=8",
+    "  result r2=8",
+    "  -> r3=8 (ok)",
+    "result r3=8"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is add <n1> to <n2> then take its opposite ; then the earlier result take away <n3> and square it , next , whichever is lower , the earlier result or <n4> then decrement it ; then the earlier result groups of <n5> then step it down , please ?",
+   "nums": [
+    4,
+    10,
+    2,
+    5,
+    9
+   ],
+   "answer": 35,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=10,n1=4) -> r1=39",
+    "call slot2(n3=2,r1=39) -> r2=77",
+    "ask span[24:47] in=r2(77) 'whichever is lower , the earlier result or <n4> then decrement it ; then the earlier result groups of <n5> then step it down'",
+    "  call slot1(n4=5,in=77) -> r1=25",
+    "  call slot1(n5=9,r1=25) -> r2=81",
+    "  result r2=81",
+    "  -> r3=81 (ok)",
+    "result r3=81"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you tell me <n1> modulo <n2> and negate it ; after that the maximum of the earlier result and <n3> and then the next integer after that ; after that whichever is greater , the earlier result or <n4> then step it down , next , the bigger of the earlier result and <n5> then take its opposite ?",
+   "nums": [
+    -4,
+    3,
+    3,
+    2,
+    1
+   ],
+   "answer": -3,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=3,n1=-4) -> r1=-1",
+    "call slot2(n3=3,r1=-1) -> r2=2",
+    "ask span[31:43] in=r2(2) 'whichever is greater , the earlier result or <n4> then step it down'",
+    "  call slot1(n4=2,in=2) -> r1=4",
+    "  result r1=4",
+    "  -> r3=4 (ok)",
+    "call slot2(n5=1,r3=4) -> r4=5",
+    "result r4=5"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you tell me the bigger of <n1> and <n2> and then that number to the power of 2 ; after that the total of the earlier result and <n3> with no change , next , the earlier result take away <n4> and then the integer just before that , next , add <n5> to the earlier result and double it ?",
+   "nums": [
+    6,
+    8,
+    1,
+    6,
+    3
+   ],
+   "answer": 122,
+   "ok": false,
+   "units": 10,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=6,n2=8) -> r1=64",
+    "call slot3(n3=1,r1=64) -> r2=-64",
+    "ask span[25:48] in=r2(-64) 'the earlier result and <n3> with no change , next , the earlier result take away <n4> and then the integer just before that'",
+    "  call slot2(n3=1,in=-64) -> r1=1",
+    "  call slot1(n4=6,r1=1) -> r2=6",
+    "  result r2=6",
+    "  -> r3=6 (ok)",
+    "result r3=6"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is the bigger of <n1> and <n2> and then the integer just before that , next , add <n3> to the earlier result with no change ; after that the bigger of the earlier result and <n4> then raise that to the second power ; then whichever is greater , the earlier result or <n5> and report the additive inverse , please ?",
+   "nums": [
+    14,
+    3,
+    8,
+    7,
+    1
+   ],
+   "answer": -441,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=3,n1=14) -> r1=17",
+    "call slot2(n3=8,r1=17) -> r2=25",
+    "ask span[33:60] in=r2(25) 'the earlier result and <n4> then raise that to the second power ; then whichever is greater , the earlier result or <n5> and report the additive inverse'",
+    "  call slot2(n4=7,in=25) -> r1=32",
+    "  call slot1(n5=1,r1=32) -> r2=33",
+    "  result r2=33",
+    "  -> r3=33 (ok)",
+    "result r3=33"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is <n1> times <n2> and double it , next , the lesser of the earlier result and <n3> then step it down , next , whichever is greater , the earlier result or <n4> then increment it ; after that the earlier result modulo <n5> and negate it , please ?",
+   "nums": [
+    5,
+    3,
+    5,
+    1,
+    4
+   ],
+   "answer": -1,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=3,n1=5) -> r1=6",
+    "call slot2(n3=5,r1=6) -> r2=7",
+    "ask span[26:48] in=r2(7) 'whichever is greater , the earlier result or <n4> then increment it ; after that the earlier result modulo <n5> and negate it'",
+    "  call slot1(n4=1,in=7) -> r1=14",
+    "  call slot1(n5=4,r1=14) -> r2=112",
+    "  result r2=112",
+    "  -> r3=112 (ok)",
+    "result r3=112"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is <n1> take away <n2> and then the integer just before that , next , the earlier result times <n3> and then the integer just before that , next , the residue of the earlier result after dividing by <n4> with no change ; then the maximum of the earlier result and <n5> and report the additive inverse , please ?",
+   "nums": [
+    -3,
+    3,
+    5,
+    1,
+    8
+   ],
+   "answer": -8,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=3,n1=-3) -> r1=-10",
+    "call slot2(n3=5,r1=-10) -> r2=-51",
+    "ask span[31:58] in=r2(-51) 'the residue of the earlier result after dividing by <n4> with no change ; then the maximum of the earlier result and <n5> and report the additive inverse'",
+    "  call slot1(n4=1,in=-51) -> r1=-100",
+    "  call slot2(n5=8,r1=-100) -> r2=-801",
+    "  result r2=-801",
+    "  -> r3=-801 (ok)",
+    "result r3=-801"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please work out subtract <n1> from <n2> then step it down , next , the maximum of the earlier result and <n3> then step it up ; after that whichever is greater , the earlier result or <n4> then step it down ; after that the residue of the earlier result after dividing by <n5> with nothing further .",
+   "nums": [
+    7,
+    -1,
+    6,
+    9,
+    2
+   ],
+   "answer": 0,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=-1,n1=7) -> r1=12",
+    "call slot2(n3=6,r1=12) -> r2=36",
+    "ask span[29:57] in=r2(36) 'whichever is greater , the earlier result or <n4> then step it down ; after that the residue of the earlier result after dividing by <n5> with nothing further'",
+    "  call slot1(n4=9,in=36) -> r1=9",
+    "  call slot1(n5=2,r1=9) -> r2=2",
+    "  result r2=2",
+    "  -> r3=2 (ok)",
+    "result r3=2"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please work out multiply <n1> by <n2> then step it down ; then the minimum of the earlier result and <n3> and then that number to the power of 2 ; after that the maximum of the earlier result and <n4> with no change , next , the earlier result plus <n5> and give double the outcome .",
+   "nums": [
+    0,
+    4,
+    7,
+    5,
+    6
+   ],
+   "answer": 22,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=4,n1=0) -> r1=-1",
+    "call slot2(n3=7,r1=-1) -> r2=-8",
+    "ask span[26:56] in=r2(-8) 'the power of 2 ; after that the maximum of the earlier result and <n4> with no change , next , the earlier result plus <n5> and give double the outcome'",
+    "  call slot2(n3=7,in=-8) -> r1=-57",
+    "  call slot0(n4=5,r1=-57) -> r2=-104",
+    "  result r2=-104",
+    "  -> r3=-104 (ok)",
+    "result r3=-104"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is <n1> modulo <n2> and then the next integer after that , next , subtract <n3> from the earlier result and then the integer just before that ; after that multiply the earlier result by <n4> then increment it ; then the earlier result groups of <n5> and then the integer just before that , please ?",
+   "nums": [
+    19,
+    8,
+    8,
+    3,
+    2
+   ],
+   "answer": -29,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=8,n1=19) -> r1=151",
+    "call slot2(n3=8,r1=151) -> r2=1207",
+    "ask span[31:54] in=r2(1207) 'multiply the earlier result by <n4> then increment it ; then the earlier result groups of <n5> and then the integer just before that'",
+    "  call slot2(n4=3,in=1207) -> r1=3620",
+    "  call slot1(n5=2,r1=3620) -> r2=7241",
+    "  result r2=7241",
+    "  -> r3=7241 (ok)",
+    "result r3=7241"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you tell me multiply <n1> by <n2> and leave it , next , the total of the earlier result and <n3> and give double the outcome ; after that the earlier result less <n4> then raise that to the second power , next , multiply the earlier result by <n5> then step it down ?",
+   "nums": [
+    14,
+    1,
+    8,
+    2,
+    4
+   ],
+   "answer": 7055,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot3(n2=1,n1=14) -> r1=0",
+    "call slot2(n3=8,r1=0) -> r2=-1",
+    "ask span[25:54] in=r2(-1) 'the outcome ; after that the earlier result less <n4> then raise that to the second power , next , multiply the earlier result by <n5> then step it down'",
+    "  call slot4(in=-1,in=-1) -> r1=1",
+    "  call slot2(r1=1,r1=1) -> r2=0",
+    "  result r2=0",
+    "  -> r3=0 (ok)",
+    "result r3=0"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please work out the total of <n1> and <n2> then raise that to the second power ; then the earlier result times <n3> and give double the outcome ; then add <n4> to the earlier result and report the additive inverse ; after that the earlier result times <n5> then step it down .",
+   "nums": [
+    4,
+    3,
+    8,
+    4,
+    4
+   ],
+   "answer": -3153,
+   "ok": false,
+   "units": 10,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=4,n2=3) -> r1=1",
+    "call slot3(n3=8,r1=1) -> r2=7",
+    "ask span[30:52] in=r2(7) 'add <n4> to the earlier result and report the additive inverse ; after that the earlier result times <n5> then step it down'",
+    "  call slot2(n4=4,in=7) -> r1=9",
+    "  call slot2(n5=4,r1=9) -> r2=25",
+    "  result r2=25",
+    "  -> r3=25 (ok)",
+    "result r3=25"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please work out the bigger of <n1> and <n2> and then the integer just before that ; after that the total of the earlier result and <n3> and report the additive inverse , next , the earlier result modulo <n4> then decrement it ; then multiply the earlier result by <n5> then step it down .",
+   "nums": [
+    -2,
+    3,
+    7,
+    3,
+    9
+   ],
+   "answer": -10,
+   "ok": false,
+   "units": 10,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=-2,n2=3) -> r1=3",
+    "call slot3(n3=7,r1=3) -> r2=-7",
+    "ask span[29:54] in=r2(-7) 'the additive inverse , next , the earlier result modulo <n4> then decrement it ; then multiply the earlier result by <n5> then step it down'",
+    "  call slot1(in=-7,in=-7) -> r1=-1",
+    "  call slot2(r1=-1,r1=-1) -> r2=-1",
+    "  result r2=-1",
+    "  -> r3=-1 (ok)",
+    "result r3=-1"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please work out <n1> groups of <n2> and then the integer just before that ; after that the lesser of the earlier result and <n3> with no change ; after that the lesser of the earlier result and <n4> then increment it , next , the earlier result modulo <n5> and report the additive inverse .",
+   "nums": [
+    6,
+    7,
+    1,
+    3,
+    2
+   ],
+   "answer": 0,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot4(n2=7,n1=6) -> r1=41",
+    "call slot2(n3=1,r1=41) -> r2=2",
+    "ask span[31:41] in=r2(2) 'the lesser of the earlier result and <n4> then increment it'",
+    "  call slot1(n4=3,in=2) -> r1=4",
+    "  result r1=4",
+    "  -> r3=4 (ok)",
+    "call slot2(n5=2,r3=4) -> r4=3",
+    "result r4=3"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is <n1> modulo <n2> then step it up ; then the earlier result groups of <n3> and double it ; after that subtract <n4> from the earlier result then take twice that , next , the earlier result plus <n5> and negate it , please ?",
+   "nums": [
+    12,
+    6,
+    7,
+    2,
+    1
+   ],
+   "answer": -25,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=6,n1=12) -> r1=144",
+    "call slot2(n3=7,r1=144) -> r2=2016",
+    "ask span[23:43] in=r2(2016) 'subtract <n4> from the earlier result then take twice that , next , the earlier result plus <n5> and negate it'",
+    "  call slot1(n4=2,in=2016) -> r1=1",
+    "  call slot1(n5=1,r1=1) -> r2=1",
+    "  result r2=1",
+    "  -> r3=1 (ok)",
+    "result r3=1"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you tell me multiply <n1> by <n2> then step it down ; then the earlier result less <n3> and square it , next , the earlier result less <n4> and leave it , next , add <n5> to the earlier result and square it ?",
+   "nums": [
+    -5,
+    2,
+    9,
+    3,
+    6
+   ],
+   "answer": 162409,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=2,n1=-5) -> r1=49",
+    "call slot2(n3=9,r1=49) -> r2=1600",
+    "ask span[25:44] in=r2(1600) 'the earlier result less <n4> and leave it , next , add <n5> to the earlier result and square it'",
+    "  call slot2(n4=3,in=1600) -> r1=2550409",
+    "  call slot1(r1=2550409,r1=2550409) -> r2=0",
+    "  result r2=0",
+    "  -> r3=0 (ok)",
+    "result r3=0"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you tell me multiply <n1> by <n2> and report the additive inverse ; after that the lesser of the earlier result and <n3> with no change , next , whichever is greater , the earlier result or <n4> then decrement it , next , the leftover when <n5> goes into the earlier result with no change ?",
+   "nums": [
+    12,
+    4,
+    2,
+    6,
+    7
+   ],
+   "answer": 5,
+   "ok": false,
+   "units": 10,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=12,n2=4) -> r1=4",
+    "call slot3(n3=2,r1=4) -> r2=3",
+    "ask span[34:56] in=r2(3) 'the earlier result or <n4> then decrement it , next , the leftover when <n5> goes into the earlier result with no change'",
+    "  call slot2(n4=6,in=3) -> r1=3",
+    "  call slot1(n5=7,r1=3) -> r2=22",
+    "  result r2=22",
+    "  -> r3=22 (ok)",
+    "result r3=22"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is <n1> times <n2> and negate it ; after that the maximum of the earlier result and <n3> then increment it ; then the maximum of the earlier result and <n4> then raise that to the second power ; then whichever is greater , the earlier result or <n5> with no change , please ?",
+   "nums": [
+    -4,
+    1,
+    5,
+    9,
+    5
+   ],
+   "answer": 81,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=1,n1=-4) -> r1=1",
+    "call slot2(n3=5,r1=1) -> r2=25",
+    "ask span[24:52] in=r2(25) 'the maximum of the earlier result and <n4> then raise that to the second power ; then whichever is greater , the earlier result or <n5> with no change'",
+    "  call slot1(n4=9,in=25) -> r1=25",
+    "  call slot1(n5=5,r1=25) -> r2=25",
+    "  result r2=25",
+    "  -> r3=25 (ok)",
+    "result r3=25"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you tell me <n1> times <n2> then increment it , next , the earlier result take away <n3> and then the integer just before that , next , multiply the earlier result by <n4> and report the additive inverse ; after that the residue of the earlier result after dividing by <n5> and report the additive inverse ?",
+   "nums": [
+    10,
+    2,
+    9,
+    2,
+    7
+   ],
+   "answer": -6,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=2,n1=10) -> r1=-9",
+    "call slot2(n3=9,r1=-9) -> r2=17",
+    "ask span[29:57] in=r2(17) 'multiply the earlier result by <n4> and report the additive inverse ; after that the residue of the earlier result after dividing by <n5> and report the additive inverse'",
+    "  call slot2(n4=2,in=17) -> r1=-16",
+    "  call slot1(n5=7,r1=-16) -> r2=-111",
+    "  result r2=-111",
+    "  -> r3=-111 (ok)",
+    "result r3=-111"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is <n1> modulo <n2> and report the additive inverse ; then whichever is greater , the earlier result or <n3> and negate it ; after that subtract <n4> from the earlier result then take twice that ; after that the total of the earlier result and <n5> and then that number to the power of 2 , please ?",
+   "nums": [
+    12,
+    7,
+    4,
+    4,
+    6
+   ],
+   "answer": 100,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=7,n1=12) -> r1=25",
+    "call slot2(n3=4,r1=25) -> r2=441",
+    "ask span[27:56] in=r2(441) 'subtract <n4> from the earlier result then take twice that ; after that the total of the earlier result and <n5> and then that number to the power of 2'",
+    "  call slot2(n4=4,in=441) -> r1=190969",
+    "  call slot2(n5=6,r1=190969) -> r2=36466867369",
+    "  result r2=36466867369",
+    "  -> r3=36466867369 (ok)",
+    "result r3=36466867369"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please work out multiply <n1> by <n2> then step it down ; after that the bigger of the earlier result and <n3> with no change ; after that the earlier result plus <n4> and leave it , next , the lesser of the earlier result and <n5> then increment it .",
+   "nums": [
+    -3,
+    8,
+    4,
+    4,
+    8
+   ],
+   "answer": 9,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot5(n2=8,n1=-3) -> r1=-25",
+    "call slot2(n3=4,r1=-25) -> r2=-24",
+    "ask span[28:49] in=r2(-24) 'the earlier result plus <n4> and leave it , next , the lesser of the earlier result and <n5> then increment it'",
+    "  call slot2(n4=4,in=-24) -> r1=-23",
+    "  call slot1(n5=8,r1=-23) -> r2=8",
+    "  result r2=8",
+    "  -> r3=8 (ok)",
+    "result r3=8"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is <n1> groups of <n2> and report the additive inverse , next , the maximum of the earlier result and <n3> with nothing further , next , subtract <n4> from the earlier result then take its opposite , next , whichever is lower , the earlier result or <n5> and leave it , please ?",
+   "nums": [
+    -2,
+    8,
+    8,
+    3,
+    8
+   ],
+   "answer": -13,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot5(n2=8,n1=-2) -> r1=10",
+    "call slot2(n3=8,r1=10) -> r2=8",
+    "ask span[28:52] in=r2(8) 'subtract <n4> from the earlier result then take its opposite , next , whichever is lower , the earlier result or <n5> and leave it'",
+    "  call slot1(n4=3,in=8) -> r1=8",
+    "  call slot1(n5=8,r1=8) -> r2=8",
+    "  result r2=8",
+    "  -> r3=8 (ok)",
+    "result r3=8"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is <n1> take away <n2> then take twice that ; then the earlier result times <n3> then take its opposite , next , the minimum of the earlier result and <n4> and then the next integer after that ; after that the maximum of the earlier result and <n5> and negate it , please ?",
+   "nums": [
+    14,
+    8,
+    4,
+    3,
+    3
+   ],
+   "answer": -3,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=8,n1=14) -> r1=-112",
+    "call slot2(n3=4,r1=-112) -> r2=448",
+    "ask span[24:38] in=r2(448) 'the minimum of the earlier result and <n4> and then the next integer after that'",
+    "  call slot1(n4=3,in=448) -> r1=4",
+    "  result r1=4",
+    "  -> r3=4 (ok)",
+    "call slot2(n5=3,r3=4) -> r4=-12",
+    "result r4=-12"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you tell me multiply <n1> by <n2> and report the additive inverse ; then whichever is lower , the earlier result or <n3> then decrement it , next , the maximum of the earlier result and <n4> then take its opposite ; after that the earlier result take away <n5> and negate it ?",
+   "nums": [
+    6,
+    9,
+    1,
+    9,
+    9
+   ],
+   "answer": 18,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=9,n1=6) -> r1=-54",
+    "call slot2(n3=1,r1=-54) -> r2=54",
+    "ask span[33:41] in=r2(54) 'the earlier result and <n4> then take its opposite'",
+    "  call slot1(n4=9,in=54) -> r1=-54",
+    "  result r1=-54",
+    "  -> r3=-54 (ok)",
+    "call slot2(n5=9,r3=-54) -> r4=486",
+    "result r4=486"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you tell me <n1> less <n2> and square it ; after that the earlier result take away <n3> and negate it , next , whichever is lower , the earlier result or <n4> with nothing further ; then the earlier result groups of <n5> then take twice that ?",
+   "nums": [
+    -4,
+    8,
+    3,
+    3,
+    3
+   ],
+   "answer": -846,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=8,n1=-4) -> r1=-64",
+    "call slot2(n3=3,r1=-64) -> r2=-384",
+    "ask span[29:36] in=r2(-384) 'the earlier result or <n4> with nothing further'",
+    "  call slot1(n4=3,in=-384) -> r1=387",
+    "  result r1=387",
+    "  -> r3=387 (ok)",
+    "call slot2(n5=3,r3=387) -> r4=2322",
+    "result r4=2322"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is <n1> less <n2> then take its opposite ; then the minimum of the earlier result and <n3> then step it down , next , multiply the earlier result by <n4> with nothing further ; then the earlier result modulo <n5> with no change , please ?",
+   "nums": [
+    -1,
+    4,
+    3,
+    4,
+    6
+   ],
+   "answer": 2,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=4,n1=-1) -> r1=5",
+    "call slot2(n3=3,r1=5) -> r2=-2",
+    "ask span[26:34] in=r2(-2) 'multiply the earlier result by <n4> with nothing further'",
+    "  call slot1(n4=4,in=-2) -> r1=12",
+    "  result r1=12",
+    "  -> r3=12 (ok)",
+    "call slot2(n5=6,r3=12) -> r4=-6",
+    "result r4=-6"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you tell me subtract <n1> from <n2> then take twice that , next , the earlier result groups of <n3> and then the integer just before that ; then whichever is lower , the earlier result or <n4> and square it ; after that the total of the earlier result and <n5> with no change ?",
+   "nums": [
+    2,
+    4,
+    1,
+    8,
+    9
+   ],
+   "answer": 18,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "call slot2(n2=4,n1=2) -> r1=6",
+    "call slot2(n3=1,r1=6) -> r2=7",
+    "ask span[34:41] in=r2(7) 'the earlier result or <n4> and square it'",
+    "  call slot1(n4=8,in=7) -> r1=-8",
+    "  result r1=-8",
+    "  -> r3=-8 (ok)",
+    "result r3=-8"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is whichever is lower , <n1> or <n2> and leave it ; then the earlier result groups of <n3> with no change ; then the total of the earlier result and <n4> then raise that to the second power ; after that the earlier result times <n5> and negate it , please ?",
+   "nums": [
+    -1,
+    8,
+    4,
+    9,
+    1
+   ],
+   "answer": -25,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot5(n2=8,n1=-1) -> r1=1",
+    "call slot2(n3=4,r1=1) -> r2=-4",
+    "ask span[25:50] in=r2(-4) 'the total of the earlier result and <n4> then raise that to the second power ; after that the earlier result times <n5> and negate it'",
+    "  call slot1(n4=9,in=-4) -> r1=-4",
+    "  call slot2(n5=1,r1=-4) -> r2=4",
+    "  result r2=4",
+    "  -> r3=4 (ok)",
+    "result r3=4"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is the lesser of <n1> and <n2> and then the integer just before that ; then add <n3> to the earlier result and double it , next , the earlier result plus <n4> then take its opposite ; after that whichever is greater , the earlier result or <n5> and negate it , please ?",
+   "nums": [
+    -5,
+    3,
+    5,
+    1,
+    4
+   ],
+   "answer": -4,
+   "ok": true,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=3,n1=-5) -> r1=-3",
+    "call slot2(n3=5,r1=-3) -> r2=-5",
+    "ask span[29:52] in=r2(-5) 'the earlier result plus <n4> then take its opposite ; after that whichever is greater , the earlier result or <n5> and negate it'",
+    "  call slot2(n4=1,in=-5) -> r1=-1",
+    "  call slot2(n5=4,r1=-1) -> r2=-4",
+    "  result r2=-4",
+    "  -> r3=-4 (ok)",
+    "result r3=-4"
+   ],
+   "direct_ok": true
+  },
+  {
+   "req": "please work out <n1> less <n2> and double it ; after that whichever is greater , the earlier result or <n3> and report the additive inverse , next , add <n4> to the earlier result and double it ; after that the residue of the earlier result after dividing by <n5> then decrement it .",
+   "nums": [
+    0,
+    2,
+    7,
+    5,
+    8
+   ],
+   "answer": 3,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=2,n1=0) -> r1=4",
+    "call slot2(n3=7,r1=4) -> r2=6",
+    "ask span[29:40] in=r2(6) 'add <n4> to the earlier result and double it ; after that'",
+    "  call slot1(n4=5,in=6) -> r1=7",
+    "  result r1=7",
+    "  -> r3=7 (ok)",
+    "call slot2(n5=8,r3=7) -> r4=2",
+    "result r4=2"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you tell me subtract <n1> from <n2> and report the additive inverse ; then the earlier result plus <n3> and negate it ; after that the earlier result plus <n4> and leave it ; then the leftover when <n5> goes into the earlier result and leave it ?",
+   "nums": [
+    7,
+    18,
+    6,
+    2,
+    9
+   ],
+   "answer": 7,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot5(n2=18,n1=7) -> r1=4",
+    "call slot2(n3=6,r1=4) -> r2=-10",
+    "ask span[26:47] in=r2(-10) 'the earlier result plus <n4> and leave it ; then the leftover when <n5> goes into the earlier result and leave it'",
+    "  call slot2(n4=2,in=-10) -> r1=8",
+    "  call slot1(n5=9,r1=8) -> r2=1",
+    "  result r2=1",
+    "  -> r3=1 (ok)",
+    "result r3=1"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is <n1> modulo <n2> and then that number to the power of 2 ; after that the lesser of the earlier result and <n3> and square it , next , the earlier result times <n4> and report the additive inverse , next , the maximum of the earlier result and <n5> and square it , please ?",
+   "nums": [
+    14,
+    9,
+    6,
+    4,
+    4
+   ],
+   "answer": 16,
+   "ok": true,
+   "units": 9,
+   "tree": [
+    "call slot0(n2=9,n1=14) -> r1=196",
+    "call slot2(n3=6,r1=196) -> r2=36100",
+    "ask span[31:54] in=r2(36100) 'the earlier result times <n4> and report the additive inverse , next , the maximum of the earlier result and <n5> and square it'",
+    "  call slot2(n4=4,in=36100) -> r1=1302921216",
+    "  call slot1(n5=4,r1=1302921216) -> r2=16",
+    "  result r2=16",
+    "  -> r3=16 (ok)",
+    "result r3=16"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you tell me <n1> less <n2> then decrement it , next , the earlier result less <n3> and square it ; after that whichever is lower , the earlier result or <n4> then step it down ; then the maximum of the earlier result and <n5> with nothing further ?",
+   "nums": [
+    3,
+    2,
+    7,
+    8,
+    3
+   ],
+   "answer": 7,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=2,n1=3) -> r1=5",
+    "call slot2(n3=7,r1=5) -> r2=34",
+    "ask span[24:36] in=r2(34) 'whichever is lower , the earlier result or <n4> then step it down'",
+    "  call slot1(n4=8,in=34) -> r1=84",
+    "  result r1=84",
+    "  -> r3=84 (ok)",
+    "call slot2(n5=3,r3=84) -> r4=251",
+    "result r4=251"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please work out the residue of <n1> after dividing by <n2> and then the integer just before that ; then whichever is greater , the earlier result or <n3> then step it down ; after that the earlier result modulo <n4> and then that number to the power of 2 , next , the earlier result modulo <n5> with nothing further .",
+   "nums": [
+    3,
+    4,
+    1,
+    5,
+    4
+   ],
+   "answer": 1,
+   "ok": false,
+   "units": 11,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=3,n2=4) -> r1=-2",
+    "call slot2(n3=1,r1=-2) -> r2=2",
+    "ask span[24:60] in=r2(2) 'the earlier result or <n3> then step it down ; after that the earlier result modulo <n4> and then that number to the power of 2 , next , the earlier result modulo <n5> with nothing further'",
+    "  call slot2(n3=1,in=2) -> r1=-2",
+    "  call slot0(n4=5,r1=-2) -> r2=1",
+    "  call slot1(n5=4,r2=1) -> r3=0",
+    "  result r3=0",
+    "  -> r3=0 (ok)",
+    "result r3=0"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please work out add <n1> to <n2> and then that number to the power of 2 , next , the total of the earlier result and <n3> then take its opposite ; then multiply the earlier result by <n4> with nothing further ; then the earlier result take away <n5> and negate it .",
+   "nums": [
+    5,
+    -4,
+    4,
+    5,
+    8
+   ],
+   "answer": 33,
+   "ok": false,
+   "units": 10,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=5,n2=-4) -> r1=-3",
+    "call slot3(n3=4,r1=-3) -> r2=-12",
+    "ask span[33:41] in=r2(-12) 'multiply the earlier result by <n4> with nothing further'",
+    "  call slot1(n4=5,in=-12) -> r1=17",
+    "  result r1=17",
+    "  -> r3=17 (ok)",
+    "call slot2(n5=8,r3=17) -> r4=9",
+    "result r4=9"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please work out multiply <n1> by <n2> then take its opposite ; then the maximum of the earlier result and <n3> and leave it ; after that the lesser of the earlier result and <n4> and then that number to the power of 2 ; after that the earlier result modulo <n5> and negate it .",
+   "nums": [
+    15,
+    3,
+    6,
+    4,
+    2
+   ],
+   "answer": 0,
+   "ok": false,
+   "units": 10,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=15,n2=3) -> r1=-45",
+    "call slot3(n3=6,r1=-45) -> r2=6",
+    "ask span[27:43] in=r2(6) 'the lesser of the earlier result and <n4> and then that number to the power of 2'",
+    "  call slot1(n4=4,in=6) -> r1=-4",
+    "  result r1=-4",
+    "  -> r3=-4 (ok)",
+    "call slot2(n5=2,r3=-4) -> r4=8",
+    "result r4=8"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is <n1> times <n2> then step it down , next , the earlier result less <n3> and double it ; then whichever is lower , the earlier result or <n4> and then that number to the power of 2 , next , the earlier result modulo <n5> and square it , please ?",
+   "nums": [
+    8,
+    9,
+    7,
+    8,
+    3
+   ],
+   "answer": 1,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=9,n1=8) -> r1=71",
+    "call slot2(n3=7,r1=71) -> r2=496",
+    "ask span[26:50] in=r2(496) 'the earlier result or <n4> and then that number to the power of 2 , next , the earlier result modulo <n5> and square it'",
+    "  call slot2(n4=8,in=496) -> r1=3967",
+    "  call slot1(n5=3,r1=3967) -> r2=2",
+    "  result r2=2",
+    "  -> r3=2 (ok)",
+    "result r3=2"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please work out <n1> modulo <n2> then decrement it ; after that the earlier result times <n3> and leave it ; after that the earlier result take away <n4> and square it ; then whichever is greater , the earlier result or <n5> then step it down .",
+   "nums": [
+    -5,
+    1,
+    9,
+    9,
+    3
+   ],
+   "answer": 323,
+   "ok": false,
+   "units": 10,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=-5,n2=1) -> r1=36",
+    "call slot3(n3=9,r1=36) -> r2=35",
+    "ask span[23:46] in=r2(35) 'the earlier result take away <n4> and square it ; then whichever is greater , the earlier result or <n5> then step it down'",
+    "  call slot2(n4=9,in=35) -> r1=676",
+    "  call slot2(r1=676,r1=676) -> r2=0",
+    "  result r2=0",
+    "  -> r3=0 (ok)",
+    "result r3=0"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please work out <n1> less <n2> and report the additive inverse ; then add <n3> to the earlier result and negate it ; after that the residue of the earlier result after dividing by <n4> then step it down , next , the minimum of the earlier result and <n5> then step it up .",
+   "nums": [
+    12,
+    4,
+    3,
+    5,
+    1
+   ],
+   "answer": 0,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=4,n1=12) -> r1=-16",
+    "call slot2(n3=3,r1=-16) -> r2=13",
+    "ask span[25:38] in=r2(13) 'the residue of the earlier result after dividing by <n4> then step it down'",
+    "  call slot1(n4=5,in=13) -> r1=6",
+    "  result r1=6",
+    "  -> r3=6 (ok)",
+    "call slot2(n5=1,r3=6) -> r4=-7",
+    "result r4=-7"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please work out the bigger of <n1> and <n2> and then the integer just before that ; after that subtract <n3> from the earlier result then take twice that ; after that the earlier result less <n4> and report the additive inverse ; after that the earlier result groups of <n5> then step it down .",
+   "nums": [
+    5,
+    5,
+    4,
+    2,
+    5
+   ],
+   "answer": 9,
+   "ok": false,
+   "units": 10,
+   "tree": [
+    "reason_more",
+    "call slot2(n1=5,n2=5) -> r1=5",
+    "call slot2(n3=4,r1=5) -> r2=4",
+    "ask span[32:54] in=r2(4) 'the earlier result less <n4> and report the additive inverse ; after that the earlier result groups of <n5> then step it down'",
+    "  call slot2(n4=2,in=4) -> r1=2",
+    "  call slot1(n5=5,r1=2) -> r2=4",
+    "  result r2=4",
+    "  -> r3=4 (ok)",
+    "result r3=4"
+   ],
+   "direct_ok": false
+  }
+ ],
+ "S4_heldout_seq": [
+  {
+   "req": "can you work out multiply <n1> by <n2> and double it , after that , the minimum of the earlier result and <n3> then step it down , after that , the earlier result less <n4> then take its opposite , then the earlier result times <n5> with nothing further ?",
+   "nums": [
+    8,
+    7,
+    6,
+    7,
+    7
+   ],
+   "answer": 14,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=7,n1=8) -> r1=56",
+    "call slot2(n3=6,r1=56) -> r2=336",
+    "ask span[31:49] in=r2(336) 'the earlier result less <n4> then take its opposite , then the earlier result times <n5> with nothing further'",
+    "  call slot2(n4=7,in=336) -> r1=2352",
+    "  call slot1(n5=7,r1=2352) -> r2=5499025",
+    "  result r2=5499025",
+    "  -> r3=5499025 (ok)",
+    "result r3=5499025"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute the residue of <n1> after dividing by <n2> and then that number to the power of 2 , after that , the lesser of the earlier result and <n3> then increment it , after that , the earlier result modulo <n4> then take its opposite ; next the earlier result plus <n5> then take its opposite .",
+   "nums": [
+    5,
+    1,
+    9,
+    3,
+    7
+   ],
+   "answer": -6,
+   "ok": false,
+   "units": 10,
+   "tree": [
+    "call slot2(n2=1,n1=5) -> r1=-6",
+    "call slot2(n3=9,r1=-6) -> r2=-3",
+    "ask span[26:57] in=r2(-3) 'the earlier result and <n3> then increment it , after that , the earlier result modulo <n4> then take its opposite ; next the earlier result plus <n5> then take its opposite'",
+    "  call slot2(n3=9,in=-3) -> r1=-6",
+    "  call slot0(n4=3,r1=-6) -> r2=8",
+    "  call slot0(n5=7,r2=8) -> r3=-2",
+    "  result r3=-2",
+    "  -> r3=-2 (ok)",
+    "result r3=-2"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out the minimum of <n1> and <n2> with no change ; next whichever is lower , the earlier result or <n3> and square it , then the leftover when <n4> goes into the earlier result and then the integer just before that , then the earlier result plus <n5> and leave it ?",
+   "nums": [
+    5,
+    7,
+    8,
+    4,
+    9
+   ],
+   "answer": 9,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=7,n1=5) -> r1=12",
+    "call slot2(n3=8,r1=12) -> r2=20",
+    "ask span[29:54] in=r2(20) 'the leftover when <n4> goes into the earlier result and then the integer just before that , then the earlier result plus <n5> and leave it'",
+    "  call slot1(n4=4,in=20) -> r1=16",
+    "  call slot1(n5=9,r1=16) -> r2=81",
+    "  result r2=81",
+    "  -> r3=81 (ok)",
+    "result r3=81"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out the minimum of <n1> and <n2> and then the next integer after that , after that , subtract <n3> from the earlier result then take its opposite , then the earlier result times <n4> and then the next integer after that , after that , whichever is greater , the earlier result or <n5> and leave it ?",
+   "nums": [
+    16,
+    4,
+    5,
+    4,
+    6
+   ],
+   "answer": 6,
+   "ok": false,
+   "units": 6,
+   "tree": [
+    "call slot3(n2=4,n1=16) -> r1=5",
+    "call slot2(r1=5,r1=5) -> r2=5",
+    "call slot1(n4=4,r2=5) -> r3=81",
+    "call slot2(n5=6,r3=81) -> r4=81",
+    "result r4=81"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute whichever is greater , <n1> or <n2> and leave it , then the earlier result modulo <n3> with no change ; next the earlier result plus <n4> and give double the outcome ; next subtract <n5> from the earlier result and leave it .",
+   "nums": [
+    8,
+    2,
+    7,
+    4,
+    9
+   ],
+   "answer": 1,
+   "ok": false,
+   "units": 7,
+   "tree": [
+    "call slot2(n2=2,n1=8) -> r1=2",
+    "call slot2(n3=7,r1=2) -> r2=1",
+    "ask span[24:44] in=r2(1) 'the earlier result plus <n4> and give double the outcome ; next subtract <n5> from the earlier result and leave it'",
+    "  call slot2(n4=4,in=1) -> r1=0",
+    "  call slot2(n5=9,r1=0) -> r2=None",
+    "  -> r3=None (exec_err)"
+   ],
+   "direct_ok": true
+  },
+  {
+   "req": "can you work out the maximum of <n1> and <n2> with nothing further , after that , the earlier result times <n3> and then the next integer after that ; next the earlier result less <n4> and report the additive inverse , after that , the earlier result times <n5> then step it down ?",
+   "nums": [
+    20,
+    6,
+    2,
+    2,
+    3
+   ],
+   "answer": -118,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=6,n1=20) -> r1=6",
+    "call slot2(n3=2,r1=6) -> r2=2",
+    "ask span[31:53] in=r2(2) 'the earlier result less <n4> and report the additive inverse , after that , the earlier result times <n5> then step it down'",
+    "  call slot2(n4=2,in=2) -> r1=2",
+    "  call slot1(n5=3,r1=2) -> r2=1",
+    "  result r2=1",
+    "  -> r3=1 (ok)",
+    "result r3=1"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me multiply <n1> by <n2> and then the integer just before that , after that , subtract <n3> from the earlier result then take twice that , then the earlier result modulo <n4> then take its opposite ; next the total of the earlier result and <n5> and square it .",
+   "nums": [
+    4,
+    8,
+    3,
+    9,
+    4
+   ],
+   "answer": 4,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=8,n1=4) -> r1=8",
+    "call slot2(n3=3,r1=8) -> r2=-10",
+    "ask span[29:50] in=r2(-10) 'the earlier result modulo <n4> then take its opposite ; next the total of the earlier result and <n5> and square it'",
+    "  call slot2(n4=9,in=-10) -> r1=38",
+    "  call slot1(n5=4,r1=38) -> r2=-4",
+    "  result r2=-4",
+    "  -> r3=-4 (ok)",
+    "result r3=-4"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out whichever is greater , <n1> or <n2> then raise that to the second power , then the earlier result less <n3> then take twice that , then the leftover when <n4> goes into the earlier result then step it up , after that , the earlier result groups of <n5> and leave it ?",
+   "nums": [
+    0,
+    1,
+    2,
+    3,
+    5
+   ],
+   "answer": 10,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=1,n1=0) -> r1=0",
+    "call slot2(n3=2,r1=0) -> r2=1",
+    "ask span[31:56] in=r2(1) 'the leftover when <n4> goes into the earlier result then step it up , after that , the earlier result groups of <n5> and leave it'",
+    "  call slot1(n4=3,in=1) -> r1=4",
+    "  call slot1(n5=5,r1=4) -> r2=2",
+    "  result r2=2",
+    "  -> r3=2 (ok)",
+    "result r3=2"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me the leftover when <n1> goes into <n2> then step it up , after that , add <n3> to the earlier result and leave it , then whichever is greater , the earlier result or <n4> and negate it , after that , the earlier result groups of <n5> and give double the outcome .",
+   "nums": [
+    5,
+    17,
+    2,
+    1,
+    9
+   ],
+   "answer": -90,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=17,n1=5) -> r1=170",
+    "call slot2(n3=2,r1=170) -> r2=680",
+    "ask span[28:54] in=r2(680) 'whichever is greater , the earlier result or <n4> and negate it , after that , the earlier result groups of <n5> and give double the outcome'",
+    "  call slot1(n4=1,in=680) -> r1=681",
+    "  call slot1(n5=9,r1=681) -> r2=690",
+    "  result r2=690",
+    "  -> r3=690 (ok)",
+    "result r3=690"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out <n1> times <n2> with nothing further , after that , whichever is lower , the earlier result or <n3> and then the next integer after that ; next the earlier result take away <n4> then step it down , after that , multiply the earlier result by <n5> then step it up ?",
+   "nums": [
+    5,
+    6,
+    8,
+    8,
+    7
+   ],
+   "answer": 1,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=6,n1=5) -> r1=30",
+    "call slot2(n3=8,r1=30) -> r2=240",
+    "ask span[32:41] in=r2(240) 'the earlier result take away <n4> then step it down'",
+    "  call slot1(n4=8,in=240) -> r1=-1",
+    "  result r1=-1",
+    "  -> r3=-1 (ok)",
+    "call slot2(n5=7,r3=-1) -> r4=-7",
+    "result r4=-7"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out multiply <n1> by <n2> then step it down , after that , whichever is lower , the earlier result or <n3> then raise that to the second power , after that , the earlier result less <n4> and then that number to the power of 2 , after that , the total of the earlier result and <n5> and report the additive inverse ?",
+   "nums": [
+    14,
+    1,
+    3,
+    2,
+    3
+   ],
+   "answer": -52,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "call slot3(n2=1,n1=14) -> r1=-15",
+    "call slot2(n3=3,r1=-15) -> r2=12",
+    "ask span[29:49] in=r2(12) 'the second power , after that , the earlier result less <n4> and then that number to the power of 2'",
+    "  call slot4(in=12,in=12) -> r1=-12",
+    "  result r1=-12",
+    "  -> r3=-12 (ok)",
+    "result r3=-12"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is <n1> modulo <n2> and then that number to the power of 2 , then add <n3> to the earlier result and report the additive inverse , then whichever is lower , the earlier result or <n4> and then the next integer after that ; next whichever is greater , the earlier result or <n5> and negate it ?",
+   "nums": [
+    6,
+    6,
+    4,
+    7,
+    4
+   ],
+   "answer": -4,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "call slot2(n2=6,n1=6) -> r1=-6",
+    "call slot2(n3=4,r1=-6) -> r2=-4",
+    "ask span[29:44] in=r2(-4) 'whichever is lower , the earlier result or <n4> and then the next integer after that'",
+    "  call slot1(n4=7,in=-4) -> r1=49",
+    "  result r1=49",
+    "  -> r3=49 (ok)",
+    "result r3=49"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out <n1> groups of <n2> then take its opposite ; next the earlier result modulo <n3> then take its opposite ; next whichever is greater , the earlier result or <n4> and then that number to the power of 2 , then the earlier result groups of <n5> with nothing further ?",
+   "nums": [
+    2,
+    5,
+    5,
+    3,
+    7
+   ],
+   "answer": 63,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=5,n1=2) -> r1=-3",
+    "call slot2(n3=5,r1=-3) -> r2=-8",
+    "ask span[25:53] in=r2(-8) 'whichever is greater , the earlier result or <n4> and then that number to the power of 2 , then the earlier result groups of <n5> with nothing further'",
+    "  call slot0(n4=3,in=-8) -> r1=9",
+    "  call slot1(n5=7,r1=9) -> r2=64",
+    "  result r2=64",
+    "  -> r3=64 (ok)",
+    "result r3=64"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out add <n1> to <n2> and give double the outcome , then the earlier result groups of <n3> then step it down ; next the maximum of the earlier result and <n4> with no change , then the earlier result times <n5> and give double the outcome ?",
+   "nums": [
+    5,
+    0,
+    8,
+    8,
+    7
+   ],
+   "answer": 1106,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=0,n1=5) -> r1=10",
+    "call slot2(n3=8,r1=10) -> r2=36",
+    "ask span[27:49] in=r2(36) 'the maximum of the earlier result and <n4> with no change , then the earlier result times <n5> and give double the outcome'",
+    "  call slot1(n4=8,in=36) -> r1=3",
+    "  call slot2(n5=7,r1=3) -> r2=20",
+    "  result r2=20",
+    "  -> r3=20 (ok)",
+    "result r3=20"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out <n1> modulo <n2> then step it up , then the earlier result take away <n3> and then that number to the power of 2 , after that , the leftover when <n4> goes into the earlier result with no change , after that , the earlier result times <n5> and give double the outcome ?",
+   "nums": [
+    1,
+    6,
+    8,
+    5,
+    4
+   ],
+   "answer": 8,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=6,n1=1) -> r1=2",
+    "call slot2(n3=8,r1=2) -> r2=3",
+    "ask span[32:57] in=r2(3) 'the leftover when <n4> goes into the earlier result with no change , after that , the earlier result times <n5> and give double the outcome'",
+    "  call slot1(n4=5,in=3) -> r1=2",
+    "  call slot1(n5=4,r1=2) -> r2=0",
+    "  result r2=0",
+    "  -> r3=0 (ok)",
+    "result r3=0"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me <n1> take away <n2> then take twice that ; next add <n3> to the earlier result then raise that to the second power , after that , the residue of the earlier result after dividing by <n4> then raise that to the second power ; next add <n5> to the earlier result and negate it .",
+   "nums": [
+    8,
+    5,
+    8,
+    2,
+    9
+   ],
+   "answer": -9,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "call slot2(n2=5,n1=8) -> r1=-6",
+    "call slot2(n3=8,r1=-6) -> r2=28",
+    "ask span[29:45] in=r2(28) 'the residue of the earlier result after dividing by <n4> then raise that to the second power'",
+    "  call slot1(n4=2,in=28) -> r1=-30",
+    "  result r1=-30",
+    "  -> r3=-30 (ok)",
+    "result r3=-30"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute subtract <n1> from <n2> then step it down , then the earlier result take away <n3> then take twice that , after that , the earlier result modulo <n4> and then the integer just before that , after that , the minimum of the earlier result and <n5> with no change .",
+   "nums": [
+    6,
+    5,
+    2,
+    3,
+    7
+   ],
+   "answer": 0,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=5,n1=6) -> r1=-5",
+    "call slot2(n3=2,r1=-5) -> r2=3",
+    "ask span[26:52] in=r2(3) 'the earlier result modulo <n4> and then the integer just before that , after that , the minimum of the earlier result and <n5> with no change'",
+    "  call slot2(n4=3,in=3) -> r1=0",
+    "  call slot1(n5=7,r1=0) -> r2=-1",
+    "  result r2=-1",
+    "  -> r3=-1 (ok)",
+    "result r3=-1"
+   ],
+   "direct_ok": true
+  },
+  {
+   "req": "what is the bigger of <n1> and <n2> and negate it , after that , whichever is greater , the earlier result or <n3> and leave it , after that , the earlier result take away <n4> and then the integer just before that , after that , the earlier result modulo <n5> then step it up ?",
+   "nums": [
+    16,
+    1,
+    5,
+    3,
+    2
+   ],
+   "answer": 2,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=1,n1=16) -> r1=15",
+    "call slot2(n3=5,r1=15) -> r2=10",
+    "ask span[31:56] in=r2(10) 'the earlier result take away <n4> and then the integer just before that , after that , the earlier result modulo <n5> then step it up'",
+    "  call slot2(n4=3,in=10) -> r1=7",
+    "  call slot2(n5=2,r1=7) -> r2=5",
+    "  result r2=5",
+    "  -> r3=5 (ok)",
+    "result r3=5"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute whichever is lower , <n1> or <n2> then step it up , then subtract <n3> from the earlier result and leave it , then whichever is greater , the earlier result or <n4> then step it down , after that , subtract <n5> from the earlier result then decrement it .",
+   "nums": [
+    -5,
+    1,
+    3,
+    8,
+    5
+   ],
+   "answer": 1,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=1,n1=-5) -> r1=-6",
+    "call slot2(n3=3,r1=-6) -> r2=-9",
+    "ask span[26:38] in=r2(-9) 'whichever is greater , the earlier result or <n4> then step it down'",
+    "  call slot1(n4=8,in=-9) -> r1=34",
+    "  result r1=34",
+    "  -> r3=34 (ok)",
+    "call slot2(n5=5,r3=34) -> r4=29",
+    "result r4=29"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is the residue of <n1> after dividing by <n2> with nothing further , then whichever is greater , the earlier result or <n3> and negate it , then the earlier result times <n4> and then the integer just before that , after that , the earlier result groups of <n5> and then the next integer after that ?",
+   "nums": [
+    -3,
+    5,
+    6,
+    1,
+    4
+   ],
+   "answer": -27,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=5,n1=-3) -> r1=-16",
+    "call slot2(n3=6,r1=-16) -> r2=-97",
+    "ask span[29:57] in=r2(-97) 'the earlier result times <n4> and then the integer just before that , after that , the earlier result groups of <n5> and then the next integer after that'",
+    "  call slot2(n4=1,in=-97) -> r1=-98",
+    "  call slot1(n5=4,r1=-98) -> r2=-94",
+    "  result r2=-94",
+    "  -> r3=-94 (ok)",
+    "result r3=-94"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute <n1> less <n2> and then the integer just before that , after that , the leftover when <n3> goes into the earlier result with no change , after that , multiply the earlier result by <n4> then decrement it , then the bigger of the earlier result and <n5> and then the next integer after that .",
+   "nums": [
+    4,
+    3,
+    6,
+    6,
+    2
+   ],
+   "answer": 3,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=3,n1=4) -> r1=24",
+    "call slot2(n3=6,r1=24) -> r2=288",
+    "ask span[32:57] in=r2(288) 'multiply the earlier result by <n4> then decrement it , then the bigger of the earlier result and <n5> and then the next integer after that'",
+    "  call slot2(n4=6,in=288) -> r1=3456",
+    "  call slot1(n5=2,r1=3456) -> r2=6911",
+    "  result r2=6911",
+    "  -> r3=6911 (ok)",
+    "result r3=6911"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me the minimum of <n1> and <n2> and then the integer just before that ; next the earlier result take away <n3> and then the integer just before that , then the earlier result groups of <n4> then take twice that ; next the leftover when <n5> goes into the earlier result then step it up .",
+   "nums": [
+    5,
+    2,
+    2,
+    5,
+    5
+   ],
+   "answer": 1,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=2,n1=5) -> r1=20",
+    "call slot2(n3=2,r1=20) -> r2=80",
+    "ask span[32:56] in=r2(80) 'the earlier result groups of <n4> then take twice that ; next the leftover when <n5> goes into the earlier result then step it up'",
+    "  call slot2(n4=5,in=80) -> r1=800",
+    "  call slot1(n5=5,r1=800) -> r2=-795",
+    "  result r2=-795",
+    "  -> r3=-795 (ok)",
+    "result r3=-795"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "what is multiply <n1> by <n2> and leave it , after that , subtract <n3> from the earlier result then take its opposite , then the residue of the earlier result after dividing by <n4> and square it , then the earlier result times <n5> then increment it ?",
+   "nums": [
+    -3,
+    6,
+    5,
+    7,
+    2
+   ],
+   "answer": 9,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=6,n1=-3) -> r1=-18",
+    "call slot2(n3=5,r1=-18) -> r2=-90",
+    "ask span[25:47] in=r2(-90) 'the residue of the earlier result after dividing by <n4> and square it , then the earlier result times <n5> then increment it'",
+    "  call slot1(n4=7,in=-90) -> r1=-629",
+    "  call slot2(n5=2,r1=-629) -> r2=-1258",
+    "  result r2=-1258",
+    "  -> r3=-1258 (ok)",
+    "result r3=-1258"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out whichever is greater , <n1> or <n2> and leave it , then the earlier result groups of <n3> with nothing further , then the maximum of the earlier result and <n4> then decrement it , then add <n5> to the earlier result and square it ?",
+   "nums": [
+    12,
+    8,
+    6,
+    4,
+    1
+   ],
+   "answer": 5184,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot5(n2=8,n1=12) -> r1=12",
+    "call slot2(n3=6,r1=12) -> r2=11",
+    "ask span[27:48] in=r2(11) 'the maximum of the earlier result and <n4> then decrement it , then add <n5> to the earlier result and square it'",
+    "  call slot1(n4=4,in=11) -> r1=44",
+    "  call slot2(n5=1,r1=44) -> r2=43",
+    "  result r2=43",
+    "  -> r3=43 (ok)",
+    "result r3=43"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out <n1> modulo <n2> and report the additive inverse , then the earlier result take away <n3> then take its opposite , after that , the residue of the earlier result after dividing by <n4> then decrement it , after that , the total of the earlier result and <n5> and square it ?",
+   "nums": [
+    -5,
+    3,
+    1,
+    3,
+    4
+   ],
+   "answer": 25,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot5(n2=3,n1=-5) -> r1=2",
+    "call slot2(n3=1,r1=2) -> r2=1",
+    "ask span[28:55] in=r2(1) 'the residue of the earlier result after dividing by <n4> then decrement it , after that , the total of the earlier result and <n5> and square it'",
+    "  call slot1(n4=3,in=1) -> r1=16",
+    "  call slot2(n5=4,r1=16) -> r2=12",
+    "  result r2=12",
+    "  -> r3=12 (ok)",
+    "result r3=12"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out add <n1> to <n2> then raise that to the second power ; next the earlier result times <n3> and give double the outcome ; next the earlier result less <n4> then step it down , after that , the leftover when <n5> goes into the earlier result then decrement it ?",
+   "nums": [
+    6,
+    20,
+    4,
+    3,
+    4
+   ],
+   "answer": -1,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=20,n1=6) -> r1=5",
+    "call slot2(n3=4,r1=5) -> r2=0",
+    "ask span[29:37] in=r2(0) 'the earlier result less <n4> then step it down'",
+    "  call slot1(n4=3,in=0) -> r1=2",
+    "  result r1=2",
+    "  -> r3=2 (ok)",
+    "call slot2(n5=4,r3=2) -> r4=1",
+    "result r4=1"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute whichever is greater , <n1> or <n2> with nothing further , after that , the earlier result times <n3> and give double the outcome , then the earlier result take away <n4> then raise that to the second power , then the earlier result modulo <n5> and then the next integer after that .",
+   "nums": [
+    -1,
+    2,
+    2,
+    2,
+    7
+   ],
+   "answer": 2,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=2,n1=-1) -> r1=2",
+    "call slot2(n3=2,r1=2) -> r2=2",
+    "ask span[24:40] in=r2(2) 'the outcome , then the earlier result take away <n4> then raise that to the second power'",
+    "  call slot0(n4=2,in=2) -> r1=1",
+    "  result r1=1",
+    "  -> r3=1 (ok)",
+    "call slot2(n5=7,r3=1) -> r4=7",
+    "result r4=7"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out the minimum of <n1> and <n2> then decrement it ; next the earlier result less <n3> with nothing further , after that , the earlier result plus <n4> and double it , then the earlier result plus <n5> then raise that to the second power ?",
+   "nums": [
+    -3,
+    2,
+    7,
+    8,
+    7
+   ],
+   "answer": 1,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot5(n2=2,n1=-3) -> r1=-4",
+    "call slot2(n3=7,r1=-4) -> r2=-11",
+    "ask span[27:48] in=r2(-11) 'the earlier result plus <n4> and double it , then the earlier result plus <n5> then raise that to the second power'",
+    "  call slot2(n4=8,in=-11) -> r1=-19",
+    "  call slot1(n5=7,r1=-19) -> r2=-133",
+    "  result r2=-133",
+    "  -> r3=-133 (ok)",
+    "result r3=-133"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute the leftover when <n1> goes into <n2> with no change ; next add <n3> to the earlier result and negate it , after that , the earlier result modulo <n4> and report the additive inverse ; next the earlier result times <n5> and then the integer just before that .",
+   "nums": [
+    2,
+    20,
+    1,
+    9,
+    9
+   ],
+   "answer": -73,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot2(n2=20,n1=2) -> r1=0",
+    "call slot2(n3=1,r1=0) -> r2=None"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out whichever is greater , <n1> or <n2> with no change , then subtract <n3> from the earlier result and then the integer just before that , then the earlier result modulo <n4> then step it down , after that , the earlier result groups of <n5> and report the additive inverse ?",
+   "nums": [
+    0,
+    1,
+    2,
+    9,
+    9
+   ],
+   "answer": -54,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=1,n1=0) -> r1=1",
+    "call slot2(n3=2,r1=1) -> r2=4",
+    "ask span[24:39] in=r2(4) 'the integer just before that , then the earlier result modulo <n4> then step it down'",
+    "  call slot5(in=4,in=4) -> r1=5",
+    "  result r1=5",
+    "  -> r3=5 (ok)",
+    "call slot2(n5=9,r3=5) -> r4=81",
+    "result r4=81"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute subtract <n1> from <n2> then take its opposite , then the earlier result modulo <n3> then take its opposite ; next the maximum of the earlier result and <n4> then raise that to the second power , then the earlier result modulo <n5> and then the integer just before that .",
+   "nums": [
+    2,
+    20,
+    3,
+    1,
+    5
+   ],
+   "answer": 0,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=20,n1=2) -> r1=484",
+    "call slot2(n3=3,r1=484) -> r2=237169",
+    "ask span[26:51] in=r2(237169) 'the earlier result and <n4> then raise that to the second power , then the earlier result modulo <n5> and then the integer just before that'",
+    "  call slot2(n4=1,in=237169) -> r1=56249608900",
+    "  call slot1(n5=5,r1=56249608900) -> r2=5",
+    "  result r2=5",
+    "  -> r3=5 (ok)",
+    "result r3=5"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me <n1> groups of <n2> and then the integer just before that , after that , subtract <n3> from the earlier result and then that number to the power of 2 , after that , the residue of the earlier result after dividing by <n4> then take its opposite ; next the earlier result times <n5> and negate it .",
+   "nums": [
+    12,
+    4,
+    2,
+    6,
+    1
+   ],
+   "answer": 3,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=4,n1=12) -> r1=5",
+    "call slot2(n3=2,r1=5) -> r2=3",
+    "ask span[28:49] in=r2(3) 'the power of 2 , after that , the residue of the earlier result after dividing by <n4> then take its opposite'",
+    "  call slot2(n3=2,in=3) -> r1=3",
+    "  call slot5(n4=6,n4=6) -> r2=35",
+    "  result r2=35",
+    "  -> r3=35 (ok)",
+    "result r3=35"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute whichever is greater , <n1> or <n2> then step it up ; next multiply the earlier result by <n3> and give double the outcome , then add <n4> to the earlier result then raise that to the second power ; next whichever is greater , the earlier result or <n5> and report the additive inverse .",
+   "nums": [
+    15,
+    4,
+    5,
+    8,
+    3
+   ],
+   "answer": -28224,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=4,n1=15) -> r1=225",
+    "call slot2(n3=5,r1=225) -> r2=50625",
+    "ask span[28:40] in=r2(50625) 'add <n4> to the earlier result then raise that to the second power'",
+    "  call slot1(n4=8,in=50625) -> r1=1",
+    "  result r1=1",
+    "  -> r3=1 (ok)",
+    "call slot2(n5=3,r3=1) -> r4=9",
+    "result r4=9"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out add <n1> to <n2> and double it , then the lesser of the earlier result and <n3> with nothing further , after that , the maximum of the earlier result and <n4> then take its opposite , then the earlier result groups of <n5> then step it up ?",
+   "nums": [
+    6,
+    13,
+    7,
+    9,
+    2
+   ],
+   "answer": -17,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=13,n1=6) -> r1=36",
+    "call slot2(n3=7,r1=36) -> r2=49",
+    "ask span[28:51] in=r2(49) 'the maximum of the earlier result and <n4> then take its opposite , then the earlier result groups of <n5> then step it up'",
+    "  call slot1(n4=9,in=49) -> r1=48",
+    "  call slot1(n5=2,r1=48) -> r2=47",
+    "  result r2=47",
+    "  -> r3=47 (ok)",
+    "result r3=47"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out the leftover when <n1> goes into <n2> then take its opposite ; next add <n3> to the earlier result with nothing further ; next subtract <n4> from the earlier result and square it , after that , the leftover when <n5> goes into the earlier result and leave it ?",
+   "nums": [
+    8,
+    3,
+    3,
+    8,
+    6
+   ],
+   "answer": 4,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=3,n1=8) -> r1=24",
+    "call slot2(n3=3,r1=24) -> r2=72",
+    "ask span[28:52] in=r2(72) 'subtract <n4> from the earlier result and square it , after that , the leftover when <n5> goes into the earlier result and leave it'",
+    "  call slot1(n4=8,in=72) -> r1=8",
+    "  call slot1(n5=6,r1=8) -> r2=6",
+    "  result r2=6",
+    "  -> r3=6 (ok)",
+    "result r3=6"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me <n1> groups of <n2> and double it ; next whichever is greater , the earlier result or <n3> then take its opposite , after that , the earlier result times <n4> with nothing further , after that , the lesser of the earlier result and <n5> and leave it .",
+   "nums": [
+    5,
+    9,
+    3,
+    8,
+    7
+   ],
+   "answer": -720,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot5(n2=9,n1=5) -> r1=-9",
+    "call slot2(n3=3,r1=-9) -> r2=-54",
+    "ask span[28:35] in=r2(-54) 'the earlier result times <n4> with nothing further'",
+    "  call slot1(n4=8,in=-54) -> r1=-432",
+    "  result r1=-432",
+    "  -> r3=-432 (ok)",
+    "call slot2(n5=7,r3=-432) -> r4=-6048",
+    "result r4=-6048"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "can you work out <n1> take away <n2> and give double the outcome , after that , the earlier result take away <n3> and negate it , then the residue of the earlier result after dividing by <n4> and negate it ; next the maximum of the earlier result and <n5> then step it up ?",
+   "nums": [
+    20,
+    2,
+    6,
+    9,
+    5
+   ],
+   "answer": 6,
+   "ok": false,
+   "units": 8,
+   "tree": [
+    "reason_more",
+    "call slot0(n1=20,n2=2) -> r1=21",
+    "call slot2(n3=6,r1=21) -> r2=-6",
+    "ask span[31:54] in=r2(-6) 'the earlier result after dividing by <n4> and negate it ; next the maximum of the earlier result and <n5> then step it up'",
+    "  call slot1(in=-6,in=-6) -> r1=0",
+    "  call slot2(r1=0,r1=0) -> r2=None",
+    "  -> r3=None (exec_err)"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "please compute the lesser of <n1> and <n2> then step it up ; next subtract <n3> from the earlier result with no change , then subtract <n4> from the earlier result and give double the outcome ; next the total of the earlier result and <n5> and report the additive inverse .",
+   "nums": [
+    15,
+    3,
+    1,
+    8,
+    6
+   ],
+   "answer": 4,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot5(n2=3,n1=15) -> r1=-24",
+    "call slot2(n3=1,r1=-24) -> r2=-25",
+    "ask span[25:35] in=r2(-25) 'subtract <n4> from the earlier result and give double the outcome'",
+    "  call slot1(n4=8,in=-25) -> r1=-25",
+    "  result r1=-25",
+    "  -> r3=-25 (ok)",
+    "call slot2(n5=6,r3=-25) -> r4=-31",
+    "result r4=-31"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me the lesser of <n1> and <n2> then step it up ; next the earlier result less <n3> with no change , then the earlier result times <n4> and then the next integer after that , then the earlier result modulo <n5> and leave it .",
+   "nums": [
+    2,
+    6,
+    8,
+    4,
+    2
+   ],
+   "answer": 1,
+   "ok": false,
+   "units": 3,
+   "tree": [
+    "call slot2(n2=6,n1=2) -> r1=0",
+    "call slot2(n3=8,r1=0) -> r2=None"
+   ],
+   "direct_ok": false
+  },
+  {
+   "req": "tell me the minimum of <n1> and <n2> then step it up , after that , the earlier result times <n3> and double it ; next the earlier result take away <n4> and negate it , after that , the residue of the earlier result after dividing by <n5> then step it down .",
+   "nums": [
+    18,
+    5,
+    1,
+    8,
+    6
+   ],
+   "answer": 1,
+   "ok": false,
+   "units": 9,
+   "tree": [
+    "call slot2(n2=5,n1=18) -> r1=6",
+    "call slot2(n3=1,r1=6) -> r2=2",
+    "ask span[26:52] in=r2(2) 'the earlier result take away <n4> and negate it , after that , the residue of the earlier result after dividing by <n5> then step it down'",
+    "  call slot2(n4=8,in=2) -> r1=3",
+    "  call slot2(n5=6,r1=3) -> r2=4",
+    "  result r2=4",
+    "  -> r3=4 (ok)",
+    "result r3=4"
+   ],
+   "direct_ok": false
+  }
+ ]
+}

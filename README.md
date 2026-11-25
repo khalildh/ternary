@@ -90,7 +90,8 @@ Docs: [integer hybrid](docs/integer_hybrid.md) · [diffusion](docs/diffusion.md)
 ## Side experiments
 
 Gradient-free training (`evo/`), byte-level and trit-coded models (`bytelevel/`), HTM and triadic memory
-(`htm/`, `triadic/`), energy-based models (`ebm/`, `tern/std/energy.tern`), sparse autoencoders (`sae/`),
+(`htm/`, `triadic/`), [sparse associative-memory experiments](experiments/sparse_associative_memory/README.md),
+energy-based models (`ebm/`, `tern/std/energy.tern`), sparse autoencoders (`sae/`),
 merging ternary models (`mergelab/`), tern programs compiled into exact ternary-weight networks
 (`examples/wire/`), a STARK prover for them (`wire_stark/`), and more: the layout is in
 [`CLAUDE.md`](CLAUDE.md) and [`docs/organization.md`](docs/organization.md).

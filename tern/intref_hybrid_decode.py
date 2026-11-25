@@ -29,6 +29,7 @@ from . import intref as R
 from . import intref_bwd as B
 from . import intref_hybrid as H
 from . import intref_train as RT
+from . import intref_sparse as SP
 
 I64 = np.int64
 
@@ -186,8 +187,9 @@ class Decoder:
     layer l at the positions fed while it is set."""
 
     def __init__(self, cfg, par, rows=1, tmax=None, thr=None, yarn=None, qlevels=0, yarn_t0=0, window=None,
-                 ropeint=None, pbits=H.PBITS, rope_glob=None):
+                 ropeint=None, pbits=H.PBITS, rope_glob=None, sparse=None):
         self.tmax = tmax or cfg.T
+        self.sparse = sparse                # (win, nsel): the block-sparse prefill (tern/intref_sparse.py)
         if yarn is None:
             yarn, yarn_t0 = H.yarn_at(getattr(cfg, "yarn", (0, 0)), self.tmax)
         if ropeint is None:
@@ -219,6 +221,15 @@ class Decoder:
         self.KS, self.VS = np.zeros(shp[:4], np.int32), np.zeros(shp[:4], np.int32)
         self.pos = 0
         self.steer = None
+        # Optional CPU experiment hook: logical RoPE positions and a causal
+        # visibility matrix over the flat cache. No actor policy lives here.
+        self.attention_view = None
+        self.attention_observer = None
+        # Optional experiment boundary after each complete transformer block.
+        # The callback runs inside forward_rows, before the next block's norm,
+        # QKV projection and attention. Ordinary decoding has no callback.
+        self.block_transform = None
+        self.block_observer = None
 
     def step(self, tok):
         """Feed tok (R ids) at the current position: the logits (R, V) Q16 of the next token."""
@@ -252,6 +263,19 @@ class Decoder:
         L = p0 + C
         x = H.embed(self.W8["E"], self.e["E"], tok.reshape(N))
         posn = p0 + np.arange(N) // Rr                  # the rows' positions
+        visibility = None
+        if self.attention_view is not None:
+            if Rr != 1 or bidir or self.win is not None or self.sparse is not None:
+                raise ValueError("custom attention view requires one causal row and global dense heads")
+            posn, visibility = self.attention_view(p0, C)
+            posn, visibility = np.asarray(posn), np.asarray(visibility)
+            if (posn.shape != (C,) or not np.issubdtype(posn.dtype, np.integer)
+                    or np.any(posn < 0) or np.any(posn >= self.tmax)
+                    or visibility.shape != (C, L) or visibility.dtype != np.bool_
+                    or not np.all(visibility.any(axis=1))):
+                raise ValueError("invalid attention view")
+            if np.any(visibility & (np.arange(L)[None, :] > (p0 + np.arange(C))[:, None])):
+                raise ValueError("attention view cannot expose future keys")
         for l in range(cfg.NL):
             hq, ha, _ = RT.inorm(x, self.g[f"{l}.ga"], cfg.D0)
             qkv = H.lin(hq, ha, self.W8[f"{l}.qkv"], self.e[f"{l}.qkv"], 20, H.QKV_MAX)
@@ -275,6 +299,8 @@ class Decoder:
             mask = np.arange(L)[None, :] <= (p0 + np.arange(C))[:, None]           # (C, L)
             if bidir:
                 mask = np.ones((C, L), bool)
+            if visibility is not None:
+                mask &= visibility
             mask = mask[:, None, None, :]
             if self.win is not None and self.win[0][l].any():
                 # local heads: the keys of the window (|p - j| < W: bidir's block too) and the sinks (j < S)
@@ -282,12 +308,19 @@ class Decoder:
                 dist = np.abs((p0 + np.arange(C))[:, None] - np.arange(L)[None, :])    # (C, L)
                 keep = (w == 0) | (dist[:, None, None, :] < w) | (np.arange(L) < self.win[1])[None, None, None, :]
                 mask = mask & keep
+            if self.sparse is not None and not bidir and C >= 8:
+                # the block-sparse prefill: each query block of a global head reads its selected key blocks only
+                qe = qn * qs[..., None] if self.qlevels else qh.astype(I64)
+                glob = np.ones(Hh, bool) if self.win is None else self.win[0][l] == 0
+                mask = mask & SP.keep(qe, kt * ks[..., None], p0, C, self.sparse[0], self.sparse[1], glob)
             S = np.where(mask, H.rshr(d * H.isq(DH), 23), np.iinfo(I64).min // 4)
             mx = S.max(axis=-1, keepdims=True)
             e = np.where(mask, R.iexp(np.where(mask, S - mx, 0)), 0)
             Ss = e.sum(axis=-1, keepdims=True)
             nb = self.head_bits(l)                                                     # (1, 1, H, 1)
             p = H.qprobs(e, Ss, nb)
+            if self.attention_observer is not None:
+                self.attention_observer(l, p, mask)
             pw = p * self.VS[l, :L].astype(I64).transpose(1, 2, 0)[None]
             O = np.einsum("crhj,jrhd->crhd", pw, self.VT[l, :L].astype(I64))
             O = H.clampc(H.rshr(O, nb - 4).reshape(N, D), H.I32MAX)
@@ -303,10 +336,22 @@ class Decoder:
             x = H.cube(xy, axy, self.W8[f"{l}.C"], self.e[f"{l}.C"], xm, cfg, None if self.thr is None else self.thr[l])
             if self.steer is not None and l in self.steer:
                 x = H.clampc(x + self.steer[l], H.I32MAX)
+            if self.block_transform is not None:
+                transformed = np.asarray(self.block_transform(l, x, posn))
+                if transformed.shape != x.shape or transformed.dtype != np.int64:
+                    raise ValueError("block transform must preserve shape and int64 residual units")
+                if np.any((transformed < -H.I32MAX) | (transformed > H.I32MAX)):
+                    raise ValueError("block transform exceeded residual bounds")
+                x = transformed
+            if self.block_observer is not None:
+                self.block_observer(l, x)
         xl = x if bidir else x[N - Rr:]
         fq, fa, _ = RT.inorm(xl, self.g["gf"], cfg.D0)
         if not bidir:
             self.pos = L
+            # the last position's final residual and token (R rows): tern/intref_latent.py's recurrence reads them;
+            # bookkeeping only (reassigned, never mutated in place), the logits are unchanged
+            self.xlast, self.tlast = xl, tok[-1].copy()
         if getattr(cfg, "NG", 0):           # the two-level head: the group scores of the same rows (self.gl)
             self.gl = H.lin(fq, fa, self.W8["grp"], self.e["grp"], 16, H.I32MAX)
         return H.lin(fq, fa, self.W8["E"], self.e["E"], 16, H.I32MAX)

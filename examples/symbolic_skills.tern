@@ -1,0 +1,122 @@
+# Bounded symbolic calc/sort graphs. No model, circuit evaluation, or host I/O.
+import json as J
+from json import JInt, JArr, JObj, JStr
+
+fn field(v:J.Json, name:str) -> J.Json { return unwrap(J.get(v,name)) }
+fn string(v:J.Json) -> str { return unwrap(J.as_str(v)) }
+fn array(v:J.Json) -> list[J.Json] { return unwrap(J.as_list(v)) }
+fn object(v:J.Json, keys:list[str]) {
+    let seen:list[str]=[]
+    for pair in unwrap(J.as_members(v)) {
+        assert(has(keys,pair.0) & -has(seen,pair.0),"unexpected or duplicate object key")
+        push(seen,pair.0)
+    }
+    assert(len(seen)==len(keys),"missing object key")
+}
+fn index(xs:list[str], name:str) -> int {
+    for i in 0..len(xs) { if xs[i]==name { return i } }
+    panic("missing or forward reference")
+}
+fn rewrite(v:J.Json, ids:list[str], aliases:list[str]) -> J.Json {
+    match v {
+        JInt(n) => { assert(n>=0 & n<100000000,"literal outside operand domain"); return v },
+        JArr(xs) => {
+            let out:list[J.Json]=[]
+            for x in xs { push(out,rewrite(x,ids,aliases)) }
+            return JArr(out)
+        },
+        JObj(ms) => {
+            object(v,["ref"])
+            return JObj([("ref",JStr(aliases[index(ids,string(field(v,"ref")))]))])
+        },
+        _ => { panic("arguments must be integer, integer list, or reference") }
+    }
+}
+fn kind(v:J.Json, ids:list[str], types:list[str]) -> str {
+    match v {
+        JInt(n) => { return "int" },
+        JArr(xs) => {
+            assert(len(xs)>0 & len(xs)<=16,"list size must be 1..16")
+            for x in xs { assert(kind(x,ids,types)=="int","list element type") }
+            return "ints"
+        },
+        JObj(ms) => { return types[index(ids,string(field(v,"ref")))] },
+        _ => { panic("unsupported argument type") }
+    }
+}
+fn dependencies(v:J.Json, out:list[str]) {
+    match v {
+        JObj(ms) => { push(out,string(field(v,"ref"))) },
+        JArr(xs) => { for x in xs { dependencies(x,out) } },
+        _ => {}
+    }
+}
+fn optimize(graph:J.Json) -> J.Json {
+    object(graph,["nodes","outputs"])
+    let source=array(field(graph,"nodes")); let requested=array(field(graph,"outputs"))
+    assert(len(source)>0 & len(source)<=16 & len(requested)>0 & len(requested)<=16,"graph bounds")
+    let ids:list[str]=[]; let aliases:list[str]=[]
+    let kept_ids:list[str]=[]; let kept_types:list[str]=[]; let keys:list[str]=[]
+    let nodes:list[J.Json]=[]; let rewrites:list[J.Json]=[]; let last_effect=""
+    for node in source {
+        object(node,["id","skill","op","args","after"])
+        let id=string(field(node,"id")); let skill=string(field(node,"skill")); let op=string(field(node,"op"))
+        assert(id!="" & len(id)<=64 & -has(ids,id),"invalid or duplicate node ID")
+        let args=rewrite(field(node,"args"),ids,aliases); let values=array(args)
+        let after:list[J.Json]=[]
+        for dep in array(field(node,"after")) { push(after,JStr(aliases[index(ids,string(dep))])) }
+        let ty="int"; let effect=skill=="event"
+        if skill=="calc" {
+            assert(has(["add","sub","mul","div"],op) & len(values)==2,"calculator contract")
+            for v in values { assert(kind(v,kept_ids,kept_types)=="int","calculator argument type") }
+        } else if skill=="sort" {
+            assert(has(["sort","rev","min","max","count"],op),"sort operation")
+            let arity=1; if op=="count" { arity=2 }
+            assert(len(values)==arity,"sort arity")
+            assert(kind(values[0],kept_ids,kept_types)=="ints","sort argument type")
+            if op=="count" { assert(kind(values[1],kept_ids,kept_types)=="int","sort count type") }
+            if op=="sort" | op=="rev" { ty="ints" }
+        } else {
+            assert(effect & op=="emit" & len(values)==1,"unknown skill or effect contract")
+            ty=kind(values[0],kept_ids,kept_types)
+            # A serial effect chain is explicit, even when data references are independent.
+            if last_effect!="" {
+                let linked=false
+                for dep in after { if string(dep)==last_effect { linked=true } }
+                assert(linked,"effects require an explicit after edge to previous effect")
+            }
+        }
+        let key=J.dump(JArr([JStr(skill),JStr(op),args,JArr(after)]))
+        let target=id
+        if -effect & has(keys,key) { target=kept_ids[index(keys,key)] } else {
+            push(nodes,JObj([("id",JStr(id)),("skill",JStr(skill)),("op",JStr(op)),("args",args),("after",JArr(after))]))
+            push(kept_ids,id); push(kept_types,ty); push(keys,key)
+        }
+        if effect { last_effect=id }
+        push(ids,id); push(aliases,target)
+        if target!=id { push(rewrites,JArr([JStr(id),JStr(target)])) }
+    }
+    let outputs:list[J.Json]=[]; let live:list[str]=[]
+    for value in requested {
+        let id=aliases[index(ids,string(value))]; push(outputs,JStr(id)); push(live,id)
+    }
+    let i=len(nodes)
+    while i>0 {
+        i=i-1; let node=nodes[i]; let id=string(field(node,"id"))
+        if string(field(node,"skill"))=="event" { push(live,id) }
+        if has(live,id) {
+            dependencies(field(node,"args"),live)
+            for dep in array(field(node,"after")) { push(live,string(dep)) }
+        }
+    }
+    let result:list[J.Json]=[]; let removed:list[J.Json]=[]
+    for node in nodes {
+        if has(live,string(field(node,"id"))) { push(result,node) } else { push(removed,field(node,"id")) }
+    }
+    return JObj([("graph",JObj([("nodes",JArr(result)),("outputs",JArr(outputs))])),
+        ("aliases",JArr(rewrites)),("dead",JArr(removed))])
+}
+let a=args()
+assert(len(a)==1,"symbolic_skills GRAPH.json")
+assert(file_size(a[0])<=65536,"graph file limit")
+print(J.dump(optimize(unwrap(J.read(a[0])))))

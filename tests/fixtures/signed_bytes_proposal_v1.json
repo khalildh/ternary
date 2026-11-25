@@ -1,0 +1,21 @@
+{
+  "format": "tern-opaque-signed-frame-proposal-v1",
+  "status": "offline fixture; no live wire tuple assigned",
+  "fixture_key_seeds": "sender byte01 repeated32; recipient byte02 repeated32; public test data only",
+  "profile": {
+    "protocol_id": 101,
+    "protocol_version": 7,
+    "payload_codec_id": 9,
+    "body_schema_sha256": "f4dadf1ddae1ff0726bb8e92717e0532211258e151c0b58aad8348af2339d771"
+  },
+  "sender_public_key_hex": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+  "recipient_public_key_hex": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+  "domain_hex": "5465726e206e6174697665207369676e65642062797465732076310a",
+  "header_bytes": 124,
+  "signature_bytes": 64,
+  "max_frame_bytes": 65536,
+  "max_body_bytes": 65348,
+  "body_hex": "00ff3c7c6163745f737061776e7c3e7b226e6f74223a2261207061727365642054544c20656e76656c6f7065227d00",
+  "frame_hex": "544e5349473030310001007c0000006500000007000000090000002f34750f98bd59fcfc946da45aaabe933be154a4b5094e1c4abf42866505f3c97e6a3803d5f059902a1c6dafbc9ba4729212f7caac08634cc3ae76b27529f03827f4dadf1ddae1ff0726bb8e92717e0532211258e151c0b58aad8348af2339d77100ff3c7c6163745f737061776e7c3e7b226e6f74223a2261207061727365642054544c20656e76656c6f7065227d00945fb7407941273d060d7ebd6aeee922961d289bc25cdb5368e9808a3730bbc1489f41cf5ad76a2d5d81dafff591cdb7b7e7ff528caf2053200d987e16885b06",
+  "frame_sha256": "a0816b93975f2138cce2a804cb49e075827f42d64ddea7cce0ce28b2d7f989e0"
+}

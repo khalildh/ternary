@@ -128,6 +128,10 @@ let BUILTIN_SIGS = [
     "bitlinear_grad_dp|tensor[ptrit, 2];tensor[trit, 2];tensor[int64, 1];tensor[int8, 2];int|tdpg",
     "bitlinear_grad_dp_gpu|tensor[ptrit, 2];tensor[trit, 2];tensor[int64, 1];tensor[int8, 2];int|tdpg",
     "ints_trits|ints;int|trits",
+    "ic_reduce_native|tensor[int64, 1];tensor[int64, 1];tensor[int64, 1];tensor[int64, 1];tensor[int64, 1];tensor[int64, 1];tensor[int64, 1]|int",
+    "ic_collapse_native|tensor[int64, 1];tensor[int64, 1];tensor[int64, 1];tensor[int64, 1]|int",
+    "ic_lane_run|tensor[int64, 1];tensor[int64, 1];tensor[int64, 1]|int",
+    "ic_mdd_run|tensor[int64, 1];tensor[int64, 1];tensor[int64, 1]|int",
     "load_imodel|str|imodel",
     "iembed|imodel;int|ints",
     "inorm|ints;ints|iquant",
@@ -772,9 +776,8 @@ fn solve(start) {
     let progress = true
     while progress {
         progress = false
-        let rest = pending[0..start]
         let todo = pending[start..len(pending)]
-        pending = rest
+        while len(pending) > start { pop(pending) }  # (in place: no copy of pending[0..start])
         for c in todo {
             if attempt(c) {
                 progress = true
@@ -1620,11 +1623,11 @@ fn env_vars(mk, ex_scope, ex_names, grp) {
         if -has_scheme(f) & -has_int(grp, f) { types.ftv(fn_types[f], acc, seen) }
     }
     for t in rets { types.ftv(t, acc, seen) }
-    for c in pending[0..mk[0]] {
-        for t in c.ts { types.ftv(t, acc, seen) }
+    for i in 0..mk[0] {
+        for t in pending[i].ts { types.ftv(t, acc, seen) }
     }
-    for c in deferred[0..mk[1]] {
-        for t in c.ts { types.ftv(t, acc, seen) }
+    for i in 0..mk[1] {
+        for t in deferred[i].ts { types.ftv(t, acc, seen) }
     }
     return seen
 }
@@ -1645,6 +1648,22 @@ fn con_vars(c) {
 
 # returns the qvars (and records a Scheme for every node of the group); lv: the let-depth the group is
 # defined at, its own variables are above it (INT_MAX: not known, scan the environment)
+# Move the constraints of cs[from..] that mine() gives to qset onto out, keeping the rest in cs in order. In place:
+# a copy of cs[0..from] per group made type checking quadratic in the program's constraints.
+fn take_mine(cs: list[Con], from: int, qset, out: list[Con]) {
+    let w = from
+    for i in from..len(cs) {
+        let c = cs[i]
+        if mine(c, qset) {
+            push(out, c)
+        } else {
+            cs[w] = c
+            w = w + 1
+        }
+    }
+    while len(cs) > w { pop(cs) }
+}
+
 fn generalize(nodes, fntypes, mk, ex_scope, ex_names, lv) {
     for r in relets[mk[3]..len(relets)] {
         if set_has(boxed, r.key) { unify(r.old, r.new, r.pos) }
@@ -1703,24 +1722,8 @@ fn generalize(nodes, fntypes, mk, ex_scope, ex_names, lv) {
         }
     }
     let constraints: list[Con] = []
-    let keep_p = pending[0..mk[0]]
-    let keep_d = deferred[0..mk[1]]
-    for c in pending[mk[0]..len(pending)] {
-        if mine(c, qset) {
-            push(constraints, c)
-        } else {
-            push(keep_p, c)
-        }
-    }
-    for c in deferred[mk[1]..len(deferred)] {
-        if mine(c, qset) {
-            push(constraints, c)
-        } else {
-            push(keep_d, c)
-        }
-    }
-    pending = keep_p
-    deferred = keep_d
+    take_mine(pending, mk[0], qset, constraints)
+    take_mine(deferred, mk[1], qset, constraints)
     for i in 0..len(nodes) {
         schemes[nodes[i]] = Some(Scheme { qvars: qvars, ty: fntypes[i], cons: constraints })
     }

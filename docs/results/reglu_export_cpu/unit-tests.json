@@ -1,0 +1,7 @@
+{
+  "command": "TERN_DEVICE=cpu TERN_NO_GPU=1 python -m pytest -n0 -q tests/test_reglu_export.py",
+  "passed": 8,
+  "failed": 0,
+  "seconds": 22.71,
+  "source": "Observed pytest output before full-model evaluation; no exporter/runtime/test changes afterwards."
+}

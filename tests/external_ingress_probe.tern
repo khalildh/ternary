@@ -1,0 +1,8 @@
+import actor_external as E
+let a = args()
+let raw = load_tensor(a[0], "int64", 1)
+let bounded = zeros("int64", [len(raw)])
+let valid = zeros("int64", [1])
+launch(E.ingress_guard, 1, raw, bounded, valid, len(raw))
+save_tensor(a[1], bounded)
+save_tensor(a[2], valid)

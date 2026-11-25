@@ -1,0 +1,107 @@
+# SOURCE_U32 EXCLUDED_HASHES PHRASES.npy LENGTHS.npy OUT MAX_TOKENS
+# HF tokenization is offline preparation; semantic selection and masks run here.
+import assistant_replay_mask as M
+import tokfile
+import sha256 as H
+import json as J
+from json import JObj, JStr, JInt, JArr
+import train_files as Files
+
+fn contains_phrase(doc: ints, phrases: list[ints]) -> logic {
+    for phrase in phrases {
+        let n = len(phrase)
+        for start in 0..max(0, len(doc) - n + 1) {
+            let same = true
+            for j in 0..n {
+                if doc[start + j] != phrase[j] { same = false; break }
+            }
+            if same { return true }
+        }
+    }
+    return false
+}
+
+let a = args()
+assert(len(a) == 6, "SOURCE_U32 EXCLUDED_HASHES PHRASES.npy LENGTHS.npy OUT MAX_TOKENS")
+let count = tokfile.count_with(a[0], 4)
+assert(file_size(a[0]) % 4 == 0 & count > 0 & count <= 4194304, "replay: bounded uint32 source required")
+let limit = parse_int(a[5])
+assert(limit > 0 & limit <= 4194304, "replay: bounded output required")
+assert(-file_exists(a[4] + "/train.bin") & -file_exists(a[4] + "/meta.json"), "replay: output exists")
+let excluded = map_new()
+for hash in split(read_file(a[1]), "\n") {
+    if len(hash) > 0 { assert(len(hash) == 64, "replay: bad exclusion digest"); map_set(excluded, hash, true) }
+}
+let phrases = load_tensor(a[2], "int64", 2)
+let lengths = load_tensor(a[3], "int64", 1)
+assert(shape(phrases)[0] == len(lengths), "replay: phrase dimensions")
+let patterns: list[ints] = []
+for p in 0..len(lengths) {
+    let n = lengths[p]
+    assert(n > 0 & n <= shape(phrases)[1], "replay: bad phrase length")
+    push(patterns, to_ints(contiguous(phrases[p][0..n])))
+}
+let ids = tokfile.load_with(a[0], 0, count, 4)
+Files.make_dir(a[4])
+write_bytes(a[4] + "/train.bin", ints_zeros(0))
+write_bytes(a[4] + "/train.mask.bin", ints_zeros(0))
+write_file(a[4] + "/documents.jsonl", "")
+let seen = map_new()
+let lo = 0
+let output = 0
+let supervised = 0
+let accepted = 0
+let excluded_count = 0
+let duplicates = 0
+let invalid = 0
+let heldout_phrase = 0
+let over_budget = 0
+for i in 0..count {
+    assert(ids[i] >= 0 & ids[i] < 177147, "replay: token outside original vocabulary")
+    if ids[i] == 0 {
+        let hi = i + 1
+        let doc = ids[lo..hi]
+        let digest = H.hex_bytes(read_bytes_at(a[0], 4 * lo, 4 * len(doc)))
+        let m = M.mask_document(doc)
+        if map_get_or(excluded, digest, false) {
+            excluded_count = excluded_count + 1
+        } else if map_get_or(seen, digest, false) {
+            duplicates = duplicates + 1
+        } else if -m.valid {
+            invalid = invalid + 1
+        } else if contains_phrase(doc, patterns) {
+            heldout_phrase = heldout_phrase + 1
+        } else if output + len(doc) > limit {
+            over_budget = over_budget + 1
+        } else {
+            map_set(seen, digest, true)
+            append_bytes(a[4] + "/train.bin", read_bytes_at(a[0], 4 * lo, 4 * len(doc)))
+            append_bytes(a[4] + "/train.mask.bin", m.mask)
+            let row = JObj([
+                ("document_sha256", JStr(digest)),
+                ("input_token_span", JArr([JInt(lo), JInt(hi)])),
+                ("output_token_span", JArr([JInt(output), JInt(output + len(doc))])),
+                ("supervised_tokens", JInt(m.supervised)), ("user_turns", JInt(m.users)),
+                ("assistant_turns", JInt(m.assistants))
+            ])
+            append_file(a[4] + "/documents.jsonl", J.dump(row) + "\n")
+            output = output + len(doc)
+            supervised = supervised + m.supervised
+            accepted = accepted + 1
+        }
+        lo = hi
+    }
+}
+assert(accepted > 0, "replay: no eligible documents")
+let meta = JObj([
+    ("version", JInt(1)), ("dtype", JStr("uint32")), ("vocab_size", JInt(177147)),
+    ("source_path", JStr(a[0])), ("source_sha256", JStr(H.hex_bytes(read_bytes(a[0])))),
+    ("train_tokens", JInt(output)), ("supervised_tokens", JInt(supervised)),
+    ("documents", JInt(accepted)), ("excluded_documents", JInt(excluded_count)),
+    ("duplicates", JInt(duplicates)), ("invalid_role_documents", JInt(invalid)),
+    ("heldout_phrase_documents", JInt(heldout_phrase)), ("over_budget_documents", JInt(over_budget)),
+    ("unterminated_suffix_tokens", JInt(count - lo)),
+    ("mask", JStr("1 on assistant content and closing END, 0 on role markers, user/system and EOT"))
+])
+write_file(a[4] + "/meta.json", J.dump(meta) + "\n")
+print(format("replay documents {} tokens {} supervised {}", accepted, output, supervised))

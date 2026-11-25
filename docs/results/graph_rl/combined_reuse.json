@@ -1,0 +1,1248 @@
+{
+  "fixed_checkpoint": {
+    "load_seconds": {
+      "batched": 4.410931374994107,
+      "combined": 4.447407667059451,
+      "batched_skills": 4.445116459042765,
+      "combined_skills": 4.451359707978554
+    },
+    "rows": [
+      {
+        "mode": "batched",
+        "workload": "sampled",
+        "repeat": "cold",
+        "seconds": 4.128688208991662,
+        "attempts_per_second": 3.875322908897409,
+        "circuit_seconds": 1.2452946305274963,
+        "skill_hits": 0,
+        "skill_misses": 0,
+        "skill_hit_rate": 0.0,
+        "skill_cache_peak_bytes": 0,
+        "skill_cache_stored_bytes": 0,
+        "decoder_rss_bytes": 57212928,
+        "shared_positions": 0,
+        "computed_positions": 0,
+        "exact": true,
+        "tape_sha256": "a8b9515e4c5f9c1a38bad00dcdfa89d98b843e4f65d6f6523b4fa8ae3cadc94a"
+      },
+      {
+        "mode": "combined",
+        "workload": "sampled",
+        "repeat": "cold",
+        "seconds": 4.906051624915563,
+        "attempts_per_second": 3.261278360534042,
+        "circuit_seconds": 1.3169307769276202,
+        "skill_hits": 0,
+        "skill_misses": 0,
+        "skill_hit_rate": 0.0,
+        "skill_cache_peak_bytes": 0,
+        "skill_cache_stored_bytes": 0,
+        "decoder_rss_bytes": 76759040,
+        "shared_positions": 1092,
+        "computed_positions": 1784,
+        "exact": true,
+        "tape_sha256": "a8b9515e4c5f9c1a38bad00dcdfa89d98b843e4f65d6f6523b4fa8ae3cadc94a"
+      },
+      {
+        "mode": "batched_skills",
+        "workload": "sampled",
+        "repeat": "cold",
+        "seconds": 4.666566917090677,
+        "attempts_per_second": 3.428644715540699,
+        "circuit_seconds": 1.3733686867635697,
+        "skill_hits": 2830,
+        "skill_misses": 6890,
+        "skill_hit_rate": 0.2911522633744856,
+        "skill_cache_peak_bytes": 36930340,
+        "skill_cache_stored_bytes": 31712876,
+        "decoder_rss_bytes": 46710784,
+        "shared_positions": 0,
+        "computed_positions": 0,
+        "exact": true,
+        "tape_sha256": "a8b9515e4c5f9c1a38bad00dcdfa89d98b843e4f65d6f6523b4fa8ae3cadc94a"
+      },
+      {
+        "mode": "combined_skills",
+        "workload": "sampled",
+        "repeat": "cold",
+        "seconds": 4.649629166000523,
+        "attempts_per_second": 3.4411346429510505,
+        "circuit_seconds": 1.302605427103117,
+        "skill_hits": 2830,
+        "skill_misses": 6890,
+        "skill_hit_rate": 0.2911522633744856,
+        "skill_cache_peak_bytes": 36930340,
+        "skill_cache_stored_bytes": 31712876,
+        "decoder_rss_bytes": 68845568,
+        "shared_positions": 1092,
+        "computed_positions": 1784,
+        "exact": true,
+        "tape_sha256": "a8b9515e4c5f9c1a38bad00dcdfa89d98b843e4f65d6f6523b4fa8ae3cadc94a"
+      },
+      {
+        "mode": "batched",
+        "workload": "sampled",
+        "repeat": 0,
+        "seconds": 4.508509292034432,
+        "attempts_per_second": 3.5488448539450865,
+        "circuit_seconds": 1.2829549609450623,
+        "skill_hits": 0,
+        "skill_misses": 0,
+        "skill_hit_rate": 0.0,
+        "skill_cache_peak_bytes": 0,
+        "skill_cache_stored_bytes": 0,
+        "decoder_rss_bytes": 28229632,
+        "shared_positions": 0,
+        "computed_positions": 0,
+        "exact": true,
+        "tape_sha256": "a8b9515e4c5f9c1a38bad00dcdfa89d98b843e4f65d6f6523b4fa8ae3cadc94a"
+      },
+      {
+        "mode": "combined",
+        "workload": "sampled",
+        "repeat": 0,
+        "seconds": 4.691404500044882,
+        "attempts_per_second": 3.4104925294433532,
+        "circuit_seconds": 1.285390148521401,
+        "skill_hits": 0,
+        "skill_misses": 0,
+        "skill_hit_rate": 0.0,
+        "skill_cache_peak_bytes": 0,
+        "skill_cache_stored_bytes": 0,
+        "decoder_rss_bytes": 35209216,
+        "shared_positions": 1092,
+        "computed_positions": 1784,
+        "exact": true,
+        "tape_sha256": "a8b9515e4c5f9c1a38bad00dcdfa89d98b843e4f65d6f6523b4fa8ae3cadc94a"
+      },
+      {
+        "mode": "batched_skills",
+        "workload": "sampled",
+        "repeat": 0,
+        "seconds": 3.8597568339901045,
+        "attempts_per_second": 4.14533886153125,
+        "circuit_seconds": 1.2966432343237102,
+        "skill_hits": 2759,
+        "skill_misses": 6961,
+        "skill_hit_rate": 0.2838477366255144,
+        "skill_cache_peak_bytes": 36930340,
+        "skill_cache_stored_bytes": 31712876,
+        "decoder_rss_bytes": 29294592,
+        "shared_positions": 0,
+        "computed_positions": 0,
+        "exact": true,
+        "tape_sha256": "a8b9515e4c5f9c1a38bad00dcdfa89d98b843e4f65d6f6523b4fa8ae3cadc94a"
+      },
+      {
+        "mode": "combined_skills",
+        "workload": "sampled",
+        "repeat": 0,
+        "seconds": 4.92331170802936,
+        "attempts_per_second": 3.249845012637698,
+        "circuit_seconds": 1.3050824197707698,
+        "skill_hits": 2759,
+        "skill_misses": 6961,
+        "skill_hit_rate": 0.2838477366255144,
+        "skill_cache_peak_bytes": 36930340,
+        "skill_cache_stored_bytes": 31712876,
+        "decoder_rss_bytes": 34717696,
+        "shared_positions": 1092,
+        "computed_positions": 1784,
+        "exact": true,
+        "tape_sha256": "a8b9515e4c5f9c1a38bad00dcdfa89d98b843e4f65d6f6523b4fa8ae3cadc94a"
+      },
+      {
+        "mode": "combined_skills",
+        "workload": "sampled",
+        "repeat": 1,
+        "seconds": 3.631561999907717,
+        "attempts_per_second": 4.405817662043655,
+        "circuit_seconds": 1.2502689756220207,
+        "skill_hits": 2759,
+        "skill_misses": 6961,
+        "skill_hit_rate": 0.2838477366255144,
+        "skill_cache_peak_bytes": 36930340,
+        "skill_cache_stored_bytes": 31712876,
+        "decoder_rss_bytes": 35078144,
+        "shared_positions": 1092,
+        "computed_positions": 1784,
+        "exact": true,
+        "tape_sha256": "a8b9515e4c5f9c1a38bad00dcdfa89d98b843e4f65d6f6523b4fa8ae3cadc94a"
+      },
+      {
+        "mode": "batched_skills",
+        "workload": "sampled",
+        "repeat": 1,
+        "seconds": 4.517591124982573,
+        "attempts_per_second": 3.5417105172530907,
+        "circuit_seconds": 1.3260988761903718,
+        "skill_hits": 2759,
+        "skill_misses": 6961,
+        "skill_hit_rate": 0.2838477366255144,
+        "skill_cache_peak_bytes": 36930340,
+        "skill_cache_stored_bytes": 31712876,
+        "decoder_rss_bytes": 28786688,
+        "shared_positions": 0,
+        "computed_positions": 0,
+        "exact": true,
+        "tape_sha256": "a8b9515e4c5f9c1a38bad00dcdfa89d98b843e4f65d6f6523b4fa8ae3cadc94a"
+      },
+      {
+        "mode": "combined",
+        "workload": "sampled",
+        "repeat": 1,
+        "seconds": 4.652719125035219,
+        "attempts_per_second": 3.4388493201551014,
+        "circuit_seconds": 1.2520720924949273,
+        "skill_hits": 0,
+        "skill_misses": 0,
+        "skill_hit_rate": 0.0,
+        "skill_cache_peak_bytes": 0,
+        "skill_cache_stored_bytes": 0,
+        "decoder_rss_bytes": 33767424,
+        "shared_positions": 1092,
+        "computed_positions": 1784,
+        "exact": true,
+        "tape_sha256": "a8b9515e4c5f9c1a38bad00dcdfa89d98b843e4f65d6f6523b4fa8ae3cadc94a"
+      },
+      {
+        "mode": "batched",
+        "workload": "sampled",
+        "repeat": 1,
+        "seconds": 5.771188665996306,
+        "attempts_per_second": 2.772392469903399,
+        "circuit_seconds": 1.2878549018641934,
+        "skill_hits": 0,
+        "skill_misses": 0,
+        "skill_hit_rate": 0.0,
+        "skill_cache_peak_bytes": 0,
+        "skill_cache_stored_bytes": 0,
+        "decoder_rss_bytes": 28065792,
+        "shared_positions": 0,
+        "computed_positions": 0,
+        "exact": true,
+        "tape_sha256": "a8b9515e4c5f9c1a38bad00dcdfa89d98b843e4f65d6f6523b4fa8ae3cadc94a"
+      },
+      {
+        "mode": "batched",
+        "workload": "repeated",
+        "repeat": 0,
+        "seconds": 2.0635080410866067,
+        "attempts_per_second": 7.753786116372333,
+        "circuit_seconds": 0.996209554374218,
+        "skill_hits": 0,
+        "skill_misses": 0,
+        "skill_hit_rate": 0.0,
+        "skill_cache_peak_bytes": 0,
+        "skill_cache_stored_bytes": 0,
+        "decoder_rss_bytes": 29376512,
+        "shared_positions": 0,
+        "computed_positions": 0,
+        "exact": true,
+        "tape_sha256": "52a2395e9dc720e9d29f12f444d90d046716aa8e9dbfad7cb146dad47f5a07a9"
+      },
+      {
+        "mode": "combined",
+        "workload": "repeated",
+        "repeat": 0,
+        "seconds": 2.7167931670555845,
+        "attempts_per_second": 5.889296319653416,
+        "circuit_seconds": 1.024758679093793,
+        "skill_hits": 0,
+        "skill_misses": 0,
+        "skill_hit_rate": 0.0,
+        "skill_cache_peak_bytes": 0,
+        "skill_cache_stored_bytes": 0,
+        "decoder_rss_bytes": 31096832,
+        "shared_positions": 1617,
+        "computed_positions": 539,
+        "exact": true,
+        "tape_sha256": "52a2395e9dc720e9d29f12f444d90d046716aa8e9dbfad7cb146dad47f5a07a9"
+      },
+      {
+        "mode": "batched_skills",
+        "workload": "repeated",
+        "repeat": 0,
+        "seconds": 2.655869917012751,
+        "attempts_per_second": 6.02439144233252,
+        "circuit_seconds": 0.8301802817732096,
+        "skill_hits": 4661,
+        "skill_misses": 4027,
+        "skill_hit_rate": 0.536487108655617,
+        "skill_cache_peak_bytes": 36930340,
+        "skill_cache_stored_bytes": 33543904,
+        "decoder_rss_bytes": 26558464,
+        "shared_positions": 0,
+        "computed_positions": 0,
+        "exact": true,
+        "tape_sha256": "52a2395e9dc720e9d29f12f444d90d046716aa8e9dbfad7cb146dad47f5a07a9"
+      },
+      {
+        "mode": "combined_skills",
+        "workload": "repeated",
+        "repeat": 0,
+        "seconds": 2.4333556670462713,
+        "attempts_per_second": 6.575282116247971,
+        "circuit_seconds": 0.8452806957066059,
+        "skill_hits": 4661,
+        "skill_misses": 4027,
+        "skill_hit_rate": 0.536487108655617,
+        "skill_cache_peak_bytes": 36930340,
+        "skill_cache_stored_bytes": 33543904,
+        "decoder_rss_bytes": 31162368,
+        "shared_positions": 1617,
+        "computed_positions": 539,
+        "exact": true,
+        "tape_sha256": "52a2395e9dc720e9d29f12f444d90d046716aa8e9dbfad7cb146dad47f5a07a9"
+      },
+      {
+        "mode": "combined_skills",
+        "workload": "repeated",
+        "repeat": 1,
+        "seconds": 1.6468715840019286,
+        "attempts_per_second": 9.715390170932274,
+        "circuit_seconds": 0.7996971466345713,
+        "skill_hits": 4726,
+        "skill_misses": 3962,
+        "skill_hit_rate": 0.5439686924493554,
+        "skill_cache_peak_bytes": 36930340,
+        "skill_cache_stored_bytes": 33543904,
+        "decoder_rss_bytes": 32915456,
+        "shared_positions": 1617,
+        "computed_positions": 539,
+        "exact": true,
+        "tape_sha256": "52a2395e9dc720e9d29f12f444d90d046716aa8e9dbfad7cb146dad47f5a07a9"
+      },
+      {
+        "mode": "batched_skills",
+        "workload": "repeated",
+        "repeat": 1,
+        "seconds": 2.7677262499928474,
+        "attempts_per_second": 5.780918542807963,
+        "circuit_seconds": 0.8776912939501926,
+        "skill_hits": 4726,
+        "skill_misses": 3962,
+        "skill_hit_rate": 0.5439686924493554,
+        "skill_cache_peak_bytes": 36930340,
+        "skill_cache_stored_bytes": 33543904,
+        "decoder_rss_bytes": 21626880,
+        "shared_positions": 0,
+        "computed_positions": 0,
+        "exact": true,
+        "tape_sha256": "52a2395e9dc720e9d29f12f444d90d046716aa8e9dbfad7cb146dad47f5a07a9"
+      },
+      {
+        "mode": "combined",
+        "workload": "repeated",
+        "repeat": 1,
+        "seconds": 2.6210017090197653,
+        "attempts_per_second": 6.10453627135706,
+        "circuit_seconds": 1.0120781606528908,
+        "skill_hits": 0,
+        "skill_misses": 0,
+        "skill_hit_rate": 0.0,
+        "skill_cache_peak_bytes": 0,
+        "skill_cache_stored_bytes": 0,
+        "decoder_rss_bytes": 21708800,
+        "shared_positions": 1617,
+        "computed_positions": 539,
+        "exact": true,
+        "tape_sha256": "52a2395e9dc720e9d29f12f444d90d046716aa8e9dbfad7cb146dad47f5a07a9"
+      },
+      {
+        "mode": "batched",
+        "workload": "repeated",
+        "repeat": 1,
+        "seconds": 2.9711450419854373,
+        "attempts_per_second": 5.3851292259055,
+        "circuit_seconds": 1.0063504859572276,
+        "skill_hits": 0,
+        "skill_misses": 0,
+        "skill_hit_rate": 0.0,
+        "skill_cache_peak_bytes": 0,
+        "skill_cache_stored_bytes": 0,
+        "decoder_rss_bytes": 20217856,
+        "shared_positions": 0,
+        "computed_positions": 0,
+        "exact": true,
+        "tape_sha256": "52a2395e9dc720e9d29f12f444d90d046716aa8e9dbfad7cb146dad47f5a07a9"
+      }
+    ]
+  },
+  "training": {
+    "combined_skills": {
+      "config": {
+        "command": "run",
+        "step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "data": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_m5c_data",
+        "out": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-combined-20261115",
+        "decoder": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_gen_shared",
+        "trainer": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_train_fast",
+        "updates": 4,
+        "resume": false,
+        "group": 4,
+        "graphs_per_update": 4,
+        "microbatch": 2,
+        "rollout_mode": "combined",
+        "skill_cache_mb": 32,
+        "trainer_mode": "resident",
+        "checkpoint_every": 4,
+        "budget": 384,
+        "seed": 31,
+        "lr": 16777,
+        "hint_weight": 0.05,
+        "policy_weight": 1.0,
+        "normalization": "group",
+        "replay": "/Volumes/PRO-G40/Code/ternary/data/next-pile/train.bin",
+        "replay_weight": 0.2,
+        "replay_length": 128,
+        "language_valid": "/Volumes/PRO-G40/Code/ternary/data/next-pile/valid.bin",
+        "language_tokens": 4096,
+        "device": "gpu",
+        "initial_step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "objective": "group-mean REINFORCE + graph CE + language CE; forced positions excluded",
+        "skill_device": "CPU compiled C circuit executor",
+        "policy_device": "gpu"
+      },
+      "updates": [
+        {
+          "iteration": 1,
+          "cases": [
+            "train-0000",
+            "train-0001",
+            "train-0002",
+            "train-0003"
+          ],
+          "rewards": [
+            [
+              0,
+              13107,
+              13107,
+              13107
+            ],
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              65536,
+              0,
+              13107,
+              0
+            ],
+            [
+              13107,
+              0,
+              13107,
+              4369
+            ]
+          ],
+          "advantages": [
+            [
+              -9830,
+              3277,
+              3277,
+              3276
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              45876,
+              -19660,
+              -6553,
+              -19663
+            ],
+            [
+              5462,
+              -7645,
+              5462,
+              -3279
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-combined-20261115/step_0001",
+          "shape": [
+            24,
+            267
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "reused_prefix_tokens": 0,
+          "reused_trajectory_tokens": 0,
+          "shared_input_positions": 1092,
+          "computed_input_positions": 1784,
+          "prefix_branches": 8,
+          "circuit_seconds": 1.258057877770625,
+          "skill_reuse": {
+            "hits": 2839,
+            "misses": 6881,
+            "bypasses": 0,
+            "stored_bytes": 31712876,
+            "peak_bytes": 36930340
+          },
+          "resumable": false,
+          "timings": {
+            "decoder_load": 1.6527614580700174,
+            "rollouts": 4.425123041961342,
+            "batch_write": 0.003547542029991746,
+            "train_and_save": 5.914072750019841,
+            "trainer_start": 1.7986593330278993
+          },
+          "gradient_scale": 1.0,
+          "successes": 5,
+          "forced_tokens_verified": 1095,
+          "seconds": 13.794218000024557
+        },
+        {
+          "iteration": 2,
+          "cases": [
+            "train-0004",
+            "train-0005",
+            "train-0006",
+            "train-0007"
+          ],
+          "rewards": [
+            [
+              65536,
+              65536,
+              0,
+              65536
+            ],
+            [
+              6553,
+              6553,
+              6553,
+              6553
+            ],
+            [
+              6553,
+              6553,
+              0,
+              6553
+            ],
+            [
+              8738,
+              65536,
+              65536,
+              13107
+            ]
+          ],
+          "advantages": [
+            [
+              16384,
+              16384,
+              -49152,
+              16384
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              1639,
+              1639,
+              -4914,
+              1636
+            ],
+            [
+              -29491,
+              27307,
+              27307,
+              -25123
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-combined-20261115/step_0002",
+          "shape": [
+            24,
+            354
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "reused_prefix_tokens": 0,
+          "reused_trajectory_tokens": 0,
+          "shared_input_positions": 2148,
+          "computed_input_positions": 2256,
+          "prefix_branches": 9,
+          "circuit_seconds": 2.251502549392171,
+          "skill_reuse": {
+            "hits": 4375,
+            "misses": 10425,
+            "bypasses": 0,
+            "stored_bytes": 28886560,
+            "peak_bytes": 38106456
+          },
+          "resumable": false,
+          "timings": {
+            "decoder_load": 2.060104458942078,
+            "rollouts": 5.735543707967736,
+            "batch_write": 0.005170792108401656,
+            "train_and_save": 4.363327999948524,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 5,
+          "forced_tokens_verified": 2005,
+          "seconds": 25.958741749986075
+        },
+        {
+          "iteration": 3,
+          "cases": [
+            "train-0008",
+            "train-0009",
+            "train-0010",
+            "train-0011"
+          ],
+          "rewards": [
+            [
+              0,
+              0,
+              8738,
+              0
+            ],
+            [
+              65536,
+              13107,
+              65536,
+              65536
+            ],
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              8738,
+              8738,
+              8738,
+              8738
+            ]
+          ],
+          "advantages": [
+            [
+              -2184,
+              -2184,
+              6554,
+              -2186
+            ],
+            [
+              13108,
+              -39321,
+              13108,
+              13105
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-combined-20261115/step_0003",
+          "shape": [
+            24,
+            311
+          ],
+          "policy_gradient": true,
+          "rl_groups": 2,
+          "microbatches": 12,
+          "reused_prefix_tokens": 0,
+          "reused_trajectory_tokens": 0,
+          "shared_input_positions": 1452,
+          "computed_input_positions": 1236,
+          "prefix_branches": 6,
+          "circuit_seconds": 1.1977656399831176,
+          "skill_reuse": {
+            "hits": 4092,
+            "misses": 5536,
+            "bypasses": 0,
+            "stored_bytes": 29329944,
+            "peak_bytes": 38106456
+          },
+          "resumable": false,
+          "timings": {
+            "decoder_load": 1.6607621249277145,
+            "rollouts": 3.9054598330985755,
+            "batch_write": 0.0038919999497011304,
+            "train_and_save": 4.19215300003998,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 7,
+          "forced_tokens_verified": 1166,
+          "seconds": 35.72364124993328
+        },
+        {
+          "iteration": 4,
+          "cases": [
+            "train-0012",
+            "train-0013",
+            "train-0014",
+            "train-0015"
+          ],
+          "rewards": [
+            [
+              0,
+              0,
+              6553,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              0,
+              0,
+              0,
+              65536
+            ]
+          ],
+          "advantages": [
+            [
+              -1638,
+              -1638,
+              4915,
+              -1639
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              -49152,
+              16384,
+              16384,
+              16384
+            ],
+            [
+              -16384,
+              -16384,
+              -16384,
+              49152
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-combined-20261115/step_0004",
+          "shape": [
+            24,
+            392
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "reused_prefix_tokens": 0,
+          "reused_trajectory_tokens": 0,
+          "shared_input_positions": 1033,
+          "computed_input_positions": 2891,
+          "prefix_branches": 8,
+          "circuit_seconds": 1.6665988087188452,
+          "skill_reuse": {
+            "hits": 1765,
+            "misses": 8139,
+            "bypasses": 0,
+            "stored_bytes": 33254132,
+            "peak_bytes": 38779824
+          },
+          "resumable": true,
+          "timings": {
+            "decoder_load": 1.664709624950774,
+            "rollouts": 6.4642604580149055,
+            "batch_write": 0.004903667024336755,
+            "train_and_save": 5.2338328750338405,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 4,
+          "forced_tokens_verified": 790,
+          "seconds": 49.09352683299221
+        }
+      ],
+      "seconds": 49.09352683299221,
+      "phase_seconds": {
+        "decoder_load": 7.038337666890584,
+        "rollouts": 20.53038704104256,
+        "batch_write": 0.017514001112431288,
+        "train_and_save": 19.703386625042185,
+        "trainer_start": 1.7986593330278993
+      },
+      "rollout_tape_sha256": [
+        "619a7d3a3dc341edadcc9f8f75876501f2467a2771075e9e5763dcf0f251b33c",
+        "bcfe83d863e47b7df1b0269b43249c1271be924568f2efca4141a83d6398afaf",
+        "c6c9a734aa3024e29e4bc5f1cb8ff18a4adc5a8a56213605e2640b44bb0e2cf7",
+        "ac2673a0f2a29e43f6cd726748927fea627a1534090b79b184724bec53f9f35d"
+      ],
+      "final": {
+        "success": 6,
+        "answer_ok": 9,
+        "call_exact": 6,
+        "stopped": 24,
+        "invalid": 0,
+        "n": 24
+      },
+      "final_language_ce": 3.8607375972916733
+    },
+    "batched": {
+      "config": {
+        "command": "run",
+        "step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "data": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_m5c_data",
+        "out": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-batched-20261115",
+        "decoder": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_gen_shared",
+        "trainer": "/Volumes/PRO-G40/Code/ternary/build/graph_rl_train_fast",
+        "updates": 4,
+        "resume": false,
+        "group": 4,
+        "graphs_per_update": 4,
+        "microbatch": 2,
+        "rollout_mode": "batched",
+        "skill_cache_mb": 0,
+        "trainer_mode": "resident",
+        "checkpoint_every": 4,
+        "budget": 384,
+        "seed": 31,
+        "lr": 16777,
+        "hint_weight": 0.05,
+        "policy_weight": 1.0,
+        "normalization": "group",
+        "replay": "/Volumes/PRO-G40/Code/ternary/data/next-pile/train.bin",
+        "replay_weight": 0.2,
+        "replay_length": 128,
+        "language_valid": "/Volumes/PRO-G40/Code/ternary/data/next-pile/valid.bin",
+        "language_tokens": 4096,
+        "device": "gpu",
+        "initial_step": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+        "objective": "group-mean REINFORCE + graph CE + language CE; forced positions excluded",
+        "skill_device": "CPU compiled C circuit executor",
+        "policy_device": "gpu"
+      },
+      "updates": [
+        {
+          "iteration": 1,
+          "cases": [
+            "train-0000",
+            "train-0001",
+            "train-0002",
+            "train-0003"
+          ],
+          "rewards": [
+            [
+              0,
+              13107,
+              13107,
+              13107
+            ],
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              65536,
+              0,
+              13107,
+              0
+            ],
+            [
+              13107,
+              0,
+              13107,
+              4369
+            ]
+          ],
+          "advantages": [
+            [
+              -9830,
+              3277,
+              3277,
+              3276
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              45876,
+              -19660,
+              -6553,
+              -19663
+            ],
+            [
+              5462,
+              -7645,
+              5462,
+              -3279
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-batched-20261115/step_0001",
+          "shape": [
+            24,
+            267
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "reused_prefix_tokens": 0,
+          "reused_trajectory_tokens": 0,
+          "shared_input_positions": 0,
+          "computed_input_positions": 0,
+          "prefix_branches": 0,
+          "circuit_seconds": 1.2327709004748613,
+          "skill_reuse": {},
+          "resumable": false,
+          "timings": {
+            "decoder_load": 1.6068764999508858,
+            "rollouts": 3.8408656670944765,
+            "batch_write": 0.0035744999768212438,
+            "train_and_save": 5.520788165973499,
+            "trainer_start": 1.7903600840363652
+          },
+          "gradient_scale": 1.0,
+          "successes": 5,
+          "forced_tokens_verified": 1095,
+          "seconds": 12.762521666940302
+        },
+        {
+          "iteration": 2,
+          "cases": [
+            "train-0004",
+            "train-0005",
+            "train-0006",
+            "train-0007"
+          ],
+          "rewards": [
+            [
+              65536,
+              65536,
+              0,
+              65536
+            ],
+            [
+              6553,
+              6553,
+              6553,
+              6553
+            ],
+            [
+              6553,
+              6553,
+              0,
+              6553
+            ],
+            [
+              8738,
+              65536,
+              65536,
+              13107
+            ]
+          ],
+          "advantages": [
+            [
+              16384,
+              16384,
+              -49152,
+              16384
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              1639,
+              1639,
+              -4914,
+              1636
+            ],
+            [
+              -29491,
+              27307,
+              27307,
+              -25123
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-batched-20261115/step_0002",
+          "shape": [
+            24,
+            354
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "reused_prefix_tokens": 0,
+          "reused_trajectory_tokens": 0,
+          "shared_input_positions": 0,
+          "computed_input_positions": 0,
+          "prefix_branches": 0,
+          "circuit_seconds": 2.1527567834127694,
+          "skill_reuse": {},
+          "resumable": false,
+          "timings": {
+            "decoder_load": 2.1267503750277683,
+            "rollouts": 5.200420834007673,
+            "batch_write": 0.004811833030544221,
+            "train_and_save": 5.209531542030163,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 5,
+          "forced_tokens_verified": 2005,
+          "seconds": 25.304703749949113
+        },
+        {
+          "iteration": 3,
+          "cases": [
+            "train-0008",
+            "train-0009",
+            "train-0010",
+            "train-0011"
+          ],
+          "rewards": [
+            [
+              0,
+              0,
+              8738,
+              0
+            ],
+            [
+              65536,
+              13107,
+              65536,
+              65536
+            ],
+            [
+              65536,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              8738,
+              8738,
+              8738,
+              8738
+            ]
+          ],
+          "advantages": [
+            [
+              -2184,
+              -2184,
+              6554,
+              -2186
+            ],
+            [
+              13108,
+              -39321,
+              13108,
+              13105
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-batched-20261115/step_0003",
+          "shape": [
+            24,
+            311
+          ],
+          "policy_gradient": true,
+          "rl_groups": 2,
+          "microbatches": 12,
+          "reused_prefix_tokens": 0,
+          "reused_trajectory_tokens": 0,
+          "shared_input_positions": 0,
+          "computed_input_positions": 0,
+          "prefix_branches": 0,
+          "circuit_seconds": 1.2152026399271563,
+          "skill_reuse": {},
+          "resumable": false,
+          "timings": {
+            "decoder_load": 1.7242300419602543,
+            "rollouts": 3.540700916084461,
+            "batch_write": 0.01392045896500349,
+            "train_and_save": 3.824451708002016,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 7,
+          "forced_tokens_verified": 1166,
+          "seconds": 34.41104366700165
+        },
+        {
+          "iteration": 4,
+          "cases": [
+            "train-0012",
+            "train-0013",
+            "train-0014",
+            "train-0015"
+          ],
+          "rewards": [
+            [
+              0,
+              0,
+              6553,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              65536,
+              65536,
+              65536
+            ],
+            [
+              0,
+              0,
+              0,
+              65536
+            ]
+          ],
+          "advantages": [
+            [
+              -1638,
+              -1638,
+              4915,
+              -1639
+            ],
+            [
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              -49152,
+              16384,
+              16384,
+              16384
+            ],
+            [
+              -16384,
+              -16384,
+              -16384,
+              49152
+            ]
+          ],
+          "updated": true,
+          "checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/m5c-rollout-batched-20261115/step_0004",
+          "shape": [
+            24,
+            392
+          ],
+          "policy_gradient": true,
+          "rl_groups": 3,
+          "microbatches": 12,
+          "reused_prefix_tokens": 0,
+          "reused_trajectory_tokens": 0,
+          "shared_input_positions": 0,
+          "computed_input_positions": 0,
+          "prefix_branches": 0,
+          "circuit_seconds": 1.5381169847678393,
+          "skill_reuse": {},
+          "resumable": true,
+          "timings": {
+            "decoder_load": 1.8588169580325484,
+            "rollouts": 5.3848565419903025,
+            "batch_write": 0.003616417059674859,
+            "train_and_save": 5.747705040965229,
+            "trainer_start": 0
+          },
+          "gradient_scale": 1.0,
+          "successes": 4,
+          "forced_tokens_verified": 790,
+          "seconds": 47.40650291694328
+        }
+      ],
+      "seconds": 47.40650291694328,
+      "phase_seconds": {
+        "decoder_load": 7.316673874971457,
+        "rollouts": 17.966843959176913,
+        "batch_write": 0.025923209032043815,
+        "train_and_save": 20.302476456970908,
+        "trainer_start": 1.7903600840363652
+      },
+      "rollout_tape_sha256": [
+        "619a7d3a3dc341edadcc9f8f75876501f2467a2771075e9e5763dcf0f251b33c",
+        "bcfe83d863e47b7df1b0269b43249c1271be924568f2efca4141a83d6398afaf",
+        "c6c9a734aa3024e29e4bc5f1cb8ff18a4adc5a8a56213605e2640b44bb0e2cf7",
+        "ac2673a0f2a29e43f6cd726748927fea627a1534090b79b184724bec53f9f35d"
+      ],
+      "final": {
+        "success": 6,
+        "answer_ok": 9,
+        "call_exact": 6,
+        "stopped": 24,
+        "invalid": 0,
+        "n": 24
+      },
+      "final_language_ce": 3.8607375972916733
+    }
+  },
+  "exact_checkpoint_arrays": 442,
+  "tapes_and_batches_equal": true,
+  "decoder_sha256": "f7c34e426b0a8be3fb12d98601f64a7451bb9685a1919d0e3df59bd9257024d5",
+  "source_sha256": {
+    "examples/hybrid_int_gen.tern": "9601d5b0a3b2caa4ba00925905d14cf5ede5c64921384090725c119d13ebcaf4",
+    "examples/hybrid_int_decode.tern": "93753301608f1ce87179811a2e864a42e5f99d191eed4324164bb54a4273d228",
+    "examples/hybrid_int_prefix.tern": "5c9fc288c497c27609340d9c6b8118dddda003ca3bc54069969e052a4a05b4c9",
+    "examples/hybrid_int_kernels.tern": "51eb59e795aa36bef51cfec2c60e025010ea02bb266a13cbce6c96c9bc630926",
+    "space/web/tool_nets.c": "73d4ef4288d14e7843d872c5127fd0828d96fe6b860a98074b5a9d863be39b55",
+    "tfs/graph_rl.py": "66bb8726152b665936c8b10a0f2a3c37afc41777ff69da83640ab81d3dd33798",
+    "tfs/benchmark_graph_reuse.py": "c19cd17c4170fc9f8345e1c0d670dd931d3a0abddc1d2a4127aa38cadf875eb6"
+  },
+  "validation": {
+    "graph_rl_tests": 42,
+    "compiled_grouped_decoder_tests": 12,
+    "total_tests": 54,
+    "strengthened_identity_and_reference_checks": 2
+  }
+}

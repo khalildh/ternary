@@ -1,0 +1,35 @@
+# Commit a selected ABI2 frontend event and actual composed force source. An
+# opaque/unaccepted input preserves prior ownership/constraints and emits no
+# repeated accepted_start/terminal event. All choices are compiled trit ReGLUs.
+import wire as W
+import actor_control as C
+type Commit = { c: W.Circuit, inputs: list[int], outputs: list[int] }
+# Inputs: state5,update,selected,event12,actual_force,winning_component.
+# Outputs: state5,event12,control_write_enable.
+fn build() -> Commit {
+    let c = W.w_new()
+    let x: list[int] = []
+    for i in 0..21 { push(x, W.w_input(c)) }
+    let z = C.kon(c, 0)
+    let one = C.kon(c, 1)
+    let absent = C.kon(c, -1)
+    let update = x[5]
+    let selected = C.band(c, update, W.w_ge(c, x[6], z))
+    let owner = C.choose(c, selected, x[13], x[0])
+    let mode = C.choose(c, selected, x[14], x[1])
+    let ticket = C.choose(c, selected, x[15], x[2])
+    let owned = W.w_ge(c, owner, z)
+    let force = C.band(c, x[19], C.band(c, owned, W.w_ge(c, x[20], z)))
+    let forcecap = C.choose(c, update, C.choose(c, force, owner, absent), x[3])
+    let forcecomp = C.choose(c, update, C.choose(c, force, x[20], absent), x[4])
+    let result = [owner,mode,ticket,forcecap,forcecomp]
+    for i in 0..6 {
+        let fallback = absent
+        if i >= 4 { fallback = z }
+        push(result, C.choose(c, selected, x[7 + i], fallback))
+    }
+    for value in [owner,mode,ticket,forcecap,forcecomp,C.inv(c, owned)] { push(result, value) }
+    push(result, update)
+    return Commit { c: c, inputs: x, outputs: result }
+}
+fn export(net: Commit, dir: str) { C.export_graph(net.c, net.inputs, net.outputs, [], dir) }

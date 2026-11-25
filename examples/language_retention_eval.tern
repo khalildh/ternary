@@ -1,0 +1,54 @@
+# Frozen grouped-head language loss on independently framed windows, no updates.
+# retention-eval STEP WINDOWS.npy OUT.npy BATCH [TARGET_MASK.npy]
+# Each row contains T+1 original tokens; score all T next-token targets.
+import hybrid_int_train as HT
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+
+let a = args()
+assert((len(a) == 5 | len(a) == 6) && a[0] == "retention-eval", "retention-eval STEP WINDOWS.npy OUT.npy BATCH [TARGET_MASK.npy]")
+assert(-file_exists(a[3]), "retention: loss output already exists")
+let windows = load_tensor(a[2], "int64", 2)
+let rows = shape(windows)[0]
+let seq = shape(windows)[1] - 1
+let batch = parse_int(a[4])
+let masks = zeros("int64", [rows, seq + 1]) + 1
+if len(a) == 6 {
+    masks = load_tensor(a[5], "int64", 2)
+    assert(shape(masks)[0] == rows & shape(masks)[1] == seq + 1, "retention: target mask dimensions")
+    let bits = reshape(masks, [rows * (seq + 1)])
+    assert(tmin(bits) >= 0 & tmax(bits) <= 1, "retention: target mask is not binary")
+}
+assert(rows > 0 & seq > 0 & batch > 0 & rows % batch == 0, "retention: full independent batches required")
+let cfg = Dec.load_cfg(a[1])
+let c = Dec.with_bt(cfg, batch, seq)
+let flat = reshape(windows, [rows * (seq + 1)])
+assert(tmin(flat) >= 0 & tmax(flat) < c.V, "retention: token outside model vocabulary")
+HM.forward_only()
+HM.use_gathered()
+HM.set_qlevels(HT.qlevels_of(HT.run_file(a[1], "qlevels.npy")))
+HM.set_rope_int(HT.ropeint_of(HT.run_file(a[1], "ropeint.npy")))
+HM.set_window(c, HT.window_of(c, HT.run_file(a[1], "window.npy")))
+let rg = HT.rope_glob_of(HT.run_file(a[1], "rope_glob.npy"))
+HM.set_rope_glob(rg[0], rg[1])
+let ry = HT.yarn_of(c, HT.run_file(a[1], "rope.npy"), cfg.T)
+if len(ry) == 2 { HM.set_yarn(ry[0], ry[1]) }
+HT.rot_setup(c, HT.run_file(a[1], "rot.npy"))
+let cg = HT.codegate_of(HT.run_file(a[1], "codegate.npy"))
+let P = Dec.load_params_frozen(c, a[1])
+let X = HM.ctx(c, HT.GPU)
+let losses = zeros("int64", [rows, seq])
+for first in 0..rows / batch {
+    let lo = first * batch
+    let w = windows[lo..lo + batch]
+    let tok = reshape(contiguous(HM.cols(w, 0, seq)), [batch * seq])
+    let target = HM.cols(w, 1, seq + 1)
+    let mask = HM.cols(masks[lo..lo + batch], 1, seq + 1)
+    let tgt = reshape(contiguous(where(eq(mask, 1), target, -1)), [batch * seq])
+    gpu_batch_begin()
+    HM.forward(X, P, tok, tgt)
+    gpu_batch_end()
+    assign(losses[lo..lo + batch], reshape(X.LOSS, [batch, seq]))
+    print(format("retention windows {} of {} loss_sum_q16 {}", lo + batch, rows, tsum(X.LOSS)))
+}
+save_tensor(a[3], losses)

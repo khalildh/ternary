@@ -1,0 +1,190 @@
+{
+  "source_commit": "c75cc26e2fdbaef3e0c32d20e9a8b50616ddecdf",
+  "checkpoint_sha256": "1d8e9ace2a7e405e4c331d5ee22e2d412976f4218da08252bcbd625532974b9d",
+  "artifacts": {
+    "inline": {
+      "file": "inline.npz",
+      "sha256": "f01d9db286da21189c7cdbbd790a2d74487f5c4e8266f5c7e47f844b68815a37",
+      "bytes": 38679082,
+      "source_artifact_sha256": "40911e11e913484639161f4aff6373bba20beaa304004534dcb0c29a3dfe892b",
+      "program_sha256": "403804a7199b7c64393e65c37386f5ff651159d254b3ddf3c0207d0e39335aa1",
+      "roundtrip_arrays_exact": true,
+      "unpacked_array_bytes": 442752712,
+      "packed_array_bytes": 136745556,
+      "workspace_bytes": 48729200,
+      "scalar_gates": 5908241,
+      "nonzero_coefficients": 15593046
+    },
+    "token": {
+      "file": "token.npz",
+      "sha256": "29bd7cf792489168e3d9ee64b9cd0aaf80a57633c8afddda7299cc448a470b28",
+      "bytes": 38669950,
+      "source_artifact_sha256": "342fa74ffd7cf3cbcb12eec23ea84c652c4573d21f923c591668982a16ca648f",
+      "program_sha256": "98047b0bd6a041987efd03f5cf06f4f985d1bd085d7b23be21d733da7af3f3c6",
+      "roundtrip_arrays_exact": true,
+      "unpacked_array_bytes": 442583616,
+      "packed_array_bytes": 136696375,
+      "workspace_bytes": 48717296,
+      "scalar_gates": 5906754,
+      "nonzero_coefficients": 15585452
+    },
+    "zero": {
+      "file": "zero.npz",
+      "sha256": "7e915aeac78dc18a0124b7fab6d3ee1629a61157baf5f989f20cb67a7fb7ad5b",
+      "bytes": 38672060,
+      "source_artifact_sha256": "d7bdb44fe0962fdaa12045b2c82497eb7a12150238bf9f9ac9b7e32f73d88ad3",
+      "program_sha256": "276e116416c250161cd6b64a9e1834b9c79684cf798b5cab6a5c5eafa0183947",
+      "roundtrip_arrays_exact": true,
+      "unpacked_array_bytes": 442639760,
+      "packed_array_bytes": 136713675,
+      "workspace_bytes": 48723328,
+      "scalar_gates": 5907508,
+      "nonzero_coefficients": 15587453
+    }
+  },
+  "paired_runs": 28,
+  "distinct_case_mode_pairs": 14,
+  "distinct_cases": 7,
+  "available_case_mode_pairs": 968,
+  "selected_indices": {
+    "leaf": 71,
+    "delegate": 71,
+    "nested": 71,
+    "deep": 71,
+    "chain": 63,
+    "siblings": 71,
+    "ood_nested": 59
+  },
+  "summary": {
+    "inline": {
+      "pairs": 14,
+      "cpu_total_seconds": 93.51383941509994,
+      "gpu_total_seconds": 136.25167083204724,
+      "gpu_over_cpu": 1.4570214599706224,
+      "cpu_over_gpu": 0.6863316893219698,
+      "cpu_median_seconds": 7.6886853120231535,
+      "gpu_median_seconds": 11.493280228984077,
+      "correct_runs": 12,
+      "metal": {
+        "device": "Apple M4 Pro",
+        "levels": 12414,
+        "submissions": 4095,
+        "metal_buffer_bytes": 211887964,
+        "schedule_bytes": 23682624,
+        "last_gpu_seconds": 0.033509999979287386,
+        "cpu_fallback": false
+      }
+    },
+    "token": {
+      "pairs": 14,
+      "cpu_total_seconds": 101.09705433319323,
+      "gpu_total_seconds": 139.76843916805228,
+      "gpu_over_cpu": 1.3825174243693277,
+      "cpu_over_gpu": 0.7233181892489903,
+      "cpu_median_seconds": 8.00165139551973,
+      "gpu_median_seconds": 11.418531791510759,
+      "correct_runs": 12,
+      "metal": {
+        "device": "Apple M4 Pro",
+        "levels": 12409,
+        "submissions": 4203,
+        "metal_buffer_bytes": 211820911,
+        "schedule_bytes": 23676656,
+        "last_gpu_seconds": 0.034645000007003546,
+        "cpu_fallback": false
+      }
+    }
+  },
+  "memory": {
+    "cpu": {
+      "kind": "cpu",
+      "baseline_rss_bytes": 42450944,
+      "loaded_rss_bytes": 205504512,
+      "after_run_rss_bytes": 263782400,
+      "peak_rss_bytes": 263782400,
+      "microticks": 313,
+      "answer": [
+        72
+      ],
+      "packed_array_bytes": 136745556,
+      "metal": null,
+      "method": "Fresh process per backend, same imports, one inline network and two full conversations; ps RSS and getrusage high-water mark."
+    },
+    "gpu": {
+      "kind": "gpu",
+      "baseline_rss_bytes": 41746432,
+      "loaded_rss_bytes": 436748288,
+      "after_run_rss_bytes": 451936256,
+      "peak_rss_bytes": 451936256,
+      "microticks": 313,
+      "answer": [
+        72
+      ],
+      "packed_array_bytes": 136745556,
+      "metal": {
+        "device": "Apple M4 Pro",
+        "levels": 12414,
+        "submissions": 626,
+        "metal_buffer_bytes": 211887964,
+        "schedule_bytes": 23682624,
+        "last_gpu_seconds": 0.033141083316877484,
+        "cpu_fallback": false
+      },
+      "method": "Fresh process per backend, same imports, one inline network and two full conversations; ps RSS and getrusage high-water mark."
+    }
+  },
+  "load": {
+    "inline": {
+      "cpu_load_seconds": 0.4273400420206599,
+      "gpu_setup_after_packed_load_seconds": 0.2471662909956649,
+      "metal": {
+        "device": "Apple M4 Pro",
+        "levels": 12414,
+        "submissions": 0,
+        "metal_buffer_bytes": 211887964,
+        "schedule_bytes": 23682624,
+        "last_gpu_seconds": 0.0,
+        "cpu_fallback": false
+      }
+    },
+    "token": {
+      "cpu_load_seconds": 0.4062726669944823,
+      "gpu_setup_after_packed_load_seconds": 0.1742171659716405,
+      "metal": {
+        "device": "Apple M4 Pro",
+        "levels": 12409,
+        "submissions": 0,
+        "metal_buffer_bytes": 211820911,
+        "schedule_bytes": 23676656,
+        "last_gpu_seconds": 0.0,
+        "cpu_fallback": false
+      }
+    }
+  },
+  "timing": {
+    "seed": 943,
+    "repeats": 2,
+    "started_unix": 1794300377.7027469,
+    "load_before": [
+      5.38623046875,
+      5.6875,
+      6.15380859375
+    ],
+    "load_after": [
+      5.6953125,
+      6.2265625,
+      6.3330078125
+    ],
+    "system": "macOS-26.1-arm64-arm-64bit",
+    "python": "3.11.13",
+    "numpy": "2.4.6",
+    "method": "Warm full conversations; sequential paired execution; randomized case order and counterbalanced backend order. Load, schedule creation, shader compilation and Run construction excluded. GPU calls wait for completion and include encoding, submission and input/output copies.",
+    "environment_note": "Shared workstation with other model evaluation/CPU jobs observed active; no exclusive device or idle-machine claim."
+  },
+  "limitations": [
+    "Bounded four-block width-128 recurrent toy with one addition skill; no production model or all-skills result.",
+    "28 paired runs over 14 distinct case/mode pairs; not the full 968-pair corpus.",
+    "GPU loader retains host packed arrays and copies them to persistent Metal buffers; activations and constants remain int64.",
+    "CPU validates and builds a static dependency schedule; Metal performs all numerical gate operations. No CPU fallback."
+  ]
+}

@@ -1,0 +1,32 @@
+tern: Metal heap window stride=16777216 index=0 length=33554432 retained_windows=1 retained_window_bytes=33554432 device_allocated_bytes=34029568
+tern: Metal heap window stride=16777216 index=1 length=33554432 retained_windows=2 retained_window_bytes=67108864 device_allocated_bytes=67584000
+tern: Metal heap window stride=16777216 index=2 length=33554432 retained_windows=3 retained_window_bytes=100663296 device_allocated_bytes=101138432
+tern: Metal heap window stride=16777216 index=3 length=33554432 retained_windows=4 retained_window_bytes=134217728 device_allocated_bytes=134692864
+tern: Metal heap window stride=16777216 index=4 length=33554432 retained_windows=5 retained_window_bytes=167772160 device_allocated_bytes=168247296
+tern: Metal heap window stride=16777216 index=5 length=33554432 retained_windows=6 retained_window_bytes=201326592 device_allocated_bytes=201801728
+tern: Metal heap window stride=16777216 index=6 length=33554432 retained_windows=7 retained_window_bytes=234881024 device_allocated_bytes=235356160
+tern: Metal heap window stride=16777216 index=7 length=33554432 retained_windows=8 retained_window_bytes=268435456 device_allocated_bytes=268910592
+tern: Metal heap window stride=16777216 index=8 length=33554432 retained_windows=9 retained_window_bytes=301989888 device_allocated_bytes=302465024
+tern: Metal heap window stride=16777216 index=9 length=33554432 retained_windows=10 retained_window_bytes=335544320 device_allocated_bytes=336019456
+tern: Metal heap window stride=16777216 index=10 length=33554432 retained_windows=11 retained_window_bytes=369098752 device_allocated_bytes=369573888
+tern: Metal heap window stride=16777216 index=11 length=33554432 retained_windows=12 retained_window_bytes=402653184 device_allocated_bytes=403128320
+tern: Metal heap window stride=16777216 index=12 length=33554432 retained_windows=13 retained_window_bytes=436207616 device_allocated_bytes=436682752
+gc: 106 collections, 3861 MB allocated, 99092 KB live, heap high-water 197 MB (0 MB used of a 0 MB page-locked arena), mark 0.001 s, sweep 0.001 s
+        1.70 real         2.68 user         0.21 sys
+           230555648  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+               14657  page reclaims
+                 118  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                 136  voluntary context switches
+               15519  involuntary context switches
+         46845677007  instructions retired
+          6825256973  cycles elapsed
+           314082168  peak memory footprint

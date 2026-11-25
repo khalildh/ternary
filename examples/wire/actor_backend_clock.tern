@@ -1,0 +1,47 @@
+# Common plan/native-return arbitration. All semantic choices and native code
+# decoding are trit-weight operations. The host binds only these micro-op kinds.
+import wire as W
+import actor_control as C
+type Clock = { c: W.Circuit, inputs: list[int], outputs: list[int] }
+# Input plan12, native[code_bits...,force,notforce,d_copy], event12.
+# Output kind,token,role,space,offset,len,adapter_event,terminal,error.
+# kind TOKEN1/SPAN2/COMPLETE4/ERROR5. No LM is advanced by this interface.
+fn build(nb: int) -> Clock {
+    assert(nb > 0 & nb <= 30, "backend code bits")
+    let c = W.w_new()
+    let x: list[int] = []
+    for i in 0..27+nb { push(x, W.w_input(c)) }
+    let zero = C.kon(c, 0)
+    let kind = x[0]
+    let token = x[1]
+    let role = C.kon(c, 5)
+    let ev = C.kon(c, 1)
+    let status = zero
+    let error = x[10]
+    let force = C.eqk(c, x[12+nb], 1)
+    let event = 15+nb
+    let terminal = C.band(c, W.w_eq(c, x[event+3], x[5]), C.band(c,
+        W.w_ge(c, x[event+4], C.kon(c, 1)), W.w_le(c, x[event+4], C.kon(c, 3))))
+    let waiting = C.eqk(c, x[0], 3)
+    let failed = W.w_ge(c, x[event+4], C.kon(c, 2))
+    let done = C.band(c, C.inv(c, force), C.band(c, terminal, C.bor(c, waiting, failed)))
+    let read = C.band(c, waiting, force)
+    let code = zero
+    let power = 1
+    for b in 0..nb {
+        code = W.w_add(c, code, W.w_scale(c, C.eqk(c, x[12+b], 1), power))
+        power = power * 2
+    }
+    kind = C.choose(c, read, C.kon(c, 1), kind)
+    token = C.choose(c, read, code, token)
+    role = C.choose(c, read, C.kon(c, 1), role)
+    ev = C.choose(c, read, C.kon(c, 5), ev)
+    kind = C.choose(c, done, C.kon(c, 4), kind)
+    ev = C.choose(c, done, C.kon(c, 2), ev)
+    status = C.choose(c, done, x[event+4], status)
+    let stalled = C.band(c, waiting, C.inv(c, C.bor(c, force, done)))
+    error = C.choose(c, stalled, C.kon(c, 6), error)
+    kind = C.choose(c, W.w_gt(c, error, zero), C.kon(c, 5), kind)
+    return Clock { c: c, inputs: x, outputs: [kind,token,role,x[2],x[3],x[4],ev,status,error] }
+}
+fn export(net: Clock, directory: str) { C.export_graph(net.c, net.inputs, net.outputs, [], directory) }

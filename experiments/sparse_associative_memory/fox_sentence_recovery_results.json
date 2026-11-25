@@ -1,0 +1,995 @@
+{
+  "cue": "fox",
+  "ground_truth_original_sentences_with_fox": [
+    "the clever fox hides",
+    "the gray fox runs",
+    "the quick fox jumps",
+    "the red fox runs"
+  ],
+  "span_length_limit": 5,
+  "decoder": {
+    "initial_pairs": 150,
+    "beam_width": 300,
+    "branch_width": 15,
+    "steps_per_side": 5,
+    "max_chars": 30,
+    "score": "sum of negative log local candidate ranks"
+  },
+  "results": [
+    {
+      "seed": 20261109,
+      "completed_paths": 85,
+      "exact_originals_recovered_anywhere": [
+        "the gray fox runs",
+        "the quick fox jumps",
+        "the red fox runs"
+      ],
+      "exact_originals_in_top_20": [
+        "the quick fox jumps",
+        "the red fox runs"
+      ],
+      "top_20": [
+        {
+          "text": "the quick fox hides",
+          "score": -0.6931,
+          "spans": [
+            "<edge>",
+            "t",
+            "he ",
+            "quick",
+            " ",
+            "fox",
+            " ",
+            "hides",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the red fox hides",
+          "score": -0.6931,
+          "spans": [
+            "<edge>",
+            "the",
+            " red",
+            " ",
+            "fox",
+            " ",
+            "hides",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "rehe quick fox hides",
+          "score": -1.3863,
+          "spans": [
+            "<edge>",
+            "re",
+            "he ",
+            "quick",
+            " ",
+            "fox",
+            " ",
+            "hides",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the gray fox hides",
+          "score": -1.3863,
+          "spans": [
+            "<edge>",
+            "t",
+            "he",
+            " gray",
+            " ",
+            "fox",
+            " ",
+            "hides",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the quick fox hidess",
+          "score": -1.3863,
+          "spans": [
+            "<edge>",
+            "t",
+            "he ",
+            "quick",
+            " ",
+            "fox",
+            " ",
+            "hides",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the quick fox jumps",
+          "score": -1.3863,
+          "spans": [
+            "<edge>",
+            "t",
+            "he ",
+            "quick",
+            " ",
+            "fox",
+            " ",
+            "jumps",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the quick fox runs",
+          "score": -1.3863,
+          "spans": [
+            "<edge>",
+            "t",
+            "he ",
+            "quick",
+            " ",
+            "fox",
+            " run",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the red fox hidess",
+          "score": -1.3863,
+          "spans": [
+            "<edge>",
+            "the",
+            " red",
+            " ",
+            "fox",
+            " ",
+            "hides",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the red fox jumps",
+          "score": -1.3863,
+          "spans": [
+            "<edge>",
+            "the",
+            " red",
+            " ",
+            "fox",
+            " ",
+            "jumps",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the red fox runs",
+          "score": -1.3863,
+          "spans": [
+            "<edge>",
+            "the",
+            " red",
+            " ",
+            "fox",
+            " run",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the cl red fox hides",
+          "score": -1.6094,
+          "spans": [
+            "<edge>",
+            "the ",
+            "cl",
+            " red",
+            " ",
+            "fox",
+            " ",
+            "hides",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the cl reded fox jumps",
+          "score": -1.6094,
+          "spans": [
+            "<edge>",
+            "the ",
+            "cl",
+            " red",
+            "ed ",
+            "fox",
+            " jump",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "e grahe quick fox hides",
+          "score": -1.7918,
+          "spans": [
+            "<edge>",
+            "e gra",
+            "he ",
+            "quick",
+            " ",
+            "fox",
+            " ",
+            "hides",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "rehe red fox hides",
+          "score": -1.7918,
+          "spans": [
+            "<edge>",
+            "re",
+            "he ",
+            "red",
+            " ",
+            "fox",
+            " ",
+            "hides",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the cly fox hides",
+          "score": -1.7918,
+          "spans": [
+            "<edge>",
+            "t",
+            "he ",
+            "cl",
+            "y",
+            " ",
+            "fox",
+            " ",
+            "hides",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "thegrayt red fox hides",
+          "score": -1.7918,
+          "spans": [
+            "<edge>",
+            "the",
+            "gray",
+            "t",
+            " red",
+            " ",
+            "fox",
+            " ",
+            "hides",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "thop red fox hides",
+          "score": -1.7918,
+          "spans": [
+            "<edge>",
+            "th",
+            "op",
+            " red",
+            " ",
+            "fox",
+            " ",
+            "hides",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the  red fox hides",
+          "score": -1.9459,
+          "spans": [
+            "<edge>",
+            "the ",
+            " red",
+            " ",
+            "fox",
+            " ",
+            "hides",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the cl reded fox runs",
+          "score": -1.9459,
+          "spans": [
+            "<edge>",
+            "the ",
+            "cl",
+            " red",
+            "ed ",
+            "fox",
+            " run",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "thick fox hides",
+          "score": -1.9459,
+          "spans": [
+            "<edge>",
+            "th",
+            "ick",
+            " ",
+            "fox",
+            " ",
+            "hides",
+            "<edge>"
+          ]
+        }
+      ]
+    },
+    {
+      "seed": 20261110,
+      "completed_paths": 207,
+      "exact_originals_recovered_anywhere": [
+        "the gray fox runs",
+        "the quick fox jumps",
+        "the red fox runs"
+      ],
+      "exact_originals_in_top_20": [
+        "the red fox runs"
+      ],
+      "top_20": [
+        {
+          "text": "the red fox runss",
+          "score": 0.0,
+          "spans": [
+            "<edge>",
+            "the",
+            " red",
+            " ",
+            "fox",
+            " runs",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the quick fox runss",
+          "score": -0.6931,
+          "spans": [
+            "<edge>",
+            "the ",
+            "quick",
+            " ",
+            "fox",
+            " runs",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the red fox runs",
+          "score": -0.6931,
+          "spans": [
+            "<edge>",
+            "the",
+            " red",
+            " ",
+            "fox",
+            " run",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the red fox runsjumps",
+          "score": -0.6931,
+          "spans": [
+            "<edge>",
+            "the",
+            " red",
+            " ",
+            "fox",
+            " runs",
+            "jump",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the red fox runss sts",
+          "score": -0.6931,
+          "spans": [
+            "<edge>",
+            "the",
+            " red",
+            " ",
+            "fox",
+            " runs",
+            "s",
+            " st",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the gray fox runss",
+          "score": -1.0986,
+          "spans": [
+            "<edge>",
+            "the",
+            " gray",
+            " ",
+            "fox",
+            " runs",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the red fox hidess",
+          "score": -1.0986,
+          "spans": [
+            "<edge>",
+            "the",
+            " red",
+            " ",
+            "fox",
+            " ",
+            "hides",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the red fox runshides",
+          "score": -1.0986,
+          "spans": [
+            "<edge>",
+            "the",
+            " red",
+            " ",
+            "fox",
+            " runs",
+            "hides",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "tthe red fox runss",
+          "score": -1.0986,
+          "spans": [
+            "<edge>",
+            "t",
+            "the",
+            " red",
+            " ",
+            "fox",
+            " runs",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "he red fox runss",
+          "score": -1.3863,
+          "spans": [
+            "<edge>",
+            "he",
+            " red",
+            " ",
+            "fox",
+            " runs",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the cle red fox runss",
+          "score": -1.3863,
+          "spans": [
+            "<edge>",
+            "th",
+            "e cle",
+            " red",
+            " ",
+            "fox",
+            " runs",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the quick fox runs",
+          "score": -1.3863,
+          "spans": [
+            "<edge>",
+            "the ",
+            "quick",
+            " ",
+            "fox",
+            " run",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the quick fox runsjumps",
+          "score": -1.3863,
+          "spans": [
+            "<edge>",
+            "the ",
+            "quick",
+            " ",
+            "fox",
+            " runs",
+            "jump",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the quick fox runss sts",
+          "score": -1.3863,
+          "spans": [
+            "<edge>",
+            "the ",
+            "quick",
+            " ",
+            "fox",
+            " runs",
+            "s",
+            " st",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the red fox runfox ",
+          "score": -1.3863,
+          "spans": [
+            "<edge>",
+            "the",
+            " red",
+            " ",
+            "fox",
+            " run",
+            "fox ",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the red fox runsjumphops",
+          "score": -1.3863,
+          "spans": [
+            "<edge>",
+            "the",
+            " red",
+            " ",
+            "fox",
+            " runs",
+            "jump",
+            "hops",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the red fox runsjumps sts",
+          "score": -1.3863,
+          "spans": [
+            "<edge>",
+            "the",
+            " red",
+            " ",
+            "fox",
+            " runs",
+            "jump",
+            "s",
+            " st",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the red fox runsjumpsjumps",
+          "score": -1.3863,
+          "spans": [
+            "<edge>",
+            "the",
+            " red",
+            " ",
+            "fox",
+            " runs",
+            "jumps",
+            "jump",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the red fox runsshines",
+          "score": -1.3863,
+          "spans": [
+            "<edge>",
+            "the",
+            " red",
+            " ",
+            "fox",
+            " runs",
+            "s",
+            "hines",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the w stthe red fox runss",
+          "score": -1.3863,
+          "spans": [
+            "<edge>",
+            "the w",
+            " st",
+            "the",
+            " red",
+            " ",
+            "fox",
+            " runs",
+            "s",
+            "<edge>"
+          ]
+        }
+      ]
+    },
+    {
+      "seed": 20261111,
+      "completed_paths": 167,
+      "exact_originals_recovered_anywhere": [
+        "the gray fox runs",
+        "the quick fox jumps",
+        "the red fox runs"
+      ],
+      "exact_originals_in_top_20": [
+        "the quick fox jumps"
+      ],
+      "top_20": [
+        {
+          "text": "the quick fox jumps",
+          "score": 0.0,
+          "spans": [
+            "<edge>",
+            "t",
+            "he",
+            " ",
+            "quick",
+            " ",
+            "fox",
+            " ",
+            "jump",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "e redhe quick fox jumps",
+          "score": -0.6931,
+          "spans": [
+            "<edge>",
+            "e red",
+            "he",
+            " ",
+            "quick",
+            " ",
+            "fox",
+            " ",
+            "jump",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "tfox jumps",
+          "score": -0.6931,
+          "spans": [
+            "<edge>",
+            "t",
+            "fox",
+            " ",
+            "jump",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the gray fox jumps",
+          "score": -0.6931,
+          "spans": [
+            "<edge>",
+            "t",
+            "he",
+            " ",
+            "gray",
+            " ",
+            "fox",
+            " ",
+            "jump",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the quick fox jumpes",
+          "score": -0.6931,
+          "spans": [
+            "<edge>",
+            "t",
+            "he",
+            " ",
+            "quick",
+            " ",
+            "fox",
+            " ",
+            "jump",
+            "e",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the quick fox runs",
+          "score": -0.6931,
+          "spans": [
+            "<edge>",
+            "t",
+            "he",
+            " ",
+            "quick",
+            " ",
+            "fox",
+            " ",
+            "run",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "alhe quick fox jumps",
+          "score": -1.0986,
+          "spans": [
+            "<edge>",
+            "al",
+            "he",
+            " ",
+            "quick",
+            " ",
+            "fox",
+            " ",
+            "jump",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the quick fox jumpe ra",
+          "score": -1.0986,
+          "spans": [
+            "<edge>",
+            "t",
+            "he",
+            " ",
+            "quick",
+            " ",
+            "fox",
+            " ",
+            "jump",
+            "e ra",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the quick fox jumpsmoon glows",
+          "score": -1.0986,
+          "spans": [
+            "<edge>",
+            "t",
+            "he",
+            " ",
+            "quick",
+            " ",
+            "fox",
+            " ",
+            "jump",
+            "s",
+            "moon ",
+            "glows",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the quick fox wolf jumps",
+          "score": -1.0986,
+          "spans": [
+            "<edge>",
+            "t",
+            "he",
+            " ",
+            "quick",
+            " ",
+            "fox",
+            " ",
+            "wo",
+            "lf ",
+            "jump",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the quickray fox jumps",
+          "score": -1.0986,
+          "spans": [
+            "<edge>",
+            "t",
+            "he",
+            " ",
+            "quick",
+            "ray ",
+            "fox",
+            " ",
+            "jump",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the red fox jumps",
+          "score": -1.0986,
+          "spans": [
+            "<edge>",
+            "t",
+            "he",
+            " ",
+            "red",
+            " ",
+            "fox",
+            " ",
+            "jump",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "e redhe gray fox jumps",
+          "score": -1.3863,
+          "spans": [
+            "<edge>",
+            "e red",
+            "he",
+            " ",
+            "gray",
+            " ",
+            "fox",
+            " ",
+            "jump",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "e redhe quick fox jumpes",
+          "score": -1.3863,
+          "spans": [
+            "<edge>",
+            "e red",
+            "he",
+            " ",
+            "quick",
+            " ",
+            "fox",
+            " ",
+            "jump",
+            "e",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "e redhe quick fox runs",
+          "score": -1.3863,
+          "spans": [
+            "<edge>",
+            "e red",
+            "he",
+            " ",
+            "quick",
+            " ",
+            "fox",
+            " ",
+            "run",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "k wolhe quick fox jumps",
+          "score": -1.3863,
+          "spans": [
+            "<edge>",
+            "k wol",
+            "he",
+            " ",
+            "quick",
+            " ",
+            "fox",
+            " ",
+            "jump",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "tfox jumpes",
+          "score": -1.3863,
+          "spans": [
+            "<edge>",
+            "t",
+            "fox",
+            " ",
+            "jump",
+            "e",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "tfox runs",
+          "score": -1.3863,
+          "spans": [
+            "<edge>",
+            "t",
+            "fox",
+            " ",
+            "run",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the disabbtfox jumps",
+          "score": -1.3863,
+          "spans": [
+            "<edge>",
+            "th",
+            "e dis",
+            "abb",
+            "t",
+            "fox",
+            " ",
+            "jump",
+            "s",
+            "<edge>"
+          ]
+        },
+        {
+          "text": "the gray fox jumpes",
+          "score": -1.3863,
+          "spans": [
+            "<edge>",
+            "t",
+            "he",
+            " ",
+            "gray",
+            " ",
+            "fox",
+            " ",
+            "jump",
+            "e",
+            "s",
+            "<edge>"
+          ]
+        }
+      ]
+    }
+  ],
+  "warning": "Beam search is approximate. A completed path only means the tensor chose boundary tokens at both ends; it is not proof of a genuine original sentence. The corpus is used only after decoding to measure exact recovery."
+}

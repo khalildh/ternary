@@ -1,0 +1,2 @@
+# official Mac run: Python 3.11.13
+numpy==2.4.3

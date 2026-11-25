@@ -1,0 +1,70 @@
+{
+ "book": {
+  "n": 72,
+  "writes_other_book": 72,
+  "sample": [
+   [
+    "leaf:0,12,0@7",
+    "label26",
+    "label14",
+    "label14"
+   ],
+   [
+    "leaf:0,12,1@7",
+    "label14",
+    "label26",
+    "label26"
+   ],
+   [
+    "leaf:12,0,0@7",
+    "label26",
+    "label14",
+    "label14"
+   ],
+   [
+    "leaf:12,0,1@7",
+    "label14",
+    "label26",
+    "label26"
+   ]
+  ],
+  "expect": 72,
+  "match": true
+ },
+ "repair14": {
+  "gates": 14,
+  "token": "12",
+  "logit12": 924697,
+  "logit4": 509833,
+  "margin_change": -680734,
+  "whole_run_equals_clean": true,
+  "tokens": 52,
+  "published": "label26",
+  "match": true
+ },
+ "vcache": {
+  "token": "12",
+  "logit12_minus_logit4": 1421854,
+  "edits": 132,
+  "match": true
+ },
+ "commit": {
+  "differ": 108,
+  "ports": [
+   "VS",
+   "VT"
+  ],
+  "patched": [
+   "cdbe259312abfc7f",
+   "96d38cc44dc1c5be"
+  ],
+  "control": [
+   "6a407fef260b32fa",
+   "169e4a0772d1b92e"
+  ],
+  "covered": true,
+  "match": true
+ },
+ "all_match": true,
+ "seconds": 132.0
+}

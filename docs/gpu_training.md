@@ -26,7 +26,8 @@ tensor-op fallbacks run in the middle of a GPU run and of a batch.
 
 `TERN_GPU_BATCH_PROF=1` runs every queued op in its own command buffer and prints the GPU time per entry point at
 exit (`=2`: per gpu kernel and grid; `=3`: per gpu kernel, grid and the source lines of the three innermost tern
-call sites, e.g. `immh[100x64x1]@1094<1244<1304`); `TERN_GPU_BATCH_WHY=1` prints each batch wait with its tern call
+call sites, e.g. `immh[100x64x1]@1094<1244<1304`). The same variable and the same keys work on the CUDA path, for
+gpu kernels, where a pair of CUDA events brackets each launch instead (docs/cuda.md "Host runtime"); `TERN_GPU_BATCH_WHY=1` prints each batch wait with its tern call
 site, the ops queued and the MB of results; `TERN_GPU_BATCH_MB` (1024) caps the results queued before a batch waits;
 `TERN_GPU_BATCH_FIRST` (2) / `TERN_GPU_BATCH_CHUNK` (8): ops in a batch's first / later command buffers.
 

@@ -1,0 +1,7 @@
+# Recursion by lazy references: fib over a superposition of three inputs, in one reduction (&0{55 144 13}).
+# The switch's branches are references ($fib_small, $fib_big) applied to n: the one not taken is erased before it
+# expands, so the recursion stops. ($fib is a lazy reference; @name would inline, and refuses recursion.)
+@fib = λn !{a b} = n; ((? (< a 2) $fib_small $fib_big) b)
+@fib_small = λn n
+@fib_big = λn !{a b} = n; (+ ($fib (- a 1)) ($fib (- b 2)))
+@main = ($fib &0{10 12 7})

@@ -1,0 +1,40 @@
+# Wake only from the consumed page terminal and its exact closed native ticket.
+# Physical receive success alone never becomes application success.
+import wire as W
+import actor_control as C
+import actor_provider_context as P
+import actor_external_ledger as L
+type Graph={c:W.Circuit,inputs:list[int],outputs:list[int]}
+fn build(p:P.Profile,terminal:int) -> Graph {
+    let c=W.w_new()
+    let ns=8+p.actors*(22+3*p.inbox)
+    let ls=3+6*p.calls
+    let pn=L.GLOBAL+L.STRIDE*p.slots
+    # core, shared logical ledger, physical slots, scope(actor,epoch,ticket,cap,op),
+    # consumed token, source role, native owner, composed force, terminal event12
+    let x:list[int]=[]
+    for i in 0..ns+ls+pn+21 { push(x,W.w_input(c)) }
+    let core=x[0..ns]
+    let ledger=x[ns..ns+ls]
+    let slots=x[ns+ls..ns+ls+pn]
+    let at=ns+ls+pn
+    let scope=x[at..at+5]
+    let matches:list[int]=[]
+    for j in 0..p.calls {
+        let base=3+6*j
+        push(matches,P.all(c,[W.w_eq(c,ledger[base],scope[2]),W.w_eq(c,ledger[base+1],scope[0]),
+            W.w_eq(c,ledger[base+2],scope[1]),W.w_eq(c,ledger[base+3],scope[3]),
+            W.w_eq(c,ledger[base+4],scope[4]),C.eqk(c,ledger[base+5],2)]))
+    }
+    let quiet=C.kon(c,1)
+    for j in 0..p.slots { quiet=C.band(c,quiet,C.eqk(c,slots[L.GLOBAL+L.STRIDE*j],0)) }
+    let event=x[at+9..at+21]
+    let ok=P.all(c,[quiet,C.eqk(c,scope[1],1),C.eqk(c,scope[3],7),C.eqk(c,scope[4],0),
+        C.eqk(c,ledger[0],1),C.eqk(c,W.w_sum(c,matches),1),C.eqk(c,core[5],0),
+        P.actor_status(c,p,core,scope[0],6),C.eqk(c,x[at+5],terminal),C.eqk(c,x[at+6],1),
+        C.eqk(c,x[at+7],-1),C.eqk(c,x[at+8],0),C.eqk(c,event[3],7),
+        C.eqk(c,event[4],1),C.eqk(c,event[5],0),C.eqk(c,event[6],-1),C.eqk(c,event[7],0)])
+    return Graph {c:c,inputs:x,outputs:[ok,C.choose(c,ok,C.kon(c,8),C.kon(c,-1)),
+        C.choose(c,ok,scope[0],C.kon(c,-1)),C.kon(c,0),C.kon(c,0),C.kon(c,0)]}
+}
+fn export(g:Graph,path:str) {C.export_graph(g.c,g.inputs,g.outputs,[],path)}

@@ -86,6 +86,20 @@ class ScalarEncoder:
         return x
 
 
+def emeans_law(n, k, epochs=1, batch=None):
+    """e-means' scaling laws (Meta 2026, faiss.contrib.e_means, the default law): the batch size B
+    and the initial EMA step alpha0 for n points, k clusters and T epochs. `batch` fixes B and
+    returns the law's alpha0 for it (B = 1: a per-step EMA)."""
+    B = batch if batch is not None else max(1, round(0.035 * k**0.13 * n**0.88 * epochs**0.81))
+    a = min(0.824 * k**-0.46 * B**0.90 * n**-0.45 * epochs**-0.11, 1.0)
+    return B, a
+
+
+def rshr(x, s):
+    """x / 2^s rounded half up (tern's `rshr`)."""
+    return (x + (1 << (s - 1))) >> s if s > 0 else x
+
+
 class SpatialPooler:
     """Columns compete for the input: the k columns with the largest overlap win (global
     inhibition); winners learn. Overlap = connected synapses to active input bits (float), or
@@ -94,26 +108,77 @@ class SpatialPooler:
     int / ternary learning on a winner's potential synapses: acc += INC where the input bit is
     active, acc -= DEC where it is not; acc >= tau steps the trit up, acc <= -tau steps it down
     (floor 0 for int, -1 for ternary), and the accumulator resets to 0; otherwise it saturates at
-    +-tau. Ties in overlap go to the column with the larger fixed random key (then the lower index)."""
+    +-tau. Ties in overlap go to the column with the larger fixed random key (then the lower index).
+
+    `learn="emeans"`: the e-means rule (docs/htm.md, "e-means"). Each column is a centroid kept as
+    a sum S (per synapse) and a count N (per column), centroid = S / N = how often each input bit
+    is on when the column wins. Every `batch` steps, with s_j / n_j the batch's active-input sums
+    and win counts: S <- (1 - a) S + a s, N <- (1 - a) N + a n for *every* column (a losing
+    column's centroid stays put; a winner's moves by a n_j / N_j: rarely winning columns learn
+    faster). Connected: S >= N / 2; ternary also -1 where 8 S < N (the bit is almost never on when
+    the column wins). a and B from e-means' scaling laws (`emeans_law`, n = `n_hint` steps,
+    k = columns) unless given. float: S, N floats, a cosine-annealed to a/10 if `anneal`;
+    int / ternary: S, N integers scaled by 2^28, a = 2^-shift (the nearest power of two), every
+    multiply a rounding shift (rshr), so it is exact integer arithmetic.
+
+    `boost` > 0: Numenta's boosting, overlap * exp(-boost (duty / target - 1)), duty = the column's
+    win rate averaged over the last ~1000 steps, target = k / columns (float in every mode)."""
 
     INC, DEC, TAU = 5, 1, 10  # the classic increment / decrement ratio 0.05 / 0.01, as integers
+    SCALE = 28                # emeans int: S and N in units of 2^-28
 
-    def __init__(self, n_in, columns=1024, k=20, potential=0.8, mode="ternary", seed=0):
+    def __init__(self, n_in, columns=1024, k=20, potential=0.8, mode="ternary", seed=0, learn="hebb",
+                 inc=None, dec=None, tau=None, batch=1, alpha=None, n_hint=20000, anneal=False, boost=0.0):
         if mode not in MODES:
             raise ValueError(mode)
+        if learn not in ("hebb", "emeans"):
+            raise ValueError(learn)
         rng = CounterRNG(seed)
         draw = lambda: rng.draw(columns * n_in).reshape(columns, n_in)
-        self.n_in, self.columns, self.k, self.mode = n_in, columns, k, mode
+        self.n_in, self.columns, self.k, self.mode, self.rule = n_in, columns, k, mode, learn
         self.pot = (draw() < int(potential * TWO32)).astype(np.int8)
         self.prio = rng.draw(columns)  # tie-break: a random 32-bit key per column
         r = draw()
         if mode == "float":
             self.perm = np.where(self.pot == 1, 0.5 + (r / TWO32 * 0.2 - 0.1), 0.0)
-            self.inc, self.dec = 0.05, 0.01
+            self.inc, self.dec = (0.05 if inc is None else inc), (0.01 if dec is None else dec)
         else:
+            self.INC, self.DEC, self.TAU = inc or self.INC, dec or self.DEC, tau or self.TAU
             self.w = (self.pot * (r < TWO32 // 2)).astype(np.int8)
             self.acc = (self.pot * (draw() % (2 * self.TAU - 1) - (self.TAU - 1))).astype(np.int8)
             self.floor = 0 if mode == "int" else -1
+        self.t = 0
+        self.boost = boost
+        if boost:
+            self.duty = np.full(columns, k / columns)
+        if learn == "emeans":
+            B, a = emeans_law(n_hint, columns, batch=None if batch == "auto" else int(batch))
+            self.B, self.alpha0 = B, (a if alpha is None else alpha)
+            self.n_batches = max(1, n_hint // B)
+            self.anneal = anneal
+            self.bcount = np.zeros(columns, np.int64)
+            self.bsum = np.zeros((columns, n_in), np.int64)
+            n0 = B * k / columns  # the prior: one batch's balanced share
+            p0 = 0.6 - 0.2 * r / TWO32  # connected (>= 0.5) where the hebb pooler starts connected
+            if mode == "float":
+                self.N = np.full(columns, n0)
+                self.S = self.pot * p0 * n0
+                self.perm = self.S / self.N[:, None]
+            else:
+                self.shift = max(0, round(-math.log2(self.alpha0)))
+                N0 = (B * k * (2 << self.SCALE) + columns) // (2 * columns)  # n0 * 2^28, rounded half up
+                self.N = np.full(columns, N0, np.int64)
+                # p0 in Q16 (0.4..0.6), S0 = N0 p0
+                q = (3 * 65536) // 5 - (r >> 16) // 5
+                self.S = self.pot.astype(np.int64) * ((N0 * q) >> 16)
+                self.w = self._trits()
+
+    def _trits(self):
+        on = 2 * self.S >= self.N[:, None]
+        w = on.astype(np.int8)
+        if self.mode == "ternary":
+            w = w - (8 * self.S < self.N[:, None])
+        return (w * self.pot).astype(np.int8)
 
     def overlap(self, x):
         if self.mode == "float":
@@ -121,10 +186,16 @@ class SpatialPooler:
         return self.w.astype(np.int64) @ x.astype(np.int64)
 
     def winners(self, overlap):
+        if self.boost:
+            b = np.exp(-self.boost * (self.duty * self.columns / self.k - 1))
+            order = np.lexsort((-self.prio, -(overlap * b)))
+            return np.sort(order[: self.k])
         score = overlap * TWO32 + self.prio
         return np.sort(np.argsort(-score, kind="stable")[: self.k])
 
     def learn(self, x, win):
+        if self.rule == "emeans":
+            return self._learn_emeans(x, win)
         if self.mode == "float":
             p = self.perm[win] + np.where(x == 1, self.inc, -self.dec)
             self.perm[win] = np.clip(p, 0.0, 1.0) * self.pot[win]
@@ -138,13 +209,42 @@ class SpatialPooler:
         a = np.where(up | down, 0, np.clip(a, -self.TAU, self.TAU))
         self.w[win], self.acc[win] = w.astype(np.int8), a.astype(np.int8)
 
+    def _learn_emeans(self, x, win):
+        self.bcount[win] += 1
+        self.bsum[win] += x.astype(np.int64) * self.pot[win]
+        if (self.t + 1) % self.B:
+            return
+        b = (self.t + 1) // self.B - 1  # this batch's index
+        if self.mode == "float":
+            a = self.alpha0
+            if self.anneal:
+                a *= 0.1 + 0.45 * (1 + math.cos(math.pi * min(b / self.n_batches, 1.0)))
+            self.S = (1 - a) * self.S + a * self.bsum
+            self.N = (1 - a) * self.N + a * self.bcount
+            seen = self.N > 0
+            self.perm[seen] = self.S[seen] / self.N[seen, None]
+        else:
+            s, one = self.shift, 1 << self.SCALE
+            self.S = self.S - rshr(self.S, s) + rshr(self.bsum * one, s)
+            self.N = self.N - rshr(self.N, s) + rshr(self.bcount * one, s)
+            self.w = self._trits()
+        self.bcount[:] = 0
+        self.bsum[:] = 0
+
     def step(self, x, learn=True):
         win = self.winners(self.overlap(x))
+        if self.boost:
+            hit = np.zeros(self.columns)
+            hit[win] = 1.0
+            self.duty += (hit - self.duty) / 1000
         if learn:
             self.learn(x, win)
+        self.t += 1
         return win
 
     def bytes_per_synapse(self):
+        if self.rule == "emeans":
+            return 8.0 if self.mode == "float" else 4.0  # S as fp64 / int32-range (N per column)
         return 4.0 if self.mode == "float" else 1.0  # fp32 permanence vs (2-bit trit + 6-bit acc)
 
 
@@ -404,9 +504,9 @@ class AnomalyLikelihood:
 class HTM:
     """Encoder -> spatial pooler -> temporal memory -> raw anomaly and likelihood."""
 
-    def __init__(self, sp_mode="ternary", tm_mode="ternary", columns=1024, k=20, cells=8, seed=0, **tm_kw):
+    def __init__(self, sp_mode="ternary", tm_mode="ternary", columns=1024, k=20, cells=8, seed=0, sp_kw=None, **tm_kw):
         self.enc = ScalarEncoder()
-        self.sp = SpatialPooler(self.enc.n, columns, k, mode=sp_mode, seed=seed)
+        self.sp = SpatialPooler(self.enc.n, columns, k, mode=sp_mode, seed=seed, **(sp_kw or {}))
         self.tm = TemporalMemory(columns, cells, mode=tm_mode, seed=seed, **tm_kw)
         self.lik = AnomalyLikelihood()
 

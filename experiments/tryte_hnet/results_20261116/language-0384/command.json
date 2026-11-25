@@ -1,0 +1,30 @@
+{
+  "command": [
+    "/usr/bin/time",
+    "-l",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/build/tryte_hnet_adapt",
+    "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/language-train-v3",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/outer-adaptation-v1/language-0384",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/outer-adaptation-v1/language-0320",
+    "64",
+    "2048",
+    "0.03",
+    "1",
+    "320"
+  ],
+  "lease": "Parent authorized exclusive GPU frozen-trunk adaptation; 1024updates and30min ceiling",
+  "seconds": 120,
+  "group_rss_limit_kib": 4194304,
+  "minimum_free_percent": 25,
+  "environment": {
+    "TERN_DEVICE": "gpu",
+    "TERN_NO_GPU": "0",
+    "TERN_THREADS": "4",
+    "TERN_GC_MAX_MB": "512",
+    "TERN_GPU_LOG": "1",
+    "TERN_GPU_LOG_LIMIT": "32",
+    "TERN_METAL_LOG": "0",
+    "TERN_LINE_BUFFERED": "1"
+  }
+}

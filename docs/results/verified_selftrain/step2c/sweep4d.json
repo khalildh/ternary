@@ -1,0 +1,198 @@
+{
+ "args": {
+  "kind": "colr",
+  "N": "100",
+  "mask": "1",
+  "D": "16",
+  "F": "4",
+  "H": "2",
+  "NL": "1",
+  "steps": "40000",
+  "lr": "1",
+  "wfrac": "0.05",
+  "seeds": 3,
+  "seed0": 4,
+  "points": 4,
+  "procs": 3,
+  "out": "docs/results/verified_selftrain/step2c/sweep4d.json"
+ },
+ "baselines": {
+  "colr100m": {
+   "dev": {
+    "n": 2258,
+    "uniform": {
+     "correct": 0.006805796682098766,
+     "nats": 12.712215321391783
+    },
+    "majority": {
+     "answer": 17,
+     "correct": 7
+    },
+    "copy_a": {
+     "correct": 30
+    },
+    "copy_b": {
+     "correct": 24
+    },
+    "nocarry": {
+     "correct": 921
+    }
+   }
+  }
+ },
+ "runs": [
+  {
+   "fmt": "colr100m",
+   "kind": "colr",
+   "N": 100,
+   "mask": 1,
+   "D": 16,
+   "F": 4,
+   "H": 2,
+   "NL": 1,
+   "steps": 40000,
+   "seed": 4,
+   "lr_mult": 1.0,
+   "warmup": 2000,
+   "n_train": 2000,
+   "n_dev": 2258,
+   "curve": [
+    {
+     "step": 10000,
+     "train_acc": 353,
+     "train_nats": 3.3191610870361328,
+     "dev_acc": 352,
+     "dev_nats": 3.353921334441517,
+     "dev_digit": 0.6699512843224092
+    },
+    {
+     "step": 20000,
+     "train_acc": 505,
+     "train_nats": 2.5530031967163085,
+     "dev_acc": 554,
+     "dev_nats": 2.5750368184173285,
+     "dev_digit": 0.7405890168290522
+    },
+    {
+     "step": 30000,
+     "train_acc": 805,
+     "train_nats": 2.259548225402832,
+     "dev_acc": 903,
+     "dev_nats": 2.2415734182109444,
+     "dev_digit": 0.795615589016829
+    },
+    {
+     "step": 40000,
+     "train_acc": 960,
+     "train_nats": 2.031703895568848,
+     "dev_acc": 1036,
+     "dev_nats": 2.041498615004723,
+     "dev_digit": 0.8286093888396812
+    }
+   ],
+   "sec": 155.0
+  },
+  {
+   "fmt": "colr100m",
+   "kind": "colr",
+   "N": 100,
+   "mask": 1,
+   "D": 16,
+   "F": 4,
+   "H": 2,
+   "NL": 1,
+   "steps": 40000,
+   "seed": 5,
+   "lr_mult": 1.0,
+   "warmup": 2000,
+   "n_train": 2000,
+   "n_dev": 2258,
+   "curve": [
+    {
+     "step": 10000,
+     "train_acc": 275,
+     "train_nats": 3.4284068298339845,
+     "dev_acc": 353,
+     "dev_nats": 3.3118577658127006,
+     "dev_digit": 0.6630868024800709
+    },
+    {
+     "step": 20000,
+     "train_acc": 608,
+     "train_nats": 2.549960807800293,
+     "dev_acc": 648,
+     "dev_nats": 2.6088682838622397,
+     "dev_digit": 0.7450177147918512
+    },
+    {
+     "step": 30000,
+     "train_acc": 888,
+     "train_nats": 1.9447320098876952,
+     "dev_acc": 1039,
+     "dev_nats": 1.9549243545194344,
+     "dev_digit": 0.8251771479185119
+    },
+    {
+     "step": 40000,
+     "train_acc": 996,
+     "train_nats": 1.923094223022461,
+     "dev_acc": 1165,
+     "dev_nats": 1.9148062341924892,
+     "dev_digit": 0.8354738706820195
+    }
+   ],
+   "sec": 154.7
+  },
+  {
+   "fmt": "colr100m",
+   "kind": "colr",
+   "N": 100,
+   "mask": 1,
+   "D": 16,
+   "F": 4,
+   "H": 2,
+   "NL": 1,
+   "steps": 40000,
+   "seed": 6,
+   "lr_mult": 1.0,
+   "warmup": 2000,
+   "n_train": 2000,
+   "n_dev": 2258,
+   "curve": [
+    {
+     "step": 10000,
+     "train_acc": 436,
+     "train_nats": 3.4644604568481445,
+     "dev_acc": 475,
+     "dev_nats": 3.4686642385775057,
+     "dev_digit": 0.7102524357838795
+    },
+    {
+     "step": 20000,
+     "train_acc": 584,
+     "train_nats": 2.3347334060668947,
+     "dev_acc": 648,
+     "dev_nats": 2.3705962310331494,
+     "dev_digit": 0.7648361381753764
+    },
+    {
+     "step": 30000,
+     "train_acc": 1205,
+     "train_nats": 1.3722307510375977,
+     "dev_acc": 1289,
+     "dev_nats": 1.5136577177089965,
+     "dev_digit": 0.8771036315323295
+    },
+    {
+     "step": 40000,
+     "train_acc": 1401,
+     "train_nats": 0.9921622695922852,
+     "dev_acc": 1541,
+     "dev_nats": 1.0412742067375893,
+     "dev_digit": 0.9112046058458814
+    }
+   ],
+   "sec": 155.4
+  }
+ ]
+}

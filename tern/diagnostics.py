@@ -206,6 +206,19 @@ def _undefined(m, src, *_):
 
 
 HINTS = [
+    (r"superposes \(&\{\.\.\.\} in its body", "a superposition is a set of values at once: only `sup f(...)` "
+                                              "returns them (a list[int], every branch); LANGUAGE.md §35."),
+    (r"is not a sup fn of this file", "mark the function `sup fn` (its body must be in the superposable subset: "
+                                      "ints, let, if / else, return, calls of sup fns); LANGUAGE.md §35."),
+    (r"a sup fn calls only sup fns", "a sup fn is translated into an interaction net: it can call only other sup fns "
+                                     "of the same file (builtins and ordinary functions have no net); write the helper "
+                                     "as a sup fn too."),
+    (r"sup fn .*: only let, assignment, if / else and return", "write the loop as recursion: sup fn f(i, acc) { if i "
+                                                               "== 0 { return acc }; return f(i - 1, acc + i) }."),
+    (r"a superposition &\{\.\.\.\} is only allowed", "superpose a sup fn's argument instead: sup f(&{1, 2, 3}), or "
+                                                     "&{...} inside a sup fn's body."),
+    (r"sup fn .*: every path must end in return", "a sup fn's value is the value of a return: give every if / else "
+                                                  "branch (or the code after it) a return."),
     (r"parallel (sum|min|max).*(float|not defined on)", "parallel reductions combine ints or trits (all / any: "
                                                         "logic); float + is not associative, so float sums are "
                                                         "rejected: sum scaled ints (fixed point), or use a while loop."),

@@ -1,0 +1,174 @@
+# Continuation between the shared physical RunContext and the ABI3 actor
+# executor. The callback sees only a compiled admitted frame and may return
+# one raw Result24 with quarantined bytes. It has no wake or ACK command.
+import actor_provider_run as Run
+import actor_external as ABI
+import actor_stage1_core as Core
+import skill_calls as Calls
+import skill_runtime as S
+
+type Ports = { physical:Run.RunContext,core:Core.Core,calls:Calls.Calls,bank:tensor[int64,1],
+    select:S.Engine,project:S.Engine,correlate:S.Engine,selector:tensor[int64,1],input:tensor[int64,1],rx:int }
+type Raw = { result:tensor[int64,1],bytes:tensor[int8,1] }
+type Poll = { rejected_body:logic,ingress:Option[Run.Completion],revoked:Option[Run.Completion],clock:Run.Completion,consumed:logic,woke:logic }
+
+fn load(path:str,c:Core.Core,calls:Calls.Calls,bank:tensor[int64,1],nonce:tensor[int64,1],tick:tensor[int64,1]) -> Ports {
+    let physical=Run.load(path,c,calls,nonce,tick)
+    let cfg=load_tensor(path+"/application_config.npy","int64",1)
+    assert(len(cfg) == 4 & cfg[0] == 1 & cfg[1] == c.config[3] & cfg[2] == c.config[6] &
+        cfg[3] == c.config[5] & len(bank) == c.config[1]*c.config[6],"provider application profile binding")
+    let rx=physical.config[6]
+    let choose=S.load(path+"/application_select.npy")
+    let project=S.load(path+"/application_project.npy")
+    let correlate=S.load(path+"/application_correlate.npy")
+    assert(choose.inputs == physical.config[8]+c.ns+calls.state_size & len(choose.output) == 15 &
+        project.inputs == 39+rx+c.ns+calls.state_size & len(project.output) == 18+rx & correlate.inputs == 27 &
+        len(correlate.output) == 1,"provider application artifact ABI")
+    return Ports { physical:physical,core:c,calls:calls,bank:bank,select:choose,project:project,correlate:correlate,
+        selector:zeros("int64",[choose.inputs]),input:zeros("int64",[project.inputs]),rx:rx }
+}
+
+fn copy(src:tensor[int64,1],out:tensor[int64,1],start:int) {
+    launch(Core.prefix,(len(src)+32)/64,src,out[start..start+len(src)],len(src))
+}
+
+gpu kernel stage_payload(bytes:buf[int8],dest:buf[int64],length:int64,capacity:int64) group 64 {
+    let i=int64(global_id())
+    if i == 0 { dest[38]=length }
+    if i < capacity {
+        let byte=int64(0)
+        if i < length {
+            byte=int64(bytes[i])
+            if byte < 0 { byte=byte+256 }
+        }
+        dest[39+i]=byte
+    }
+}
+gpu kernel copy_result(decision:buf[int64],bank:buf[int64],width:int64,capacity:int64) group 64 {
+    let i=int64(global_id())
+    if decision[0] == 1 & i < decision[1] {
+        let offset=decision[2]
+        if decision[1] > width | offset < 0 | offset > capacity-decision[1] { gpu_fail(76);return }
+        bank[offset+i]=decision[18+i]
+    }
+}
+
+fn _project(p:Ports,selected:tensor[int64,1],delivery:Run.Delivery) -> logic {
+    let c=p.core
+    let calls=p.calls
+    let ledger=calls.state_size
+    assert(len(delivery.payload) <= p.rx,"protected application span")
+    gpu_batch_begin()
+    copy(selected,p.input,0)
+    copy(delivery.witness,p.input,8)
+    copy(delivery.result,p.input,14)
+    launch(stage_payload,(p.rx+32)/64,delivery.payload,p.input,len(delivery.payload),p.rx)
+    copy(c.control.output[0..c.ns],p.input,39+p.rx)
+    copy(calls.ledger.output[0..ledger],p.input,39+p.rx+c.ns)
+    Core.queue_graph(p.project,p.input)
+    gpu_batch_end()
+    let out=p.project.output
+    if out[0] != 1 { return false }
+
+    # The projection already checked the exact live ledger slot and TOOLWAIT.
+    # This single owner batch publishes the span, closes that logical ticket
+    # once and submits the compiled wake command with the same bound actor.
+    gpu_batch_begin()
+    launch(copy_result,(p.rx+32)/64,out,p.bank,p.rx,len(p.bank))
+    copy(calls.ledger.output[0..ledger],calls.ledger_input,0)
+    copy(out[8..18],calls.ledger_input,ledger)
+    Core.queue_graph(calls.ledger,calls.ledger_input)
+    copy(calls.ledger.output[0..ledger],calls.input,0)
+    Core.queue_event(c,out[3..8],contiguous(calls.ledger.output[1..2]))
+    gpu_batch_end()
+    assert(calls.ledger.output[ledger+3] == 0 & c.control.output[c.ns] == 0,"scoped application commit disagrees")
+    return true
+}
+
+fn _select(p:Ports) {
+    let physical=p.physical
+    let pn=physical.config[8]
+    let ns=p.core.ns
+    gpu_batch_begin()
+    copy(physical.state[0..pn],p.selector,0)
+    copy(p.core.control.output[0..ns],p.selector,pn)
+    copy(p.calls.ledger.output[0..p.calls.state_size],p.selector,pn+ns)
+    Core.queue_graph(p.select,p.selector)
+    gpu_batch_end()
+}
+
+# At most one protected delivery per poll. The ready selection is compiled
+# against live TOOLWAIT and the original logical ticket before physical ACK.
+fn settle(p:Ports,tick:tensor[int64,1]) -> (logic,logic) {
+    _select(p)
+    if p.select.output[0] != 1 { return (false,false) }
+    let selected=Core.snapshot(p.select.output[0..8])
+    let delivery=Run.take_result(p.physical,contiguous(selected[1..7]),tick)
+    return match delivery {
+        None => (false,false),
+        Some(item) => (true,_project(p,selected,item))
+    }
+}
+
+fn _revoke(p:Ports,tick:tensor[int64,1]) -> Option[Run.Completion] {
+    _select(p)
+    if p.select.output[8] != 1 { return None }
+    let scope=Core.snapshot(p.select.output[9..15])
+    let cancelled=Run.cancel_actor(p.physical,scope,tick)
+    Run.acknowledge_cancelled(p.physical,scope,tick)
+    return Some(cancelled)
+}
+
+gpu kernel stage_header(result:buf[int64],bytes:buf[int8],input:buf[int64],length:int64) group 32 {
+    let i=int64(global_id())
+    if i == 0 {
+        input[0]=result[6]
+        input[1]=result[5]
+        input[2]=result[14]
+        input[3]=result[15]
+        input[4]=result[17]
+        input[5]=result[18]
+        input[6]=length
+    }
+    if i < 20 {
+        let byte=int64(0)
+        if i < length {
+            byte=int64(bytes[i])
+            if byte < 0 { byte=byte+256 }
+        }
+        input[7+i]=byte
+    }
+}
+
+fn _header_matches(p:Ports,raw:Raw) -> logic {
+    assert(len(raw.result) == 24 & len(raw.bytes) <= p.rx,"provider quarantine shape")
+    let safe=zeros("int64",[24])
+    let bounded=zeros("int64",[1])
+    let input=zeros("int64",[27])
+    gpu_batch_begin()
+    launch(ABI.ingress_guard,1,raw.result,safe,bounded,24)
+    launch(stage_header,1,safe,raw.bytes,input,len(raw.bytes))
+    Core.queue_graph(p.correlate,input)
+    gpu_batch_end()
+    return bounded[0] == 1 & p.correlate.output[0] == 1
+}
+
+# The owner's bounded poll may queue an admitted request and return immediately.
+# Return physical receipts so the caller can apply explicit close handling.
+fn pump(p:Ports,tick:tensor[int64,1],exchange) -> Poll {
+    let r=p.physical
+    let revoked=_revoke(p,tick)
+    let raw=exchange(Run.take_admitted(r,tick))
+    let rejected=false
+    let arrival:Option[Run.Completion]=None
+    match raw {
+        None => (),
+        Some(item) => {
+            rejected=-_header_matches(p,item)
+            if -rejected { arrival=Some(Run.submit_result(r,item.result,item.bytes,tick)) }
+        }
+    }
+    let clock=Run.advance_clock(r,tick)
+    let outcome=settle(p,tick)
+    return Poll { rejected_body:rejected,ingress:arrival,revoked:revoked,clock:clock,consumed:outcome.0,woke:outcome.1 }
+}

@@ -1,0 +1,17 @@
+{
+  "archive_code_sha256": "a70fb77dc03ac1e4ee5cef3b7734a23fd3863147293aac91553869a20e2f08c3",
+  "exact_archive_restoration": true,
+  "full_inventory_including_manifest_sha256": "e6e28ea656797654a05be8ef7f3d9de114dfc7d5a3f1586a5405783a5864e1c4",
+  "live_serving_switch": false,
+  "native_model_behavior_reexecuted": false,
+  "native_proof_job_sha256": "83b57502468961048b78f8f91cab01daa4f7fc3bc825cce12fcbe96e08c49af0",
+  "native_proof_receipt_sha256": "38dee5fbe3de3552daa9b15acf136796acb99545485491c468aee95f04e1929f",
+  "previous_package_id": "86f3f7a2f1d3fa03c523f97c2bc086c4d2d407af0ba72959267bf4319d70dbff",
+  "qualification": "unqualified-source-snapshot",
+  "quality_promotion": false,
+  "restored_files": 111,
+  "restored_package_id": "d11014699950d7cc764899b32698df0569b3a8310ec19e25270f2f8545fca33e",
+  "retained_native_packages_unchanged": true,
+  "scope": "actual tiny native-produced package archive rollback, no native rerun",
+  "seconds": 0.3331340000149794
+}

@@ -1,0 +1,31 @@
+# The mid-layer toy's exact bounded addition with the combined actor vocabulary
+# and a compiled execution-permission input. The controller provides `live`;
+# all token IDs come from the current region's compiled attention-visible view.
+import wire
+import toolnet
+from wire import w_lin
+from toolnet import tok_feat, eqb, geb, leb, andb, gate_by
+
+fn choose(c: wire.Circuit, flag: int, yes: int, no: int) -> int {
+    return w_lin(c, [(no, 1), (gate_by(c, w_lin(c, [(yes, 1), (no, -1)], 0), flag), 1)], 0)
+}
+let g = toolnet.new_graph(7, ["t0", "t1", "t2", "t3", "t4", "t5", "t6", "live", "token_mode"], [])
+let c = g.c
+let mode = eqb(c, tok_feat(g, "token_mode"), 1)
+let ts: list[int] = []
+for i in 0..6 { push(ts, choose(c, mode, tok_feat(g, format("t{}", i+1)), tok_feat(g, format("t{}", i)))) }
+let phase = w_lin(c, [(mode, 1), (andb(c, [eqb(c, tok_feat(g, "token_mode"), 0), eqb(c, tok_feat(g, "t6"), 3)], []), 1)], 0)
+let a = w_lin(c, [(ts[2], 1)], -23)
+let b = w_lin(c, [(ts[4], 1)], -23)
+let s = w_lin(c, [(a, 1), (b, 1)], 0)
+let book = w_lin(c, [(eqb(c, ts[1], 12), 1),
+                     (eqb(c, ts[1], 13), 1), (eqb(c, ts[1], 14), 1)], 0)
+let valid = andb(c, [eqb(c, tok_feat(g, "live"), 1), phase, eqb(c, ts[0], 0), book,
+                     eqb(c, ts[3], 15), eqb(c, ts[5], 16),
+                     geb(c, a, 0), leb(c, a, 30), geb(c, b, 0), leb(c, b, 30), leb(c, s, 30)], [])
+toolnet.name(g, "valid", valid)
+toolnet.name(g, "sum", gate_by(c, s, valid))
+for j in 0..31 { toolnet.name(g, format("y{}", j), andb(c, [valid, eqb(c, s, j)], [])) }
+toolnet.name(g, "token", gate_by(c, w_lin(c, [(s, 1)], 23), valid))
+let z = w_lin(c, [], 0)
+toolnet.export(toolnet.built(g, "actor_mid_add", 7, 0, 0, [z,z,z,z,z,z,z], z, z), args()[0])

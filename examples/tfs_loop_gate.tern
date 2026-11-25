@@ -1,0 +1,215 @@
+# The always-on loop's judge decision and its ledger (docs/tfs_loop.md), in tern: the part of the loop that decides
+# whether a sleep's checkpoint is kept, and the append-only provenance log, kept out of the Python runner.
+#
+#   tfs_loop_gate pin FILE...                     the SHA-256 of each file ("HEX  FILE" per line)
+#   tfs_loop_gate check PINS                      every "HEX  FILE" line of PINS still matches: "ok N", exit 0; else
+#                                                 "changed FILE" lines and exit 3 (the loop stops)
+#   tfs_loop_gate gate GATES BEFORE AFTER         the gates of GATES (the person's) on two judge reports: one JSON
+#                                                 line {"keep": bool, "gates": [{name, metric, op, limit, before,
+#                                                 after, pass}]}; exit 2 on a malformed file or a missing metric
+#   tfs_loop_gate append LEDGER ENTRY             ENTRY (one JSON object) appended to LEDGER as
+#                                                 {"n": K, "prev": SHA-256 of the previous line, "entry": ...}
+#   tfs_loop_gate verify LEDGER                   the chain re-checked: "ok N HEAD" (HEAD: the last line's SHA-256)
+#
+# GATES: {"gates": [{"name", "metric": "a.b.c" (a path into a report), "op", "limit"}]}. Ops, on the report's
+# values (before: the kept checkpoint's, after: the candidate's):
+#   max       after <= limit            min       after >= limit
+#   drop      before - after <= limit   rise      after - before <= limit
+#   rise_rel  after - before <= limit * |before|
+# Every gate must pass to keep. A metric missing from either report is an error, never a pass; a metric that is
+# null in both (nothing to measure: no questions of that kind) passes, marked "vacuous".
+
+import json
+import sha256
+from json import Json, JNull, JBool, JInt, JFloat, JStr, JArr, JObj
+
+fn die(code, msg) {
+    print("error: " + msg)
+    exit(code)
+    return ()
+}
+
+fn file_hex(p) {
+    return match try_read_bytes(p) {
+        Ok(b) => sha256.hex_bytes(b),
+        Err(e) => "missing"
+    }
+}
+
+fn is_none(o: Option[Json]) -> logic {
+    return match o { Some(x) => false, None => true }
+}
+
+fn lookup(v: Json, path: str) -> Option[Json] {
+    let cur = v
+    for k in split(path, ".") {
+        cur = json.get(cur, k)?
+    }
+    return Some(cur)
+}
+
+fn gate_one(g: Json, before: Json, after: Json) -> Json {
+    let name = unwrap_or(json.as_str(unwrap_or(json.get(g, "name"), JNull)), "?")
+    let metric = unwrap_or(json.as_str(unwrap_or(json.get(g, "metric"), JNull)), "")
+    let op = unwrap_or(json.as_str(unwrap_or(json.get(g, "op"), JNull)), "")
+    let lim = json.as_float(unwrap_or(json.get(g, "limit"), JNull))
+    let ra = lookup(after, metric)
+    let rb = lookup(before, metric)
+    if lim == None { die(2, "gate " + name + ": no limit") }
+    if is_none(ra) { die(2, "gate " + name + ": metric " + metric + " missing from the candidate's report") }
+    if is_none(rb) { die(2, "gate " + name + ": metric " + metric + " missing from the kept report") }
+    # null: nothing to measure (no such questions: e.g. no file outside the targets), in both reports or neither
+    let na = json.is_null(unwrap(ra))
+    let nb = json.is_null(unwrap(rb))
+    if na || nb {
+        if na && nb {
+            return JObj([("name", JStr(name)), ("metric", JStr(metric)), ("op", JStr(op)),
+                         ("limit", JFloat(unwrap(lim))), ("before", JNull), ("after", JNull), ("pass", JBool(true)),
+                         ("vacuous", JBool(true))])
+        }
+        die(2, "gate " + name + ": metric " + metric + " is null in one report only")
+    }
+    let a = json.as_float(unwrap(ra))
+    let b = json.as_float(unwrap(rb))
+    if a == None || b == None { die(2, "gate " + name + ": metric " + metric + " is not a number") }
+    let l = unwrap(lim)
+    let x = unwrap(a)
+    let y = unwrap(b)
+    let ok = false
+    if op == "max" {
+        ok = x <= l
+    } else if op == "min" {
+        ok = x >= l
+    } else if op == "drop" {
+        ok = y - x <= l
+    } else if op == "rise" {
+        ok = x - y <= l
+    } else if op == "rise_rel" {
+        ok = x - y <= l * abs(y)
+    } else {
+        die(2, "gate " + name + ": unknown op " + op)
+    }
+    return JObj([("name", JStr(name)), ("metric", JStr(metric)), ("op", JStr(op)), ("limit", JFloat(l)),
+                 ("before", JFloat(y)), ("after", JFloat(x)), ("pass", JBool(ok))])
+}
+
+fn read_json(p) {
+    return match json.read(p) {
+        Ok(v) => v,
+        Err(e) => {
+            die(2, p + ": " + e)
+            JNull
+        }
+    }
+}
+
+fn cmd_gate(gp, bp, ap) {
+    let gates = read_json(gp)
+    let before = read_json(bp)
+    let after = read_json(ap)
+    let gl = match json.as_list(unwrap_or(json.get(gates, "gates"), JNull)) {
+        Some(l) => l,
+        None => {
+            die(2, gp + ": no gates list")
+            []
+        }
+    }
+    let out = []
+    let keep = true
+    for g in gl {
+        let r = gate_one(g, before, after)
+        push(out, r)
+        if unwrap_or(json.as_bool(unwrap_or(json.get(r, "pass"), JNull)), false) == false { keep = false }
+    }
+    if len(out) == 0 { die(2, gp + ": no gates (an empty judge keeps nothing)") }
+    print(json.dump(JObj([("keep", JBool(keep)), ("gates", JArr(out))])))
+    return ()
+}
+
+fn nonempty_lines(p) {
+    let out = []
+    match try_read_file(p) {
+        Ok(s) => {
+            for l in split(s, "\n") {
+                if len(l) > 0 { push(out, l) }
+            }
+        }
+        Err(e) => {}
+    }
+    return out
+}
+
+fn cmd_append(lp, ep) {
+    let e = match try_read_file(ep) {
+        Ok(s) => trim(s),
+        Err(m) => {
+            die(2, ep + ": " + m)
+            ""
+        }
+    }
+    if contains(e, "\n") { die(2, ep + ": the entry must be one line of JSON") }
+    match json.parse(e) {
+        Ok(v) => {}
+        Err(m) => die(2, ep + ": " + m)
+    }
+    let lines = nonempty_lines(lp)
+    let prev = "0"
+    if len(lines) > 0 { prev = sha256.hex(lines[len(lines) - 1]) }
+    let line = "{\"n\": " + str(len(lines)) + ", \"prev\": \"" + prev + "\", \"entry\": " + e + "}"
+    append_file(lp, line + "\n")
+    print(format("appended {} {}", len(lines), sha256.hex(line)))
+    return ()
+}
+
+fn cmd_verify(lp) {
+    let lines = nonempty_lines(lp)
+    let prev = "0"
+    for i in 0..len(lines) {
+        let v = match json.parse(lines[i]) {
+            Ok(x) => x,
+            Err(m) => {
+                die(3, format("line {}: {}", i, m))
+                JNull
+            }
+        }
+        let n = json.as_int(unwrap_or(json.get(v, "n"), JNull))
+        let p = json.as_str(unwrap_or(json.get(v, "prev"), JNull))
+        if n != Some(i) || p != Some(prev) { die(3, format("line {}: the chain is broken", i)) }
+        prev = sha256.hex(lines[i])
+    }
+    print(format("ok {} {}", len(lines), prev))
+    return ()
+}
+
+fn cmd_check(pp) {
+    let bad = 0
+    let lines = nonempty_lines(pp)
+    for l in lines {
+        let parts = split(l, "  ")
+        if len(parts) != 2 { die(2, "bad pin line: " + l) }
+        if file_hex(parts[1]) != parts[0] {
+            print("changed " + parts[1])
+            bad = bad + 1
+        }
+    }
+    if bad > 0 { exit(3) }
+    print(format("ok {}", len(lines)))
+    return ()
+}
+
+let a = args()
+if len(a) == 0 { die(2, "usage: pin FILE... | check PINS | gate GATES BEFORE AFTER | append LEDGER ENTRY | verify LEDGER") }
+let cmd = a[0]
+if cmd == "pin" {
+    for i in 1..len(a) { print(file_hex(a[i]) + "  " + a[i]) }
+} else if cmd == "check" && len(a) == 2 {
+    cmd_check(a[1])
+} else if cmd == "gate" && len(a) == 4 {
+    cmd_gate(a[1], a[2], a[3])
+} else if cmd == "append" && len(a) == 3 {
+    cmd_append(a[1], a[2])
+} else if cmd == "verify" && len(a) == 2 {
+    cmd_verify(a[1])
+} else {
+    die(2, "unknown command or arguments: " + join(a, " "))
+}

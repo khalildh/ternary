@@ -1,0 +1,7 @@
+{'beta': 0.03, 'dmax': 0.002, 'mean_log10_mse_at_50': -1.1779529269108733, 'diverged': 0}
+{'beta': 0.03, 'dmax': 0.01, 'mean_log10_mse_at_50': 2.6277727967909543, 'diverged': 2}
+{'beta': 0.1, 'dmax': 0.002, 'mean_log10_mse_at_50': -1.374078335089847, 'diverged': 0}
+{'beta': 0.1, 'dmax': 0.01, 'mean_log10_mse_at_50': 2.493970377876931, 'diverged': 8}
+{'beta': 0.3, 'dmax': 0.002, 'mean_log10_mse_at_50': -1.0529558606105176, 'diverged': 0}
+{'beta': 0.3, 'dmax': 0.01, 'mean_log10_mse_at_50': 2.422136649227641, 'diverged': 2}
+selected {'beta': 0.1, 'dmax': 0.002, 'mean_log10_mse_at_50': -1.374078335089847, 'diverged': 0}

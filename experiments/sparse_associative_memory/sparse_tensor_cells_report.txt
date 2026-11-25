@@ -1,0 +1,98 @@
+MATERIALIZED SPARSE TENSOR CELLS: MEMORY AND RECALL
+9 November 2026
+
+What was implemented
+--------------------
+The prior sparse-write probe kept every written edge in a list. This run
+actually aggregated writes by tensor coordinate. Each cell address is a
+flattened uint64 key (six bits per role at width 64), sorted in an array.
+Two cell values were tested:
+
+* Signed additive counter: int32 per occupied coordinate. In-memory array
+  payload is 8-byte address + 4-byte counter = 12 bytes/cell.
+* Clipped trit cell: uint8 flags, positive-write bit and negative-write bit;
+  both set means conflict and reads as zero. Array payload is 8-byte
+  address + 1-byte flags = 9 bytes/cell. Only two bits of that byte carry
+  state. A more tightly packed file could use less, but was not tested.
+
+The addresses were deduplicated, writes to the same address aggregated,
+and the additive counter query was checked against the unaggregated edge
+list. Small 5- and 8-way checks matched in every missing-role direction.
+The query implementation scans occupied cells; a faster search index
+would add memory beyond the payload numbers below.
+
+Measured memory at 1,600 stored associations
+--------------------------------------------
+Width 64, sparsity 5, three independent seeds; averages:
+
+  n   matchings  attempted writes  occupied cells  counter payload  clipped payload
+  5       50          400,000          384,691         4.62 MB          3.46 MB
+  8      250        2,000,000        1,996,820        23.96 MB         17.97 MB
+
+The occupancy is lower than the number of writes because independent
+matchings sometimes select the same coordinate. There were about 37
+positive/negative conflicts among 5-way occupied cells and none in 8-way
+at this load. Thus clipping changed few values. Decoding coordinates into
+a query cache adds about 1.92 MB for 5-way or 15.97 MB for 8-way. A short
+two-repetition construction run had a measured peak process resident size
+of 328 MB on this machine, including Python, sorting and aggregation
+temporaries, both model orders, and working arrays. Payload is not peak RAM.
+
+Actual sparse-cell-loss recovery
+--------------------------------
+After aggregating, 20% of distinct occupied cells were deleted at random.
+The memory then answered clean queries and queries with two of each cue's
+five active positions erased. Three seeds x 64 stored associations = 192
+queries per condition, with the last role missing:
+
+  n   value rule      clean exact    two cue erasures exact
+  5   counter            1.0000              0.9167
+  5   clipped trit       1.0000              0.9271
+  8   counter            1.0000              0.9844
+  8   clipped trit       1.0000              0.9844
+
+The clipped 5-way difference is only two queries out of 192 and is not
+evidence of a general advantage. Cell loss here is applied AFTER
+aggregation: if several writes share an address, losing that address
+removes them together. This is more realistic for sparse tensor-cell
+failure than the earlier independent write-fragment loss test. No parity
+decoder was used; resilience came from redundant matching writes.
+
+Scaling estimate, not a measured 76,800-association run
+------------------------------------------------------
+For independent random associations, the estimated probability one
+specific global tensor cell is touched by one association is
+
+  (5/64)^n * [1 - (1 - 1/5^(n-1))^r],
+
+where r is the number of matchings. Applying this to 76,800 associations
+gives approximate occupied cells and ARRAY PAYLOADS before cell loss:
+
+  n   matchings   occupied cells    counter 12B/cell   clipped 9B/cell
+  5       50       18.3 million         220 MB             165 MB
+  8      250       95.8 million           1.15 GB           863 MB
+
+The same formula predicts 384,645 and 1,996,816 occupied cells at the
+tested 1,600-association load, close to the measured means above. The
+76,800-association storage estimate does not establish recovery accuracy
+at that load. Address arrays, query caches, search indexes, allocation
+overhead, and build-time sorting buffers can add substantially to RAM.
+
+Comparison and interpretation
+-----------------------------
+At 1,600 associations, a full outer-product write would attempt 5 million
+5-way or 625 million 8-way writes, versus 400,000 and 2 million for the
+sparse matching design. A factorized association list can use still less
+memory than this materialized sparse tensor, but must scan associations
+to compute its contraction. In the sparse tensor, address bytes dominate
+clipped trit value bytes, so reducing a cell from a 32-bit counter to a
+two-bit logical state saves 25% in these practical array payloads, not
+16-fold. The clipped rule also loses count magnitudes on collisions.
+
+Reproduction
+------------
+From outputs/ with Python 3.11 and requirements.txt installed:
+
+  .venv/bin/python sparse_tensor_cells.py --output sparse_tensor_cell_results
+
+Results include memory.csv, raw.csv, summary.csv, and config.json.

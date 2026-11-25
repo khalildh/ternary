@@ -1,0 +1,48 @@
+# Shared exact native-event transport for model-driven whole-workflow probes.
+# The compiled package owns binding, tool execution, forced results and Calls.
+import skill_bind_session as Bind
+import skill_calls as Calls
+import tryte_codec as Codec
+
+# Invalid policy proposals become measured failures, never repaired instructions.
+fn decode_frame(frame: list[int], controls: tensor[int8, 1]) -> int {
+    if len(frame) != 5 { return -1 }
+    if (frame[0] != Codec.DATA & frame[0] != Codec.CONTROL) || frame[4] != Codec.END { return -1 }
+    let token = 0
+    let place = 1
+    for i in 1..4 {
+        if frame[i] < Codec.DIGIT || frame[i] >= Codec.DIGIT + 256 { return -1 }
+        token = token + (frame[i] - Codec.DIGIT) * place
+        place = place * 256
+    }
+    if token >= len(controls) { return -1 }
+    if (frame[0] == Codec.CONTROL) != (controls[token] != 0) { return -1 }
+    return token
+}
+fn feed(s: Bind.Session, calls: Calls.Calls, token: int, role: int, enabled: int) {
+    assert(token >= 0 & token < s.native.vocabulary, "workflow native token range")
+    assert(role >= 0 & role <= 3 & enabled >= 0 & enabled <= 1, "workflow provenance range")
+    if role == 1 & enabled == 1 {
+        assert(s.control[0] == 1 & s.control[1] == token, "workflow forced event must come from current compiled arbitration")
+    }
+    Bind.feed_native_event(s, calls, tensor([token], "int64"), tensor([role], "int64"), tensor([enabled], "int64"))
+}
+fn record(s: Bind.Session, calls: Calls.Calls, token: int, role: int,
+          trace: tensor[int64, 2], at: int, positions: list[int]) {
+    trace[at][0] = token
+    trace[at][1] = role
+    trace[at][2] = 1
+    trace[at][3] = s.native.current_owner[0]
+    for j in 0..12 { trace[at][4 + j] = s.event[j] }
+    trace[at][16] = calls.ledger.output[1]
+    trace[at][17] = calls.ledger.output[2]
+    trace[at][18] = s.state[0]
+    trace[at][19] = s.native.route_input[0]
+    trace[at][20] = positions[0]
+    trace[at][21] = positions[1]
+    trace[at][22] = s.control[0]
+    trace[at][23] = s.control[1]
+}
+fn completed(s: Bind.Session, token: int, role: int) -> logic {
+    return role == 0 & token >= 0 & token <= 4 & s.native.current_owner[0] < 0 & s.state[0] == 0
+}

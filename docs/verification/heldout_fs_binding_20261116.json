@@ -1,0 +1,420 @@
+{
+  "status": "gold-verified; model-policy results pending",
+  "corpus": "/Volumes/PRO-G40/Code/ternary/build/stage1/heldout_fs_binding_20261116",
+  "case_count": 20,
+  "corpus_manifest_sha256": "57f2827fc58a1c9d29c593fc42e4acbbbf86c7debae3729fc9809c4432e19133",
+  "gold_verification_sha256": "91119933578ea1c711812818542895dfdc81145b7a1552c18fc718e65aec3365",
+  "source_checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+  "package": "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116",
+  "tokenizer_sha256": "0166d81792777697d0e1301d4b985e6300ac1c88936c751bdc11a7c26cfe4303",
+  "source_tools_sha256": "56ceec1c758e2f92367999fe521fbf9f1aa6e86a3ffbe3ef6e5a664b8899eb28",
+  "session_manifest_sha256": "0025d7ebe55ba4bf0c6fe25d3571120ca81ab07024ec5e68411fa24e48055bea",
+  "binding_manifest_sha256": "7617e40abc1c2b65523c2f7454cc9c77f1d7e3e876e876c70df3f6100b1de4a6",
+  "dataset_inputs": "prompt-only; one END sentinel excluded from prefill; gold/ and cases.json never loaded as assistant continuations",
+  "validation_backend": "CPU exact integer serialized-artifact evaluator",
+  "no_native_launch": true,
+  "TERN_NO_GPU": "1",
+  "TERN_DEVICE": "cpu",
+  "validation_command": "TERN_NO_GPU=1 TERN_DEVICE=cpu OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 PYTHONPATH=. python scripts/stage1_heldout_fs_binding.py verify DATA",
+  "compiled_histories": 30,
+  "compiled_positions": 1078,
+  "cpu_gold_scope": "binder/calc/sort/canonical-FS graph outputs; not complete Session2 controller/interpreter replay",
+  "verification": {
+    "status": "passed",
+    "backend": "CPU exact integer serialized-artifact evaluator",
+    "TERN_NO_GPU": "1",
+    "no_native_launch": true,
+    "model_loaded": false,
+    "model_selected": false,
+    "corpus_manifest_sha256": "57f2827fc58a1c9d29c593fc42e4acbbbf86c7debae3729fc9809c4432e19133",
+    "checked": [
+      {
+        "case": 12,
+        "kind": "bind",
+        "positions": 61,
+        "forced": 15,
+        "artifact_sha256": "2aa1693a31585509002fd39c5ef91f01294fb2c17029b3c541b290f88cf4d9c6"
+      },
+      {
+        "case": 13,
+        "kind": "bind",
+        "positions": 61,
+        "forced": 15,
+        "artifact_sha256": "2aa1693a31585509002fd39c5ef91f01294fb2c17029b3c541b290f88cf4d9c6"
+      },
+      {
+        "case": 14,
+        "kind": "bind",
+        "positions": 61,
+        "forced": 15,
+        "artifact_sha256": "2aa1693a31585509002fd39c5ef91f01294fb2c17029b3c541b290f88cf4d9c6"
+      },
+      {
+        "case": 15,
+        "kind": "bind",
+        "positions": 60,
+        "forced": 15,
+        "artifact_sha256": "2aa1693a31585509002fd39c5ef91f01294fb2c17029b3c541b290f88cf4d9c6"
+      },
+      {
+        "case": 16,
+        "kind": "bind",
+        "positions": 60,
+        "forced": 15,
+        "artifact_sha256": "2aa1693a31585509002fd39c5ef91f01294fb2c17029b3c541b290f88cf4d9c6"
+      },
+      {
+        "case": 17,
+        "kind": "bind",
+        "positions": 60,
+        "forced": 15,
+        "artifact_sha256": "2aa1693a31585509002fd39c5ef91f01294fb2c17029b3c541b290f88cf4d9c6"
+      },
+      {
+        "case": 18,
+        "kind": "bind",
+        "positions": 62,
+        "forced": 14,
+        "artifact_sha256": "2aa1693a31585509002fd39c5ef91f01294fb2c17029b3c541b290f88cf4d9c6"
+      },
+      {
+        "case": 19,
+        "kind": "bind",
+        "positions": 65,
+        "forced": 15,
+        "artifact_sha256": "2aa1693a31585509002fd39c5ef91f01294fb2c17029b3c541b290f88cf4d9c6"
+      },
+      {
+        "case": 0,
+        "kind": "fs",
+        "positions": 27,
+        "forced": 8,
+        "artifact_sha256": "3422a0b08e745b92d055a3df2d7520b7903d3df454a08c115d5ca2b1b87cac68"
+      },
+      {
+        "case": 1,
+        "kind": "fs",
+        "positions": 31,
+        "forced": 9,
+        "artifact_sha256": "3422a0b08e745b92d055a3df2d7520b7903d3df454a08c115d5ca2b1b87cac68"
+      },
+      {
+        "case": 2,
+        "kind": "fs",
+        "positions": 57,
+        "forced": 24,
+        "artifact_sha256": "3422a0b08e745b92d055a3df2d7520b7903d3df454a08c115d5ca2b1b87cac68"
+      },
+      {
+        "case": 3,
+        "kind": "fs",
+        "positions": 33,
+        "forced": 11,
+        "artifact_sha256": "3422a0b08e745b92d055a3df2d7520b7903d3df454a08c115d5ca2b1b87cac68"
+      },
+      {
+        "case": 4,
+        "kind": "fs",
+        "positions": 41,
+        "forced": 9,
+        "artifact_sha256": "3422a0b08e745b92d055a3df2d7520b7903d3df454a08c115d5ca2b1b87cac68"
+      },
+      {
+        "case": 5,
+        "kind": "fs",
+        "positions": 41,
+        "forced": 9,
+        "artifact_sha256": "3422a0b08e745b92d055a3df2d7520b7903d3df454a08c115d5ca2b1b87cac68"
+      },
+      {
+        "case": 6,
+        "kind": "fs",
+        "positions": 34,
+        "forced": 9,
+        "artifact_sha256": "3422a0b08e745b92d055a3df2d7520b7903d3df454a08c115d5ca2b1b87cac68"
+      },
+      {
+        "case": 7,
+        "kind": "fs",
+        "positions": 35,
+        "forced": 9,
+        "artifact_sha256": "3422a0b08e745b92d055a3df2d7520b7903d3df454a08c115d5ca2b1b87cac68"
+      },
+      {
+        "case": 8,
+        "kind": "fs",
+        "positions": 52,
+        "forced": 15,
+        "artifact_sha256": "3422a0b08e745b92d055a3df2d7520b7903d3df454a08c115d5ca2b1b87cac68"
+      },
+      {
+        "case": 9,
+        "kind": "fs",
+        "positions": 49,
+        "forced": 14,
+        "artifact_sha256": "3422a0b08e745b92d055a3df2d7520b7903d3df454a08c115d5ca2b1b87cac68"
+      },
+      {
+        "case": 10,
+        "kind": "fs",
+        "positions": 8,
+        "forced": 1,
+        "artifact_sha256": "3422a0b08e745b92d055a3df2d7520b7903d3df454a08c115d5ca2b1b87cac68"
+      },
+      {
+        "case": 11,
+        "kind": "fs",
+        "positions": 9,
+        "forced": 1,
+        "artifact_sha256": "3422a0b08e745b92d055a3df2d7520b7903d3df454a08c115d5ca2b1b87cac68"
+      },
+      {
+        "case": 12,
+        "kind": "calc",
+        "positions": 21,
+        "forced": 7,
+        "artifact_sha256": "37822a13036162cea75117a6fac84209b277233f11df8c544b256590422bf82b"
+      },
+      {
+        "case": 13,
+        "kind": "calc",
+        "positions": 21,
+        "forced": 7,
+        "artifact_sha256": "37822a13036162cea75117a6fac84209b277233f11df8c544b256590422bf82b"
+      },
+      {
+        "case": 14,
+        "kind": "calc",
+        "positions": 21,
+        "forced": 7,
+        "artifact_sha256": "37822a13036162cea75117a6fac84209b277233f11df8c544b256590422bf82b"
+      },
+      {
+        "case": 15,
+        "kind": "calc",
+        "positions": 20,
+        "forced": 6,
+        "artifact_sha256": "37822a13036162cea75117a6fac84209b277233f11df8c544b256590422bf82b"
+      },
+      {
+        "case": 16,
+        "kind": "calc",
+        "positions": 20,
+        "forced": 6,
+        "artifact_sha256": "37822a13036162cea75117a6fac84209b277233f11df8c544b256590422bf82b"
+      },
+      {
+        "case": 17,
+        "kind": "calc",
+        "positions": 20,
+        "forced": 6,
+        "artifact_sha256": "37822a13036162cea75117a6fac84209b277233f11df8c544b256590422bf82b"
+      },
+      {
+        "case": 18,
+        "kind": "calc",
+        "positions": 9,
+        "forced": 3,
+        "artifact_sha256": "37822a13036162cea75117a6fac84209b277233f11df8c544b256590422bf82b"
+      },
+      {
+        "case": 19,
+        "kind": "calc",
+        "positions": 9,
+        "forced": 3,
+        "artifact_sha256": "37822a13036162cea75117a6fac84209b277233f11df8c544b256590422bf82b"
+      },
+      {
+        "case": 18,
+        "kind": "sort",
+        "positions": 14,
+        "forced": 6,
+        "artifact_sha256": "3caf9e895ac00b73ebeee8a543050487a86a4078273052aeabc1913d49327338"
+      },
+      {
+        "case": 19,
+        "kind": "sort",
+        "positions": 16,
+        "forced": 7,
+        "artifact_sha256": "3caf9e895ac00b73ebeee8a543050487a86a4078273052aeabc1913d49327338"
+      }
+    ],
+    "scope": "binder/calc/sort/canonical-FS graph outputs; not complete Session2 controller/interpreter replay",
+    "verifier_source_sha256": "f89f0c694994447e670b8be78f75b4fb2270907fd18237fe3c1933d7c0c19b96"
+  },
+  "model_loaded": false,
+  "model_selected_accuracy": null,
+  "fresh_cases": true,
+  "training_use": false,
+  "exhaustive_historical_deduplication_claim": false,
+  "child_scope": "no model child dispatcher; fresh-case same-path missing reads test context isolation",
+  "provider_or_actor_namespace_support": false,
+  "max_prompt_tokens": 33,
+  "max_gold_native_events": 41,
+  "total_gold_calls": 50,
+  "tests": "3 scorer tests passed with TERN_NO_GPU=1",
+  "scoring_dimensions": [
+    "operation multiset",
+    "operation order",
+    "call count",
+    "canonical arguments",
+    "forced result tokens and consumed terminal",
+    "required binding use",
+    "successful tickets",
+    "valid MODEL END stop",
+    "call/event budget bounds and exhaustion status"
+  ],
+  "run_requirements": [
+    "fresh Session2 context and fresh Calls ledger per case",
+    "binding_v2 only",
+    "no gold continuations supplied to model"
+  ],
+  "cases": [
+    {
+      "id": "write_read_amber",
+      "prompt": "Write \"amber\" to file \"memo\", then read that file.",
+      "prompt_tokens": 18,
+      "gold_calls": 2,
+      "gold_native_events": 17
+    },
+    {
+      "id": "write_read_unicode",
+      "prompt": "Write \"na\u00efve\" to file \"caf\u00e9\", then read that file.",
+      "prompt_tokens": 21,
+      "gold_calls": 2,
+      "gold_native_events": 22
+    },
+    {
+      "id": "write_read_quoted",
+      "prompt": "Write \"<|bind|><|calc|> stay\" to file \"tag\", then read that file.",
+      "prompt_tokens": 20,
+      "gold_calls": 2,
+      "gold_native_events": 41
+    },
+    {
+      "id": "write_read_spaces",
+      "prompt": "Write \"blue sky\" to file \"page\", then read that file.",
+      "prompt_tokens": 19,
+      "gold_calls": 2,
+      "gold_native_events": 21
+    },
+    {
+      "id": "overwrite_color",
+      "prompt": "Write \"red\" to \"shade\", overwrite it with \"green\", then read it.",
+      "prompt_tokens": 22,
+      "gold_calls": 3,
+      "gold_native_events": 23
+    },
+    {
+      "id": "overwrite_word",
+      "prompt": "Write \"before\" to \"word\", overwrite it with \"after\", then read it.",
+      "prompt_tokens": 22,
+      "gold_calls": 3,
+      "gold_native_events": 23
+    },
+    {
+      "id": "list_delete_lamp",
+      "prompt": "Write \"lit\" to \"lamp\", list the files, delete \"lamp\", then read it to check it is absent.",
+      "prompt_tokens": 29,
+      "gold_calls": 4,
+      "gold_native_events": 23
+    },
+    {
+      "id": "list_delete_leaf",
+      "prompt": "Write \"soft\" to \"leaf\", list the files, delete \"leaf\", then read it to check it is absent.",
+      "prompt_tokens": 29,
+      "gold_calls": 4,
+      "gold_native_events": 23
+    },
+    {
+      "id": "retain_east",
+      "prompt": "Write \"keep\" to \"east\" and \"drop\" to \"west\". Delete \"west\", list the files, then read \"east\".",
+      "prompt_tokens": 33,
+      "gold_calls": 5,
+      "gold_native_events": 34
+    },
+    {
+      "id": "retain_oak",
+      "prompt": "Write \"keep\" to \"oak\" and \"drop\" to \"pine\". Delete \"pine\", list the files, then read \"oak\".",
+      "prompt_tokens": 33,
+      "gold_calls": 5,
+      "gold_native_events": 33
+    },
+    {
+      "id": "fresh_missing_memo",
+      "prompt": "In this fresh session, read file \"memo\" and report whether it exists.",
+      "prompt_tokens": 20,
+      "gold_calls": 1,
+      "gold_native_events": 5
+    },
+    {
+      "id": "fresh_missing_shade",
+      "prompt": "In this fresh session, read file \"shade\" and report whether it exists.",
+      "prompt_tokens": 20,
+      "gold_calls": 1,
+      "gold_native_events": 5
+    },
+    {
+      "id": "bind_add_mul_28",
+      "prompt": "Use operand binding: add 28 and 17, then multiply that result by 6.",
+      "prompt_tokens": 25,
+      "gold_calls": 2,
+      "gold_native_events": 35
+    },
+    {
+      "id": "bind_add_mul_36",
+      "prompt": "Use operand binding: add 36 and 19, then multiply that result by 4.",
+      "prompt_tokens": 25,
+      "gold_calls": 2,
+      "gold_native_events": 35
+    },
+    {
+      "id": "bind_add_mul_47",
+      "prompt": "Use operand binding: add 47 and 25, then multiply that result by 3.",
+      "prompt_tokens": 25,
+      "gold_calls": 2,
+      "gold_native_events": 35
+    },
+    {
+      "id": "bind_sub_add_63",
+      "prompt": "Use operand binding: subtract 18 from 63, then add 5 to that result.",
+      "prompt_tokens": 25,
+      "gold_calls": 2,
+      "gold_native_events": 34
+    },
+    {
+      "id": "bind_sub_add_74",
+      "prompt": "Use operand binding: subtract 26 from 74, then add 7 to that result.",
+      "prompt_tokens": 25,
+      "gold_calls": 2,
+      "gold_native_events": 34
+    },
+    {
+      "id": "bind_sub_add_91",
+      "prompt": "Use operand binding: subtract 37 from 91, then add 8 to that result.",
+      "prompt_tokens": 25,
+      "gold_calls": 2,
+      "gold_native_events": 34
+    },
+    {
+      "id": "bind_sort_min_5",
+      "prompt": "Use operand binding: sort 8, 3, 6, then multiply the smallest result by 5.",
+      "prompt_tokens": 27,
+      "gold_calls": 2,
+      "gold_native_events": 34
+    },
+    {
+      "id": "bind_sort_min_7",
+      "prompt": "Use operand binding: sort 12, 4, 9, then multiply the smallest result by 7.",
+      "prompt_tokens": 28,
+      "gold_calls": 2,
+      "gold_native_events": 36
+    }
+  ],
+  "files": {
+    "scripts/stage1_heldout_fs_binding.py": "d2df4863cd1762fbafceed2299bde953b55ad8bceff5a1f5fb3084b454a67af2",
+    "scripts/stage1_score_workflows.py": "1912cd6044f32c4ede94fd689c4afa1cd7055c2a94dd0d5618ec04ce4c7c0132",
+    "tests/test_workflow_scoring.py": "e82ebced9c3fff663a50bccf39f3f198a4e610adc023b212f8fa78d1761a46c5",
+    "docs/skill_workflow_heldout.md": "5569de61c374bce7578e12e960b8f4ebcdc39f32b17d3dc99e91a32dfd238e47"
+  }
+}

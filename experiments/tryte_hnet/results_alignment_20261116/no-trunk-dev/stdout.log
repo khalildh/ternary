@@ -1,0 +1,8 @@
+doc=32 bytes=2040 byte_nll=7302.977933606698 control_nll=0.0 chunks=308 symbols=2040 exact_events=0 seconds=0.261811
+doc=33 bytes=204 byte_nll=843.8808687426006 control_nll=94.42762339121657 chunks=119 symbols=476 exact_events=0 seconds=0.066618
+doc=34 bytes=2039 byte_nll=7722.035269413578 control_nll=0.0 chunks=359 symbols=2039 exact_events=0 seconds=0.269651
+doc=35 bytes=1124 byte_nll=4304.446808313069 control_nll=0.0 chunks=141 symbols=1124 exact_events=0 seconds=0.134435
+doc=36 bytes=2044 byte_nll=7455.979034951306 control_nll=0.0 chunks=283 symbols=2044 exact_events=0 seconds=0.249185
+doc=37 bytes=661 byte_nll=2193.1598629512723 control_nll=0.0 chunks=96 symbols=661 exact_events=0 seconds=0.084771
+doc=38 bytes=586 byte_nll=2438.318276580126 control_nll=0.0 chunks=98 symbols=586 exact_events=0 seconds=0.074733
+doc=39 bytes=364 byte_nll=1469.4646166333625 control_nll=0.0 chunks=57 symbols=364 exact_events=0 seconds=0.045514

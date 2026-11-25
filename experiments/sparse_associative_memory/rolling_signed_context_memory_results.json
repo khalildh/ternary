@@ -1,0 +1,402 @@
+{
+  "method": "one fixed-width rolling positional sum plus a fixed-window signed clipped-cubic residual and sparse signed Hebbian next-token memory",
+  "tokenizer": "openai-community/gpt2",
+  "tokenizer_revision": "607a30d783dfa663caf39e06633721c8d4cfcd7e",
+  "width": 64,
+  "active_trits_per_token": 5,
+  "recent_window": 2,
+  "rotation": 17,
+  "recurrence": "base_t=roll(base_(t-1),17)+code(token_t); context=(base_t+recent_signed_residual)/sqrt(t)",
+  "validation": [
+    {
+      "seed": 20261109,
+      "top_one": 0,
+      "top_three": 5,
+      "cases": [
+        {
+          "heldout_sentence": "the red fox runs",
+          "context": "the red fox",
+          "target": " runs",
+          "target_rank": 3,
+          "top_five": [
+            " jumps",
+            " hides",
+            " runs",
+            " hops",
+            " clever"
+          ]
+        },
+        {
+          "heldout_sentence": "the gray fox runs",
+          "context": "the gray fox",
+          "target": " runs",
+          "target_rank": 3,
+          "top_five": [
+            " jumps",
+            " hides",
+            " runs",
+            " hops",
+            " clever"
+          ]
+        },
+        {
+          "heldout_sentence": "the quick fox jumps",
+          "context": "the quick fox",
+          "target": " jumps",
+          "target_rank": 4,
+          "top_five": [
+            " runs",
+            " hides",
+            " hops",
+            " jumps",
+            " clever"
+          ]
+        },
+        {
+          "heldout_sentence": "the clever fox hides",
+          "context": "the clever fox",
+          "target": " hides",
+          "target_rank": 4,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hops",
+            " hides",
+            " shines"
+          ]
+        },
+        {
+          "heldout_sentence": "the red wolf runs",
+          "context": "the red wolf",
+          "target": " runs",
+          "target_rank": 3,
+          "top_five": [
+            " hides",
+            " jumps",
+            " runs",
+            " hops",
+            " red"
+          ]
+        },
+        {
+          "heldout_sentence": "the gray wolf runs",
+          "context": "the gray wolf",
+          "target": " runs",
+          "target_rank": 3,
+          "top_five": [
+            " jumps",
+            " hides",
+            " runs",
+            " hops",
+            " gray"
+          ]
+        },
+        {
+          "heldout_sentence": "the quick wolf jumps",
+          "context": "the quick wolf",
+          "target": " jumps",
+          "target_rank": 4,
+          "top_five": [
+            " hides",
+            " runs",
+            " hops",
+            " jumps",
+            " quick"
+          ]
+        },
+        {
+          "heldout_sentence": "the clever wolf hides",
+          "context": "the clever wolf",
+          "target": " hides",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " hops",
+            " clever"
+          ]
+        }
+      ]
+    },
+    {
+      "seed": 20261110,
+      "top_one": 4,
+      "top_three": 6,
+      "cases": [
+        {
+          "heldout_sentence": "the red fox runs",
+          "context": "the red fox",
+          "target": " runs",
+          "target_rank": 1,
+          "top_five": [
+            " runs",
+            " jumps",
+            "ows",
+            " hides",
+            " shines"
+          ]
+        },
+        {
+          "heldout_sentence": "the gray fox runs",
+          "context": "the gray fox",
+          "target": " runs",
+          "target_rank": 1,
+          "top_five": [
+            " runs",
+            " hides",
+            " jumps",
+            "ows",
+            " shines"
+          ]
+        },
+        {
+          "heldout_sentence": "the quick fox jumps",
+          "context": "the quick fox",
+          "target": " jumps",
+          "target_rank": 2,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            "ows",
+            " shines"
+          ]
+        },
+        {
+          "heldout_sentence": "the clever fox hides",
+          "context": "the clever fox",
+          "target": " hides",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            "ows",
+            " shines"
+          ]
+        },
+        {
+          "heldout_sentence": "the red wolf runs",
+          "context": "the red wolf",
+          "target": " runs",
+          "target_rank": 1,
+          "top_five": [
+            " runs",
+            " jumps",
+            "ows",
+            " hides",
+            " shines"
+          ]
+        },
+        {
+          "heldout_sentence": "the gray wolf runs",
+          "context": "the gray wolf",
+          "target": " runs",
+          "target_rank": 1,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            "ows",
+            "re"
+          ]
+        },
+        {
+          "heldout_sentence": "the quick wolf jumps",
+          "context": "the quick wolf",
+          "target": " jumps",
+          "target_rank": 4,
+          "top_five": [
+            " runs",
+            " hides",
+            "ows",
+            " jumps",
+            " hops"
+          ]
+        },
+        {
+          "heldout_sentence": "the clever wolf hides",
+          "context": "the clever wolf",
+          "target": " hides",
+          "target_rank": 4,
+          "top_five": [
+            " runs",
+            " jumps",
+            "ows",
+            " hides",
+            " shines"
+          ]
+        }
+      ]
+    },
+    {
+      "seed": 20261111,
+      "top_one": 4,
+      "top_three": 8,
+      "cases": [
+        {
+          "heldout_sentence": "the red fox runs",
+          "context": "the red fox",
+          "target": " runs",
+          "target_rank": 1,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            "ows",
+            " quick"
+          ]
+        },
+        {
+          "heldout_sentence": "the gray fox runs",
+          "context": "the gray fox",
+          "target": " runs",
+          "target_rank": 1,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            "ows",
+            " quick"
+          ]
+        },
+        {
+          "heldout_sentence": "the quick fox jumps",
+          "context": "the quick fox",
+          "target": " jumps",
+          "target_rank": 2,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " wolf",
+            " fox"
+          ]
+        },
+        {
+          "heldout_sentence": "the clever fox hides",
+          "context": "the clever fox",
+          "target": " hides",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " shines",
+            " quick"
+          ]
+        },
+        {
+          "heldout_sentence": "the red wolf runs",
+          "context": "the red wolf",
+          "target": " runs",
+          "target_rank": 1,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " quick",
+            " red"
+          ]
+        },
+        {
+          "heldout_sentence": "the gray wolf runs",
+          "context": "the gray wolf",
+          "target": " runs",
+          "target_rank": 1,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " quick",
+            " red"
+          ]
+        },
+        {
+          "heldout_sentence": "the quick wolf jumps",
+          "context": "the quick wolf",
+          "target": " jumps",
+          "target_rank": 2,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            "ows",
+            " shines"
+          ]
+        },
+        {
+          "heldout_sentence": "the clever wolf hides",
+          "context": "the clever wolf",
+          "target": " hides",
+          "target_rank": 3,
+          "top_five": [
+            " runs",
+            " jumps",
+            " hides",
+            " shines",
+            " quick"
+          ]
+        }
+      ]
+    }
+  ],
+  "timing": {
+    "seed": 20261109,
+    "steps_per_rolling_timing": 200,
+    "repetitions": 3,
+    "sparse_memory_cells": 772,
+    "estimated_packed_memory_bytes": 9264,
+    "token_codebook_bytes": 1536,
+    "position_rotation_period": 64,
+    "by_context_length": [
+      {
+        "initial_context_tokens": 16,
+        "rolling_prediction_ms": 0.21677,
+        "full_scan_prediction_ms": 0.27233,
+        "incremental_vs_scan_max_abs_error": 0.0,
+        "rolling_state_bytes": 512,
+        "nonzero_rolling_state_positions": 44,
+        "context_vector_l2": 2.1794
+      },
+      {
+        "initial_context_tokens": 64,
+        "rolling_prediction_ms": 0.21121,
+        "full_scan_prediction_ms": 0.556,
+        "incremental_vs_scan_max_abs_error": 0.0,
+        "rolling_state_bytes": 512,
+        "nonzero_rolling_state_positions": 50,
+        "context_vector_l2": 1.8792
+      },
+      {
+        "initial_context_tokens": 256,
+        "rolling_prediction_ms": 0.21658,
+        "full_scan_prediction_ms": 1.45475,
+        "incremental_vs_scan_max_abs_error": 0.0,
+        "rolling_state_bytes": 512,
+        "nonzero_rolling_state_positions": 61,
+        "context_vector_l2": 2.6649
+      },
+      {
+        "initial_context_tokens": 1024,
+        "rolling_prediction_ms": 0.22011,
+        "full_scan_prediction_ms": 4.64463,
+        "incremental_vs_scan_max_abs_error": 0.0,
+        "rolling_state_bytes": 512,
+        "nonzero_rolling_state_positions": 62,
+        "context_vector_l2": 5.1715
+      },
+      {
+        "initial_context_tokens": 4096,
+        "rolling_prediction_ms": 0.20679,
+        "full_scan_prediction_ms": 18.49867,
+        "incremental_vs_scan_max_abs_error": 0.0,
+        "rolling_state_bytes": 512,
+        "nonzero_rolling_state_positions": 62,
+        "context_vector_l2": 10.3274
+      }
+    ]
+  },
+  "limitations": "Only the baseline history is maintained exactly in fixed width. The signed cubic adjustment reads a fixed recent window. Position rotations repeat after the reported period, and the fixed-size state loses distinctions in long contexts. Timing is local Python/NumPy and not a hardware-optimized benchmark. The corpus is tiny and patterned; long-context prediction quality was not established."
+}

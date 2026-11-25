@@ -1,0 +1,171 @@
+# Native RunContext ports. No actor scheduling or protocol/application parsing.
+# Only bounded published descriptors are read on the host. RX bytes stay in
+# quarantine until the compiled live-ticket/correlation gate accepts Result24.
+import actor_external as ABI
+import actor_external_ingress as Ingress
+import actor_stage1_core as Core
+import skill_calls as Calls
+import skill_runtime as S
+
+type RunContext = { gate:S.Engine,validator:S.Engine,state:tensor[int64,1],input:tensor[int64,1],
+    core:tensor[int64,1],logical:tensor[int64,1],capacities:tensor[int64,1],config:tensor[int64,1],
+    tx:tensor[int8,1],rx:tensor[int8,1],outbox:tensor[int64,1],ns:int,actors:int,slots:int,tail:int }
+type Admitted = { intent:tensor[int64,1],payload:tensor[int8,1] }
+type Delivery = { witness:tensor[int64,1],result:tensor[int64,1],payload:tensor[int8,1] }
+type Completion = { accepted:tensor[int64,1],notify:tensor[int64,1],cancel:tensor[int64,1],close:tensor[int64,1] }
+
+gpu kernel bind_raw(intent:buf[int64],result:buf[int64],tick:buf[int64],capacity:buf[int64],out:buf[int64]) group 128 {
+    let i=global_id()
+    if i < 32 { out[i]=intent[i] }
+    if i < 24 { out[32+i]=result[i] }
+    if i == 0 { out[56]=tick[0] }
+    if i < 8 { out[57+i]=capacity[i] }
+}
+gpu kernel bind_state(state:buf[int64],fields:buf[int64],verdict:buf[int64],safe_scope:buf[int64],scope_ok:buf[int64],
+    core:buf[int64],logical:buf[int64],out:buf[int64],sizes:buf[int64],event:int64,count:int64) group 64 {
+    let i=int64(global_id())
+    let n=sizes[7];let ns=sizes[9];let ls=sizes[10]
+    if i < n { out[i]=state[i] }
+    if i < 65 { out[n+i]=fields[i] }
+    if i < 2 { out[n+65+i]=verdict[i] }
+    if i == 0 {
+        out[n+67]=-1
+        if scope_ok[0] == 1 & verdict[2] != 4 & verdict[3] != 4 { out[n+67]=event }
+        out[n+74]=count
+    }
+    if i < 6 { out[n+68+i]=safe_scope[i] }
+    if i < ns { out[n+75+i]=core[i] }
+    if i < ls { out[n+75+ns+i]=logical[i] }
+}
+gpu kernel copy_tx(desc:buf[int64],src:buf[int8],dst:buf[int8],count:int64,capacity:int64) group 64 {
+    let i=int64(global_id())
+    if desc[1] == 1 & i < count {
+        let offset=desc[12]
+        if desc[13] != count | offset < 0 | offset > capacity-count { gpu_fail(76);return }
+        dst[offset+i]=src[i]
+    }
+}
+gpu kernel copy_rx(desc:buf[int64],src:buf[int8],dst:buf[int8],count:int64,capacity:int64) group 64 {
+    let i=int64(global_id())
+    if desc[0] == 1 & i < count {
+        let offset=desc[1]
+        if desc[2] != count | offset < 0 | offset > capacity-count { gpu_fail(76);return }
+        dst[offset+i]=src[i]
+    }
+}
+gpu kernel drain(outbox:buf[int64]) group 32 {
+    let i=global_id()
+    if i < 32 { outbox[i]=0 }
+}
+gpu kernel set_nonce(intent:buf[int64],nonce:buf[int64]) group 4 {
+    let i=global_id()
+    if i < 4 { intent[24+i]=nonce[i] }
+}
+
+fn _step(r:RunContext,intent:tensor[int64,1],result:tensor[int64,1],event:int,scope:tensor[int64,1],count:int,tick:tensor[int64,1]) -> tensor[int64,1] {
+    assert(len(intent) == 32 & len(result) == 24 & len(scope) == 6 & len(tick) == 1,"provider port shapes")
+    let raw=zeros("int64",[65]);let safe_scope=zeros("int64",[6]);let scope_ok=zeros("int64",[1])
+    gpu_batch_begin()
+    launch(bind_raw,1,intent,result,tick,r.capacities,raw)
+    launch(ABI.ingress_guard,1,scope,safe_scope,scope_ok,6)
+    gpu_batch_end()
+    let valid=Ingress.validate(r.validator,raw)
+    let width=max(r.ns,max(r.config[9],r.config[10]))
+    gpu_batch_begin()
+    launch(bind_state,(width+32)/64,r.state,valid.fields,valid.verdict,safe_scope,scope_ok,
+        r.core,r.logical,r.input,r.config,event,count)
+    Core.queue_graph(r.gate,r.input)
+    launch(Core.prefix,(r.ns+32)/64,r.gate.output,r.state,r.ns)
+    gpu_batch_end()
+    return r.gate.output
+}
+fn load(path:str,c:Core.Core,calls:Calls.Calls,nonce:tensor[int64,1],tick:tensor[int64,1]) -> RunContext {
+    let cfg=load_tensor(path+"/config.npy","int64",1)
+    assert(len(cfg) == 11 & cfg[0] == 1 & cfg[1] == c.config[1] & cfg[2] == c.config[2] & cfg[3] == c.config[9] &
+        cfg[9] == c.ns & cfg[10] == calls.state_size & len(nonce) == 4,"provider context profile binding")
+    let gate=S.load(path+"/context.npy");let validator=S.load(path+"/validator.npy")
+    let n=cfg[7];let actors=cfg[1];let slots=cfg[4];let tail=n+35+actors+slots
+    assert(cfg[8] == 7+58*slots & n > cfg[8] & gate.inputs == n+75+c.ns+calls.state_size &
+        len(gate.output) == tail+34+slots & validator.inputs == 65 & len(validator.output) == 4,"provider artifact ABI")
+    let tx=actors*cfg[5];let rx=actors*cfg[6]
+    let r=RunContext { gate:gate,validator:validator,state:zeros("int64",[n]),input:zeros("int64",[gate.inputs]),
+        core:c.control.output,logical:calls.ledger.output,capacities:tensor([tx,rx,0,0,0,0,0,0],"int64"),config:cfg,
+        tx:zeros("int8",[tx]),rx:zeros("int8",[rx]),outbox:zeros("int64",[32]),ns:n,actors:actors,slots:slots,tail:tail }
+    let init=ABI.empty_intent()
+    launch(set_nonce,1,init,nonce)
+    let result=_step(r,init,ABI.empty_result(),0,zeros("int64",[6]),0,tick)
+    assert(result[0] == 1,"provider initialization/physical ingress refused")
+    return r
+}
+
+# Called by the compiled provider producer, not the physical bridge. Nothing
+# from an earlier exported admission grants a new issue in another context.
+fn issue(r:RunContext,intent:tensor[int64,1],bytes:tensor[int8,1],tick:tensor[int64,1]) -> logic {
+    assert(r.outbox[1] == 0,"drain completed admitted-intent port first")
+    assert(len(bytes) <= r.config[5],"provider TX staging bound")
+    let out=_step(r,intent,ABI.empty_result(),1,zeros("int64",[6]),len(bytes),tick)
+    let admitted=contiguous(out[r.ns..r.ns+32])
+    gpu_batch_begin()
+    if len(bytes) > 0 { launch(copy_tx,(len(bytes)+32)/64,admitted,bytes,r.tx,len(bytes),len(r.tx)) }
+    launch(Core.prefix,1,admitted,r.outbox,32)
+    gpu_batch_end()
+    return r.outbox[1] == 1
+}
+fn take_admitted(r:RunContext,tick:tensor[int64,1]) -> Option[Admitted] {
+    if r.outbox[1] != 1 { return None }
+    # The outbox carries identity, not authority. A cancellation or expiry
+    # between issue and the mechanical drain must prevent physical dispatch.
+    let scope=tensor([r.outbox[3],r.outbox[4],r.outbox[7],r.outbox[5],r.outbox[6],r.outbox[2]],"int64")
+    let out=_step(r,ABI.empty_intent(),ABI.empty_result(),7,scope,0,tick)
+    let frame=Core.snapshot(out[r.ns..r.ns+32])
+    launch(drain,1,r.outbox)
+    if frame[1] != 1 { return None }
+    let start=frame[12];let length=frame[13]
+    assert(start >= 0 & length >= 0 & start+length <= len(r.tx),"published TX span")
+    let payload=zeros("int8",[length])
+    if length > 0 { assign(payload,r.tx[start..start+length]) }
+    return Some(Admitted { intent:frame,payload:payload })
+}
+fn _completion(r:RunContext,out:tensor[int64,1]) -> Completion {
+    return Completion { accepted:Core.snapshot(out[r.ns+32..r.ns+33]),
+        notify:Core.snapshot(out[r.ns+33..r.ns+33+r.actors]),
+        cancel:Core.snapshot(out[r.ns+33+r.actors..r.ns+33+r.actors+r.slots]),
+        close:Core.snapshot(out[r.tail+34..r.tail+34+r.slots]) }
+}
+fn submit_result(r:RunContext,raw:tensor[int64,1],quarantine:tensor[int8,1],tick:tensor[int64,1]) -> Completion {
+    assert(len(quarantine) <= r.config[6],"provider RX quarantine bound")
+    let out=_step(r,ABI.empty_intent(),raw,2,zeros("int64",[6]),len(quarantine),tick)
+    if len(quarantine) > 0 {
+        launch(copy_rx,(len(quarantine)+32)/64,out[r.tail..r.tail+3],quarantine,r.rx,len(quarantine),len(r.rx))
+    }
+    return _completion(r,out)
+}
+fn advance_clock(r:RunContext,tick:tensor[int64,1]) -> Completion {
+    let out=_step(r,ABI.empty_intent(),ABI.empty_result(),3,zeros("int64",[6]),0,tick)
+    return _completion(r,out)
+}
+# Scope comes from the compiled lifecycle/continuation descriptor, never the
+# host transport. A terminal actor cannot view or publish a physical result.
+fn cancel_actor(r:RunContext,scope:tensor[int64,1],tick:tensor[int64,1]) -> Completion {
+    let out=_step(r,ABI.empty_intent(),ABI.empty_result(),4,scope,0,tick)
+    return _completion(r,out)
+}
+fn acknowledge_cancelled(r:RunContext,scope:tensor[int64,1],tick:tensor[int64,1]) {
+    let out=_step(r,ABI.empty_intent(),ABI.empty_result(),5,scope,0,tick)
+}
+# Opaque protected copy followed by physical ACK. This does not close a logical
+# call, format an application result, advance a parser, or wake an actor.
+fn take_result(r:RunContext,scope:tensor[int64,1],tick:tensor[int64,1]) -> Option[Delivery] {
+    let out=_step(r,ABI.empty_intent(),ABI.empty_result(),6,scope,0,tick)
+    let view=Core.snapshot(out[r.tail+3..r.tail+34])
+    if view[0] != 1 { return None }
+    let start=view[17];let length=view[18]
+    assert(start >= 0 & length >= 0 & start+length <= len(r.rx),"protected RX view")
+    let bytes=zeros("int8",[length])
+    if length > 0 { assign(bytes,r.rx[start..start+length]) }
+    let saved_scope=Core.snapshot(view[1..7])
+    let result=Core.snapshot(view[7..31])
+    let ack=_step(r,ABI.empty_intent(),ABI.empty_result(),5,saved_scope,0,tick)
+    assert(ack[r.tail-2] == 0,"protected delivery ACK failed")
+    return Some(Delivery { witness:saved_scope,result:result,payload:bytes })
+}

@@ -2821,6 +2821,43 @@ static inline int32x4_t sdot16(int32x4_t s, int8x16_t u, int8x16_t v) {
 
 // D[c * La + j] = dot(X_j, Y_c) over K for nc columns Y_c and La limb rows X_j (X_j = X + j K):
 // each column chunk is loaded once for all limbs. nc and La are constants at the call sites.
+#if defined(__wasm_simd128__)
+// WebAssembly (docs/wasm.md): its own SIMD, not NEON's through SIMDe (which emulated vpadalq lane by lane and was a
+// third of a training step's time): the int8 lanes widened to int16, multiplied and summed in pairs into int32 by
+// i32x4.dot_i16x8, all exact. Per 16 bytes an int32 lane takes 4 products of at most 2^14, so the 65,536-element
+// chunks keep it below 2^30, as the NEON version's. (No relaxed SIMD: its int8 dot may differ between machines.)
+#include <wasm_simd128.h>
+static inline __attribute__((always_inline)) void sdot_cols(const int8_t *X, int64_t K, const int La, const int nc,
+                                                             const int8_t *const *Y, int64_t *D) {
+    for (int i = 0; i < nc * La; i++) D[i] = 0;
+    int64_t k = 0;
+    while (k < K) {
+        int64_t k1 = K - k > 65536 ? k + 65536 : K;
+        v128_t s[4 * 6];
+        for (int i = 0; i < nc * La; i++) s[i] = wasm_i32x4_splat(0);
+        for (; k + 16 <= k1; k += 16) {
+            v128_t ylo[4], yhi[4];
+            for (int c = 0; c < nc; c++) {
+                v128_t y = wasm_v128_load(Y[c] + k);
+                ylo[c] = wasm_i16x8_extend_low_i8x16(y), yhi[c] = wasm_i16x8_extend_high_i8x16(y);
+            }
+            for (int jj = 0; jj < La; jj++) {
+                v128_t x = wasm_v128_load(X + jj * K + k);
+                v128_t xl = wasm_i16x8_extend_low_i8x16(x), xh = wasm_i16x8_extend_high_i8x16(x);
+                for (int c = 0; c < nc; c++)
+                    s[c * La + jj] = wasm_i32x4_add(s[c * La + jj], wasm_i32x4_add(wasm_i32x4_dot_i16x8(xl, ylo[c]),
+                                                                                  wasm_i32x4_dot_i16x8(xh, yhi[c])));
+            }
+        }
+        for (int i = 0; i < nc * La; i++)
+            D[i] += (int64_t)wasm_i32x4_extract_lane(s[i], 0) + wasm_i32x4_extract_lane(s[i], 1) +
+                    wasm_i32x4_extract_lane(s[i], 2) + wasm_i32x4_extract_lane(s[i], 3);
+        for (; k < k1; k++)
+            for (int c = 0; c < nc; c++)
+                for (int jj = 0; jj < La; jj++) D[c * La + jj] += (int64_t)X[jj * K + k] * Y[c][k];
+    }
+}
+#else
 static inline __attribute__((always_inline)) void sdot_cols(const int8_t *X, int64_t K, const int La, const int nc,
                                                              const int8_t *const *Y, int64_t *D) {
     for (int i = 0; i < nc * La; i++) D[i] = 0;
@@ -2843,6 +2880,8 @@ static inline __attribute__((always_inline)) void sdot_cols(const int8_t *X, int
                 for (int jj = 0; jj < La; jj++) D[c * La + jj] += (int64_t)X[jj * K + k] * Y[c][k];
     }
 }
+
+#endif
 
 static void sdot_any(const int8_t *X, int64_t K, int La, int nc, const int8_t *const *Y, int64_t *D) {
 #define SD(L, C) case L: sdot_cols(X, K, L, C, Y, D); return;
@@ -3270,6 +3309,10 @@ typedef struct rt_tensor_mm_job {
     int64_t a_n, b_n, M, N, K, sam, sak, sbk, sbn, nb, bshape[4], bsa[4], bsb[4];
 } rt_tensor_mm_job;  // must match tern/rt_metal.m
 int rt_tensor_mm_gpu(const rt_tensor_mm_job *j);
+#if defined(__wasm__)
+int rt_wasm_gpu_route(int64_t work);                  // tern/rt_wasm.c: WebGPU
+int rt_wasm_mm_gpu(const rt_tensor_mm_job *j);
+#endif
 int rt_gpu_route(int64_t work, int64_t min_work);
 ints_t *rt_matmul_gpu(const trits_t *w, const ints_t *x);
 ints_t *rt_matmul_t_gpu(const trits_t *w, const ints_t *e);
@@ -3322,9 +3365,11 @@ static tensor_t *t_matmul_gpu(const tensor_t *a, const tensor_t *b) {
         if (a->stride[d] < 0) return NULL;
     for (int64_t d = 0; d < b->rank; d++)
         if (b->stride[d] < 0) return NULL;
+#if !defined(__wasm__)  // (WebAssembly: the general job below, on WebGPU)
     if (a->rank == 2 && b->rank == 2 && small_int(a->dtype) && small_int(b->dtype) &&
         (a->dtype == D_TRIT) != (b->dtype == D_TRIT) && dense2(a->dtype == D_TRIT ? a : b))
         return t_matmul_gpu_trit(a, b);
+#endif
     // the general kernel: batch axes as the CPU path (broadcast), rank-1 operands as a row / column
     int64_t M = a->rank >= 2 ? a->shape[a->rank - 2] : 1, N = b->rank >= 2 ? b->shape[b->rank - 1] : 1;
     int64_t la = a->rank > 2 ? a->rank - 2 : 0, lb = b->rank > 2 ? b->rank - 2 : 0, nb = la > lb ? la : lb;
@@ -3342,7 +3387,12 @@ static tensor_t *t_matmul_gpu(const tensor_t *a, const tensor_t *b) {
         batches *= j.bshape[d];
     }
     int i8 = small_int(a->dtype) && small_int(b->dtype);
+#if defined(__wasm__)
+    (void)i8;
+    if (!rt_wasm_gpu_route(batches * M * N * K)) return NULL;  // WebGPU (tern/rt_wasm.c): int8 / trits, or int64 limbs
+#else
     if (!rt_gpu_route(batches * M * N * K, i8 ? GPU_MIN_I8 : GPU_MIN_TMM)) return NULL;
+#endif
     if (!small_int(a->dtype) && a->dtype != D_I64) a = rt_t_cast(a, D_I64);
     if (!small_int(b->dtype) && b->dtype != D_I64) b = rt_t_cast(b, D_I64);
     for (int64_t d = 0; d < nb; d++) {  // batch strides of the operands as passed (an int64 copy is dense)
@@ -3361,7 +3411,11 @@ static tensor_t *t_matmul_gpu(const tensor_t *a, const tensor_t *b) {
     if (b->rank >= 2) shape[r++] = N;
     tensor_t *o = new_like_shape(D_I64, r, shape);
     j.C = (int64_t *)o->data;
+#if defined(__wasm__)
+    return rt_wasm_mm_gpu(&j) ? o : NULL;
+#else
     return rt_tensor_mm_gpu(&j) ? o : NULL;
+#endif
 }
 
 // a @ b. Integer dtypes give int64 (exact, wrapping), floats their dtype (left fold over k).
@@ -3384,6 +3438,12 @@ static int64_t matmul(const tensor_t *a, const tensor_t *b, int64_t to) {
         fmt_shape(y, sizeof y, b->shape, b->rank);
         FAIL("'@': shapes %s and %s do not match", x, y);
     }
+#if defined(__wasm__)
+    if ((a->dtype == D_PTRIT || b->dtype == D_PTRIT) && !fa && !fb) {  // WebGPU (tern/rt_wasm.c): decoded trits
+        int64_t N = b->rank >= 2 ? b->shape[b->rank - 1] : 1, work = (K ? a->size / K : 0) * K * N;
+        if (rt_wasm_gpu_route(work)) a = rt_t_unpack(a), b = rt_t_unpack(b);
+    }
+#endif
     if (a->dtype == D_PTRIT || b->dtype == D_PTRIT) {  // the kernels on the packed matrix, else decoded
         tensor_t *k = pk_matmul(&a, &b);
         if (k) return (int64_t)narrowed(k, to);
@@ -3486,7 +3546,12 @@ typedef struct { char path[1024]; const unsigned char *data; size_t size; dev_t 
 static mapping_t maps[8];
 static int n_maps;
 
-static const unsigned char *map_file(const char *path, size_t *size) {
+// keep = 0 (a plain .npy: one tensor, copied out): a mapping the cache does not hold is not added to it, *own = 1, and
+// the caller unmaps it after the copy (release_file). Kept mappings are never unmapped, so loading many .npy files would
+// otherwise leave all of them mapped: resident pages natively, and under WebAssembly (where mmap is a malloc'd copy of
+// the file) memory that is never freed.
+static const unsigned char *map_file_k(const char *path, size_t *size, int keep, int *own) {
+    *own = 0;
     int fd = open(path, O_RDONLY);
     if (fd < 0) FAIL("cannot open %s", path);
     struct stat st;
@@ -3503,6 +3568,10 @@ static const unsigned char *map_file(const char *path, size_t *size) {
     close(fd);
     if (p == MAP_FAILED) FAIL("cannot read %s", path);
     *size = (size_t)st.st_size;
+    if (!keep) {
+        *own = st.st_size != 0;
+        return p;
+    }
     if (strlen(path) < sizeof maps[0].path) {  // files stay mapped (model weights are loaded piece by piece)
         mapping_t *m = NULL;
         for (int i = 0; i < n_maps && !m; i++)
@@ -3516,6 +3585,10 @@ static const unsigned char *map_file(const char *path, size_t *size) {
         m->mt = st.st_mtimespec;
     }
     return p;
+}
+static const unsigned char *map_file(const char *path, size_t *size) {
+    int own;
+    return map_file_k(path, size, 1, &own);
 }
 
 typedef struct { int64_t dtype; int64_t rank, shape[TMAX]; const unsigned char *data; char kind; int itemsize; } arr_t;
@@ -3627,10 +3700,14 @@ tensor_t *rt_t_load(const char *path, int64_t d, int64_t rank) {
         file[hash - path] = 0;
         name = hash + 1;
     }
-    size_t size, esz;
-    const unsigned char *b = map_file(file, &size);
+    size_t size, esz, n = strlen(file);
+    int own;  // (a plain .npy: mapped for this load only, unmapped after the copy)
+    const unsigned char *b = map_file_k(file, &size, name || n < 4 || strcmp(file + n - 4, ".npy"), &own);
+    const unsigned char *b0 = b;
+    size_t size0 = size;
     if (size >= 4 && !memcmp(b, "TRT5", 4)) {
         tensor_t *t = t5_load(b, size, file, name, rank);
+        if (own) munmap((void *)b0, size0);
         return d == D_TRIT ? t : rt_t_cast(t, d);
     }
     if (name) {
@@ -3660,12 +3737,18 @@ tensor_t *rt_t_load(const char *path, int64_t d, int64_t rank) {
     } else {
         memcpy(raw->data, a.data, (size_t)raw->size * (size_t)a.itemsize);
     }
+    if (own) munmap((void *)b0, size0);  // (copied out)
     if (!is_f(sd) && !is_f(d) && raw->size) {
-        int64_t lo = min_value(raw), hi = max_value(raw);
-        if (lo < dlo(d) || hi > dhi(d)) {
-            char n[16];
-            dname(d, n);
-            FAIL("load_tensor: %s has values outside the %s range", path, n);
+        // The decoded storage already enforces its own integer range. Exact
+        // dtype loads need no elementwise min/max scans (large checkpoints).
+        // Different dtypes, including trit/fixed-point targets, keep validation.
+        if (sd != d) {
+            int64_t lo = min_value(raw), hi = max_value(raw);
+            if (lo < dlo(d) || hi > dhi(d)) {
+                char n[16];
+                dname(d, n);
+                FAIL("load_tensor: %s has values outside the %s range", path, n);
+            }
         }
         if (is_q(d)) {  // integers load as raw values
             tensor_t *o = t_new(d, raw->rank, raw->shape, 0);

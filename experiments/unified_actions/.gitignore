@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+*.pt
+**/splits/
+*.log
+log_*.txt
+done.flag
+.venv/

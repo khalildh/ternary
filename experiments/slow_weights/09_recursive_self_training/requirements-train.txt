@@ -1,0 +1,3 @@
+# outer training / pilot only (box, CPU); not needed for evaluation or tests
+-r requirements.txt
+torch==2.15.0

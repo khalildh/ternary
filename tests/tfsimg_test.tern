@@ -1,0 +1,130 @@
+# examples/tfsimg.tern: the TFS1 image format and the three-way merge (docs/tfs.md "Shared images").
+# Run with TERN_PATH=examples (tests/test_tfs_shared.py does, interpreted and compiled).
+import tfsimg as T
+from tfsimg import File, Image
+
+fn img(fs) { return Image { v0: 300, files: fs } }
+fn f(p, t) { return File { path: p, text: t } }
+
+fn text_of(m, p) { return unwrap(T.get(m.image, p)) }
+
+fn test_roundtrip() {
+    let im = img([f([5], [1, 2, 3]), f([6, 7], []), f([1, 2, 3, 4, 5, 6, 7, 8], [16777215, 0, 65536])])
+    let b = T.encode(im)
+    assert_eq(len(b), 12 + (1 + 3 + 4 + 9) + (1 + 6 + 4) + (1 + 24 + 4 + 9))
+    assert_eq(b[0], 84)
+    assert_eq(b[4], 44)
+    assert_eq(b[5], 1)
+    assert(T.same(unwrap(T.decode(b)), im), "decode(encode(im)) == im")
+}
+
+fn test_decode_errors() {
+    assert(is_err(T.decode(ints_zeros(3))), "too short")
+    let b = T.encode(img([f([5], [1, 2])]))
+    let c = ints_zeros(len(b) - 1)
+    for i in 0..len(c) { c[i] = b[i] }
+    assert(is_err(T.decode(c)), "truncated")
+    b[0] = 0
+    assert(is_err(T.decode(b)), "magic")
+}
+
+fn test_check_limits() {
+    assert_eq(len(T.check(img([f([5], [1])]))), 0)
+    let many: list[File] = []
+    for k in 0..33 { push(many, f([k + 1], [])) }
+    assert_eq(len(T.check(img(many))), 1)
+    let long: list[int] = []
+    for i in 0..511 { push(long, 1) }
+    assert_eq(len(T.check(img([f([5], long)]))), 1)
+    assert_eq(len(T.check(img([f([], [1])]))), 1)
+    assert_eq(len(T.check(img([f([1, 2, 3, 4, 5, 6, 7, 8, 9], [1])]))), 1)
+    assert_eq(len(T.check(img([f([5], [300])]))), 1)
+    assert_eq(len(T.check(img([f([5], [1]), f([5], [2])]))), 1)
+}
+
+fn test_diff() {
+    let a = img([f([5], [1]), f([6], [2])])
+    let b = img([f([6], [3]), f([7], [4])])
+    assert_list_eq(T.diff(a, b), ["- 5", "~ 6 (1 -> 1 tokens)", "> 6 1 -> 0", "+ 7 (1 tokens)"])
+    assert_eq(len(T.diff(a, a)), 0)
+}
+
+fn test_text_merge() {
+    let b = [1, 2, 3, 4, 5]
+    # one side only
+    assert_list_eq(T.merge_text(b, [1, 2, 3, 4, 5, 6], b, "both").0, [1, 2, 3, 4, 5, 6])
+    # both appended: both kept, ours first (the shared-log case)
+    let r = T.merge_text(b, [1, 2, 3, 4, 5, 6], [1, 2, 3, 4, 5, 7], "fail")
+    assert_list_eq(r.0, [1, 2, 3, 4, 5, 6, 7])
+    assert_eq(r.1, false)
+    # edits in different places
+    let s = T.merge_text(b, [9, 2, 3, 4, 5], [1, 2, 3, 8, 5], "fail")
+    assert_list_eq(s.0, [9, 2, 3, 8, 5])
+    assert_eq(s.1, false)
+    let s2 = T.merge_text(b, [1, 2, 3, 8, 5], [9, 2, 3, 4, 5], "fail")
+    assert_list_eq(s2.0, [9, 2, 3, 8, 5])
+    # an insertion at the start of the other side's replacement
+    assert_list_eq(T.merge_text(b, [1, 7, 2, 3, 4, 5], [1, 8, 8, 4, 5], "fail").0, [1, 7, 8, 8, 4, 5])
+    assert_list_eq(T.merge_text(b, [1, 8, 8, 4, 5], [1, 7, 2, 3, 4, 5], "fail").0, [1, 7, 8, 8, 4, 5])
+    # the same edit on both sides
+    assert_list_eq(T.merge_text(b, [1, 9], [1, 9], "fail").0, [1, 9])
+}
+
+fn test_text_conflict_rules() {
+    let b = [1, 2, 3, 4, 5]
+    let o = [1, 2, 8, 4, 5]
+    let t = [1, 2, 9, 4, 5]
+    assert_eq(T.merge_text(b, o, t, "both").1, true)
+    assert_list_eq(T.merge_text(b, o, t, "both").0, [1, 2, 8, 9, 4, 5])
+    assert_list_eq(T.merge_text(b, o, t, "ours").0, o)
+    assert_list_eq(T.merge_text(b, o, t, "theirs").0, t)
+    # "both" never loses a write: each side is a subsequence of the result
+    assert_list_eq(T.merge_text([1, 2], [3], [4, 5], "both").0, [3, 4, 5])
+}
+
+fn test_merge_files() {
+    let base = img([f([5], [1, 2]), f([6], [3]), f([7], [4])])
+    let ours = img([f([5], [1, 2, 10]), f([6], [3]), f([8], [11])])        # append 5, delete 7, add 8
+    let theirs = img([f([5], [1, 2, 12]), f([7], [4]), f([9], [13])])     # append 5, delete 6, add 9
+    let m = T.merge3(base, ours, theirs, "fail")
+    assert_eq(len(m.conflicts), 0)
+    assert_eq(len(m.errors), 0)
+    let paths: list[str] = []
+    for g in m.image.files { push(paths, T.show(g.path)) }
+    assert_list_eq(paths, ["5", "8", "9"])
+    assert_list_eq(text_of(m, [5]), [1, 2, 10, 12])
+}
+
+fn test_merge_conflicts() {
+    let base = img([f([5], [1]), f([6], [3])])
+    let ours = img([f([5], [2]), f([7], [20])])            # edit 5, delete 6, add 7
+    let theirs = img([f([5], [3]), f([6], [4]), f([7], [21])])   # edit 5, edit 6, add 7 differently
+    let m = T.merge3(base, ours, theirs, "both")
+    assert_list_eq(m.conflicts, ["edit/edit 5", "delete/edit 6", "add/add 7"])
+    assert_eq(len(m.errors), 0)
+    assert_list_eq(text_of(m, [5]), [2, 3])
+    assert_list_eq(text_of(m, [6]), [4])
+    assert_list_eq(text_of(m, [7]), [20, 21])
+    let mo = T.merge3(base, ours, theirs, "ours")
+    assert(is_none(T.find(mo.image, [6])), "ours: the deletion wins")
+    assert_list_eq(text_of(mo, [7]), [20])
+    let mt = T.merge3(base, ours, theirs, "theirs")
+    assert_list_eq(text_of(mt, [6]), [4])
+    assert_list_eq(text_of(mt, [5]), [3])
+    assert_eq(len(T.merge3(base, ours, theirs, "fail").errors), 1)
+}
+
+fn test_merge_limits() {
+    let base = img([])
+    let a: list[File] = []
+    let b: list[File] = []
+    for k in 0..20 {
+        push(a, f([k + 1], []))
+        push(b, f([k + 101], []))
+    }
+    let m = T.merge3(base, img(a), img(b), "both")
+    assert_eq(len(m.image.files), 40)
+    assert_eq(len(m.errors), 1)
+    let other = Image { v0: 301, files: a }
+    assert(len(T.merge3(base, img(a), other, "both").errors) > 0, "V0 must match")
+}

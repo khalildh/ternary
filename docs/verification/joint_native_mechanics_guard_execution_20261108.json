@@ -1,0 +1,168 @@
+{
+  "returncode": 0,
+  "stop_reason": null,
+  "seconds": 7.289468500006478,
+  "minimum_free_percent": 62,
+  "peak_owned_rss_kib": 696688,
+  "leftover_owned_pids_cleaned": [],
+  "observed_owned_processes": {
+    "13345": {
+      "ppid": 13334,
+      "rss_kib": 4304,
+      "identity": "Sun Nov 8 07:43:50 2026",
+      "command": "/opt/homebrew/Cellar/python@3.11/3.11.13/Frameworks/Python.framework/Versions/3.11/Resources/Python.app/Contents/MacOS/Python"
+    },
+    "13348": {
+      "ppid": 13345,
+      "rss_kib": 57536,
+      "identity": "Sun Nov 8 07:43:50 2026",
+      "command": "/opt/homebrew/Cellar/python@3.11/3.11.13/Frameworks/Python.framework/Versions/3.11/Resources/Python.app/Contents/MacOS/Python"
+    },
+    "13351": {
+      "ppid": 13348,
+      "rss_kib": 119552,
+      "identity": "Sun Nov 8 07:43:50 2026",
+      "command": "/Volumes/PRO-G40/Code/ternary/build/ternc-cache/f590b5393271e6d144d5/bin/ternc"
+    },
+    "13369": {
+      "ppid": 13351,
+      "rss_kib": 16352,
+      "identity": "Sun Nov 8 07:43:53 2026",
+      "command": "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang"
+    },
+    "13370": {
+      "ppid": 13369,
+      "rss_kib": 77184,
+      "identity": "Sun Nov 8 07:43:53 2026",
+      "command": "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang"
+    },
+    "13386": {
+      "ppid": 13345,
+      "rss_kib": 32,
+      "identity": "Sun Nov 8 07:43:55 2026",
+      "command": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-agent-joint-donor/build/agent_joint_donor/native_mechanics_v1/proof/latent-buckets"
+    }
+  },
+  "samples": [
+    {
+      "seconds": 0.04270829202141613,
+      "free_percent": 65,
+      "owned_rss_kib": 4304
+    },
+    {
+      "seconds": 0.344794417032972,
+      "free_percent": 65,
+      "owned_rss_kib": 94480
+    },
+    {
+      "seconds": 0.648876458988525,
+      "free_percent": 65,
+      "owned_rss_kib": 214064
+    },
+    {
+      "seconds": 0.9508004590170458,
+      "free_percent": 65,
+      "owned_rss_kib": 351424
+    },
+    {
+      "seconds": 1.2543909170199186,
+      "free_percent": 65,
+      "owned_rss_kib": 384848
+    },
+    {
+      "seconds": 1.5567261669784784,
+      "free_percent": 65,
+      "owned_rss_kib": 396128
+    },
+    {
+      "seconds": 1.8617765000090003,
+      "free_percent": 65,
+      "owned_rss_kib": 396128
+    },
+    {
+      "seconds": 2.1651181670022197,
+      "free_percent": 65,
+      "owned_rss_kib": 502528
+    },
+    {
+      "seconds": 2.468343709013425,
+      "free_percent": 65,
+      "owned_rss_kib": 518960
+    },
+    {
+      "seconds": 2.771949334011879,
+      "free_percent": 65,
+      "owned_rss_kib": 554576
+    },
+    {
+      "seconds": 3.0728317920002155,
+      "free_percent": 65,
+      "owned_rss_kib": 648112
+    },
+    {
+      "seconds": 3.373811375000514,
+      "free_percent": 65,
+      "owned_rss_kib": 650752
+    },
+    {
+      "seconds": 3.674875167023856,
+      "free_percent": 65,
+      "owned_rss_kib": 654384
+    },
+    {
+      "seconds": 3.9761697499779984,
+      "free_percent": 65,
+      "owned_rss_kib": 672656
+    },
+    {
+      "seconds": 4.277713624993339,
+      "free_percent": 65,
+      "owned_rss_kib": 696688
+    },
+    {
+      "seconds": 4.579703084018547,
+      "free_percent": 65,
+      "owned_rss_kib": 596816
+    },
+    {
+      "seconds": 4.882509958988521,
+      "free_percent": 65,
+      "owned_rss_kib": 617296
+    },
+    {
+      "seconds": 5.183656541979872,
+      "free_percent": 65,
+      "owned_rss_kib": 44560
+    },
+    {
+      "seconds": 5.491276416985784,
+      "free_percent": 65,
+      "owned_rss_kib": 48176
+    },
+    {
+      "seconds": 5.792730916989967,
+      "free_percent": 65,
+      "owned_rss_kib": 79280
+    },
+    {
+      "seconds": 6.0942040419904515,
+      "free_percent": 65,
+      "owned_rss_kib": 79280
+    },
+    {
+      "seconds": 6.388426584016997,
+      "free_percent": 65,
+      "owned_rss_kib": 79280
+    },
+    {
+      "seconds": 6.691079708980396,
+      "free_percent": 62,
+      "owned_rss_kib": 79280
+    },
+    {
+      "seconds": 6.99173841701122,
+      "free_percent": 62,
+      "owned_rss_kib": 51824
+    }
+  ]
+}

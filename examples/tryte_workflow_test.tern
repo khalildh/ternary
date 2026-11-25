@@ -1,0 +1,19 @@
+import tryte_workflow as W
+import tryte_codec as C
+fn test_frame_validation() {
+    let controls = zeros("int8", [179334])
+    controls[0] = 1
+    controls[177147] = 1
+    for token in [0, 255, 256, 177147, 179333] {
+        let frame = C.frame(token, controls[token] != 0, len(controls))
+        assert_eq(W.decode_frame(frame, controls), token)
+        let incorrect = slice(frame, 0, len(frame))
+        if frame[0] == C.DATA { incorrect[0] = C.CONTROL } else { incorrect[0] = C.DATA }
+        assert_eq(W.decode_frame(incorrect, controls), -1)
+    }
+    for malformed in [[97, 259, 259, 259, 258], [256, 258, 259, 259, 258],
+                      [256, 515, 259, 259, 258], [256, 259, 259, 259, 515],
+                      [256, 514, 514, 514, 258], [256, 259, 259, 258]] {
+        assert_eq(W.decode_frame(malformed, controls), -1)
+    }
+}

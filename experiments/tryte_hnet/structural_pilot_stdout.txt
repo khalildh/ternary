@@ -1,0 +1,7 @@
+structural pilot: loaded D768 NL12; outer d64; unpacked int8 trunk; load_s=0.789148
+step=0 symbols=128 chunks=76 train_nll=6.59005765190507 ratio_loss=1.4407484432061513 grad_norm=1.6343095007971433 seconds=1.157898 (structural only)
+step=1 symbols=128 chunks=62 train_nll=6.589975075308075 ratio_loss=1.2970066294074059 grad_norm=1.3498771969065393 seconds=0.081494 (structural only)
+step=2 symbols=128 chunks=67 train_nll=6.588379604620341 ratio_loss=1.3324086653689542 grad_norm=1.4175760406343199 seconds=0.087512 (structural only)
+step=3 symbols=128 chunks=53 train_nll=6.582198371563211 ratio_loss=1.1362122036516666 grad_norm=2.2354733167930076 seconds=0.081705 (structural only)
+step=4 symbols=128 chunks=71 train_nll=6.585405871100757 ratio_loss=1.3746341466903687 grad_norm=1.5094719406071848 seconds=0.072766 (structural only)
+PASS bounded structural pilot; quality comparison pending adaptation

@@ -1,0 +1,5 @@
+import latent_mixed_counts as C
+let a=args()
+let m=load_tensor(a[0],"int64",1)
+let next=C.after_visit(m,parse_int(a[1]),0,parse_int(a[2]),parse_int(a[3]))
+print(next[1],C.latent_steps(next))

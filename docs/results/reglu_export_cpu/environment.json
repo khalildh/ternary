@@ -1,0 +1,30 @@
+{
+  "recorded_utc": "2026-11-17T22:23:45.711297+00:00",
+  "platform": "Darwin-25.1.0-arm64-arm-64bit-Mach-O",
+  "hardware": [
+    "Mac16,7",
+    "14",
+    "25769803776"
+  ],
+  "load": [
+    127.25,
+    122.6962890625,
+    86.61083984375
+  ],
+  "source_commit": "8d0766c5513f77e106d246031e393f6db4afa2c5",
+  "base_commit": "bf36a95e",
+  "note": "Shared Mac under heavy background CPU and memory load; no unrelated jobs were stopped. Full benchmark records wall and process CPU time separately.",
+  "evaluation_started_utc": "2026-11-18T06:22:29.781537+00:00",
+  "evaluation_start_load": [
+    563.138671875,
+    312.4326171875,
+    199.38134765625
+  ],
+  "internal_retry_recorded_utc": "2026-11-18T06:39:33.188811+00:00",
+  "internal_retry_load": [
+    366.5966796875,
+    308.91064453125,
+    259.77197265625
+  ],
+  "completed_measurement_location": "Internal-disk snapshot; see internal-staging.json. Initial external-drive attempt retained separately."
+}

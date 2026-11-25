@@ -1,0 +1,52 @@
+{
+  "command": [
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-skills/.venv/bin/python3",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-skills/scripts/stage1_session2_profile.py",
+    "/Volumes/PRO-G40/Code/ternary/build/stage1/unified/prepared/step_00224",
+    "/Volumes/PRO-G40/Code/ternary/build/stage1/unified/artifacts",
+    "/Volumes/PRO-G40/Code/ternary/build/stage1/canonical_fs64_v2_retry",
+    "/Volumes/PRO-G40/Code/ternary/build/stage1/actor_registry_catalog_v1.json",
+    "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_v2"
+  ],
+  "backend": "offline Tern graph compilation/CPU artifact copying; no model/GPU",
+  "returncode": 0,
+  "stop_reason": null,
+  "seconds": 8.226485375023913,
+  "peak_group_rss_bytes": 173162496,
+  "min_free_percent": 64,
+  "log": "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_v2.staging.log",
+  "manifest_sha256": "a16dcc1e9216db0ed042b9f0924578df5bd76494fe7dea22f2bde82f535243f5",
+  "dependencies": 56,
+  "artifact_bytes": 1909003015,
+  "status": "CPU assembly passed; native Session2/full-model/policy proofs pending",
+  "vocabulary": 179334,
+  "source_checkpoint": "/Volumes/PRO-G40/Code/ternary/build/stage1/unified/prepared/step_00224",
+  "interface_sha256": "e82990fcc21e5df97af149d27f428868b07d929e96509f981819bdde569ae354",
+  "canonical_fs_profile_sha256": "5f98a2531039fd3229c1e195a6f8f585585d37d23672ac821089b5f0b560adff",
+  "registry_sha256": "2bbf014c34de1690c77c436f034c980aff4e58d481fda2f772ef53d7bfd9cac3",
+  "enabled_native": [
+    "fs",
+    "calc",
+    "json",
+    "spell",
+    "big",
+    "sort",
+    "vm.execute",
+    "echo",
+    "sha",
+    "find",
+    "dictionary.lookup"
+  ],
+  "disabled_capability_slots": [
+    7,
+    8,
+    9,
+    10,
+    15,
+    16,
+    17
+  ],
+  "runtime_source_sha256": "2ef850911558056fd8da3e6eb6f8873ca9dd613c265e4e7ef1a46dc1745545f6",
+  "cpu_fixture": "Actual compiled calculator and labelled FS byte-history sink; not an FS semantic or model proof",
+  "source_artifacts_preserved": true
+}

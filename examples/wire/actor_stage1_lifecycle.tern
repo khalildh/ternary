@@ -1,0 +1,37 @@
+# One-shot actor retirement descriptors from authoritative compiled actor state.
+import wire as W
+import actor_control as C
+from actor_control import Config
+type Lifecycle = { c: W.Circuit,inputs: list[int],outputs: list[int] }
+# Input seen_terminal[A], ABI3 state. Output next_seen[A],count, packed pairs
+# actor/epoch for newly DONE/FAILED/CANCELLED actors, or all allocated actors on
+# terminal run/budget/deadlock. IDs are monotonic, epoch1.
+fn build(cfg: Config) -> Lifecycle {
+    let c = W.w_new()
+    let n = C.size(cfg)+7*cfg.actors
+    let x: list[int] = []
+    for i in 0..cfg.actors+n { push(x,W.w_input(c)) }
+    let state: list[int] = []
+    for i in 0..n { push(state,x[cfg.actors+i]) }
+    let fresh: list[int] = []
+    let offsets: list[int] = []
+    let out: list[int] = []
+    let count = C.kon(c,0)
+    for j in 0..cfg.actors {
+        let allocated = W.w_lt(c,C.kon(c,j),state[0])
+        let status = state[C.at(cfg,j,0)]
+        let terminal = C.band(c,allocated,C.bor(c,W.w_gt(c,state[5],C.kon(c,0)),C.bor(c,C.eqk(c,status,C.DONE),C.bor(c,C.eqk(c,status,C.FAILED),C.eqk(c,status,C.CANCELLED)))))
+        let newly = C.band(c,terminal,C.eqk(c,x[j],0))
+        push(out,C.bor(c,x[j],terminal))
+        push(fresh,newly);push(offsets,count)
+        count = W.w_add(c,count,newly)
+    }
+    push(out,count)
+    for slot in 0..cfg.actors {
+        let actor = C.kon(c,-1)
+        for j in 0..cfg.actors { actor = C.choose(c,C.band(c,fresh[j],C.eqk(c,offsets[j],slot)),C.kon(c,j),actor) }
+        push(out,actor);push(out,C.kon(c,1))
+    }
+    return Lifecycle { c: c,inputs: x,outputs: out }
+}
+fn export(net: Lifecycle,directory: str) { C.export_graph(net.c,net.inputs,net.outputs,[],directory) }

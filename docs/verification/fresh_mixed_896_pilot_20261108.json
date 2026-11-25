@@ -1,0 +1,1413 @@
+{
+  "version": 1,
+  "kind": "fresh-local-ordinary-K0-pilot",
+  "tested_commit": "1876d7f493e16ba15319974fe67480c3e7725f9b",
+  "scope": "actual full D768/L12/V179334 compiled Tern numerical run; direct Metal execution evidence unconfirmed for v1; provisional RAW896, unbound/unpromoted",
+  "pilot_sha256": "1d00068f4f18006267e55e1d11612a5c5801cdac5e18eb5264a5a774118de68b",
+  "logical_sha256": "adbafc8aa25b9bfcd11df24cd11266a998957a1f414acd91147a5e81131abd45",
+  "mapping_sha256": "2377c803f27505da079f921cf20335af33bf077894ab07ff098753c89fb760a1",
+  "profile_sha256": "bb8ea309b391b963d0ca6f34287b67c6d952cb97549de1ebfad93f348c6fc8f6",
+  "pilot": {
+    "actor_phase_admission": false,
+    "authority": "local trusted research only; no source BOUND/native_binding/current serving authority copied",
+    "capture_baseline_distinct_from_learner": true,
+    "checkpoint_every": 100,
+    "data_sources": {
+      "language_N256_end_0": {
+        "decoder_profile": {
+          "KVQ": 4,
+          "probability_bits": 15,
+          "query_levels": 4,
+          "rope_int": 1,
+          "trained_T0": 1024,
+          "yarn_length": 8192
+        },
+        "manifest_sha256": "ace8e1cdbcd2ab14f237eab9631d5a7d5233be3ef6e2c792a140f791e5d5121b",
+        "metadata_sha256": "6b591c308dd6394e6ccc40762fe8125c6eb000f5cfa126e36727a64f2494f147",
+        "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/ordinary_k0_complete_audit_v2/buckets/language_N256_end_0",
+        "pin": "1284342161ae401a0bb74bbe869a9d345db8d2e2a20b38b4841e5cfee0a05b8f"
+      },
+      "language_N512_end_0": {
+        "decoder_profile": {
+          "KVQ": 4,
+          "probability_bits": 15,
+          "query_levels": 4,
+          "rope_int": 1,
+          "trained_T0": 1024,
+          "yarn_length": 8192
+        },
+        "manifest_sha256": "20ca0987b354468b9150b2a1dbdaacdf37659cca74d6d7477dc9903e943f0254",
+        "metadata_sha256": "550aa55b11accc37aa6af8a7e792ba268e1b50a16bf2b83e0660f8a6c199cdbc",
+        "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/ordinary_k0_complete_audit_v2/buckets/language_N512_end_0",
+        "pin": "f7b4ee27ebfce2cea1ccccbc6b20269ae75e8f39caadf36a3d8c30812b8e1138"
+      },
+      "skill_N20_whole_0": {
+        "decoder_profile": {
+          "KVQ": 4,
+          "probability_bits": 15,
+          "query_levels": 4,
+          "rope_int": 1,
+          "trained_T0": 1024,
+          "yarn_length": 8192
+        },
+        "manifest_sha256": "e69ba7c30786093898b8ace95e8c679a5c65cd5cc9401f422f49faa1eec3fbc6",
+        "metadata_sha256": "a834242000eaf07b9a295ad9ad7f912bf676fbafb506e26b7c0a39ab1dc498ac",
+        "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/ordinary_k0_complete_audit_v2/buckets/skill_N20_whole_0",
+        "pin": "f269762697135920ec9bd75a7ce09dae1c47de5d204b2d856445c63837e4fb8b"
+      },
+      "skill_N25_whole_0": {
+        "decoder_profile": {
+          "KVQ": 4,
+          "probability_bits": 15,
+          "query_levels": 4,
+          "rope_int": 1,
+          "trained_T0": 1024,
+          "yarn_length": 8192
+        },
+        "manifest_sha256": "04df0e168a4469627515d12cdfdbcbfa5b43eda9264fefcf6d4b0ef6dd25a615",
+        "metadata_sha256": "1a99e35f13a1ae7f7d8579ddfc8c0ea31942c107d1a2e48b60821a327c86003e",
+        "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/ordinary_k0_complete_audit_v2/buckets/skill_N25_whole_0",
+        "pin": "ea4ec31b769f838789a78e11d91cbd06159f9588231ebab1120b4ee60eaec0e3"
+      },
+      "skill_N32_whole_0": {
+        "decoder_profile": {
+          "KVQ": 4,
+          "probability_bits": 15,
+          "query_levels": 4,
+          "rope_int": 1,
+          "trained_T0": 1024,
+          "yarn_length": 8192
+        },
+        "manifest_sha256": "763e13233f446014a8ff48a8c5d4b3b4b6811b2bfab8a898430cc87544f102fa",
+        "metadata_sha256": "ebeaf8a76ebfd5319b24f7747624fc673591ec5ad88694f560fe15d494f39bc2",
+        "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/ordinary_k0_complete_audit_v2/buckets/skill_N32_whole_0",
+        "pin": "f499b91079e639abc1db5af340dc55606f6d4e2e470884108efa2d20c4eef20e"
+      },
+      "skill_N40_whole_0": {
+        "decoder_profile": {
+          "KVQ": 4,
+          "probability_bits": 15,
+          "query_levels": 4,
+          "rope_int": 1,
+          "trained_T0": 1024,
+          "yarn_length": 8192
+        },
+        "manifest_sha256": "3530a1a0f4434b2ef51f86739cf472058786f45fb5669609712988b8a80c8c0d",
+        "metadata_sha256": "962cf6fa4a444db872cc6798c5600664da7d20fbf000b6b3025e66c505cf204b",
+        "path": "/Volumes/PRO-G40/Code/ternary/build/stage1/ordinary_k0_complete_audit_v2/buckets/skill_N40_whole_0",
+        "pin": "470e3498dececfb008304081bf8c97ee94f5cfc442efa40b0466b4115deafb63"
+      }
+    },
+    "dataset_content_sha256": "0404973938ff1d58d05c02fb07927d086c560b8fa975b291d9c4ef7c7fdf9e5b",
+    "expected_final": {
+      "E_SRM": "carried offset unchanged",
+      "E_U": "carried offset +16",
+      "G": 16,
+      "base_SRM": "carried offset +16 for each active SRM family",
+      "bucket_cursors": [
+        2,
+        4,
+        2,
+        2,
+        4,
+        2
+      ],
+      "class_visits": [
+        6,
+        10,
+        0
+      ],
+      "latent_U": 0,
+      "latent_all8files_byte_identical": true,
+      "schedule_position": 0
+    },
+    "kind": "unbound-local-fresh-mixed-pilot-plan",
+    "logical_sha256": "adbafc8aa25b9bfcd11df24cd11266a998957a1f414acd91147a5e81131abd45",
+    "mapping_sha256": "2377c803f27505da079f921cf20335af33bf077894ab07ff098753c89fb760a1",
+    "materialization": "later explicit leased job: immutable source STEP/RUN members +fresh delta into new local input view; no source writes or donor",
+    "numeric": {
+      "LoRA": false,
+      "attn": "recompute",
+      "attn_chunk": 128,
+      "base_seed": 20261108,
+      "etrit": 1,
+      "fresh_kmax": 2,
+      "fresh_layer": 6,
+      "from_opt": 1,
+      "initial_G": 0,
+      "initial_class_counts": [
+        0,
+        0,
+        0
+      ],
+      "initial_latent_U": 0,
+      "latent_gain_q16": 65536,
+      "latent_scale_q32": 16777216,
+      "latent_seed": 0,
+      "layer_recompute": 1,
+      "lr_proposal": 67109,
+      "lr_selected": false
+    },
+    "ordinary_only": true,
+    "policy_targets_by_class": {
+      "language_sft": 1918,
+      "skill_sft": 122
+    },
+    "producer_receipt_sha256": "9341c0fa5c45173ecd5169992cc3cdd655da849314a9a4ce2772b75d84ce995d",
+    "profile_sha256": "bb8ea309b391b963d0ca6f34287b67c6d952cb97549de1ebfad93f348c6fc8f6",
+    "save_final": true,
+    "selected_source": {
+      "E_SRM_clock": 0,
+      "E_U_clock": 314629,
+      "base_clock": 314629,
+      "headers": {
+        "cfg.npy": {
+          "sha256": "1e993b003467dfc84ff4b2ad58bf18e34f32e58e270df6a92e8a2f2a2c08601c",
+          "size": 224
+        },
+        "qlevels.npy": {
+          "sha256": "060d6c3223cfe286cbf0c25b0ce5a4f877096219e064cfe401ebb8658501387c",
+          "size": 136
+        },
+        "rope.npy": {
+          "sha256": "f8faee1013f27d45339c16b8b24798b322699a3339ba74d25c580c1cc862dab9",
+          "size": 144
+        },
+        "step_00896/E.ct.npy": {
+          "sha256": "7500f15e4319372a86620f1b865dac4901887634e69213f76e1df4927cbd5f51",
+          "size": 144
+        },
+        "step_00896/E.tset.txt": {
+          "sha256": "cc110c5a9ffb5892d83ea1b7710d6ffbfa31c54576cd5d0ac7fcbed4bd07a1f7",
+          "size": 40
+        },
+        "step_00896/E.tst.npy": {
+          "sha256": "5009fde618ca203bca3beccdc5a8b74090276703fa7853b0a2f6573aa9d00b5b",
+          "size": 184
+        },
+        "step_00896/grp.ct.npy": {
+          "sha256": "f481eaff417bb9ca83118bd813e5b147cf794ebd312090a4e0b33c861d3e4caa",
+          "size": 144
+        }
+      },
+      "ordinary_data_rng_continuation": false,
+      "promoted": false,
+      "provisional_research_source": true,
+      "run": "/Volumes/PRO-G40/Code/ternary/runs/stage1-local-native-20261108-v3",
+      "step": "/Volumes/PRO-G40/Code/ternary/runs/stage1-local-native-20261108-v3/step_00896"
+    },
+    "selection_owner": "root",
+    "source_selection_pending": false,
+    "stages": [
+      "root selects immutable STEP/RUN and lr",
+      "leased base/member inventory +new input/data hardlinks",
+      "native fresh initializer on prelatent base inventory",
+      "overlay fresh delta and pin FINAL combined input inventory",
+      "separate compiler then guarded16update GPU pilot",
+      "small counter/Lat byte checks then leased full state/quality evaluation"
+    ],
+    "steps": 16,
+    "version": 1,
+    "visits": [
+      {
+        "K": 0,
+        "N": 25,
+        "bucket": 1,
+        "class": "skill_sft",
+        "document_sha256": "88c596cf2f518412359e58d4bb86bd23faace8d97742e55a40c9aa7885d2bd9b",
+        "id": "skill_N25_whole_0",
+        "policy_targets": 9,
+        "row": 0,
+        "step": 1
+      },
+      {
+        "K": 0,
+        "N": 256,
+        "bucket": 4,
+        "class": "language_sft",
+        "document_sha256": "447f296dddc7713a4b9382c94c5e4a801a96e5b922c3797e9563afe0914d9068",
+        "id": "language_N256_end_0",
+        "policy_targets": 243,
+        "row": 0,
+        "step": 2
+      },
+      {
+        "K": 0,
+        "N": 20,
+        "bucket": 0,
+        "class": "skill_sft",
+        "document_sha256": "0844ecca8e78117b4774fbbed4ca00e5c75d08db7806cc4f8b692d6d40c868b8",
+        "id": "skill_N20_whole_0",
+        "policy_targets": 9,
+        "row": 0,
+        "step": 3
+      },
+      {
+        "K": 0,
+        "N": 512,
+        "bucket": 5,
+        "class": "language_sft",
+        "document_sha256": "447f296dddc7713a4b9382c94c5e4a801a96e5b922c3797e9563afe0914d9068",
+        "id": "language_N512_end_0",
+        "policy_targets": 465,
+        "row": 0,
+        "step": 4
+      },
+      {
+        "K": 0,
+        "N": 32,
+        "bucket": 2,
+        "class": "skill_sft",
+        "document_sha256": "456aff9ff292bb5db2625b5f32c572bfaf1861599e5ca8b1632af70b2e417ff2",
+        "id": "skill_N32_whole_0",
+        "policy_targets": 16,
+        "row": 0,
+        "step": 5
+      },
+      {
+        "K": 0,
+        "N": 25,
+        "bucket": 1,
+        "class": "skill_sft",
+        "document_sha256": "107a638b61b7d384bef8e7558eb63ecd4ccff05612fbdd25e2086884c7674ccf",
+        "id": "skill_N25_whole_0",
+        "policy_targets": 9,
+        "row": 1,
+        "step": 6
+      },
+      {
+        "K": 0,
+        "N": 256,
+        "bucket": 4,
+        "class": "language_sft",
+        "document_sha256": "447f296dddc7713a4b9382c94c5e4a801a96e5b922c3797e9563afe0914d9068",
+        "id": "language_N256_end_0",
+        "policy_targets": 222,
+        "row": 1,
+        "step": 7
+      },
+      {
+        "K": 0,
+        "N": 40,
+        "bucket": 3,
+        "class": "skill_sft",
+        "document_sha256": "61967ac0668016207576a9652b13a49096d895012d02e059063336cfbe34a0df",
+        "id": "skill_N40_whole_0",
+        "policy_targets": 18,
+        "row": 0,
+        "step": 8
+      },
+      {
+        "K": 0,
+        "N": 25,
+        "bucket": 1,
+        "class": "skill_sft",
+        "document_sha256": "7750a1f0539272b0900fac044426640050a3fa25dfa87dc1031d68ae8c57d70e",
+        "id": "skill_N25_whole_0",
+        "policy_targets": 9,
+        "row": 2,
+        "step": 9
+      },
+      {
+        "K": 0,
+        "N": 256,
+        "bucket": 4,
+        "class": "language_sft",
+        "document_sha256": "447f296dddc7713a4b9382c94c5e4a801a96e5b922c3797e9563afe0914d9068",
+        "id": "language_N256_end_0",
+        "policy_targets": 238,
+        "row": 2,
+        "step": 10
+      },
+      {
+        "K": 0,
+        "N": 20,
+        "bucket": 0,
+        "class": "skill_sft",
+        "document_sha256": "965dd54ec4f4d02edc5c3623eb19f9d34e1694aa7c4bb63b5c32abb690c60f44",
+        "id": "skill_N20_whole_0",
+        "policy_targets": 9,
+        "row": 1,
+        "step": 11
+      },
+      {
+        "K": 0,
+        "N": 512,
+        "bucket": 5,
+        "class": "language_sft",
+        "document_sha256": "447f296dddc7713a4b9382c94c5e4a801a96e5b922c3797e9563afe0914d9068",
+        "id": "language_N512_end_0",
+        "policy_targets": 494,
+        "row": 1,
+        "step": 12
+      },
+      {
+        "K": 0,
+        "N": 32,
+        "bucket": 2,
+        "class": "skill_sft",
+        "document_sha256": "cf0e048af20c0fdb46e21169aa83cde18eab72ec4f5d0088bd902c410527adbf",
+        "id": "skill_N32_whole_0",
+        "policy_targets": 16,
+        "row": 1,
+        "step": 13
+      },
+      {
+        "K": 0,
+        "N": 25,
+        "bucket": 1,
+        "class": "skill_sft",
+        "document_sha256": "65d435ea3e06de903d0845e8457f3739827128890985a063ad55f62492378f01",
+        "id": "skill_N25_whole_0",
+        "policy_targets": 9,
+        "row": 3,
+        "step": 14
+      },
+      {
+        "K": 0,
+        "N": 256,
+        "bucket": 4,
+        "class": "language_sft",
+        "document_sha256": "447f296dddc7713a4b9382c94c5e4a801a96e5b922c3797e9563afe0914d9068",
+        "id": "language_N256_end_0",
+        "policy_targets": 256,
+        "row": 3,
+        "step": 15
+      },
+      {
+        "K": 0,
+        "N": 40,
+        "bucket": 3,
+        "class": "skill_sft",
+        "document_sha256": "46bae81a9e29f82b3ab6ad8c9a49e9a9539dcdf9681549fa3afdb9a39764617f",
+        "id": "skill_N40_whole_0",
+        "policy_targets": 18,
+        "row": 1,
+        "step": 16
+      }
+    ]
+  },
+  "base_receipt": {
+    "base_files": 449,
+    "base_inventory_sha256": "9430d021141a91ce7ce1ff0fadf8963883db80f4367188f3c61656584b9f5234",
+    "fixed_RUN": "/Volumes/PRO-G40/Code/ternary/runs/stage1-local-native-20261108-v3",
+    "fixed_RUN_inventory_sha256": "c0906e54822a5a4d96b6ba8f8128e648ea2bf1e727ce47fceb8b33e8bb337ea3",
+    "fresh_latent_present": false,
+    "input_origins_sha256": "955b4c3e6a3f1387ea4059db7963ea545946a1afde1236ba443de37ecc99e485",
+    "kind": "local-unbound-base-input-receipt",
+    "old_BINDING_copied": false,
+    "ordinary_data_rng_continuation": false,
+    "pilot_sha256": "1d00068f4f18006267e55e1d11612a5c5801cdac5e18eb5264a5a774118de68b",
+    "raw_STEP_files": 443,
+    "request_sha256": "3832bf3b9021544ca148b56c9f386e985a92a69002e898caacb52c73ea43a7b2",
+    "serving_authority": false,
+    "source_STEP": "/Volumes/PRO-G40/Code/ternary/runs/stage1-local-native-20261108-v3/step_00896",
+    "source_STEP_inventory_sha256": "ebe6bde427dd2c21a4f654b6e54451028efe4284d203d7b32f66748b238b2c7e",
+    "source_bytes_written": false,
+    "version": 1
+  },
+  "mixed_input_receipt": {
+    "E_SRM": 0,
+    "E_U": 314629,
+    "base_inventory_sha256": "9430d021141a91ce7ce1ff0fadf8963883db80f4367188f3c61656584b9f5234",
+    "class_counts": [
+      0,
+      0,
+      0
+    ],
+    "fresh_init_receipt_sha256": "f6651282c55ad71f985051c539097ceca8632e1f6eb55c02afc572da946fb534",
+    "fresh_latent_files": {
+      "lat.e.npy": "d009c7aa0eabb1dbdb45009b4b38318d08bb42b2407a46dc6b9d6711cfffd6ad",
+      "lat.g.npy": "567dd1665dacb977fb6437f17007aa731ec136817b8a991029b730de5fb4c090",
+      "lat.npy": "311d4d03a7fcca52eaada33a94b22d8bd09b32d7a5dc55ab5fa3d64423b1dd9a",
+      "latent.json": "6ced8acdde9cf5db6295b76a2277263985f6410f45dc3ac4ae2aa4525faff3c2",
+      "meta.npy": "dbf2e6b1537c63a0b8697821614863dd9e84d5b9501086804f208a6e4e8d85ae",
+      "train.meta.npy": "19a48f816c70d88be4a9740654bf65b742728626590e7993c9c4d93021330a4e",
+      "trit.acc.npy": "17ab524c7c2e8fa12ec6c640dc0c13eb5dbbd21ef9aef5d26822678bd94c72fa",
+      "trit.meta.npy": "1f8654eefc59a5f3b9b77a37dbbc5bea7c83ec8683011bd7583abb3c168ef0d9"
+    },
+    "initial_G": 0,
+    "kind": "local-unbound-mixed-input-receipt",
+    "latent_U": 0,
+    "mixed_input_inventory_sha256": "c73d2cf3dc0d47f87d86aa19d33b9f142f11b0f3e5efa0d6ffc1f3102ba039b2",
+    "ordinary_data_rng_continuation": false,
+    "original_cfg": "preserved raw RUN bytes: B4/T512; execution B1/exact-N declared separately",
+    "pilot_sha256": "1d00068f4f18006267e55e1d11612a5c5801cdac5e18eb5264a5a774118de68b",
+    "serving_authority": false,
+    "source_base_clock": 314629,
+    "version": 1
+  },
+  "source_inventory_domains": {
+    "RAW_STEP": "ebe6bde427dd2c21a4f654b6e54451028efe4284d203d7b32f66748b238b2c7e",
+    "fixed_RUN": "c0906e54822a5a4d96b6ba8f8128e648ea2bf1e727ce47fceb8b33e8bb337ea3",
+    "prelatent_base": "9430d021141a91ce7ce1ff0fadf8963883db80f4367188f3c61656584b9f5234",
+    "FINAL_combined_input": "c73d2cf3dc0d47f87d86aa19d33b9f142f11b0f3e5efa0d6ffc1f3102ba039b2"
+  },
+  "stages": {
+    "base": {
+      "stage": "base",
+      "command": [
+        "python3",
+        "scripts/stage1_mixed_input_view.py",
+        "base",
+        "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/pilot_896_plan",
+        "--pilot-sha256",
+        "1d00068f4f18006267e55e1d11612a5c5801cdac5e18eb5264a5a774118de68b",
+        "--out",
+        "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/mixed_896_v1",
+        "--repo",
+        "/Volumes/PRO-G40/Code/ternary"
+      ],
+      "pins": {
+        "pilot": "1d00068f4f18006267e55e1d11612a5c5801cdac5e18eb5264a5a774118de68b",
+        "materializer": "f245f497341aed6bf4ea0c6bf008d00dc80e89a47ff9e3563151f33d30291278",
+        "trainer_source": "69af504bffd898fd727a02cc37144322b513cee4cf19435df4ef882739360422",
+        "guard": "2935d2ac4db7df89ed5a203d83ea77afbf7f91372f5f0918a5ea925ff9e4f175"
+      },
+      "code": 0,
+      "stop": null,
+      "seconds": 1.5846754170488566,
+      "min_free_percent": 60,
+      "peak_group_rss_kib": 25520,
+      "raw_STEP_RUN_sizes_mtime_inode_unchanged": true,
+      "serving_authority": false,
+      "scope": "provisional local fresh ordinary-K0 research pilot; no actor/donor/quality promotion"
+    },
+    "init": {
+      "stage": "init",
+      "command": [
+        "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-latent-init/build/latent_fresh_init_native",
+        "fresh-latent-init-experimental",
+        "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/mixed_896_v1/input",
+        "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/mixed_896_v1/request.json",
+        "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/mixed_896_v1/logical.json",
+        "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/mixed_896_v1/mapping.json",
+        "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/mixed_896_v1/profile.json",
+        "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/mixed_896_v1/base_inventory.json",
+        "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/mixed_896_v1/delta",
+        "9430d021141a91ce7ce1ff0fadf8963883db80f4367188f3c61656584b9f5234",
+        "enable_fresh_init=1"
+      ],
+      "pins": {
+        "pilot": "1d00068f4f18006267e55e1d11612a5c5801cdac5e18eb5264a5a774118de68b",
+        "materializer": "f245f497341aed6bf4ea0c6bf008d00dc80e89a47ff9e3563151f33d30291278",
+        "trainer_source": "69af504bffd898fd727a02cc37144322b513cee4cf19435df4ef882739360422",
+        "guard": "2935d2ac4db7df89ed5a203d83ea77afbf7f91372f5f0918a5ea925ff9e4f175"
+      },
+      "code": 0,
+      "stop": null,
+      "seconds": 0.26915162499062717,
+      "min_free_percent": 60,
+      "peak_group_rss_kib": 32960,
+      "raw_STEP_RUN_sizes_mtime_inode_unchanged": true,
+      "serving_authority": false,
+      "scope": "provisional local fresh ordinary-K0 research pilot; no actor/donor/quality promotion"
+    },
+    "join": {
+      "stage": "join",
+      "command": [
+        "python3",
+        "scripts/stage1_mixed_input_view.py",
+        "join",
+        "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/pilot_896_plan",
+        "--pilot-sha256",
+        "1d00068f4f18006267e55e1d11612a5c5801cdac5e18eb5264a5a774118de68b",
+        "--out",
+        "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/mixed_896_v1"
+      ],
+      "pins": {
+        "pilot": "1d00068f4f18006267e55e1d11612a5c5801cdac5e18eb5264a5a774118de68b",
+        "materializer": "f245f497341aed6bf4ea0c6bf008d00dc80e89a47ff9e3563151f33d30291278",
+        "trainer_source": "69af504bffd898fd727a02cc37144322b513cee4cf19435df4ef882739360422",
+        "guard": "2935d2ac4db7df89ed5a203d83ea77afbf7f91372f5f0918a5ea925ff9e4f175"
+      },
+      "code": 0,
+      "stop": null,
+      "seconds": 1.3149165000068024,
+      "min_free_percent": 60,
+      "peak_group_rss_kib": 29440,
+      "raw_STEP_RUN_sizes_mtime_inode_unchanged": true,
+      "serving_authority": false,
+      "scope": "provisional local fresh ordinary-K0 research pilot; no actor/donor/quality promotion"
+    },
+    "compile": {
+      "stage": "compile",
+      "command": [
+        "uv",
+        "run",
+        "python",
+        "-m",
+        "tern.compiler",
+        "examples/latent_mixed_train.tern",
+        "-o",
+        "build/latent_mixed_pilot"
+      ],
+      "pins": {
+        "pilot": "1d00068f4f18006267e55e1d11612a5c5801cdac5e18eb5264a5a774118de68b",
+        "materializer": "f245f497341aed6bf4ea0c6bf008d00dc80e89a47ff9e3563151f33d30291278",
+        "trainer_source": "69af504bffd898fd727a02cc37144322b513cee4cf19435df4ef882739360422",
+        "guard": "2935d2ac4db7df89ed5a203d83ea77afbf7f91372f5f0918a5ea925ff9e4f175",
+        "binary": "5a8fd92cb1b22913d5961931ba656b2b9badeb0306c195ff5190c67de3985943"
+      },
+      "code": 0,
+      "stop": null,
+      "seconds": 4.972545208001975,
+      "min_free_percent": 60,
+      "peak_group_rss_kib": 969472,
+      "raw_STEP_RUN_sizes_mtime_inode_unchanged": true,
+      "serving_authority": false,
+      "scope": "provisional local fresh ordinary-K0 research pilot; no actor/donor/quality promotion"
+    },
+    "train": {
+      "stage": "train",
+      "command": [
+        "build/latent_mixed_pilot",
+        "latent-mixed-experimental",
+        "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/mixed_896_v1/input",
+        "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/mixed_896_v1/logical.json",
+        "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/mixed_896_v1/mapping.json",
+        "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/mixed_896_v1/train",
+        "16",
+        "enable_mixed=1",
+        "from_opt=1",
+        "profile=/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/mixed_896_v1/profile.json",
+        "source_inventory_sha256=c73d2cf3dc0d47f87d86aa19d33b9f142f11b0f3e5efa0d6ffc1f3102ba039b2",
+        "etrit=1",
+        "base_seed=20261108",
+        "seed=0",
+        "ckpt_every=100",
+        "attn=recompute",
+        "attn_chunk=128",
+        "layer_recompute=1"
+      ],
+      "pins": {
+        "pilot": "1d00068f4f18006267e55e1d11612a5c5801cdac5e18eb5264a5a774118de68b",
+        "materializer": "f245f497341aed6bf4ea0c6bf008d00dc80e89a47ff9e3563151f33d30291278",
+        "trainer_source": "69af504bffd898fd727a02cc37144322b513cee4cf19435df4ef882739360422",
+        "guard": "2935d2ac4db7df89ed5a203d83ea77afbf7f91372f5f0918a5ea925ff9e4f175",
+        "binary": "5a8fd92cb1b22913d5961931ba656b2b9badeb0306c195ff5190c67de3985943"
+      },
+      "code": 0,
+      "stop": null,
+      "seconds": 14.892866708978545,
+      "min_free_percent": 30,
+      "peak_group_rss_kib": 5990976,
+      "raw_STEP_RUN_sizes_mtime_inode_unchanged": true,
+      "serving_authority": false,
+      "scope": "provisional local fresh ordinary-K0 research pilot; no actor/donor/quality promotion"
+    }
+  },
+  "post_verification": {
+    "passed": true,
+    "source_RAW_STEP_all443_fullhashes_unchanged": true,
+    "fixed_RUN_fullhashes_unchanged": true,
+    "combined_input_allfiles_fullhashes_unchanged": true,
+    "seconds": 2.0024131250102073,
+    "cfg_preserved": true,
+    "all8_latent_bytes_identical": true,
+    "class_visits": {
+      "skill_sft": 10,
+      "language_sft": 6
+    },
+    "policy_targets": {
+      "skill_sft": 122,
+      "language_sft": 1918
+    },
+    "class_loss_q16": {
+      "skill_sft": 6299043,
+      "language_sft": 243470067
+    },
+    "context_rebuilds": 15,
+    "base_gain_clock_domains_verified": 76,
+    "source_base_clock": 314629,
+    "final_base_clock": 314645,
+    "E_SRM_before_after": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    "E_U_before_after": [
+      314629,
+      314645
+    ],
+    "E_trit_flip_counter_delta": 139,
+    "embedding_master_changed": true,
+    "changed_root_npy_members": 304,
+    "changed_root_npy_names": [
+      "0.C.ct.npy",
+      "0.C.m.npy",
+      "0.C.npy",
+      "0.C.r2lo.npy",
+      "0.ga.ct.npy",
+      "0.ga.m.npy",
+      "0.ga.npy",
+      "0.ga.r2lo.npy",
+      "0.gm.ct.npy",
+      "0.gm.m.npy",
+      "0.gm.npy",
+      "0.gm.r2lo.npy",
+      "0.o.ct.npy",
+      "0.o.m.npy",
+      "0.o.npy",
+      "0.o.r2lo.npy",
+      "0.qkv.ct.npy",
+      "0.qkv.m.npy",
+      "0.qkv.npy",
+      "0.qkv.r2lo.npy",
+      "0.xy.ct.npy",
+      "0.xy.m.npy",
+      "0.xy.npy",
+      "0.xy.r2lo.npy",
+      "1.C.ct.npy",
+      "1.C.m.npy",
+      "1.C.npy",
+      "1.C.r2lo.npy",
+      "1.ga.ct.npy",
+      "1.ga.m.npy",
+      "1.ga.npy",
+      "1.ga.r2lo.npy",
+      "1.gm.ct.npy",
+      "1.gm.m.npy",
+      "1.gm.npy",
+      "1.gm.r2lo.npy",
+      "1.o.ct.npy",
+      "1.o.m.npy",
+      "1.o.npy",
+      "1.o.r2lo.npy",
+      "1.qkv.ct.npy",
+      "1.qkv.m.npy",
+      "1.qkv.npy",
+      "1.qkv.r2lo.npy",
+      "1.xy.ct.npy",
+      "1.xy.m.npy",
+      "1.xy.npy",
+      "1.xy.r2lo.npy",
+      "10.C.ct.npy",
+      "10.C.m.npy",
+      "10.C.npy",
+      "10.C.r2lo.npy",
+      "10.ga.ct.npy",
+      "10.ga.m.npy",
+      "10.ga.npy",
+      "10.ga.r2lo.npy",
+      "10.gm.ct.npy",
+      "10.gm.m.npy",
+      "10.gm.npy",
+      "10.gm.r2lo.npy",
+      "10.o.ct.npy",
+      "10.o.m.npy",
+      "10.o.npy",
+      "10.o.r2lo.npy",
+      "10.qkv.ct.npy",
+      "10.qkv.m.npy",
+      "10.qkv.npy",
+      "10.qkv.r2lo.npy",
+      "10.xy.ct.npy",
+      "10.xy.m.npy",
+      "10.xy.npy",
+      "10.xy.r2lo.npy",
+      "11.C.ct.npy",
+      "11.C.m.npy",
+      "11.C.npy",
+      "11.C.r2lo.npy",
+      "11.ga.ct.npy",
+      "11.ga.m.npy",
+      "11.ga.npy",
+      "11.ga.r2lo.npy",
+      "11.gm.ct.npy",
+      "11.gm.m.npy",
+      "11.gm.npy",
+      "11.gm.r2lo.npy",
+      "11.o.ct.npy",
+      "11.o.m.npy",
+      "11.o.npy",
+      "11.o.r2lo.npy",
+      "11.qkv.ct.npy",
+      "11.qkv.m.npy",
+      "11.qkv.npy",
+      "11.qkv.r2lo.npy",
+      "11.xy.ct.npy",
+      "11.xy.m.npy",
+      "11.xy.npy",
+      "11.xy.r2lo.npy",
+      "2.C.ct.npy",
+      "2.C.m.npy",
+      "2.C.npy",
+      "2.C.r2lo.npy",
+      "2.ga.ct.npy",
+      "2.ga.m.npy",
+      "2.ga.npy",
+      "2.ga.r2lo.npy",
+      "2.gm.ct.npy",
+      "2.gm.m.npy",
+      "2.gm.npy",
+      "2.gm.r2lo.npy",
+      "2.o.ct.npy",
+      "2.o.m.npy",
+      "2.o.npy",
+      "2.o.r2lo.npy",
+      "2.qkv.ct.npy",
+      "2.qkv.m.npy",
+      "2.qkv.npy",
+      "2.qkv.r2lo.npy",
+      "2.xy.ct.npy",
+      "2.xy.m.npy",
+      "2.xy.npy",
+      "2.xy.r2lo.npy",
+      "3.C.ct.npy",
+      "3.C.m.npy",
+      "3.C.npy",
+      "3.C.r2lo.npy",
+      "3.ga.ct.npy",
+      "3.ga.m.npy",
+      "3.ga.npy",
+      "3.ga.r2lo.npy",
+      "3.gm.ct.npy",
+      "3.gm.m.npy",
+      "3.gm.npy",
+      "3.gm.r2lo.npy",
+      "3.o.ct.npy",
+      "3.o.m.npy",
+      "3.o.npy",
+      "3.o.r2lo.npy",
+      "3.qkv.ct.npy",
+      "3.qkv.m.npy",
+      "3.qkv.npy",
+      "3.qkv.r2lo.npy",
+      "3.xy.ct.npy",
+      "3.xy.m.npy",
+      "3.xy.npy",
+      "3.xy.r2lo.npy",
+      "4.C.ct.npy",
+      "4.C.m.npy",
+      "4.C.npy",
+      "4.C.r2lo.npy",
+      "4.ga.ct.npy",
+      "4.ga.m.npy",
+      "4.ga.npy",
+      "4.ga.r2lo.npy",
+      "4.gm.ct.npy",
+      "4.gm.m.npy",
+      "4.gm.npy",
+      "4.gm.r2lo.npy",
+      "4.o.ct.npy",
+      "4.o.m.npy",
+      "4.o.npy",
+      "4.o.r2lo.npy",
+      "4.qkv.ct.npy",
+      "4.qkv.m.npy",
+      "4.qkv.npy",
+      "4.qkv.r2lo.npy",
+      "4.xy.ct.npy",
+      "4.xy.m.npy",
+      "4.xy.npy",
+      "4.xy.r2lo.npy",
+      "5.C.ct.npy",
+      "5.C.m.npy",
+      "5.C.npy",
+      "5.C.r2lo.npy",
+      "5.ga.ct.npy",
+      "5.ga.m.npy",
+      "5.ga.npy",
+      "5.ga.r2lo.npy",
+      "5.gm.ct.npy",
+      "5.gm.m.npy",
+      "5.gm.npy",
+      "5.gm.r2lo.npy",
+      "5.o.ct.npy",
+      "5.o.m.npy",
+      "5.o.npy",
+      "5.o.r2lo.npy",
+      "5.qkv.ct.npy",
+      "5.qkv.m.npy",
+      "5.qkv.npy",
+      "5.qkv.r2lo.npy",
+      "5.xy.ct.npy",
+      "5.xy.m.npy",
+      "5.xy.npy",
+      "5.xy.r2lo.npy",
+      "6.C.ct.npy",
+      "6.C.m.npy",
+      "6.C.npy",
+      "6.C.r2lo.npy",
+      "6.ga.ct.npy",
+      "6.ga.m.npy",
+      "6.ga.npy",
+      "6.ga.r2lo.npy",
+      "6.gm.ct.npy",
+      "6.gm.m.npy",
+      "6.gm.npy",
+      "6.gm.r2lo.npy",
+      "6.o.ct.npy",
+      "6.o.m.npy",
+      "6.o.npy",
+      "6.o.r2lo.npy",
+      "6.qkv.ct.npy",
+      "6.qkv.m.npy",
+      "6.qkv.npy",
+      "6.qkv.r2lo.npy",
+      "6.xy.ct.npy",
+      "6.xy.m.npy",
+      "6.xy.npy",
+      "6.xy.r2lo.npy",
+      "7.C.ct.npy",
+      "7.C.m.npy",
+      "7.C.npy",
+      "7.C.r2lo.npy",
+      "7.ga.ct.npy",
+      "7.ga.m.npy",
+      "7.ga.npy",
+      "7.ga.r2lo.npy",
+      "7.gm.ct.npy",
+      "7.gm.m.npy",
+      "7.gm.npy",
+      "7.gm.r2lo.npy",
+      "7.o.ct.npy",
+      "7.o.m.npy",
+      "7.o.npy",
+      "7.o.r2lo.npy",
+      "7.qkv.ct.npy",
+      "7.qkv.m.npy",
+      "7.qkv.npy",
+      "7.qkv.r2lo.npy",
+      "7.xy.ct.npy",
+      "7.xy.m.npy",
+      "7.xy.npy",
+      "7.xy.r2lo.npy",
+      "8.C.ct.npy",
+      "8.C.m.npy",
+      "8.C.npy",
+      "8.C.r2lo.npy",
+      "8.ga.ct.npy",
+      "8.ga.m.npy",
+      "8.ga.npy",
+      "8.ga.r2lo.npy",
+      "8.gm.ct.npy",
+      "8.gm.m.npy",
+      "8.gm.npy",
+      "8.gm.r2lo.npy",
+      "8.o.ct.npy",
+      "8.o.m.npy",
+      "8.o.npy",
+      "8.o.r2lo.npy",
+      "8.qkv.ct.npy",
+      "8.qkv.m.npy",
+      "8.qkv.npy",
+      "8.qkv.r2lo.npy",
+      "8.xy.ct.npy",
+      "8.xy.m.npy",
+      "8.xy.npy",
+      "8.xy.r2lo.npy",
+      "9.C.ct.npy",
+      "9.C.m.npy",
+      "9.C.npy",
+      "9.C.r2lo.npy",
+      "9.ga.ct.npy",
+      "9.ga.m.npy",
+      "9.ga.npy",
+      "9.ga.r2lo.npy",
+      "9.gm.ct.npy",
+      "9.gm.m.npy",
+      "9.gm.npy",
+      "9.gm.r2lo.npy",
+      "9.o.ct.npy",
+      "9.o.m.npy",
+      "9.o.npy",
+      "9.o.r2lo.npy",
+      "9.qkv.ct.npy",
+      "9.qkv.m.npy",
+      "9.qkv.npy",
+      "9.qkv.r2lo.npy",
+      "9.xy.ct.npy",
+      "9.xy.m.npy",
+      "9.xy.npy",
+      "9.xy.r2lo.npy",
+      "E.npy",
+      "E.tacc.npy",
+      "E.tr2lo.npy",
+      "E.tst.npy",
+      "bucket.cursors.npy",
+      "bucket.meta.npy",
+      "gf.ct.npy",
+      "gf.m.npy",
+      "gf.npy",
+      "gf.r2lo.npy",
+      "grp.ct.npy",
+      "grp.m.npy",
+      "grp.npy",
+      "grp.r2lo.npy",
+      "proj.ct.npy",
+      "proj.npy"
+    ],
+    "final_meta4": [
+      4,
+      16,
+      0,
+      0,
+      67109,
+      0,
+      20261108,
+      6,
+      10,
+      0
+    ],
+    "final_cursors": [
+      2,
+      4,
+      2,
+      2,
+      4,
+      2
+    ],
+    "quality_claim": false,
+    "serving_authority": false
+  },
+  "metrics": [
+    {
+      "step": 1,
+      "bucket": 1,
+      "class": "skill_sft",
+      "record": 0,
+      "N": 25,
+      "K": 0,
+      "context_rebuilt": 0,
+      "phase_loss_q16": [
+        448604
+      ],
+      "phase_tokens": [
+        9
+      ],
+      "latent_before": 0,
+      "latent_after": 0,
+      "latent_flips": 0
+    },
+    {
+      "step": 2,
+      "bucket": 4,
+      "class": "language_sft",
+      "record": 0,
+      "N": 256,
+      "K": 0,
+      "context_rebuilt": 1,
+      "phase_loss_q16": [
+        44831951
+      ],
+      "phase_tokens": [
+        243
+      ],
+      "latent_before": 0,
+      "latent_after": 0,
+      "latent_flips": 0
+    },
+    {
+      "step": 3,
+      "bucket": 0,
+      "class": "skill_sft",
+      "record": 0,
+      "N": 20,
+      "K": 0,
+      "context_rebuilt": 1,
+      "phase_loss_q16": [
+        437764
+      ],
+      "phase_tokens": [
+        9
+      ],
+      "latent_before": 0,
+      "latent_after": 0,
+      "latent_flips": 0
+    },
+    {
+      "step": 4,
+      "bucket": 5,
+      "class": "language_sft",
+      "record": 0,
+      "N": 512,
+      "K": 0,
+      "context_rebuilt": 1,
+      "phase_loss_q16": [
+        70977090
+      ],
+      "phase_tokens": [
+        465
+      ],
+      "latent_before": 0,
+      "latent_after": 0,
+      "latent_flips": 0
+    },
+    {
+      "step": 5,
+      "bucket": 2,
+      "class": "skill_sft",
+      "record": 0,
+      "N": 32,
+      "K": 0,
+      "context_rebuilt": 1,
+      "phase_loss_q16": [
+        1809751
+      ],
+      "phase_tokens": [
+        16
+      ],
+      "latent_before": 0,
+      "latent_after": 0,
+      "latent_flips": 0
+    },
+    {
+      "step": 6,
+      "bucket": 1,
+      "class": "skill_sft",
+      "record": 1,
+      "N": 25,
+      "K": 0,
+      "context_rebuilt": 1,
+      "phase_loss_q16": [
+        499819
+      ],
+      "phase_tokens": [
+        9
+      ],
+      "latent_before": 0,
+      "latent_after": 0,
+      "latent_flips": 0
+    },
+    {
+      "step": 7,
+      "bucket": 4,
+      "class": "language_sft",
+      "record": 1,
+      "N": 256,
+      "K": 0,
+      "context_rebuilt": 1,
+      "phase_loss_q16": [
+        30114514
+      ],
+      "phase_tokens": [
+        222
+      ],
+      "latent_before": 0,
+      "latent_after": 0,
+      "latent_flips": 0
+    },
+    {
+      "step": 8,
+      "bucket": 3,
+      "class": "skill_sft",
+      "record": 0,
+      "N": 40,
+      "K": 0,
+      "context_rebuilt": 1,
+      "phase_loss_q16": [
+        157286
+      ],
+      "phase_tokens": [
+        18
+      ],
+      "latent_before": 0,
+      "latent_after": 0,
+      "latent_flips": 0
+    },
+    {
+      "step": 9,
+      "bucket": 1,
+      "class": "skill_sft",
+      "record": 2,
+      "N": 25,
+      "K": 0,
+      "context_rebuilt": 1,
+      "phase_loss_q16": [
+        309480
+      ],
+      "phase_tokens": [
+        9
+      ],
+      "latent_before": 0,
+      "latent_after": 0,
+      "latent_flips": 0
+    },
+    {
+      "step": 10,
+      "bucket": 4,
+      "class": "language_sft",
+      "record": 2,
+      "N": 256,
+      "K": 0,
+      "context_rebuilt": 1,
+      "phase_loss_q16": [
+        20494552
+      ],
+      "phase_tokens": [
+        238
+      ],
+      "latent_before": 0,
+      "latent_after": 0,
+      "latent_flips": 0
+    },
+    {
+      "step": 11,
+      "bucket": 0,
+      "class": "skill_sft",
+      "record": 1,
+      "N": 20,
+      "K": 0,
+      "context_rebuilt": 1,
+      "phase_loss_q16": [
+        405493
+      ],
+      "phase_tokens": [
+        9
+      ],
+      "latent_before": 0,
+      "latent_after": 0,
+      "latent_flips": 0
+    },
+    {
+      "step": 12,
+      "bucket": 5,
+      "class": "language_sft",
+      "record": 1,
+      "N": 512,
+      "K": 0,
+      "context_rebuilt": 1,
+      "phase_loss_q16": [
+        47503627
+      ],
+      "phase_tokens": [
+        494
+      ],
+      "latent_before": 0,
+      "latent_after": 0,
+      "latent_flips": 0
+    },
+    {
+      "step": 13,
+      "bucket": 2,
+      "class": "skill_sft",
+      "record": 1,
+      "N": 32,
+      "K": 0,
+      "context_rebuilt": 1,
+      "phase_loss_q16": [
+        1703195
+      ],
+      "phase_tokens": [
+        16
+      ],
+      "latent_before": 0,
+      "latent_after": 0,
+      "latent_flips": 0
+    },
+    {
+      "step": 14,
+      "bucket": 1,
+      "class": "skill_sft",
+      "record": 3,
+      "N": 25,
+      "K": 0,
+      "context_rebuilt": 1,
+      "phase_loss_q16": [
+        293494
+      ],
+      "phase_tokens": [
+        9
+      ],
+      "latent_before": 0,
+      "latent_after": 0,
+      "latent_flips": 0
+    },
+    {
+      "step": 15,
+      "bucket": 4,
+      "class": "language_sft",
+      "record": 3,
+      "N": 256,
+      "K": 0,
+      "context_rebuilt": 1,
+      "phase_loss_q16": [
+        29548333
+      ],
+      "phase_tokens": [
+        256
+      ],
+      "latent_before": 0,
+      "latent_after": 0,
+      "latent_flips": 0
+    },
+    {
+      "step": 16,
+      "bucket": 3,
+      "class": "skill_sft",
+      "record": 1,
+      "N": 40,
+      "K": 0,
+      "context_rebuilt": 1,
+      "phase_loss_q16": [
+        234157
+      ],
+      "phase_tokens": [
+        18
+      ],
+      "latent_before": 0,
+      "latent_after": 0,
+      "latent_flips": 0
+    }
+  ],
+  "final_checkpoint": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/build/mixed_896_v1/train/step_16",
+  "model_quality_evaluated": false,
+  "ordinary_RNG_continuation": false,
+  "fresh_objective_counter_profile": "phase_stride65_global_v1",
+  "source_and_data_capture_baseline_distinct": true,
+  "actor_phase_admission": false,
+  "learned_THINK_claim": false,
+  "serving_authority": false,
+  "portable_archive_qualification": false,
+  "limitations": [
+    "Only16updates/6language10skillvisits; targetmass1918language122skill, notfull-dataqualitytraining",
+    "E nativeflipcounter+139 and changed finalE master are observed; distinct finaltrit-change count not separately measured",
+    "No quality/freegeneration/actorcoordination promotion; raw896 itself remains provisional",
+    "Historical stageproposal lr_selected=false is retained in the pinned pilot descriptor; the actual authorized run used explicit67109 from fresh meta4"
+  ],
+  "hardware_review_v1": {
+    "numerical_proof_preserved": true,
+    "direct_Metal_execution_confirmed": false,
+    "retained_readiness_lines": 0,
+    "retained_kernel_dispatch_lines": 0,
+    "inherited_TERN_NO_GPU_not_recorded": true,
+    "source_backed_inference": "HT.GPU=true underDEVICEgpu and mandatory native GPU kernels error without Metal; successful run is consistent with Metal, but v1 retains no authoritative dispatch trace",
+    "original_evidence": "docs/verification/fresh_mixed_896_pilot_v1_original_20261108.json",
+    "original_evidence_sha256": "4bcd46f53b0ed9c5c1262a1d924bfb607bc2634e89dfc1aa99aabc974a17ae0c",
+    "new_trace_replay_pending": false,
+    "new_partial_forward_trace_available": true
+  },
+  "strict_delta_review_v1": {
+    "exact_declared_outputs": 23,
+    "actual_regular_files": 24,
+    "undeclared_extras": false,
+    "path_or_inode_aliases": false,
+    "output_inventory_sha256": "c95dc8e105133f019eec9558f3d1689065c517c230d6df34a25563173981fbe9",
+    "model_payload_rehashed_in_this_review": false
+  },
+  "metal_v2_attempt": {
+    "scope": "direct Metal first-forward evidence only; resource stop before first completed update",
+    "outcome": "memory_floor_stop",
+    "completed_updates": 0,
+    "complete_16_update_replay": false,
+    "numeric_checkpoint_comparison_performed": false,
+    "evidence_directory": "docs/verification/fresh_mixed_896_metal_v2_stop_20261108",
+    "telemetry_sha256": "262c54aa61d18bd615ec0678d7ee6c646803dc7f542cec30e1e511cf43a3f48b",
+    "native_log_sha256": "b91076154dcfe7fd52200a2965d090e2103850326607a383a8f63c73c459cf2f",
+    "input_authentication": {
+      "inventory_sha256": "c73d2cf3dc0d47f87d86aa19d33b9f142f11b0f3e5efa0d6ffc1f3102ba039b2",
+      "regular_files": 473,
+      "all_member_bytes_authenticated": true
+    },
+    "metal": {
+      "readiness": [
+        "tern: metal ready on Apple M4 Pro in 20.2 ms"
+      ],
+      "kernel_dispatch_lines": 217,
+      "cpu_fallback_seen": false,
+      "confirmed": true
+    },
+    "stop": "memory_floor",
+    "code": -15,
+    "seconds": 6.831688749953173,
+    "min_free_percent": 24,
+    "peak_group_rss_kib": 2463456,
+    "leftover_group_pids": [],
+    "source_stat_unchanged": true,
+    "source_poststop_fullhash_repeated": false,
+    "v1_artifacts_preserved": true,
+    "automatic_retry": false
+  },
+  "metal_v3_attempt": {
+    "code": 0,
+    "stop": null,
+    "seconds": 14.57278516702354,
+    "min_free_percent": 25,
+    "peak_group_rss_kib": 5990048,
+    "metal": {
+      "readiness": [
+        "tern: metal ready on Apple M4 Pro in 24.6 ms"
+      ],
+      "kernel_dispatch_lines": 21770,
+      "cpu_fallback_seen": false,
+      "confirmed": true
+    },
+    "leftover_owned_pids": [],
+    "leftover_group_pids": [],
+    "cleanup_errors": [],
+    "effective_environment": {
+      "TERN_DEVICE": "gpu",
+      "TERN_NO_GPU": "0",
+      "TERN_GPU_LOG": "1",
+      "TERN_METAL_LOG": "1",
+      "TERN_PATH": "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-stage1-fresh-mixed-pilot/examples",
+      "TERN_GC_MAX_MB": "512",
+      "TERN_THREADS": "4",
+      "OMP_NUM_THREADS": "4",
+      "OPENBLAS_NUM_THREADS": "4",
+      "VECLIB_MAXIMUM_THREADS": "4"
+    },
+    "python_executable": "/Volumes/PRO-G40/Code/ternary/.venv/bin/python",
+    "authenticated_training_input": {
+      "inventory_sha256": "c73d2cf3dc0d47f87d86aa19d33b9f142f11b0f3e5efa0d6ffc1f3102ba039b2",
+      "regular_files": 473,
+      "all_member_bytes_authenticated": true
+    },
+    "scope": "authoritative complete same-input/binary Metal replay; mechanics only",
+    "completed_updates": 16,
+    "complete_16_update_replay": true,
+    "evidence_directory": "docs/verification/fresh_mixed_896_metal_v3_20261108",
+    "native_log_raw_sha256": "a39ee0cb4168115ccf6ff671275903c6298cbf88a86af74c2112dc2b619eed6b",
+    "native_log_gzip_sha256": "67a5117c338e8bec861b8c26fba732d2c7eea899129b483a7fc84f63055cd1eb",
+    "telemetry_sha256": "d438887a86b8f938b25c591c745136f8cc97471c3ecb39487b21bb1555872e60",
+    "independent_comparison": {
+      "all_checkpoint_files_byte_identical_to_v1": true,
+      "all_numeric_optimizer_latent_metadata_cursor_bytes_identical": true,
+      "checkpoint_file_count": 470,
+      "checkpoint_inventory_sha256": "f553cc2d0c390506e7bfce11b005e820d1ceaf2621f1b25c0708523faf6edebd",
+      "combined_input_full_inventory_unchanged": true,
+      "fixed_RUN_full_hashes_unchanged": true,
+      "latent_eight_files_byte_identical_to_input": true,
+      "metadata_files": {
+        "bucket.cursors.npy": [
+          2,
+          4,
+          2,
+          2,
+          4,
+          2
+        ],
+        "bucket.meta.npy": [
+          4,
+          16,
+          0,
+          0,
+          67109,
+          0,
+          20261108,
+          6,
+          10,
+          0
+        ],
+        "policy.seeds.npy": [
+          20261108,
+          0
+        ]
+      },
+      "metrics_bytes_identical": true,
+      "raw_STEP_full_inventory_unchanged": true,
+      "scope": "same immutable input/native binary complete Metal replay; mechanics only",
+      "seconds": 2.7774497080245055,
+      "version": 1
+    },
+    "prior_v1_and_v2_preserved": true,
+    "quality_claim": false
+  }
+}

@@ -1,0 +1,148 @@
+{
+  "method": "L2-normalized local sparse tensor score plus a selected multiple of the full-rolling-read score",
+  "dataset": "roneneldan/TinyStories",
+  "dataset_revision_requested": "f54c09fd23315a6f9c86f9dc80f725de7d8f9c64",
+  "sample_sha256": "287a6d01531d6947c14477b445f8e2c489319b3299073efd5f085afe0372be29",
+  "tokenizer": "openai-community/gpt2",
+  "tokenizer_revision": "607a30d783dfa663caf39e06633721c8d4cfcd7e",
+  "train_stories": 48,
+  "width": 256,
+  "matchings": 8,
+  "seed": 20261110,
+  "query_seed": 20261109,
+  "dev_validation_rows": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11
+  ],
+  "test_validation_rows": [
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23
+  ],
+  "strengths": [
+    0.0,
+    0.25,
+    0.5,
+    1.0,
+    2.0
+  ],
+  "dev_grid": {
+    "0.0": {
+      "queries": 120,
+      "eligible_targets": 106,
+      "top1": 41,
+      "top5": 57,
+      "mrr_all_queries": 0.39937
+    },
+    "0.25": {
+      "queries": 120,
+      "eligible_targets": 106,
+      "top1": 41,
+      "top5": 57,
+      "mrr_all_queries": 0.40227
+    },
+    "0.5": {
+      "queries": 120,
+      "eligible_targets": 106,
+      "top1": 43,
+      "top5": 56,
+      "mrr_all_queries": 0.40893
+    },
+    "1.0": {
+      "queries": 120,
+      "eligible_targets": 106,
+      "top1": 40,
+      "top5": 55,
+      "mrr_all_queries": 0.39225
+    },
+    "2.0": {
+      "queries": 120,
+      "eligible_targets": 106,
+      "top1": 38,
+      "top5": 54,
+      "mrr_all_queries": 0.37694
+    }
+  },
+  "selected_strength": 0.5,
+  "test_at_selected_strength": {
+    "queries": 120,
+    "eligible_targets": 101,
+    "top1": 36,
+    "top5": 53,
+    "mrr_all_queries": 0.36052
+  },
+  "test_local_only": {
+    "queries": 120,
+    "eligible_targets": 101,
+    "top1": 32,
+    "top5": 51,
+    "mrr_all_queries": 0.33524
+  },
+  "test_rolling_only": {
+    "queries": 120,
+    "eligible_targets": 101,
+    "top1": 31,
+    "top5": 50,
+    "mrr_all_queries": 0.33458
+  },
+  "test_grid_exploratory": {
+    "0.0": {
+      "queries": 120,
+      "eligible_targets": 101,
+      "top1": 32,
+      "top5": 51,
+      "mrr_all_queries": 0.33524
+    },
+    "0.25": {
+      "queries": 120,
+      "eligible_targets": 101,
+      "top1": 35,
+      "top5": 51,
+      "mrr_all_queries": 0.3541
+    },
+    "0.5": {
+      "queries": 120,
+      "eligible_targets": 101,
+      "top1": 36,
+      "top5": 53,
+      "mrr_all_queries": 0.36052
+    },
+    "1.0": {
+      "queries": 120,
+      "eligible_targets": 101,
+      "top1": 35,
+      "top5": 52,
+      "mrr_all_queries": 0.35553
+    },
+    "2.0": {
+      "queries": 120,
+      "eligible_targets": 101,
+      "top1": 33,
+      "top5": 50,
+      "mrr_all_queries": 0.34313
+    }
+  },
+  "local_tensor_bytes": 787440,
+  "rolling_tensor_bytes": 866872,
+  "codebook_bytes": 135168,
+  "limitations": "Twelve dev stories select a single mixture strength. The next twelve stories are a held-out check. Grid values on test are diagnostic only and must not be used to reselect strength."
+}

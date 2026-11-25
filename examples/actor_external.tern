@@ -1,0 +1,98 @@
+# Generic external transport schema. These are tensor addresses, not a host
+# dispatch policy. Live records belong to RunContext, not learned parameters.
+let VERSION = 1
+let INTENT_WORDS = 32
+let RESULT_WORDS = 24
+let I_VALID = 1
+let I_REQUEST = 2
+let I_ACTOR = 3
+let I_EPOCH = 4
+let I_CAPABILITY = 5
+let I_OPERATION = 6
+let I_TICKET = 7
+let I_SERVICE = 8
+let I_PEER = 9
+let I_TARGET = 10
+let I_PAYLOAD_SPACE = 11
+let I_PAYLOAD_OFFSET = 12
+let I_PAYLOAD_LENGTH = 13
+let I_SOURCE_ROLE = 14
+let I_SOURCE_OWNER = 15
+let I_REPLY_SPACE = 16
+let I_REPLY_LIMIT = 17
+let I_WAIT = 18
+let I_DEADLINE = 19
+let I_BYTE_BUDGET = 20
+let I_RETRY_LIMIT = 21
+let I_ATTEMPT = 22
+let I_FLAGS = 23
+let I_NONCE0 = 24
+let I_NONCE1 = 25
+let I_NONCE2 = 26
+let I_NONCE3 = 27
+let I_PROTOCOL = 28
+let I_PROTOCOL_VERSION = 29
+let I_CODEC = 30
+
+let R_VALID = 1
+let R_REQUEST = 2
+let R_ACTOR = 3
+let R_EPOCH = 4
+let R_TICKET = 5
+let R_TRANSPORT_STATUS = 6
+let R_PEER = 7
+let R_SOURCE_OWNER = 8
+let R_PAYLOAD_SPACE = 9
+let R_PAYLOAD_OFFSET = 10
+let R_PAYLOAD_LENGTH = 11
+let R_RECEIVED_TICK = 12
+let R_EVIDENCE = 13
+let R_NONCE0 = 14
+let R_NONCE1 = 15
+let R_FLAGS = 16
+let R_NONCE2 = 17
+let R_NONCE3 = 18
+let R_IO_DESCRIPTOR = 19
+let R_PROTOCOL = 20
+let R_PROTOCOL_VERSION = 21
+let R_CODEC = 22
+
+let SEND_ONLY = 0
+let SUSPEND_ONE = 1
+let TRANSPORT_OK = 1
+let TRANSPORT_ERROR = 2
+let TRANSPORT_TIMEOUT = 3
+let TRANSPORT_CANCELLED = 4
+let TRANSPORT_DENIED = 5
+let TRANSPORT_OVER_LIMIT = 6
+
+# Physical ingress guard BEFORE sparse circuit arithmetic or any host scalar
+# read. Arbitrary signed64 network cells cannot enter bounded 40-trit operators.
+# This is a numeric transport check, not capability or scheduling policy.
+gpu kernel ingress_guard(raw: buf[int64], bounded: buf[int64], valid: buf[int64], count: int64) group 1 {
+    let ok = int64(1)
+    for i in int64(0)..count {
+        let value = raw[i]
+        if value < -1 | value > 4294967295 {
+            bounded[i] = 0
+            ok = 0
+        } else { bounded[i] = value }
+    }
+    valid[0] = ok
+}
+
+fn empty_intent() -> tensor[int64, 1] {
+    let record = zeros("int64", [INTENT_WORDS])
+    record[0] = VERSION
+    for offset in [I_REQUEST, I_ACTOR, I_EPOCH, I_CAPABILITY, I_OPERATION, I_TICKET, I_SERVICE, I_PEER, I_TARGET, I_SOURCE_OWNER] {
+        record[offset] = -1
+    }
+    return record
+}
+
+fn empty_result() -> tensor[int64, 1] {
+    let record = zeros("int64", [RESULT_WORDS])
+    record[0] = VERSION
+    for offset in [R_REQUEST, R_ACTOR, R_EPOCH, R_TICKET, R_PEER, R_SOURCE_OWNER, R_IO_DESCRIPTOR] { record[offset] = -1 }
+    return record
+}

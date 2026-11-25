@@ -1154,7 +1154,7 @@ Shown as `<tvec LEN:digits>` with index 0 first, e.g. `tvec_of(19)` is `<tvec 40
 
 ## Memory: garbage collection (compiled)
 
-Compiled programs free memory automatically with a conservative mark-and-sweep collector (`tern/rt_gc.c`, linked by `build()`). Roots are the native stack (callee-saved registers spilled with `setjmp`) and the program's global slots, which the compiler brackets with `_tern_globals_start` / `_tern_globals_end` and registers via `rt_gc_init` at the top of `_main`. Any word that points into a live object (interior pointers included) keeps it alive. The heap is a reserved address range of 16 KB pages: small objects in size-classed pages, big ones in page runs; a collection runs when the heap in use reaches max(8 MB, 2 × live, live + 3 × scanned live) after the last collection, where "scanned" is the live bytes of objects that hold pointers (marking costs time in proportion to them; pointer-free strings, vectors and tensors cost nothing to mark, so they get only 2 × live; `TERN_GC_GROWTH=g`: live + (g − 1) × scanned, default 4; 2 restores plain 2 × live), and swept pages are reused rather than returned to the OS. Marking pops objects from its stack into a 16-entry FIFO that prefetches each one's first line, and finds a pointer's slot with a per-class reciprocal multiply instead of a division. `TERN_GC_STATS=1` prints collections, bytes allocated, live, the heap high-water mark and the time spent marking and sweeping; `TERN_GC_HUGEPAGES=1` (Linux) asks for transparent huge pages for the heap.
+Compiled programs free memory automatically with a conservative mark-and-sweep collector (`tern/rt_gc.c`, linked by `build()`). Roots are the native stack (callee-saved registers spilled with `setjmp`) and the program's global slots, which the compiler brackets with `_tern_globals_start` / `_tern_globals_end` and registers via `rt_gc_init` at the top of `_main`. Any word that points into a live object (interior pointers included) keeps it alive. The heap is a reserved address range of 16 KB pages: small objects in size-classed pages, big ones in page runs; a collection runs when the heap in use reaches max(8 MB, 2 × live, live + 3 × scanned live) after the last collection, where "scanned" is the live bytes of objects that hold pointers (marking costs time in proportion to them; pointer-free strings, vectors and tensors cost nothing to mark, so they get only 2 × live; `TERN_GC_GROWTH=g`: live + (g − 1) × scanned, default 4; 2 restores plain 2 × live; `TERN_GC_MAX_MB=m` caps that target at m MB, but at least live + 8 MB: the default in WebAssembly is three quarters of its fixed heap block), and swept pages are reused rather than returned to the OS. Marking pops objects from its stack into a 16-entry FIFO that prefetches each one's first line, and finds a pointer's slot with a per-class reciprocal multiply instead of a division. `TERN_GC_STATS=1` prints collections, bytes allocated, live, the heap high-water mark and the time spent marking and sweeping; `TERN_GC_HUGEPAGES=1` (Linux) asks for transparent huge pages for the heap.
 
 Runtime code (rt.c, rt_tvec.c, and new runtimes such as number types) allocates language-visible objects with:
 
@@ -1374,7 +1374,20 @@ All semantic: compiled output stays identical to the interpreter's (the differen
   `while i < n { ... i = i + 1 }` (any n), `for` counters, `2 * i + 1` of a `for` index, masked
   probe steps `prim.bit_and(s + 1, mask)` lose their checks; a counter compared with `!=`, a
   product of parameters, or an accumulator (`total = total + x`) keep them. Not done:
-  interprocedural ranges (arithmetic on parameters stays checked), list index bounds checks.
+  interprocedural ranges (arithmetic on parameters stays checked).
+- **List index bounds checks** (`tern/ranges.py` `inbounds_indexes`, `tern/tc/ranges.tern`;
+  `tests/test_inbounds.py`): `xs[i]` and `xs[i] = v` on a list or `ints` compile to the load / store
+  alone (no `ldr` of the length, `cmp`, `b.hs` to the error path) inside `for i in lo..len(xs)`
+  when lo is an int literal >= 0, the body never binds or assigns `xs` or `i`, holds only plain
+  statements and expressions (no nested `fn`, `spawn`, `parallel`), and calls only builtins that
+  neither change a list's length nor run program code (`len print str float int abs min max sqrt`):
+  then nothing (not `xs`, an alias, a callee or a closure) can shrink the list, and
+  0 <= lo <= i < len(xs) at loop start holds for every access. Programs that use tasks keep every
+  check (another task could shrink a shared list). Everything else keeps its check: `for x in xs`,
+  an index other than the loop variable (`xs[i - 1]`), a body that pushes / pops anything or calls a
+  function. Not done: other bounds (`lo..n` with a known `n <= len(xs)`, `while` loops), loading the
+  items pointer once per loop instead of per access. Measured with
+  `scripts/research_bounds/bench.py` (collatz, fib(35), list sum vs `clang -O2` / `-O2 -ftrapv`).
 - **GC safepoint polls** (programs that spawn tasks only; `CodeGen.safepoint`): a loop back-edge
   polls `rt_gc_stop` (adrp / ldr / cbnz) except (1) when every iteration allocates a list or
   tuple before any branch (allocation is a safepoint: `rt_alloc` takes the locked slow path while

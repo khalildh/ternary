@@ -1,0 +1,160 @@
+# Refer-back dialogues (docs/next_pretraining.md "Data for the next run", data/next-pile2b; phase0/next_pile2_add.py
+# runs it through main.tern): multi-turn chats where an early turn states facts or produces something and a later
+# turn asks what only that turn answers. The demo model answered follow-ups with its first answer again ("What is its
+# population?" -> the capital; "now make it multiply" -> the add function); here a follow-up is right only when it
+# reads the earlier turn.
+#
+# Families (one per dialogue; the turns in refer_base / refer_facts / refer_make / refer_more):
+#   personal   the user's name, age, city, pet, favorite color / food, job, hobby: asked back, updated ("Actually I
+#              moved to ..."), asked for what was never said ("You haven't told me ..."), summed up
+#   country    a real country's continent / language / currency (never its capital: data/tasks/capitals.jsonl);
+#              follow-ups with "its" / "there", "What about Spain?" (the last question's attribute for another
+#              country), the two compared
+#   fiction    an invented town / planet / company / character / country (capital, population, ...): its details
+#              asked back, changed (renamed, "make it
+#              twice as big", "give it one more moon", a new mayor), derived, described again, its original name
+#   alist      a list the assistant gives: "the second one", how many, which start with a letter, sorted, reversed,
+#              another one, remove / replace one, the longest, "did you mention ..."
+#   ulist      the user's list (shopping, to-do, guests, packing): count, membership, add, cross off, read back
+#   code       a small Python / JavaScript function, then "now make it multiply", rename, three arguments, the other
+#              language, type hints, a docstring, its value on some arguments, the first version again
+#   sentence   a generated sentence: shorter, another animal, past tense, plural, word count, capitals, the original
+#   pick       a number and a chain of operations ("double it", "undo that", "what did we start with?")
+#   budget     a budget and what was spent on what: left, total, the biggest expense
+#   tally      a week's amounts by day: total, the most, the average, a difference
+#   schedule   appointments: when is X, what is on a day, move / cancel one, how many
+#   another    rhymes and synonyms: "another one" (never one already given), all so far, the first one
+# 2-5 user turns; 0-2 unrelated, self-contained "distractor" turns (arithmetic, spelling, days, ...) between the setup
+# and a later follow-up, which then names its topic again ("Back to the list."). A dialogue may end with a question
+# about the conversation itself (the first message, the previous one, how many so far, "repeat your last answer").
+# Answers are computed from the dialogue's state, so they are right by construction; tests/test_next_pile2_add.py
+# re-checks them on parsed output.
+
+import util
+import refer_base as B
+import refer_facts as F
+import refer_make as M
+import refer_more as R
+from util import pick, chance
+from refer_base import Pair, ri, turn
+
+let FAMILIES = ["personal", "country", "fiction", "alist", "ulist", "code", "sentence", "pick", "budget", "tally",
+                "schedule", "another"]
+let WEIGHTS = [12, 9, 12, 11, 9, 12, 8, 7, 5, 5, 6, 4]
+
+fn run_family(k: int, budget: int, p: list[Pair]) -> int {
+    if k == 0 { return B.fam_personal(budget, p) }
+    if k == 1 { return F.fam_country(budget, p) }
+    if k == 2 { return F.fam_fiction(budget, p) }
+    if k == 3 { return M.fam_alist(budget, p) }
+    if k == 4 { return M.fam_ulist(budget, p) }
+    if k == 5 { return M.fam_code(budget, p) }
+    if k == 6 { return R.fam_sentence(budget, p) }
+    if k == 7 { return R.fam_pick(budget, p) }
+    if k == 8 { return R.fam_budget(budget, p) }
+    if k == 9 { return R.fam_tally(budget, p) }
+    if k == 10 { return R.fam_schedule(budget, p) }
+    return R.fam_another(budget, p)
+}
+
+fn pick_family() -> int {
+    let r = ri(0, sum(WEIGHTS) - 1)
+    for k in 0..len(WEIGHTS) {
+        if r < WEIGHTS[k] { return k }
+        r = r - WEIGHTS[k]
+    }
+    return 0
+}
+
+# a distractor before p[i] (i >= setup, p[i] not marked "-"); the follow-up then names its topic again
+fn insert_distractor(p: list[Pair], setup: int) -> list[Pair] {
+    let cand = []
+    for i in setup..len(p) {
+        if p[i].topic != "-" { push(cand, i) }
+    }
+    if len(cand) == 0 { return p }
+    let at = cand[ri(0, len(cand) - 1)]
+    let out = []
+    for i in 0..len(p) {
+        if i == at {
+            push(out, B.distractor())
+            let x = p[i]
+            if x.topic != "" {
+                let back = pick(["Back to {}.", "Going back to {}.", "About {} again.", "Anyway, back to {}."])
+                x = Pair { u: format(back, x.topic) + " " + x.u, a: x.a, topic: "" }
+            }
+            push(out, x)
+        } else {
+            push(out, p[i])
+        }
+    }
+    return out
+}
+
+fn short_line(s: str, n: int) -> logic { return len(s) <= n && contains(s, "\n") == false }
+
+# a question about the conversation itself, appended
+fn meta(p: list[Pair]) -> logic {
+    let n = len(p)
+    let k = ri(0, 4)
+    if k == 0 && short_line(p[0].u, 200) {
+        turn(p, pick(["What was my first message?", "What did I say at the very start?", "What was the first thing I said?"]),
+             pick(["Your first message was: \"", "You started with: \""]) + p[0].u + "\"", "")
+        return true
+    }
+    if k == 1 && short_line(p[n - 1].u, 200) {
+        turn(p, pick(["What did I ask you right before this?", "What was my previous message?"]),
+             pick(["Your previous message was: \"", "You said: \""]) + p[n - 1].u + "\"", "")
+        return true
+    }
+    if k == 2 {
+        turn(p, pick(["How many messages have I sent you before this one?", "How many times have I written to you so far?"]),
+             pick([format("{} before this one.", B.cap(B.numw(n))), format("You've sent me {} so far.", B.plural_s(n, "message", "messages"))]),
+             "")
+        return true
+    }
+    if k == 3 && len(p[n - 1].a) <= 600 {
+        turn(p, pick(["Can you repeat your last answer?", "Say that again?", "What did you just say?"]), p[n - 1].a, "")
+        return true
+    }
+    if len(p[0].a) <= 600 && n >= 2 {
+        turn(p, pick(["What was your first answer?", "What did you say in your first reply?"]),
+             pick(["My first answer was: ", "I said: "]) + p[0].a, "")
+        return true
+    }
+    return false
+}
+
+fn render(p: list[Pair]) -> str {
+    let parts = []
+    for x in p {
+        push(parts, "<|user|>")
+        push(parts, x.u)
+        push(parts, "<|end|><|assistant|>")
+        push(parts, x.a)
+        push(parts, "<|end|>")
+    }
+    push(parts, util.EOT)
+    return join(parts, "")
+}
+
+# one dialogue; stats: per family, then distractors, meta questions, user turns
+fn refer_doc(stats: list[int]) -> str {
+    let n_user = ri(2, 5)
+    let r = ri(0, 99)
+    let nd = 0
+    if n_user >= 3 && r < 40 { nd = 1 }
+    if n_user >= 4 && r < 12 { nd = 2 }
+    let fam = pick_family()
+    let p = []
+    let setup = run_family(fam, n_user - nd, p)
+    let before = len(p)
+    for k in 0..nd { p = insert_distractor(p, setup) }
+    stats[fam] = stats[fam] + 1
+    stats[len(FAMILIES)] = stats[len(FAMILIES)] + len(p) - before
+    if len(p) < 5 && chance(0.15) {
+        if meta(p) { stats[len(FAMILIES) + 1] = stats[len(FAMILIES) + 1] + 1 }
+    }
+    stats[len(FAMILIES) + 2] = stats[len(FAMILIES) + 2] + len(p)
+    return render(p)
+}

@@ -7,6 +7,10 @@
 #                             idsfile=F.npy (int64, rank 1: used as given)
 #   n=64                      new tokens per row (fewer when the context fills)
 #   temp=0.8 topk=40 seed=1   the integer sampler (temp parsed to Q16; temp=0: greedy)
+#   batch_serve=1 rows=G       synchronized graph-rollout rows; bgen keep=K ids=... seeds=... active=... temp=1
+#                             ids are time-major columns of G tokens; each seed has single-row PRNG semantics
+#   raw_policy=1              disable the checkpoint padding mask for on-policy training (temp=1, topk=0);
+#                             ordinary inference keeps it. Invalid sampled actions must be scored as failures.
 #   rows=1                    sequences decoded together (same prompt, the PRNG's element `row` each)
 #   tmax=T                    the cache's positions (default: the trained window T; any length, the memory permitting)
 #   rope=yarn yarn=L          YaRN's RoPE table for the target length L (default L = tmax; docs/integer_hybrid.md
@@ -63,6 +67,10 @@
 #                             chunk: prefill= halved until they fit). attn=recompute: no stored scores, three passes
 #                             over the keys, each recomputing them (docs/integer_hybrid.md "Recomputed attention");
 #                             attn=stored: int64 scores of every head; rcw=N (tests) recompute's elements per threadgroup
+#   sattn=W,N                 (attn=fast) the block-sparse prefill: each block of 64 prompt positions of a global head
+#                             reads key blocks of 64 only, block 0, those of its last W keys and the N others of the
+#                             highest integer bound (tern/intref_sparse.py; docs/latent_sparse_attention.md
+#                             "Block-sparse prefill"); approximate (fewer keys), the steps after the prompt unchanged
 #   kv_save=PRE               after the prompt (and before sampling), the cache of every position fed into PRE_*.npy
 #                             (examples/hybrid_int_decode.tern save_cache: PRE_meta, PRE_ids, per layer the levels and
 #                             scales); kv_load=PRE: start from such a cache (a decoder with the options it was saved
@@ -130,8 +138,10 @@
 
 import hybrid_int_model as HM
 import hybrid_int_decode as Dec
+import hybrid_int_prefix as Prefix
 import hybrid_int_model as HM
 import bpe
+import maxrl
 
 extern {
     fn setenv(name: str, value: str, overwrite: int32) -> int32
@@ -167,7 +177,11 @@ if len(argv) < 1 {
 }
 let CK = argv[0]
 let c = Dec.load_cfg(opt("cfg", CK + "/.."))
-let P = Dec.load_params(c, CK)
+let P = HM.params([], [])
+if opt("batch_serve", "0") == "1" {
+    HM.forward_only()
+    P = Dec.load_params_inference(c, CK)
+} else { P = Dec.load_params(c, CK) }
 if opt("sparse", "") != "" { Dec.load_sparse(c, opt("sparse", "")) }
 let R = parse_int(opt("rows", "1"))
 let TMAX = parse_int(opt("tmax", str(c.T)))
@@ -213,7 +227,7 @@ if opt("idsfile", "") != "" {
     prompt = []
     let f = load_tensor(opt("idsfile", ""), "int64", 1)
     for i in 0..len(f) { push(prompt, f[i]) }
-} else if opt("ids", "") != "" | opt("serve", "0") == "1" {     # (serve=1: the prompts come in its requests)
+} else if opt("ids", "") != "" | opt("serve", "0") == "1" | opt("batch_serve", "0") == "1" | opt("tasks", "") != "" {     # (serve=1, tasks=: the prompts come later)
     prompt = ids_of(opt("ids", ""))
 } else {
     for i in bpe.encode(tokenizer(), opt("text", "Once upon a time")) { push(prompt, i) }
@@ -262,6 +276,11 @@ let RC = 0
 if ATTN == "recompute" { RC = 1 }
 if ATTN == "fast" { RC = 2 }
 if opt("fast_mb", "") != "" { Dec.set_fast_mb(parse_int(opt("fast_mb", ""))) }
+if opt("sattn", "") != "" {                          # the block-sparse prefill: sattn=W,N (window, chosen blocks)
+    let r = ids_of(opt("sattn", ""))
+    if len(r) != 2 | ATTN != "fast" { panic("sattn=W,N (the window's keys, the chosen key blocks) needs attn=fast") }
+    Dec.set_sparse_attn(r[0], r[1])
+}
 if opt("ps_rep", "") != "" {                         # (timing) launches of ps_qk, ps_st, ps_pv per pass
     let r = ids_of(opt("ps_rep", ""))
     Dec.set_ps_rep(r[0], r[1], r[2])
@@ -321,6 +340,10 @@ if (DIFF | DRAFT) & DK[0] < 0 & opt("mask_id", "") == "" & opt("stream", "0") !=
 let PFD = [Dec.PREFILL]                            # (attn=fast: chunks of 1024 by default, as its buffers allow)
 if RC == 2 { PFD[0] = 1024 }
 let D = Dec.new_opts(CY, P, R, TMAX, GPU, [YARN, QL, parse_int(opt("prefill", str(PFD[0]))), RC, ET, DB, RI, PB])
+# Policy-gradient rollouts use the unmasked distribution that HM.forward trains.
+# Ordinary inference keeps the checkpoint's padding mask. Reserved picks in a
+# raw-policy rollout are failures, never silently resampled.
+if opt("raw_policy", "0") != "1" { Dec.load_padding(D, CK) }
 # the tables and probabilities behind every number printed (the score / check / metrics lines' tail)
 let RDESC = [""]
 fn rope_desc() -> str {
@@ -344,6 +367,36 @@ if opt("steer", "") != "" {
     Dec.set_steer(D, load_tensor(opt("steer", ""), "int64", 2), parse_int(opt("start", "0")))
 } else if opt("start", "") != "" {
     panic("start=: the steering's first position, with steer=FILE")
+}
+
+# Logit biases (perturb-select-vote, docs/logit_psv.md): bias=SIGMA (nats) gives row r the fixed Q16 bias vector of
+# member m = bias_from + r (default 0), added to its logits before every sampled token. b_m[v] = round(SIGMA z[v]):
+# bias_dist=gauss (the default) z ~ N(0, 1) by Irwin-Hall (12 uniform rand32 draws summed, minus 6: integers only,
+# the same on every machine), bias_dist=trit z a uniform trit -1 / 0 / +1; the draws keyed by bias_seed= (default 1)
+# and m. The CPU sampler (the logits read back after each step); not with a two-level head.
+fn member_bias(V, sig, seed, m, dist: str) -> tensor[int64, 1] {
+    if dist == "trit" {
+        let u = rand32([V], seed, m)
+        return (u - floordiv(u, 3) * 3 - 1) * sig
+    }
+    if dist != "gauss" { panic(format("bias_dist={}: gauss or trit", dist)) }
+    let s = tsum(rand32([V, 12], seed, m)) - 6 * 4294967296
+    return rshr(s * sig, 32)
+}
+let BIAS = [zeros("int64", [1, 1])]
+let BIASED = opt("bias", "") != ""
+if BIASED {
+    if c.NG > 0 { panic("bias=: the flat head only (not a two-level head)") }
+    if DIFF | DRAFT { panic("bias=: the step-by-step decoder (not with diffusion=1, spec=1 or remask=)") }
+    let sig = Dec.q16(opt("bias", ""))
+    let m0 = parse_int(opt("bias_from", "0"))
+    let B = zeros("int64", [R, c.V])
+    for r in 0..R { assign(B[r], member_bias(c.V, sig, parse_int(opt("bias_seed", "1")), m0 + r, opt("bias_dist", "gauss"))) }
+    BIAS[0] = B
+}
+fn biased(l: tensor[int32, 1], r) -> tensor[int32, 1] {
+    if BIASED { return cast(cast(l, "int64") + BIAS[0][r], "int32") }
+    return l
 }
 if opt("qk", "") != "" {
     let ks = ["alu", "packed", "mma"]
@@ -454,6 +507,20 @@ fn print_ids(outs: list[list[int]]) {
 }
 
 # The fraction of out's 4-grams that occur earlier in out (0 with fewer than 5 tokens)
+fn if_ok(o: logic) -> str {
+    if o { return "(correct) " }
+    return ""
+}
+fn if_int(o: logic) -> int {
+    if o { return 1 }
+    return 0
+}
+fn msum(m: list[int]) -> int {
+    let s = 0
+    for x in m { s = s + x }
+    return s
+}
+
 fn rep4(out: list[int]) -> float {
     let seen = set_new()
     let n = 0
@@ -559,7 +626,7 @@ if opt("dist", "") != "" {
 type Gen = { outs: list[list[int]], why: str, made: int, gen_ns: int }
 
 fn sample_loop(lg0: tensor[int32, 2], nn, tq, tk, sd, stp: list[int], strm: logic, cancel: str) -> Gen {
-    let on_gpu = Dec.gpu_samples(D, tq, tk)
+    let on_gpu = Dec.gpu_samples(D, tq, tk) & -BIASED
     let lg = lg0
     let outs = []
     for r in 0..R { push(outs, []) }
@@ -590,9 +657,9 @@ fn sample_loop(lg0: tensor[int32, 2], nn, tq, tk, sd, stp: list[int], strm: logi
             queue = slice(queue, 1, len(queue))
             pos = Dec.position(D) - len(queue)
         } else if c.NG > 0 {
-            for r in 0..R { push(nxt, Dec.sample2(lg[r], D.X.GL[r], tq, tk, sd, pos, r, R)) }
+            for r in 0..R { push(nxt, Dec.sample_masked(D, lg[r], D.X.GL[r], [tq, tk, sd, pos, r, R])) }
         } else {
-            for r in 0..R { push(nxt, Dec.sample(lg[r], tq, tk, sd, pos, r)) }
+            for r in 0..R { push(nxt, Dec.sample(biased(lg[r], r), tq, tk, sd, pos, r)) }
         }
         made = made + 1
         let all_done = true
@@ -666,6 +733,179 @@ fn drop_to(cached: list[int], n) {
     }
 }
 
+# ---------------------------------------------------------------- serve=1: latent reason_more (docs/latent_reason.md)
+#
+# Opt-in per checkpoint: CKPT/latent/ (meta.npy [version, layer, kmax, trained, D], lat.npy, lat.e.npy, lat.g.npy:
+# tern/intref_latent.py save); not for a two-level head (cfg NG > 0: `latent` reports 0). Where it runs: the update
+# (inorm + lin of one row, the clamp) is HOST tensor ops (HM.inorm / HM.lin); the re-encoding is the decoder's step
+# (the GPU's mv_step / gpu_step + steer_add with TERN_DEVICE=gpu, cpu_step on the CPU). Without it every request below but `latent` answers `error latent unsupported` and
+# gen / save / load / reset are what they always were. The state of the actor whose cache is loaded: z (D) int64, h the
+# final residual of the last fed position (captured after every feed), k reason steps since the last commit, total.
+#
+#   reason [temp=0]   one latent step (greedy only): z = clamp(z + lin(inorm(h, g), W, e, 16), +-HI32); the last cached
+#                     token RE-ENCODED in its own slot (position p - 1, set_steer row `layer` = z: CPU cpu_step, GPU
+#                     steer_add), pos stays p, no token cached: `t <argmax>` then
+#                     `end reason <k> <total> <sum of the logits> <sum_i (i + 1) z_i> <cached>`; past kmax / the total:
+#                     `error latent_budget ...` (nothing changed)
+#   latent_reset      z = 0, k = 0, steering off: `latent_reset 0`
+#   latent            `latent <loaded> <layer> <kmax> <k> <total> <total_max> <h valid> <version>`
+# gen commits (k = 0) and feeds its ids steered by z (z = 0: unsteered); a gen with steer= while z != 0 is refused.
+# save pre=PRE also writes PRE_latent.npy ([version, k, total, total_max, h valid, layer, n, checksum of the n ids],
+# z, h); load restores it only when it belongs to the loaded cache (same length and ids; else, or absent: the zero
+# state, no h). A gen with steer= marks the actor user-steered: reason is refused until a gen without it.
+let LATV = 1
+let LAT = [0, 0, 0, 0, 0, 0, 0]          # loaded, layer, kmax, k, total, total_max, h valid
+let LATM: list[HM.Mat] = []
+let LATG: list[tensor[int64, 1]] = []
+let LATZ = [zeros("int64", [c.D])]
+let LATH = [zeros("int64", [1, c.D])]
+let LATU = [0]                           # 1: the last gen was steered by steer= (user steering): reason refused
+
+# a checksum of the first n cached ids (a saved state belongs to the cache saved with it)
+fn lat_idsum(cached: list[int], n) -> int {
+    let s = 0
+    for i in 0..n { s = (s * 1000003 + cached[i] + 1) % 2147483629 }     # (< 2^31: no int64 overflow)
+    return s
+}
+
+fn lat_load() {
+    let f = CK + "/latent/meta.npy"
+    if -file_exists(f) { return () }
+    if c.NG > 0 { return () }                       # a two-level head: not supported (its greedy is greedy2's)
+    let m = load_tensor(f, "int64", 1)
+    if m[0] != LATV { panic(format("{}: latent version {} (this decoder reads {})", f, m[0], LATV)) }
+    if m[4] != c.D | m[1] < 0 | m[1] >= c.NL | m[2] < 1 | m[2] > 64 {
+        panic(format("{}: latent layer {} kmax {} D {} for NL {} D {}", f, m[1], m[2], m[4], c.NL, c.D))
+    }
+    push(LATM, HM.mat_of(load_tensor(CK + "/latent/lat.npy", "int16", 2), load_tensor(CK + "/latent/lat.e.npy", "int64", 1), 0))
+    push(LATG, load_tensor(CK + "/latent/lat.g.npy", "int64", 1))
+    if shape(LATM[0].P)[0] != c.D | shape(LATM[0].P)[1] != c.D | len(LATM[0].e) != c.D | len(LATG[0]) != c.D {
+        panic(format("{}/latent: shapes for D = {}", CK, c.D))
+    }
+    LAT[0] = 1
+    LAT[1] = m[1]
+    LAT[2] = m[2]
+    LAT[5] = parse_int(opt("latent_total", "256"))
+}
+
+fn lat_zero() {
+    LATZ[0] = zeros("int64", [c.D])
+    LATH[0] = zeros("int64", [1, c.D])
+    LAT[3] = 0
+    LAT[4] = 0
+    LAT[6] = 0
+    LATU[0] = 0
+}
+
+fn lat_on() -> logic { return LAT[0] == 1 & tmax(abs(LATZ[0])) > 0 }
+
+# the decoder's steering from z (z = 0 or no latent parameters: none)
+fn lat_steer() {
+    if -lat_on() {
+        unsteer()
+        return ()
+    }
+    let V = zeros("int64", [c.NL, c.D])
+    assign(V[LAT[1]..LAT[1] + 1], reshape(LATZ[0], [1, c.D]))
+    Dec.set_steer(D, V, 0)
+}
+
+# h: the final residual of the last fed position (valid when the decoder's position is that of the cache): d.X.X[NL],
+# which every step path writes (cpu_step; mv_step's dn_cube and gpu_step's last layer on the GPU; prefill's pf_copy of
+# its last row). Read by a tensor op (slice + contiguous: it waits for queued GPU work, docs/LANGUAGE.md "GPU batches";
+# never element indexing), after the step's gpu_batch_end. The copy is the host's: the update below runs on the host.
+fn lat_capture(cached: list[int]) {
+    if LAT[0] == 0 { return () }
+    if Dec.position(D) == len(cached) & len(cached) > 0 {
+        LATH[0] = cast(contiguous(D.X.X[c.NL][0..1]), "int64")
+        LAT[6] = 1
+    } else {
+        LAT[6] = 0
+    }
+}
+
+fn serve_reason(f: list[str], cached: list[int]) {
+    if LAT[0] == 0 {
+        print("error latent unsupported: the checkpoint has no latent/ parameters")
+        return ()
+    }
+    if Dec.q16(field(f, "temp", "0")) != 0 {
+        print("error reason: greedy only (temp=0)")
+        return ()
+    }
+    let p = len(cached)
+    if p < 1 | LAT[6] == 0 | Dec.position(D) != p {
+        print("error latent no_hidden: feed a token (gen) first")
+        return ()
+    }
+    if LATU[0] == 1 {
+        print("error latent steered: the last gen used steer= (user steering and latent state are not combined)")
+        return ()
+    }
+    if LAT[3] >= LAT[2] | LAT[4] >= LAT[5] {
+        print(format("error latent_budget k {} kmax {} total {} total_max {}", LAT[3], LAT[2], LAT[4], LAT[5]))
+        return ()
+    }
+    let q = zeros("int8", [1, c.D])
+    let a = zeros("int64", [1])
+    HM.inorm(cast(LATH[0], "int32"), LATG[0][0..c.D], q, a, c.D0)
+    let u = zeros("int32", [1, c.D])
+    HM.lin(q, a, LATM[0], u, 16, HM.HI32, u, false)
+    LATZ[0] = clamp(LATZ[0] + reshape(cast(u, "int64"), [c.D]), -HM.HI32, HM.HI32)
+    LAT[3] = LAT[3] + 1
+    LAT[4] = LAT[4] + 1
+    lat_steer()
+    Dec.set_lazy(D, false)                          # the full head (no lazy two-level skip): LOG is this step's
+    set_pos(p - 1)
+    let lg = Dec.feed(D, [row_ids(cached[p - 1])])  # the decoder's own step path: cpu_step, or (GPU) mv_step / gpu_step
+                                                    # with steer_add, inside its gpu_batch_begin / _end
+    lat_capture(cached)
+    let row = contiguous(lg[0])
+    let tok = Dec.sample(row, 0, 0, 1, p, 0)
+    let zw = tsum(LATZ[0] * (HM.range_t(c.D) + 1))
+    print(format("t {}", tok))
+    print(format("end reason {} {} {} {} {}", LAT[3], LAT[4], tsum(cast(row, "int64")), zw, p))
+}
+
+fn lat_save(pre: str, n, cached: list[int]) {
+    if LAT[0] == 0 { return () }
+    let hv = LAT[6]
+    if n != len(cached) { hv = 0 }
+    let v = [LATV, LAT[3], LAT[4], LAT[5], hv, LAT[1], n, lat_idsum(cached, n)]
+    for i in 0..c.D { push(v, LATZ[0][i]) }
+    for i in 0..c.D { push(v, LATH[0][0][i]) }
+    save_tensor(pre + "_latent.npy", tensor(v, "int64"))
+}
+
+fn lat_restore(pre: str, cached: list[int]) {
+    lat_zero()
+    if LAT[0] == 0 { return () }
+    let f = pre + "_latent.npy"
+    if -file_exists(f) { return () }
+    let t = load_tensor(f, "int64", 1)
+    if t[0] != LATV | t[5] != LAT[1] | len(t) != 8 + 2 * c.D { panic(format("{}: a latent state of another version / layer / width", f)) }
+    if t[6] != len(cached) | t[7] != lat_idsum(cached, len(cached)) { return () }   # another cache's (stale): zero
+    LAT[3] = t[1]
+    LAT[4] = t[2]
+    LAT[5] = t[3]
+    LATZ[0] = contiguous(t[8..8 + c.D])
+    LATH[0] = reshape(contiguous(t[8 + c.D..8 + 2 * c.D]), [1, c.D])
+    if t[4] == 1 { LAT[6] = 1 }
+}
+
+# Reuse the previous trajectory until the first differing input token. Final
+# normalized head inputs are small (D bytes/position); KV remains in place.
+# This mode is restricted to unsteered, one-token grouped GPU sampling.
+let TRAJECTORY_CACHE = opt("trajectory_cache", "0") == "1"
+let TRAJECTORY_VALID = zeros("int64", [TMAX])
+let TRAJECTORY_Q = zeros("int32", [0, 0])
+let TRAJECTORY_A = zeros("int64", [0])
+if TRAJECTORY_CACHE {
+    assert(D.mv & c.NG > 0 & R == 1 & -BIASED & opt("steer", "") == "" & opt("raw_policy", "0") == "1", "trajectory cache requires unsteered raw grouped GPU policy")
+    TRAJECTORY_Q = zeros("int32", [TMAX, HM.cdiv(c.D, 4)])
+    TRAJECTORY_A = zeros("int64", [TMAX])
+}
+
 fn serve_gen(f: list[str], cached: list[int]) {
     let keep = parse_int(field(f, "keep", "0"))
     let ids = ids_of(field(f, "ids", ""))
@@ -682,22 +922,50 @@ fn serve_gen(f: list[str], cached: list[int]) {
         return ()
     }
     let sf = field(f, "steer", "")
+    if sf != "" & lat_on() {
+        print("error steer=: the latent state steers this actor (latent_reset first)")
+        return ()
+    }
     if sf != "" {
         Dec.set_steer(D, load_tensor(sf, "int64", 2), parse_int(field(f, "start", "0")))
+        LATU[0] = 1
     } else {
-        unsteer()
+        LATU[0] = 0
+        lat_steer()                                 # (no latent state: unsteer(), as before)
     }
-    drop_to(cached, keep)
+    LAT[3] = 0                                      # commit: the reason steps since the last commit
+    if TRAJECTORY_CACHE { assert(-lat_on() & sf == "" & field(f, "n", "64") == "1", "trajectory cache requires one unsteered token") }
     set_pos(keep)
     let tq = Dec.q16(field(f, "temp", "0.8"))
     let tk = parse_int(field(f, "topk", "40"))
     Dec.set_lazy(D, c.NG > 0 & Dec.gpu_samples(D, tq, tk))
     let t0 = clock_ns()
-    let fd = []
-    for t in ids { push(fd, row_ids(t)) }
-    let lg = Dec.feed(D, fd)
+    let end = keep + len(ids)
+    let reuse = TRAJECTORY_CACHE & end <= len(cached)
+    if reuse { reuse = TRAJECTORY_VALID[end - 1] != 0 }
+    if reuse {
+        for i in 0..len(ids) { if cached[keep + i] != ids[i] { reuse = false } }
+    }
+    let lg = D.X.LOG
+    if reuse {
+        assign(D.QW[0], TRAJECTORY_Q[end - 1])
+        D.QA[0] = TRAJECTORY_A[end - 1]
+        set_pos(end)
+        print(format("reused {}", len(ids)))
+    } else {
+        drop_to(cached, keep)
+        if TRAJECTORY_CACHE { assign(TRAJECTORY_VALID[keep..TMAX], 0) }
+        let fd = []
+        for t in ids { push(fd, row_ids(t)) }
+        lg = Dec.feed(D, fd)
+        for t in ids { push(cached, t) }
+        if TRAJECTORY_CACHE {
+            assign(TRAJECTORY_Q[end - 1], D.QW[0])
+            TRAJECTORY_A[end - 1] = D.QA[0]
+            TRAJECTORY_VALID[end - 1] = 1
+        }
+    }
     print(format("prefill {} {}", len(ids), ms(t0)))
-    for t in ids { push(cached, t) }
     let g = sample_loop(lg, parse_int(field(f, "n", "64")), tq, tk, parse_int(field(f, "seed", "1")),
                         ids_of(field(f, "stop", "0")), true, field(f, "cancel", ""))
     let valid = min(Dec.position(D), len(cached) + len(g.outs[0]))
@@ -706,7 +974,9 @@ fn serve_gen(f: list[str], cached: list[int]) {
         push(cached, g.outs[0][i])
         i = i + 1
     }
+    let ran = Dec.position(D)
     set_pos(valid)
+    if ran == valid { lat_capture(cached) } else { LAT[6] = 0 }
     print(format("end {} {} {} {}", g.why, len(g.outs[0]), g.gen_ns / 1000000, valid))
 }
 
@@ -717,6 +987,7 @@ fn serve_line(line: str, cached: list[int]) -> logic {
     }
     if len(f) == 0 { return true }
     let cmd = f[0]
+    if cmd != "gen" & TRAJECTORY_CACHE { assign(TRAJECTORY_VALID, 0) }
     if cmd == "gen" {
         serve_gen(f, cached)
     } else if cmd == "save" {
@@ -731,6 +1002,7 @@ fn serve_line(line: str, cached: list[int]) -> logic {
         let ids = []
         for i in 0..n { push(ids, cached[i]) }
         Dec.save_cache(D, field(f, "pre", "kv"), tensor(ids, "int64"))
+        lat_save(field(f, "pre", "kv"), n, cached)
         set_pos(p)
         print(format("saved {} {}", n, ms(t0)))
     } else if cmd == "load" {
@@ -739,11 +1011,22 @@ fn serve_line(line: str, cached: list[int]) -> logic {
         Dec.reset(D)
         drop_to(cached, 0)
         for i in to_ints(Dec.load_cache(D, field(f, "pre", "kv"))) { push(cached, i) }
+        lat_restore(field(f, "pre", "kv"), cached)
         print(format("loaded {} {}", len(cached), ms(t0)))
     } else if cmd == "reset" {
         Dec.reset(D)
         drop_to(cached, 0)
+        lat_zero()
         print("reset 0")
+    } else if cmd == "reason" {
+        serve_reason(f, cached)
+    } else if cmd == "latent_reset" {
+        LATZ[0] = zeros("int64", [c.D])         # (h and the total kept: tern/intref_latent.py reset)
+        LAT[3] = 0
+        if LAT[0] == 1 { unsteer() }
+        print("latent_reset 0")
+    } else if cmd == "latent" {
+        print(format("latent {} {} {} {} {} {} {} {}", LAT[0], LAT[1], LAT[2], LAT[3], LAT[4], LAT[5], LAT[6], LATV))
     } else if cmd == "quit" {
         return false
     } else {
@@ -752,10 +1035,252 @@ fn serve_line(line: str, cached: list[int]) -> logic {
     return true
 }
 
+# ---------------------------------------------------------------- tasks=: rejection sampling (docs/unified_training.md)
+#
+# tasks=FILE out=DIR: for each task of FILE (examples/maxrl.tern: `prompt TAB answer [TAB family TAB size]`, e.g. from
+# examples/puzzles.tern), rows= samples of at most n= new tokens (temp=, topk=; the sampler's seed is seed + the task's
+# index), each checked by maxrl.check (ended at a stop id, ends with "So the answer is ANSWER."). keep=one (the default:
+# one correct sample per solved task, drawn uniformly: the MaxRL target) or keep=all (every correct one: binary
+# REINFORCE's) are written as documents [<|endoftext|>, prompt, reply, <|endoftext|>] with loss mask 1 on the reply and
+# its closing <|endoftext|>: DIR/train.bin + train.mask.bin, a data dir for hybrid_int_train (sources=); valid=K puts
+# the last K tasks' documents in valid.bin + valid.mask.bin instead. DIR/stats.tsv: `task family size correct rows
+# reply_tokens` per task; DIR/summary.txt (also printed): pass@1 (the mean of correct / rows) and pass@rows (a task
+# solved by any row), overall and per family and size. samples=K: the first K tasks' replies in DIR/samples.txt.
+# DIR/rows.tsv: `task row member correct answer` per row (answer: maxrl.answer_of, for voting: examples/psv.tern;
+# member: bias_from + row).
+# eval=1: the stats only, no data. reward=parity (tests): correct when the reply's first token is odd, which an
+# untrained model earns (examples/grpo.tern's test reward). The prompt is <|endoftext|> then the task's prompt in the run's tokenizer
+# (CKPT/../tokenizer.json; tokenizer= another). Tasks whose prompt leaves no room in tmax are skipped (counted).
+if opt("tasks", "") != "" {
+    let tkf = opt("tokenizer", CK + "/../tokenizer.json")
+    let tk = maxrl.load_tokenizer(tkf)
+    let tasks = maxrl.load_tasks(opt("tasks", ""))
+    let outd = opt("out", "")
+    let keep = opt("keep", "one")
+    let reward = opt("reward", "strict")
+    if reward != "strict" & reward != "parity" { panic(format("reward={}: strict or parity", reward)) }
+    let evalonly = opt("eval", "0") == "1"
+    if outd == "" { panic("tasks=: give out=DIR") }
+    if keep != "one" & keep != "all" { panic(format("keep={}: one or all", keep)) }
+    if DIFF | DRAFT { panic("tasks=: the step-by-step decoder (not with diffusion=1, spec=1 or remask=)") }
+    maxrl.mkdirs(outd)
+    let nv = parse_int(opt("valid", "0"))
+    let nsam = parse_int(opt("samples", "0"))
+    let nmax = parse_int(opt("n", "256"))
+    let tq = Dec.q16(opt("temp", "1.0"))
+    let tk_k = parse_int(opt("topk", "0"))
+    let sd0 = parse_int(opt("seed", "1"))
+    let stp = ids_of(opt("stop", "0"))
+    rand_seed(sd0)                                  # (keep=one's choice)
+    if c.NG > 0 & Dec.gpu_samples(D, tq, tk_k) { Dec.set_lazy(D, true) }
+    let tr = maxrl.docs_new()
+    let va = maxrl.docs_new()
+    let stats = ["task\tfamily\tsize\tcorrect\trows\treply_tokens"]
+    let rowlog = ["task\trow\tmember\tcorrect\tanswer"]
+    let m0 = parse_int(opt("bias_from", "0"))
+    let sam = []
+    let keys = ["all"]                              # per family / size: [sum correct, rows, solved, tasks]
+    let agg = [[0, 0, 0, 0]]
+    fn add_to(k: str, ck, rows) {
+        let j = 0
+        while j < len(keys) && keys[j] != k { j = j + 1 }
+        if j == len(keys) {
+            push(keys, k)
+            push(agg, [0, 0, 0, 0])
+        }
+        let a = agg[j]
+        a[0] = a[0] + ck
+        a[1] = a[1] + rows
+        if ck > 0 { a[2] = a[2] + 1 }
+        a[3] = a[3] + 1
+    }
+    let skipped = 0
+    let reply_toks = 0
+    let t0 = clock_ns()
+    for i in 0..len(tasks) {
+        let t = tasks[i]
+        let pids = maxrl.encode(tk, t.prompt)
+        let nn = min(nmax, TMAX - 1 - len(pids))
+        if nn < 1 {
+            skipped = skipped + 1
+            continue
+        }
+        Dec.reset(D)
+        let fd = [row_ids(0)]
+        for x in pids { push(fd, row_ids(x)) }
+        let g = sample_loop(Dec.feed(D, fd), nn, tq, tk_k, sd0 + i, stp, false, "")
+        let ok = []
+        let texts = []
+        for r in 0..R {
+            let txt = maxrl.decode(tk, g.outs[r])
+            push(texts, txt)
+            if reward == "parity" {
+                push(ok, len(g.outs[r]) > 0 && g.outs[r][0] % 2 != 0)
+            } else {
+                push(ok, maxrl.check(txt, t.answer, len(g.outs[r]) < g.made))
+            }
+            let ans = maxrl.answer_of(txt, len(g.outs[r]) < g.made)
+            push(rowlog, format("{}\t{}\t{}\t{}\t{}", i, r, m0 + r, if_int(ok[r]), replace(ans, "\t", " ")))
+            reply_toks = reply_toks + len(g.outs[r])
+        }
+        let ck = 0
+        for o in ok {
+            if o { ck = ck + 1 }
+        }
+        let kept = maxrl.kept_rows(ok, keep)
+        let kt = 0
+        for r in kept {
+            kt = kt + len(g.outs[r]) + 1
+            if i >= len(tasks) - nv { maxrl.add_doc(va, pids, g.outs[r]) } else { maxrl.add_doc(tr, pids, g.outs[r]) }
+        }
+        push(stats, format("{}\t{}\t{}\t{}\t{}\t{}", i, t.family, t.size, ck, R, kt))
+        add_to("all", ck, R)
+        if t.family != "" {
+            add_to(t.family, ck, R)
+            add_to(format("{} {}", t.family, t.size), ck, R)
+        }
+        if i < nsam {
+            push(sam, format("=== task {} ({} {}), answer {}: {} of {} correct\n{}", i, t.family, t.size, t.answer, ck, R, t.prompt))
+            for r in 0..R { push(sam, format("--- [{}] {}{}", r, if_ok(ok[r]), texts[r])) }
+        }
+    }
+    let secs = float(clock_ns() - t0) / 1000000000.0
+    let lines = [format("tasks {}: {} rows each, temp {}, topk {}, keep={}; {} skipped (prompt too long); {} reply tokens in {} s ({} tokens/s)",
+                        opt("tasks", ""), R, opt("temp", "1.0"), tk_k, keep, skipped, reply_toks, int(secs),
+                        int(float(reply_toks) / max(secs, 0.001)))]
+    for j in 0..len(keys) {
+        let a = agg[j]
+        push(lines, format("{}: pass@1 {} pass@{} {} ({} tasks)", keys[j], float(a[0]) / float(max(a[1], 1)), R,
+                           float(a[2]) / float(max(a[3], 1)), a[3]))
+    }
+    if -evalonly {
+        let V = maxrl.vocab_size(tk)
+        maxrl.write_docs(outd, "train", tr, V)
+        if nv > 0 { maxrl.write_docs(outd, "valid", va, V) }
+        write_file(outd + "/tokenizer.json", read_file(tkf))
+        push(lines, format("data: {} documents, {} tokens ({} trained) in {}/train.bin; {} documents in valid.bin",
+                           tr.docs[0], len(tr.ids), msum(tr.mask), outd, va.docs[0]))
+    }
+    write_file(outd + "/stats.tsv", join(stats, "\n") + "\n")
+    write_file(outd + "/rows.tsv", join(rowlog, "\n") + "\n")
+    write_file(outd + "/summary.txt", join(lines, "\n") + "\n")
+    if nsam > 0 { write_file(outd + "/samples.txt", join(sam, "\n") + "\n") }
+    for ln in lines { print(ln) }
+    exit(0)
+}
+
+# Synchronous rows for graph-RL: each row owns its continuation cache and seed.
+# Python supplies row-major token columns, including compiled forced outputs.
+if opt("batch_serve", "0") == "1" {
+    assert(R >= 1 & R < Dec.MV_ROWS & c.NG > 0, "batch_serve needs 1..32 rows and grouped head")
+    assert(-DIFF & -DRAFT & -BIASED, "batch_serve supports unmodified autoregressive policy")
+    let shared = opt("batch_share", "0") != "0"
+    let profiled = opt("batch_profile", "0") == "1"
+    let fused = opt("batch_fused", "1") == "1"
+    let prefixes: list[Prefix.Batch] = []
+    if shared { push(prefixes, Prefix.new(D, opt("batch_share", "0") == "2")) }
+    print(format("ready {}", TMAX))
+    let going = true
+    while going {
+        match read_line() {
+            None => { going = false }
+            Some(line) => {
+                let f = split(trim(line), " ")
+                let reload = split(trim(line), "\t")
+                if reload[0] == "reload" {
+                    assert(len(reload) == 2 & opt("raw_policy", "0") == "1", "reload requires a raw-policy checkpoint path")
+                    let before = HM.cfg_vec(c)
+                    let after = HM.cfg_vec(Dec.load_cfg(reload[1]))
+                    assert(len(before) == len(after), "reload changed decoder configuration")
+                    assert(tmin(cast(eq(before, after), "int64")) == 1, "reload changed decoder configuration")
+                    let costs = Dec.reload_weights(D, reload[1])
+                    Dec.invalidate_weights(D)
+                    if len(prefixes) > 0 { Prefix.invalidate_weights(prefixes[0]) }
+                    print(format("reload_cost {} {} {} {}", costs[0], costs[1], costs[2], costs[3]))
+                    print("reloaded 0")
+                } else if f[0] == "quit" { going = false } else if f[0] == "reset" {
+                    # Profiling ablations can alternate modes on one resident
+                    # model. Switching is allowed only at a history reset.
+                    let sharing = field(f, "share", "")
+                    let fusion = field(f, "fused", "")
+                    if sharing != "" {
+                        assert(profiled & len(prefixes) > 0 & (sharing == "0" | sharing == "1"), "profile sharing switch requires a prefix context")
+                        shared = sharing == "1"
+                    }
+                    if fusion != "" {
+                        assert(profiled & (fusion == "0" | fusion == "1"), "profile fusion switch is 0 or 1")
+                        fused = fusion == "1"
+                    }
+                    Dec.reset(D)
+                    if len(prefixes) > 0 { Prefix.reset(prefixes[0]) }
+                    print("reset 0")
+                } else {
+                    assert(f[0] == "bgen", "expected bgen")
+                    let keep = parse_int(field(f, "keep", "0"))
+                    let ids = ids_of(field(f, "ids", ""))
+                    let seeds = ids_of(field(f, "seeds", ""))
+                    let position = Dec.position(D)
+                    if shared { position = Prefix.position(prefixes[0]) }
+                    assert(keep >= 0 & keep <= position, "invalid batch prefix")
+                    if shared { assert(keep == position, "shared batches append or reset; no rollback") }
+                    assert(len(ids) > 0 & len(ids) - R * HM.fdiv(len(ids), R) == 0, "incomplete token column")
+                    assert(keep + HM.fdiv(len(ids), R) <= TMAX, "batch cache exhausted")
+                    let tq = Dec.q16(field(f, "temp", "1"))
+                    let feed_start = 0
+                    let feed_end = 0
+                    if profiled { feed_start = clock_ns() }
+                    # Preserve dispatch ordering without waiting between prefill,
+                    # prefix copies and sampling. The result is read only after
+                    # the outer batch ends; nested decoder batches are supported.
+                    if GPU & fused { gpu_batch_begin() }
+                    if -shared {
+                        set_pos(keep)
+                        Dec.set_lazy(D, GPU)
+                        let fd = []
+                        for i in 0..HM.fdiv(len(ids), R) { push(fd, tensor(slice(ids, i*R, (i+1)*R), "int64")) }
+                        let lg = Dec.feed(D, fd)
+                    }
+                    let active = ids_of(field(f, "active", ""))
+                    if len(active) == 0 { for r in 0..R { push(active, 1) } }
+                    let chosen = D.TOK
+                    if shared {
+                        let live = ids_of(field(f, "live", ""))
+                        if len(live) == 0 { for r in 0..R { push(live, 1) } }
+                        Prefix.feed(prefixes[0], ids, live)
+                        if profiled { feed_end = clock_ns() }
+                        chosen = Prefix.sample(prefixes[0], seeds, tq, active)
+                        let st = prefixes[0].stats
+                        print(format("shared {} {} {}", st[0], st[1], st[2]))
+                        print(format("shared_cost {} {}", prefixes[0].costs[0], prefixes[0].costs[1]))
+                    } else {
+                        if profiled { feed_end = clock_ns() }
+                        chosen = Dec.sample_independent(D, seeds, tq, active)
+                    }
+                    if GPU & fused { gpu_batch_end() }
+                    if profiled {
+                        let sample_end = clock_ns()
+                        let width = R
+                        if shared { width = prefixes[0].n[0] }
+                        print(format("batch_cost {} {} {} {}", feed_end - feed_start, sample_end - feed_end, width, HM.fdiv(len(ids), R)))
+                    }
+                    let reply = "bt"
+                    for t in to_ints(chosen) { reply = reply + " " + str(t) }
+                    print(reply)
+                    let end = Dec.position(D)
+                    if shared { end = Prefix.position(prefixes[0]) }
+                    print(format("bend {}", end))
+                }
+            }
+        }
+    }
+    exit(0)
+}
+
 if opt("serve", "0") == "1" {
     if R != 1 { panic("serve=1: one row (rows=1)") }
     if DIFF | DRAFT { panic("serve=1: the step-by-step decoder (not with diffusion=1, spec=1 or remask=)") }
     let cached: list[int] = []
+    lat_load()
     print(format("ready {}", TMAX))
     let going = [true]
     while going[0] {

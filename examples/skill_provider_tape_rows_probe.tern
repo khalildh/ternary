@@ -1,0 +1,12 @@
+# Offline mechanical staging proof, not provider admission or model success.
+import skill_provider_tape as Tape
+let a=args()
+let payload=load_tensor(a[0],"int8",1)
+let low=parse_int(a[2])
+let high=parse_int(a[3])
+let base=parse_int(a[4])
+let output=zeros("int64",[len(payload)+2,3+high-low])
+for slot in 0..len(output) {
+    launch(Tape.stage_window,1,payload,output[slot],len(payload),slot,low,high,base,300,256)
+}
+save_tensor(a[1],output)

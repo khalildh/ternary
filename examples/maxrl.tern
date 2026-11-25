@@ -1,0 +1,212 @@
+# Rejection sampling as training data, the MaxRL target (docs/unified_training.md): task files, the verifier, and the
+# data dirs the integer trainer reads (examples/hybrid_int_train.tern; with sources= mixed with static data). The
+# sampling itself is examples/hybrid_int_gen.tern tasks= (it holds the decoder's options); examples/puzzles.tern writes
+# task files.
+#
+# Song et al. 2026 ("Training Foundation Models with a Single Algorithm") write MaxRL's update as maximum likelihood on
+# the policy's success-conditioned samples: per prompt, N samples, k of them correct, each correct one weighted 1 / k
+# (none when k = 0). Keeping ONE correct sample drawn uniformly per solved prompt, with weight 1, has the same expected
+# gradient (the uniform choice's mean is the average over the correct ones), so the trainer's binary loss masks are
+# enough: keep=one. keep=all (every correct sample, weight 1) is the binary-reward REINFORCE target (the effective
+# prompt distribution weighted by the pass rate), as in the paper's Table 2. Samples from an older checkpoint fit that
+# checkpoint's success-conditioned distribution (the paper's "arbitrary generators"), so rounds of sample / train
+# stay a likelihood objective.
+#
+# Task files: one task per line, `prompt TAB answer [TAB family TAB size]`, with \n, \t and \\ escaped in the fields.
+# A reply is correct when it ended (a stop token, not the length limit) and, lowercased with ASCII whitespace runs
+# collapsed to one space and trimmed, ends with "so the answer is ANSWER." (ANSWER normalized the same way): the
+# strict check of the bAbI RL (phase0.babi.check_strict, examples/grpo.tern).
+
+import bpe
+import tokfile
+
+extern {
+    fn mkdir(path: str, mode: int32) -> int32       # libc (an existing directory: -1, ignored)
+}
+
+# floor(a / b) for b > 0 (`/` rounds to nearest)
+fn fdiv(a, b) -> int {
+    let q = a / b
+    if q * b > a { return q - 1 }
+    return q
+}
+
+type Task = { prompt: str, answer: str, family: str, size: int }
+
+# mkdir -p
+fn mkdirs(d: str) {
+    let parts = split(d, "/")
+    let p = ""
+    for i in 0..len(parts) {
+        if i > 0 { p = p + "/" }
+        p = p + parts[i]
+        if len(parts[i]) > 0 { mkdir(p, 493) }
+    }
+}
+
+fn _esc(s: str) -> str { return replace(replace(replace(s, "\\", "\\\\"), "\n", "\\n"), "\t", "\\t") }
+
+fn _unesc(s: str) -> str {
+    let out = []
+    let i = 0
+    let b = str_bytes(s)
+    let start = 0
+    while i < len(b) {
+        if b[i] == 92 && i + 1 < len(b) {
+            push(out, substr(s, start, i))
+            let c = b[i + 1]
+            if c == 110 { push(out, "\n") } else if c == 116 { push(out, "\t") } else { push(out, "\\") }
+            i = i + 2
+            start = i
+        } else {
+            i = i + 1
+        }
+    }
+    push(out, substr(s, start, len(b)))
+    return join(out, "")
+}
+
+fn task_line(prompt: str, answer: str, family: str, size) -> str {
+    return _esc(prompt) + "\t" + _esc(answer) + "\t" + family + "\t" + str(size)
+}
+
+fn parse_task(ln: str) -> Task {
+    let f = split(ln, "\t")
+    if len(f) < 2 { panic(format("maxrl: a task line needs prompt TAB answer: {}", ln)) }
+    let fam = ""
+    let sz = 0
+    if len(f) >= 4 {
+        fam = f[2]
+        sz = parse_int(f[3])
+    }
+    return Task { prompt: _unesc(f[0]), answer: _unesc(f[1]), family: fam, size: sz }
+}
+
+fn load_tasks(path: str) -> list[Task] {
+    let out = []
+    for ln in read_lines(path) {
+        if len(trim(ln)) > 0 { push(out, parse_task(ln)) }
+    }
+    return out
+}
+
+# the bytes of s lowercased (ASCII), ASCII whitespace runs as one space, trimmed
+fn normalize(s: str) -> list[int] {
+    let out = []
+    let sp = false
+    for c in str_bytes(trim(s)) {
+        if c == 32 | c == 9 | c == 10 | c == 13 | c == 11 | c == 12 {
+            sp = true
+        } else {
+            if sp { push(out, 32) }
+            sp = false
+            if c >= 65 & c <= 90 { push(out, c + 32) } else { push(out, c) }
+        }
+    }
+    return out
+}
+
+# whether a reply is correct for answer: it ended, and ends with "so the answer is ANSWER." (normalized)
+fn check(reply: str, answer: str, ended: logic) -> logic {
+    if -ended { return false }
+    let r = normalize(reply)
+    let t = normalize("So the answer is " + answer + ".")
+    if len(t) > len(r) { return false }
+    let o = len(r) - len(t)
+    for i in 0..len(t) {
+        if r[o + i] != t[i] { return false }
+    }
+    return true
+}
+
+# the answer a reply states, for voting (perturb-select-vote, examples/psv.tern): its normalized text after the last
+# "so the answer is " up to the final ".", when it ended and ends that way; else "". check(reply, a, ended) is
+# answer_of(reply, ended) == the normalized a (for an answer without "so the answer is " in it)
+fn answer_of(reply: str, ended: logic) -> str {
+    if -ended { return "" }
+    let r = normalize(reply)
+    let k = str_bytes("so the answer is ")
+    let n = len(r)
+    if n == 0 || r[n - 1] != 46 { return "" }
+    let i = n - len(k)
+    while i >= 0 {
+        let j = 0
+        while j < len(k) && r[i + j] == k[j] { j = j + 1 }
+        if j == len(k) {
+            let out = ""
+            for b in r[i + len(k)..n - 1] { out = out + chr(b) }
+            return out
+        }
+        i = i - 1
+    }
+    return ""
+}
+
+fn load_tokenizer(path: str) { return expect(bpe.load(path), "maxrl: cannot load the tokenizer " + path) }
+fn encode(tk, text: str) -> list[int] { return bpe.encode(tk, text) }
+fn decode(tk, ids: list[int]) -> str { return bpe.decode(tk, ids) }
+fn vocab_size(tk) -> int { return bpe.vocab_size(tk) }
+
+# DIR/NAME.bin: the ids as uint16 (V <= 65536) or trit11 (DIR/meta.json says so; tern/std/tokfile.tern)
+fn write_tokens(dir: str, name: str, ids: list[int], V) {
+    let n = len(ids)
+    if V > 65536 {
+        write_file(dir + "/meta.json", "{\"dtype\": \"trit11\"}\n")
+        let b = ints_zeros(n)
+        for i in 0..n { b[i] = ids[i] }
+        write_bytes(dir + "/" + name + ".bin", tokfile.pack(b, n))
+        return ()
+    }
+    let b = ints_zeros(2 * n)
+    for i in 0..n {
+        let t = ids[i]
+        if t < 0 | t > 65535 { panic(format("maxrl: id {} does not fit uint16", t)) }
+        b[2 * i] = t - 256 * fdiv(t, 256)
+        b[2 * i + 1] = fdiv(t, 256)
+    }
+    write_bytes(dir + "/" + name + ".bin", b)
+}
+
+# DIR/NAME.mask.bin: a byte per token (1 trained, 0 not)
+fn write_mask(dir: str, name: str, m: list[int]) {
+    let b = ints_zeros(len(m))
+    for i in 0..len(m) { b[i] = m[i] }
+    write_bytes(dir + "/" + name + ".mask.bin", b)
+}
+
+# A data dir being built: documents [0, prompt.., reply.., 0], the mask 1 on the reply and its closing <|endoftext|>
+type Docs = { ids: list[int], mask: list[int], docs: list[int] }
+
+fn docs_new() -> Docs { return Docs { ids: [], mask: [], docs: [0] } }
+
+fn add_doc(d: Docs, prompt: list[int], reply: list[int]) {
+    push(d.ids, 0)
+    push(d.mask, 0)
+    for t in prompt {
+        push(d.ids, t)
+        push(d.mask, 0)
+    }
+    for t in reply {
+        push(d.ids, t)
+        push(d.mask, 1)
+    }
+    push(d.ids, 0)
+    push(d.mask, 1)
+    d.docs[0] = d.docs[0] + 1
+}
+
+fn write_docs(dir: str, name: str, d: Docs, V) {
+    write_tokens(dir, name, d.ids, V)
+    write_mask(dir, name, d.mask)
+}
+
+# the indices of the correct rows that keep keeps: one drawn uniformly (rand_int), all of them, or none
+fn kept_rows(ok: list[logic], keep: str) -> list[int] {
+    let good = []
+    for r in 0..len(ok) {
+        if ok[r] { push(good, r) }
+    }
+    if keep == "all" | len(good) == 0 { return good }
+    if keep != "one" { panic(format("maxrl: keep={}: one or all", keep)) }
+    return [good[rand_int(0, len(good) - 1)]]
+}

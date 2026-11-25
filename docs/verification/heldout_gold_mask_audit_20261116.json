@@ -1,0 +1,191 @@
+{
+  "status": "passed",
+  "corpus_manifest_sha256": "57f2827fc58a1c9d29c593fc42e4acbbbf86c7debae3729fc9809c4432e19133",
+  "package_manifest_sha256": "0025d7ebe55ba4bf0c6fe25d3571120ca81ab07024ec5e68411fa24e48055bea",
+  "binding_manifest_sha256": "7617e40abc1c2b65523c2f7454cc9c77f1d7e3e876e876c70df3f6100b1de4a6",
+  "cpu_gold_proof_sha256": "91119933578ea1c711812818542895dfdc81145b7a1552c18fc718e65aec3365",
+  "TERN_NO_GPU": "1",
+  "backend": "CPU exact artifact evaluator plus Python Tern kernel interpreter",
+  "no_native_launch_binary": true,
+  "no_model_loaded": true,
+  "router_conditions": 12960,
+  "mask_components": [
+    "json",
+    "ask_mask",
+    "find_mask",
+    "fetch3_mask",
+    "msg_mask"
+  ],
+  "mask_output_eligibility_nonzero": 0,
+  "model_positions": 251,
+  "distinct_model_tokens": 55,
+  "blocked_model_tokens": [],
+  "denied_negative_controls": [
+    178631,
+    178632,
+    177302,
+    177303,
+    177155,
+    177156
+  ],
+  "quoted_payload_model_tokens": [
+    44,
+    108,
+    16710,
+    108,
+    20181,
+    108,
+    13501,
+    97906,
+    3159
+  ],
+  "quoted_payload_all_base_bpe": true,
+  "wrapper_phases_checked": [
+    "idle",
+    "binding skeleton"
+  ],
+  "cases": [
+    {
+      "case": 0,
+      "id": "write_read_amber",
+      "model_positions": 9,
+      "blocked": []
+    },
+    {
+      "case": 1,
+      "id": "write_read_unicode",
+      "model_positions": 13,
+      "blocked": []
+    },
+    {
+      "case": 2,
+      "id": "write_read_quoted",
+      "model_positions": 17,
+      "blocked": []
+    },
+    {
+      "case": 3,
+      "id": "write_read_spaces",
+      "model_positions": 10,
+      "blocked": []
+    },
+    {
+      "case": 4,
+      "id": "overwrite_color",
+      "model_positions": 14,
+      "blocked": []
+    },
+    {
+      "case": 5,
+      "id": "overwrite_word",
+      "model_positions": 14,
+      "blocked": []
+    },
+    {
+      "case": 6,
+      "id": "list_delete_lamp",
+      "model_positions": 14,
+      "blocked": []
+    },
+    {
+      "case": 7,
+      "id": "list_delete_leaf",
+      "model_positions": 14,
+      "blocked": []
+    },
+    {
+      "case": 8,
+      "id": "retain_east",
+      "model_positions": 19,
+      "blocked": []
+    },
+    {
+      "case": 9,
+      "id": "retain_oak",
+      "model_positions": 19,
+      "blocked": []
+    },
+    {
+      "case": 10,
+      "id": "fresh_missing_memo",
+      "model_positions": 4,
+      "blocked": []
+    },
+    {
+      "case": 11,
+      "id": "fresh_missing_shade",
+      "model_positions": 4,
+      "blocked": []
+    },
+    {
+      "case": 12,
+      "id": "bind_add_mul_28",
+      "model_positions": 13,
+      "blocked": []
+    },
+    {
+      "case": 13,
+      "id": "bind_add_mul_36",
+      "model_positions": 13,
+      "blocked": []
+    },
+    {
+      "case": 14,
+      "id": "bind_add_mul_47",
+      "model_positions": 13,
+      "blocked": []
+    },
+    {
+      "case": 15,
+      "id": "bind_sub_add_63",
+      "model_positions": 13,
+      "blocked": []
+    },
+    {
+      "case": 16,
+      "id": "bind_sub_add_74",
+      "model_positions": 13,
+      "blocked": []
+    },
+    {
+      "case": 17,
+      "id": "bind_sub_add_91",
+      "model_positions": 13,
+      "blocked": []
+    },
+    {
+      "case": 18,
+      "id": "bind_sort_min_5",
+      "model_positions": 11,
+      "blocked": []
+    },
+    {
+      "case": 19,
+      "id": "bind_sort_min_7",
+      "model_positions": 11,
+      "blocked": []
+    }
+  ],
+  "argument": "Only fs/calc/sort may own these gold calls. Exact router enumeration excludes every mask component; core_fields therefore zeros their outputs. At MODEL positions the separately verified component histories are force-free. Relevant composition deny outputs depend only on zero mask cells and fire bits. The actual Bind.finish interpreter admits all model tokens, including references and final END.",
+  "limitation": "Compositional deny-mask compatibility proof; not a full sequential Session2/controller/admission replay or model-selected success score.",
+  "interpreter_command": [
+    "/Volumes/PRO-G40/Code/ternary/.venv/bin/python",
+    "-m",
+    "tern",
+    "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/session2-bind-bundle/tests/skill_bind_mask_probe.tern",
+    "/Volumes/PRO-G40/Code/ternary/build/stage1/heldout_mask_audit_final_20261116/native_control.npy",
+    "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_20261116/binding_v2/config.npy",
+    "/Volumes/PRO-G40/Code/ternary/build/stage1/heldout_mask_audit_final_20261116/wrapper"
+  ],
+  "source_hashes": {
+    "examples/skill_session_v2.tern": "f4d33a44d0eb34f77648ad5dfac33adb9d2799c763efe85b1eb6d9aefb63c5d2",
+    "examples/skill_bind_session.tern": "ef6a18d1732cf020411e2717c392d7a21763240b35de06bda7de5211f98bda58",
+    "tests/skill_bind_mask_probe.tern": "b3c152c73dc007dda051b6c6b86aa97ba483ad3281add547b2cd3599abbed792",
+    "scripts/stage1_audit_gold_masks.py": "360a52103a48ecf676c1762234e0a586945398453697dcd1fac4a403e3d1cca4"
+  },
+  "artifacts": {
+    "native_control.npy": "b8beecdce366a8a782cefe10373b327228827f2b4144ebc3a4d3e7c3711272b1",
+    "wrapper_0.npy": "a1b520ab1acedb800fe661f53c4afb0a56f250b27076b7fa02f302f41caff20d",
+    "wrapper_1.npy": "a1b520ab1acedb800fe661f53c4afb0a56f250b27076b7fa02f302f41caff20d"
+  }
+}

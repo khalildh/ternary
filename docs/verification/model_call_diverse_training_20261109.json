@@ -1,0 +1,207 @@
+{
+  "format": "signed-call-diverse-learning-result-v1",
+  "candidate": "/Volumes/PRO-G40/Code/ternary/runs/stage1-signed-call-diverse-training-v1/step_64",
+  "checkpoint_sha256": "6862b885733651eb14fbfe0737f1e85de1dd3e291704a7085411ddc04fe315b4",
+  "descriptor_id": "5493c5791acc02ad0c4a0803b19617d402a5b408e3dc14a4c8178d8546863252",
+  "preregister_sha256": "7aa996f49d424a0ced6c231815b7f4105247029da98147bd40b94dbeb0a3acca",
+  "training": {
+    "updates": 64,
+    "records": 512,
+    "positions": 150071,
+    "targets": 101838,
+    "seconds": 203.0821603750228,
+    "source_unchanged": true,
+    "unique_signed_examples": 48,
+    "signed_presentations": 384,
+    "signed_epochs": 8,
+    "distinct_language_examples": 128,
+    "sequence_length_range": [
+      108,
+      898
+    ],
+    "padding": false,
+    "packing": false,
+    "dropped_records": 0,
+    "metal_confirmed": true,
+    "peak_rss_kib": 5446336,
+    "min_free_percent": 46
+  },
+  "optimizer": {
+    "active_srm_tensors_advanced_64": 75,
+    "etrit_advanced_64": true,
+    "individual_meta": [
+      2,
+      314629,
+      64,
+      512,
+      315141,
+      150071,
+      20261108,
+      67109,
+      2048
+    ],
+    "signed_epoch_losses": [
+      2.2544689252223513,
+      0.4068802953780573,
+      0.188791002124571,
+      0.0989856174171017,
+      0.06356862268056965,
+      0.042467900605876595,
+      0.029910696078342517,
+      0.026395757900866443
+    ],
+    "loss_scope": "Repeated identical TRAIN examples, not held-out generalization. Language rows excluded from these epoch means."
+  },
+  "development_comparison": {
+    "raw": {
+      "cases": 8,
+      "provider_calls": 0,
+      "task_passes": 0,
+      "answers_exact": 0
+    },
+    "seed2": {
+      "cases": 8,
+      "provider_calls": 0,
+      "task_passes": 0,
+      "answers_exact": 0
+    },
+    "diverse64": {
+      "cases": 8,
+      "provider_calls": 7,
+      "task_passes": 7,
+      "answers_exact": 7
+    }
+  },
+  "frozen_remote_archived_scorer": {
+    "cases": 4,
+    "provider_calls": 4,
+    "task_passes": 4,
+    "answers_exact": 4
+  },
+  "frozen_remote_first_turn": {
+    "scope": "Additional conservative first-turn acceptance check; legacy reports preserved. Any first committed policy chat boundary cuts off subsequent traffic.",
+    "original_scorer_sha256": "41768c74ef67bf53e5f9553301958c4d75cde071ec1f8ffeebb1be3bea0e9351",
+    "stop_ids": [
+      0,
+      1,
+      2,
+      3,
+      4
+    ],
+    "cases": 4,
+    "task_passes": 4,
+    "answers_exact": 4,
+    "rows": [
+      {
+        "id": "heldout-000",
+        "first_boundary_index": 27,
+        "first_boundary_position": 134,
+        "original_steps": 29,
+        "first_turn_steps": 27,
+        "answer": "391",
+        "answer_exact": true,
+        "authenticated_reply_before_boundary": true,
+        "task_pass": true,
+        "archived_task_pass": true,
+        "original_provider_calls": 1,
+        "trace_sha256": "76b256df1a099eaaa8a5dd21fe41e753be567521997bf1ee08c27e1e095b29e9"
+      },
+      {
+        "id": "heldout-001",
+        "first_boundary_index": 26,
+        "first_boundary_position": 132,
+        "original_steps": 28,
+        "first_turn_steps": 26,
+        "answer": "41",
+        "answer_exact": true,
+        "authenticated_reply_before_boundary": true,
+        "task_pass": true,
+        "archived_task_pass": true,
+        "original_provider_calls": 1,
+        "trace_sha256": "96e3be9406f2144ca72c4c7aa4eb5dccae386cd888d20cd084948cfda5436a80"
+      },
+      {
+        "id": "heldout-002",
+        "first_boundary_index": 27,
+        "first_boundary_position": 134,
+        "original_steps": 29,
+        "first_turn_steps": 27,
+        "answer": "551",
+        "answer_exact": true,
+        "authenticated_reply_before_boundary": true,
+        "task_pass": true,
+        "archived_task_pass": true,
+        "original_provider_calls": 1,
+        "trace_sha256": "a13b8293d3a2a70375142f6fe7be7b2893e2aae2b3d19f0a983b46cd5c80562b"
+      },
+      {
+        "id": "heldout-003",
+        "first_boundary_index": 26,
+        "first_boundary_position": 132,
+        "original_steps": 28,
+        "first_turn_steps": 26,
+        "answer": "52",
+        "answer_exact": true,
+        "authenticated_reply_before_boundary": true,
+        "task_pass": true,
+        "archived_task_pass": true,
+        "original_provider_calls": 1,
+        "trace_sha256": "fe1cbe0d4c47215227c6dedc22600809d9655941e0b85d344be74a3dc26e8d8d"
+      }
+    ]
+  },
+  "existing_language": {
+    "retention_ce": 3.2096658773869273,
+    "assistant_ce": 1.9989479563239487
+  },
+  "existing_gates": {
+    "gates": {
+      "retention": true,
+      "assistant": true,
+      "answers": false,
+      "calls": false,
+      "both": false
+    },
+    "language_deltas": {
+      "retention": 0.005152329020202018,
+      "assistant": 0.004939062376061232
+    },
+    "tools": {
+      "cases": 100,
+      "answers": 48,
+      "exact_call_sequences": 50,
+      "both": 40,
+      "stopped": 78,
+      "seconds": 727.9305670878966,
+      "min_free_percent": 36,
+      "peak_group_rss_bytes": 2328002560
+    },
+    "all_pass": false,
+    "promoted": false
+  },
+  "gate_candidate_binding": {
+    "legacy_internal_key": "seed2",
+    "actual_checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/stage1-signed-call-diverse-training-v1/step_64",
+    "plan_sha256": "d70d31949d8f655d31470b257c7f56d5d783e3ef7371406c9a23c04c1d2937e8"
+  },
+  "native_execution": {
+    "completed_cases": 100,
+    "seconds": 727.9305670878966,
+    "min_free_percent": 36,
+    "peak_rss_bytes": 2328002560
+  },
+  "accepted_remote_tasks": 4,
+  "promoted": false,
+  "scope": "Bounded calculator CALL learning. Signed loopback service, full Metal model, no supplied CALLs in evaluation. Development is reused; native suite is previously used VALID100. No sort binding, multi-step coordination, general actor, cross-host or TLS claim.",
+  "artifacts": {
+    "preregister.json": "7aa996f49d424a0ced6c231815b7f4105247029da98147bd40b94dbeb0a3acca",
+    "training.json": "fa927ac3ca86ff340b97496c829cd6d662cef073c40f3d6b620d62d2e04a7f5f",
+    "training_guard.json": "5fd0d54b1c6e6197ec58d84f822196cc6e26cb90c6ce52680b7d59dccb62d36c",
+    "checkpoint.json": "54714d5d82a8ab8c6027d0440a8abc2cdd51df00cb1ed7ff47180f0adb7f7453",
+    "candidate_descriptor.json": "d56b6a6059abff11e9e2af6aff18a4788bc9a07f95cfad458669e6cf6e71b243",
+    "optimizer_check.json": "6c804d7255f63743fe0e7db269f98dfb7ae8154f826b3d0e19942ed2639b3c24",
+    "remote_receipt.json": "e7a6af196b9add4413a7080ad905621f3cc89f696aa90c2ec199e8c9414b6b23",
+    "frozen_remote/first_turn_receipt.json": "3284f2f7201f218d4fc7d5bb512ae32b60e4cefa834cf4f1b6c42304e23f1fbd",
+    "gates/gate.json": "7644306a37e31955599278eb62f83d70d619a5531b018e020f527e5b085e1b04"
+  }
+}

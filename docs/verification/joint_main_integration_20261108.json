@@ -1,0 +1,47 @@
+{
+  "boundaries": {
+    "browser_joint_profile_verified": false,
+    "full_model_executed": false,
+    "model_peer_network_executed": false,
+    "native_gpu_mechanics_run": "prepared, awaiting exclusive main resource grant",
+    "quality_promotion": false
+  },
+  "depends_on": "https://github.com/khalildh/ternary/pull/314",
+  "draft": true,
+  "merged_main_commit": "6c64c9c",
+  "pull_request": "https://github.com/khalildh/ternary/pull/315",
+  "scope": "joint-source-native-job-package-selection compatibility with merged main",
+  "source_sha256": {
+    "crowd/agent_joint_contract.py": "2bba438a2d9621c7255e1fd43595f0f31b05135f35881fb6c6c5ab05bc5806ee",
+    "crowd/agent_joint_jobs.py": "1e24076a0496604bba653c665cd0799be6271d2a701f0ecfd748c3f39154219e",
+    "crowd/agent_joint_package.py": "e690afa305edd4fe38e4a0445a6977a11e2392c36e648935add0611bfbc55777",
+    "crowd/agent_joint_replay.py": "46c1fcaef5dc1443ed9eac9cfe7f7077b583d36ddb3d9ffb248d4116067d39fc",
+    "crowd/agent_joint_schedule.py": "dc50ce12d489857c5a1144dc14d77f6be596224ffd8cf7d07a606e4e684612c9",
+    "crowd/verify_joint_native_mechanics.py": "6aac01b069620beb2e27ade5ec9d0b040f8f4a7960022589c1dc6651cb486481",
+    "docs/local_native_v3_operator_profile.json": "c215457de0a448927ba990e59c60cac107fc1c51d7fe5c77d95f45e3c9456406",
+    "tfs/local_native_profile.py": "f75b1047621e4ac320a048ab6843981aec4b4eb97fe37cdd7e1f4dba4b70a746",
+    "tfs/tools.py": "35dc3a8729180b5a91f92283c420645d690facdd907cb766f18730c3dc650492"
+  },
+  "tested_commit": "c7f8d14acbbf26c03119317980d38addcc339a97",
+  "tests": {
+    "environment": {
+      "TERN_DEVICE": "cpu",
+      "TERN_NO_GPU": "1",
+      "TERN_THREADS": "1"
+    },
+    "junit_sha256": "70b006ef0108e219e1e1af67f10d4ebf1ec9bef08500f96763719b9ffd9e2958",
+    "native_training_executed": false,
+    "passed": 130,
+    "seconds": "13.407"
+  },
+  "upstream_profile": {
+    "actor_executor": false,
+    "common_adapter": false,
+    "file_sha256": "c215457de0a448927ba990e59c60cac107fc1c51d7fe5c77d95f45e3c9456406",
+    "fresh_full_model_package_binding": "pending",
+    "latent_executor": false,
+    "live_io": false,
+    "logical_sha256": "4ba50f2c770026d762997af8a71bfff759af77f8a3871f2b60e54467117be25f",
+    "profile": "local-native-v3"
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "format": "joint-source-package-fixture-evidence-v1",
+  "package_format": "tern-agent-joint-source-package-v1",
+  "kind": "unqualified-raw-bucket-source",
+  "source_code_sha256": "c240cd6dd60a81fa63d4b997010748d4782e8491481a0c5d511fae3f665d6037",
+  "test_code_sha256": "c94a61a0c2bc232102270bcf0595b20396d8e9b49c10ebe40f2127cc7e191597",
+  "validation": {
+    "passed": 28,
+    "seconds": 1.926,
+    "gpu_disabled": true,
+    "junit_sha256": "f99c6643aa2986ac44449e0decbaa09a9ce216e9dd26b0817819bd7de7e835d9"
+  },
+  "fixture_evidence": [
+    "Complete source bytes and class-specific counters retained across portable materialization",
+    "Existing full-v1 rejects the distinct joint source format",
+    "Compiled circuit/discovery/runtime assets and rewritten functional tools schema require complete protected pins",
+    "Source pin/classification/budget failures remove incomplete output",
+    "Corrupt fixed assets, roles, profile, continuation and source byte substitutions reject despite self-rehashed manifest",
+    "Duplicate/unknown manifest and invented qualification fields reject"
+  ],
+  "full_model_copy_performed": false,
+  "actual_dataset_verified": false,
+  "native_transition_verified": false,
+  "native_donor_admission": false,
+  "browser_profile_verified": false,
+  "quality_promotion": false,
+  "scope": "Synthetic CPU filesystem/serializer and corruption fixtures only; no native update, model execution or quality qualification"
+}

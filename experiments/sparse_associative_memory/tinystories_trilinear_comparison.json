@@ -1,0 +1,119 @@
+{
+  "bootstrap_seed": 20261110,
+  "bootstrap_replicates": 10000,
+  "sampling_unit": "story (20 queries each)",
+  "seeds": {
+    "20261109": {
+      "near": {
+        "correct_out_of_1600": {
+          "trilinear_f8": 643,
+          "bilinear_f16": 649,
+          "linear": 622,
+          "trilinear_f6": 632
+        },
+        "comparisons": {
+          "trilinear_f8_minus_bilinear_f16": {
+            "percentage_points": -0.375,
+            "ci95": [
+              -1.562,
+              0.813
+            ]
+          },
+          "trilinear_f8_minus_linear": {
+            "percentage_points": 1.312,
+            "ci95": [
+              -0.063,
+              2.75
+            ]
+          },
+          "trilinear_f6_minus_bilinear_f16": {
+            "percentage_points": -1.062,
+            "ci95": [
+              -2.375,
+              0.25
+            ]
+          }
+        }
+      },
+      "far": {
+        "correct_out_of_1600": {
+          "trilinear_f8": 542,
+          "bilinear_f16": 559,
+          "linear": 536,
+          "trilinear_f6": 525
+        },
+        "comparisons": {
+          "trilinear_f8_minus_bilinear_f16": {
+            "percentage_points": -1.062,
+            "ci95": [
+              -2.188,
+              0.063
+            ]
+          },
+          "trilinear_f8_minus_linear": {
+            "percentage_points": 0.375,
+            "ci95": [
+              -0.687,
+              1.438
+            ]
+          },
+          "trilinear_f6_minus_bilinear_f16": {
+            "percentage_points": -2.125,
+            "ci95": [
+              -3.312,
+              -1.0
+            ]
+          }
+        }
+      }
+    },
+    "20261110": {
+      "near": {
+        "correct_out_of_1600": {
+          "trilinear_f8": 620,
+          "bilinear_f16": 621,
+          "linear": 621
+        },
+        "comparisons": {
+          "trilinear_f8_minus_bilinear_f16": {
+            "percentage_points": -0.062,
+            "ci95": [
+              -1.25,
+              1.125
+            ]
+          },
+          "trilinear_f8_minus_linear": {
+            "percentage_points": -0.063,
+            "ci95": [
+              -1.25,
+              1.125
+            ]
+          }
+        }
+      },
+      "far": {
+        "correct_out_of_1600": {
+          "trilinear_f8": 556,
+          "bilinear_f16": 560,
+          "linear": 530
+        },
+        "comparisons": {
+          "trilinear_f8_minus_bilinear_f16": {
+            "percentage_points": -0.25,
+            "ci95": [
+              -1.5,
+              1.062
+            ]
+          },
+          "trilinear_f8_minus_linear": {
+            "percentage_points": 1.625,
+            "ci95": [
+              0.437,
+              2.812
+            ]
+          }
+        }
+      }
+    }
+  }
+}

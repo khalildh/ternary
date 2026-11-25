@@ -1,0 +1,1965 @@
+{
+  "format": "dictionary-transition-observation-v1",
+  "candidate": "/Volumes/PRO-G40/Code/ternary/runs/stage1-signed-chain-joint-v1/step_238",
+  "preregister_sha256": "8ce4c0c9e3979faec5ac65181da422bd734865165676cadaf5c901e44d797971",
+  "define_token": 178605,
+  "dict_done_token": 178607,
+  "dict_none_token": 178608,
+  "replay_rows": 93,
+  "replay_families": {
+    "dictionary.lookup": 62,
+    "dictionary.compare_known_and_missing": 31
+  },
+  "successful_reply_transitions": 31,
+  "supervised_define_after_success": 31,
+  "supervised_direct_answer_after_success": 0,
+  "missing_reply_transitions": 93,
+  "missing_reply_next_token_counts": {
+    "538": 62,
+    "7897": 31
+  },
+  "valid_dictionary_cases": 23,
+  "successful_valid_lookups": 21,
+  "missing_valid_lookups": 2,
+  "identical_first_call_and_result": 23,
+  "candidate_immediate_second_define_after_success": 21,
+  "candidate_second_define_after_missing": 0,
+  "rows": [
+    {
+      "document_id": "29191ca00b1202d0b829ecea527c589c17431770f09a17d6e1c6e79571b5b785",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00115",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        25
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "63579f8f3fa3cee3907b75cfd2a4e7af37ab4544395dcb7bf27e038ee968dfb3",
+      "targets_sha256": "aaa497dc04089ea5cf1bbe2e0aea2aed99a78146ff57b1bd3c9a9ba503087a08"
+    },
+    {
+      "document_id": "42a1eabc97da3bfc389bf40a762a9d8bbfd5165b3641e9c13cddf7a2531e1dfb",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00126",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "8d27014ce3d0226e0592e5642b7f97961b23e4a26f8ab823c52623eea6676cb7",
+      "targets_sha256": "06e30d09bdedcc7ac874089008aa7acba171ddee746042533255e56248721b2d"
+    },
+    {
+      "document_id": "ddd5cdc754a8a577ee093342b4d6ade3c4e4681f504f3c2c5bc72e5cceaaf708",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00137",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        25
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "a8b767e19d96335de66913739d64fec2bc4ea5eae2605a71ddfb5c2561e2b66a",
+      "targets_sha256": "244c9dc15745e43869a076e601ae38321db1595d934113502589fbb005f178ef"
+    },
+    {
+      "document_id": "5cb6afc30700dd2da8f99a3f422e1ca5583eca76543dd13077ff4f26a07d6ec9",
+      "family": "dictionary.compare_known_and_missing",
+      "shard": "native/row_00148",
+      "successful_reply_positions": [
+        103
+      ],
+      "supervised_next_tokens": [
+        178605
+      ],
+      "missing_reply_positions": [
+        112
+      ],
+      "supervised_next_after_missing": [
+        7897
+      ],
+      "tokens_sha256": "4fe0db3212230a97f26b33030f65be00f0470b5d4a63b393838c94932740d5e7",
+      "targets_sha256": "f46fcc3f1840f4168b1662631aed9da7394ac76c4b9a48079804efafd56eab19"
+    },
+    {
+      "document_id": "991cb089990d60a13b85010b554897b8fdbf98c3a1f27e3d7d8aa46fd196aac2",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00159",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "bd385ef89914e603bede7ee5448ddc5e01fd770ac4cb01c7587e973892f1d244",
+      "targets_sha256": "ca1327a8d7bc8494c223eb296913938e95fc5053f8f68866e338c7376e7097df"
+    },
+    {
+      "document_id": "1f8ec5ddeddfca4356fa62ae4a86920071b19281bd4d35631532839aa24e61e3",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00170",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "9b9e8274a10414bb6318b7e144af8820f4d81134fd4d0526b86c8e7aacd6e8f7",
+      "targets_sha256": "ec187b97e6e1ea0e22430fb17844decc5c63f525f6944ce630c62034371097ba"
+    },
+    {
+      "document_id": "2648ebb553b2e46378cd0df00a60bee45a5f543a515917ae6d790d775430ad0e",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00181",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "94c30f19f79c02c27e76af3d493aeb365c67cc2d8816361b626d5976799348b0",
+      "targets_sha256": "c39a273e32a22a4c9984e132476d7ffb91f925efc6782fc8c6dc017467eb101e"
+    },
+    {
+      "document_id": "d7f4bdae09617190ca98df4d626a1309013eaaa617c61d897e1002be123fe48a",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00192",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "c4885d4172635250a274f26f871dba8b4e500256641bd26d31326032555e4164",
+      "targets_sha256": "314d5e883b34e67828f1f0a0eee8149a496b953728683d484f586aee8241f6bb"
+    },
+    {
+      "document_id": "9953e2465bfb86eba61d003e22c116f41fc5708f13fb369493635f6407b8d8af",
+      "family": "dictionary.compare_known_and_missing",
+      "shard": "native/row_00203",
+      "successful_reply_positions": [
+        105
+      ],
+      "supervised_next_tokens": [
+        178605
+      ],
+      "missing_reply_positions": [
+        114
+      ],
+      "supervised_next_after_missing": [
+        7897
+      ],
+      "tokens_sha256": "788039442d9cf0a6f5856aa211a60b207d79ea9ef5bad9f48d6cf545549f659c",
+      "targets_sha256": "34811ad63349cc7f0c8c85e722f1597f913df38319231333f14f074685880585"
+    },
+    {
+      "document_id": "7aa8170d526759847d32b2a05c3a6d360383ee19eafc200e861a691747e62e1b",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00214",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "560679e51f98c81617f83057024189186d2947964a5bbf7b842f2e695060abf7",
+      "targets_sha256": "1a03898deff94a938b45644033e4d6f19cefb8939119c890b5827997cc07a836"
+    },
+    {
+      "document_id": "b7413a359b7851c748ecde6225bdc7e087b377fd479ebbc9744e24df373f64d2",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00225",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        25
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "406dccf6e32a14c5d014c4d9466357d1877197d41b7d0b08a7df423c17c6c1b8",
+      "targets_sha256": "a31dfd4d97c38feb518d30e1021351d323030d3bf5d6d1c3c26ac06d228d6b25"
+    },
+    {
+      "document_id": "d12c343b31f2f1e25455fe868a9acd736cadfe85bb6c7ea3c973a3ff331ba748",
+      "family": "dictionary.compare_known_and_missing",
+      "shard": "native/row_00236",
+      "successful_reply_positions": [
+        105
+      ],
+      "supervised_next_tokens": [
+        178605
+      ],
+      "missing_reply_positions": [
+        112
+      ],
+      "supervised_next_after_missing": [
+        7897
+      ],
+      "tokens_sha256": "6cdb8e483bd052ed62d6d54a7e2845997a8eaac7dc4bb15923f8f9fe5d327a75",
+      "targets_sha256": "586045f67a62cddd144c5a15c3cfbb6523c9ad82d5aa08a893564c73d7b50d01"
+    },
+    {
+      "document_id": "2109dd9cd9acbb0f52a7e350aef86837cef24b9865bc4fd537dc42537f92d3fe",
+      "family": "dictionary.compare_known_and_missing",
+      "shard": "native/row_00247",
+      "successful_reply_positions": [
+        42
+      ],
+      "supervised_next_tokens": [
+        178605
+      ],
+      "missing_reply_positions": [
+        50
+      ],
+      "supervised_next_after_missing": [
+        7897
+      ],
+      "tokens_sha256": "16e76b4a75f578dd7dc5b5076ab3805e4933fedc54b36191ce0eb0e19e5c7eff",
+      "targets_sha256": "e4b1649cc5e83d1bcff978a9a725fbdcb39a6249822d8079f29d34365974dd2b"
+    },
+    {
+      "document_id": "a762a3faa8b76a72d1e6360178d99fe7c898b1cae1c2e26e4329f400bebecf00",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00258",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "355a69d7deae01a4a7e9d95646d181d5bf41d60845f6a5163fda72f5fa878cf7",
+      "targets_sha256": "2d971279507b23517546c302fe889ff82c18b9756d7f3e08d42ca5d8a83d3885"
+    },
+    {
+      "document_id": "7f8d21d07c4d310dd9bbdda610e7ef706a377d376dad0aa97c7d9a02dc45f16e",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00269",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        23
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "d46513136642bab66af8459a133978efce71597f641ff4f94772b7c27be26778",
+      "targets_sha256": "875d61e14d9794c2bde8053d74269011ab352d3346fb1301dd7c2fb2ad0fcffb"
+    },
+    {
+      "document_id": "fed4b81068564ff0f81c753b5e821479da0f3e2748b705758acae9199a51b60e",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00280",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "4fa053a3b19cd5910c0c910866ffcbdb4d8dc5ec2912dde03b2b98ff81788d33",
+      "targets_sha256": "65ee2c98d45083956080bd7452dd9496b7a328159dc292766ee48d99256684bc"
+    },
+    {
+      "document_id": "73508e050f2fd8f0a75e30316542585f6e9e32bc57f72392a6d057a19758f6cc",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00291",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        25
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "6ab548d28e594ce087265121d28ead7f52b73adef6bd7b70b8e11bf3039eb760",
+      "targets_sha256": "9456e17713a58c112d9d9c885506d11194373b035ca4fb24984c5c1ff94718df"
+    },
+    {
+      "document_id": "ac030a21972bc5005def38b003c09f8a7a15c735e7a81eae2297b51296ab187a",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00302",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "76caabe7dc475a2b3a1f32244fa3854c5942fcef2afda44b4f6c668da15e1c17",
+      "targets_sha256": "88c790b098902ea5bd641a947e7e22f5d34382b69677ecc21fdcb3b83859720e"
+    },
+    {
+      "document_id": "c0d7f55f8852bf78cb5a17727cc6d8cb1093775c2ec7a9b0434cdcfb57b1fc18",
+      "family": "dictionary.compare_known_and_missing",
+      "shard": "native/row_00313",
+      "successful_reply_positions": [
+        42
+      ],
+      "supervised_next_tokens": [
+        178605
+      ],
+      "missing_reply_positions": [
+        51
+      ],
+      "supervised_next_after_missing": [
+        7897
+      ],
+      "tokens_sha256": "ca706dbf86efbaf7c3e28511d8e60cb5a0c9f0108b9d47ef9501d50a18a66c7a",
+      "targets_sha256": "9efe5eea3707d1cd7760646989a4ae6fa08a2abd28a530ee496674a71b9f89f1"
+    },
+    {
+      "document_id": "c2b77633a5c7afb1a31a2e2bc3896547f5645283858c962f68c0d954c1da385c",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00324",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        25
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "ee04b656b1168e981798dc81984effb87eaf696f5b3e94e16e2150763ee0b2ce",
+      "targets_sha256": "0fc2e8d42af911dcc42769fb5a68923b46bdd972156e93d381b621f277fb8e42"
+    },
+    {
+      "document_id": "2c7a58d7ddeff9b542a77f68f5790bb5129a9e0d32544cdfcc7a02ca62ea1c5c",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00335",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "1322b7782a76e89329ed8d29ff7da5d0875fd0b97d63e07fb8317395da98da20",
+      "targets_sha256": "28d266ca272bf3022041e440984a357f036634c13dba637b267eeed1ee8504f8"
+    },
+    {
+      "document_id": "d7bf07c889bb45bcedf51790ae6d729c131f0c66c8464b204926145f1d281613",
+      "family": "dictionary.compare_known_and_missing",
+      "shard": "native/row_00346",
+      "successful_reply_positions": [
+        105
+      ],
+      "supervised_next_tokens": [
+        178605
+      ],
+      "missing_reply_positions": [
+        114
+      ],
+      "supervised_next_after_missing": [
+        7897
+      ],
+      "tokens_sha256": "8eb8ce886a5474ecbd893e581c958ec561cab1ebd92ac2a9fba898164ed0aad6",
+      "targets_sha256": "ff7296e747c6339fdc32d0dd75d8dc22b0b93d3523b7ac61b84fd34363431c9e"
+    },
+    {
+      "document_id": "8a739266c4c195df867bee488bf64bf1700ddda1fefe5ec9874ae585d65e0c6c",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00357",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "4041800d363fed5868efff26b8e629f16c9103b1abb49c4c86d840a7004ab5a6",
+      "targets_sha256": "86f392f5926f2d5e90bed2f9e20d76d1fc7d8c44ef8463aec21664a03f9851c8"
+    },
+    {
+      "document_id": "b6cefc7aa8d3065cd3d0b20d79f83564d02f39faee9383ed50739b672a87662d",
+      "family": "dictionary.compare_known_and_missing",
+      "shard": "native/row_00368",
+      "successful_reply_positions": [
+        106
+      ],
+      "supervised_next_tokens": [
+        178605
+      ],
+      "missing_reply_positions": [
+        114
+      ],
+      "supervised_next_after_missing": [
+        7897
+      ],
+      "tokens_sha256": "4f8020bf6b3a63fcbe1101b69c0b3b88ed5adc45f3149a84c32e97b8fa95fcaf",
+      "targets_sha256": "e6b7d685b3fe54271a15177ae1f0db956ad15962c4d5b23bf3a05e4455298957"
+    },
+    {
+      "document_id": "bf3bbc6908056dfea572987cea6192e2f44fbb5aaf6adae037c4fc95832f7b3c",
+      "family": "dictionary.compare_known_and_missing",
+      "shard": "native/row_00379",
+      "successful_reply_positions": [
+        104
+      ],
+      "supervised_next_tokens": [
+        178605
+      ],
+      "missing_reply_positions": [
+        113
+      ],
+      "supervised_next_after_missing": [
+        7897
+      ],
+      "tokens_sha256": "586064cc4f745dac8946abdb1d107d9abfbfede5eccbbbd45679551b973446d5",
+      "targets_sha256": "66c7dd71ed570d9d0c1e5afaec29a3b673b2cb7124930d222f72b16ff070b596"
+    },
+    {
+      "document_id": "ac091d3bf0d02d8afe91151b13b0d19c8bc3bb100f64093a9fca79254bfea459",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00390",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "1006db8c9ba96a82d79732f36d9dc2c35f2fd7e59b7adcf5ed3f20523c501be5",
+      "targets_sha256": "918f5ff47d25a6eef7d3db7a208bfcc6e9383410eeaef68b4e5544354630be79"
+    },
+    {
+      "document_id": "64fe562409080ad1c562c9a220ecee020070a209b92c0db79722414721c5f119",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00401",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        25
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "b6c424899f310961490bfd2439296d3efb4dd1fa0897247ed60fc98b3899bbf5",
+      "targets_sha256": "f72f299fa1786b036bedc222543bb25356fdd5cd16912eb60d3770a356df3b65"
+    },
+    {
+      "document_id": "abd06dfa4e852d60ad5ea3e0f9c8e3f3e5b4d40978d04cc48b0d0ea06f3ce902",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00412",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "1b4726fe9bce0bf48bf5bae69716658a7e7bd613eb79647a3a99040549bdfc1d",
+      "targets_sha256": "31b7086c144381ddfc00583824c540772941b8f590d1e712fdf2d2e81bacccf1"
+    },
+    {
+      "document_id": "ad44141a21f7dbbd1d8d85dd76249a5e3a5b0018abc183f50a5afc42408d3458",
+      "family": "dictionary.compare_known_and_missing",
+      "shard": "native/row_00423",
+      "successful_reply_positions": [
+        107
+      ],
+      "supervised_next_tokens": [
+        178605
+      ],
+      "missing_reply_positions": [
+        116
+      ],
+      "supervised_next_after_missing": [
+        7897
+      ],
+      "tokens_sha256": "dc200c7e535fc38f8ff2b8eb80b406dae7aa4e986342d300c82dab78a6c37f9e",
+      "targets_sha256": "7b315f006e02afb48fdc28b1cc9aff14acdaf5732f275e87f38556a358f607ab"
+    },
+    {
+      "document_id": "f8e918e3b1e24bb1926a2bbe7477bf50098d34ffae86d5ab1ccd2b84f0713bd1",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00434",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "9a47ae82121d31dd343f057652d13123e60fdc25633810124adfae551461b9ec",
+      "targets_sha256": "d0a0f8c9bd8caca04c7fc9067a46a9514826ffecd21fd3ca9b5cc17e75d19bda"
+    },
+    {
+      "document_id": "4c76c7c9727aff7db3e4bb5ce4f86d5da3486126fa6adad160c99bd734394cbd",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00445",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        25
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "fd9b9324ac3d90e1e82a79c8dd0f90665d278bc3f82c889cd759e9e12b24adcd",
+      "targets_sha256": "d10fbe98652de92a90c2f324d7d80cfb537cb978299caaf220963320ad0f281c"
+    },
+    {
+      "document_id": "fc13919057edae17e801c28a0b27e873306d81a8530cc586249bb8a8666e7b05",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00456",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        25
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "4baefc48648e526aad61e4a283a4ec01f522179bd2e4985f448ec252dc466f41",
+      "targets_sha256": "d7b2036c80f001c8433b624201a390e667c9d2ed4bcaff084557c60495e53831"
+    },
+    {
+      "document_id": "14ecb6db7256a8506c8fd73a754cd73a7cf06329386828be6870433272afac10",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00467",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "6905a1d328a947607ca963ad59e0f660ccc3683d3608e0021fb0cf1881396c8d",
+      "targets_sha256": "734c45a6c9d5dfbf0146b204c1a3ae7127e95065a2f9e059e159eb29916cb907"
+    },
+    {
+      "document_id": "065a505f522722823250a925cc68e63d9711579d79911086dc1697379665826f",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00478",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        25
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "3220e29ff8eb6f1b944336bbd583250593c66eae598425482e8474c861f80068",
+      "targets_sha256": "c43abef22f8193f43e23e1702d1bcb0b91f48fa613eee0f2e6877b35ca9bb09a"
+    },
+    {
+      "document_id": "a9c97291dd6c98e3b746143998d62058bd9344f6115b13be3baaa8c037e0c035",
+      "family": "dictionary.compare_known_and_missing",
+      "shard": "native/row_00489",
+      "successful_reply_positions": [
+        109
+      ],
+      "supervised_next_tokens": [
+        178605
+      ],
+      "missing_reply_positions": [
+        118
+      ],
+      "supervised_next_after_missing": [
+        7897
+      ],
+      "tokens_sha256": "89318874372854c55167e5c6a453c2b5bcbf4f22a3a85be8c34f7dfa3752a05a",
+      "targets_sha256": "9c238683586b2f18327e5140dad76d548689a38617e183210785c4bb2f3aadc7"
+    },
+    {
+      "document_id": "736e790090dbeb076962daf30b091e64a9c64e17a3fb6eeb41cc4a57e0a0828f",
+      "family": "dictionary.compare_known_and_missing",
+      "shard": "native/row_00500",
+      "successful_reply_positions": [
+        38
+      ],
+      "supervised_next_tokens": [
+        178605
+      ],
+      "missing_reply_positions": [
+        46
+      ],
+      "supervised_next_after_missing": [
+        7897
+      ],
+      "tokens_sha256": "5c0c9289cf587e29173f0efcb548ab5c4c5fe7cd88910f599442a33c14a705ed",
+      "targets_sha256": "bf8eede1dfab3facd42c8ba36cecbe2afd075ea8e29aea36f2ce70c392de44a6"
+    },
+    {
+      "document_id": "986e37222bc602afbec8686d4e8268e383d57da78c4981ed1662a9d2e8dd04a1",
+      "family": "dictionary.compare_known_and_missing",
+      "shard": "native/row_00511",
+      "successful_reply_positions": [
+        105
+      ],
+      "supervised_next_tokens": [
+        178605
+      ],
+      "missing_reply_positions": [
+        114
+      ],
+      "supervised_next_after_missing": [
+        7897
+      ],
+      "tokens_sha256": "5d1d61e5b70018609a3d6cee176b60f92df6fce1d9d0f7f8e3ace468ea455c3e",
+      "targets_sha256": "82f4c887390cbbdb6d4e5c70368d0d1f984940fcf3b0ba375e66ef7d87bf96b8"
+    },
+    {
+      "document_id": "4398a70a56731b9221be45ff5e9f7d62cee912434849f159626b25a1d06a08be",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00522",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "1ab819ed333823aabc03cec04e361b07f0ca29c9d88effe31f44ad0ea2e61101",
+      "targets_sha256": "b4f1de6f9a85cbab6850d7badc803c0b0f380880479f13bac8a2caa2defb9594"
+    },
+    {
+      "document_id": "be3f4300c6259c3511e711b04e3e314a6f61c31508694c908fca9e2b2c189591",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00533",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "8205fb89660011013d2887267037271f721224685a32bf8364231e8fefa679d3",
+      "targets_sha256": "40d03362a8d13e4c7263bfa86c27e19b3c925dfbb76b68ec8fc612adf908c9db"
+    },
+    {
+      "document_id": "c392d48cc9d471877b73a67cf9b42066355a7337a0e7d86edc78f4befd8512b5",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00544",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "20f48d291f4af28ed77a240c175e59a6978fce2779a6397e7b103457d0fccb56",
+      "targets_sha256": "ae2c1e6c63e5f058706d05b650d8418e5333c0c26f062168cd8447377b7ac727"
+    },
+    {
+      "document_id": "1f3d0672d4f0cda5fc30dd150942fb7fa67874f1003e7ac3cac462fb05c4bfe1",
+      "family": "dictionary.compare_known_and_missing",
+      "shard": "native/row_00555",
+      "successful_reply_positions": [
+        104
+      ],
+      "supervised_next_tokens": [
+        178605
+      ],
+      "missing_reply_positions": [
+        113
+      ],
+      "supervised_next_after_missing": [
+        7897
+      ],
+      "tokens_sha256": "8ed3a42e08ad511a878c7268bee41f69f0667c22713178da6fd69616022ca988",
+      "targets_sha256": "33d0fa8867bc5ca1433071772307cf61f534ee71669591aef239332c90cd764f"
+    },
+    {
+      "document_id": "c7025c8c9174c1d1cb3c96d86dc7165852fe00e88783a60b58a41ae3efa0c2d5",
+      "family": "dictionary.compare_known_and_missing",
+      "shard": "native/row_00566",
+      "successful_reply_positions": [
+        42
+      ],
+      "supervised_next_tokens": [
+        178605
+      ],
+      "missing_reply_positions": [
+        51
+      ],
+      "supervised_next_after_missing": [
+        7897
+      ],
+      "tokens_sha256": "14239617988fbb05ed5eefacc53fe67862d9143be357f523629e80ee73ec8ff7",
+      "targets_sha256": "673411e730d458be2f5f53b04a522eaf5762d85cfad63c9a62240c3c9fa85986"
+    },
+    {
+      "document_id": "fdd3f81243c567911d8320049f997ef7425c53c79a011ffd97bc5ebdd6b28310",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00577",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "dc5ba06a22eef252222024e1f083613aa3c88bcd5e51e1cc6fc9463d0c95777b",
+      "targets_sha256": "32426d70efebc75cbb9a371f3c60acef43307a7d6cae5e2967f44a99141120fe"
+    },
+    {
+      "document_id": "042c82c3904d914fcda9bb566a50b9418e98432f7cb9478484d95f8b9b35408b",
+      "family": "dictionary.compare_known_and_missing",
+      "shard": "native/row_00588",
+      "successful_reply_positions": [
+        103
+      ],
+      "supervised_next_tokens": [
+        178605
+      ],
+      "missing_reply_positions": [
+        112
+      ],
+      "supervised_next_after_missing": [
+        7897
+      ],
+      "tokens_sha256": "c9200f413abe11efa69ebce2d8c5e330425926ba00b407faab24b1ac5b6a53e5",
+      "targets_sha256": "248deefdf0715753652fc65ff52a1bbc4cf6dbd408b226d58a7a9f6931e23430"
+    },
+    {
+      "document_id": "d6b4fc894d60e1bb372bfeb0b37c7f7d70cbef156b2687217148b9893982cf1f",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00599",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        25
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "6c22727a9ce58f92f2c717159cc530779e1b93a9a5df971d2e2cd77ef6dce3ce",
+      "targets_sha256": "a0b470341d9a5ccd5164fa771c9985eda2212696fcc590fc93796b40261496c7"
+    },
+    {
+      "document_id": "e16e147d8ad1b5362efba29dbf044a3d710e592952272e3d89eab820dbeb8a13",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00610",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        25
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "98425cd3caa30caffb30a4088d0acb3ffa601b6313771d3a19c4ac489a608be1",
+      "targets_sha256": "727353733ac26f27828196b4bb756f8a3eb45bb0bc5b0eddfa81ccf16dac5e6e"
+    },
+    {
+      "document_id": "73786607ffb98bead0e5b4158b54a3074e0a40893a2f6bd96a8b1180584e65c5",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00621",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "bcf93c42ba0a1c51c5a74a0e54627f105875bdc6e00084a7d01909043879a934",
+      "targets_sha256": "cb68e8efa73a69f3a2130bbabacb7e1b7aaf1b48a578b4d15fb1bc92db9f154c"
+    },
+    {
+      "document_id": "6c1d5189fe8ba35140b2a33eeab22cea424642b8cacb3f3f4d55276e8faf4b4c",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00632",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "b3b9cc491c1efb532eb6f3cb79a2f9111831cbb6877d9c7bd616b94bf3403e82",
+      "targets_sha256": "bc9019d35dcf7652a8bd75d3bec5c535f8748c6a3704ea28631cb825b815b477"
+    },
+    {
+      "document_id": "fe68ac1ed5468a4e2715cc49dc7a1e4f74be2d84871257d17d5a7acc015ecdc3",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00643",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "c34d0a02eb397c2f2ad9a17ac7aebf791539c8cb02f7f2cd0c5a4deef2b712a1",
+      "targets_sha256": "56f3692b88768e2dcbd1b5f0b2884a9a66ab7a8832f0c1731c0ae2fab9e0d09e"
+    },
+    {
+      "document_id": "a6566c6bd322ca4a3927deb5f366bdf1d5375a37176e59744ef7d38540e7b420",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00654",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "ba36175d8bc80cb64ef6d32d906e9cbf0ec19fb096c76f1e736d9c118bce957b",
+      "targets_sha256": "9dfb8c224869d36d6856cb82d441b73ce3f811d8539f880b9c0fc5037947189e"
+    },
+    {
+      "document_id": "b18af3745a0169d0f15d44f386c85595a817021b214f9ed42f3a02c2a199c923",
+      "family": "dictionary.compare_known_and_missing",
+      "shard": "native/row_00665",
+      "successful_reply_positions": [
+        36
+      ],
+      "supervised_next_tokens": [
+        178605
+      ],
+      "missing_reply_positions": [
+        44
+      ],
+      "supervised_next_after_missing": [
+        7897
+      ],
+      "tokens_sha256": "47afbdef21026a2ed6b2b5d129c662a2739f59b7abf6b415e67e61e13a0b3243",
+      "targets_sha256": "51aba7a81c1cd4b8e72359a933cf7da1cdbd31c0ae4c9803d41e1f9e988cf515"
+    },
+    {
+      "document_id": "18fd5d7da1e146a49a826dc99f6115d8b4ced40aa414b37a41ae6f78275f80e0",
+      "family": "dictionary.compare_known_and_missing",
+      "shard": "native/row_00676",
+      "successful_reply_positions": [
+        103
+      ],
+      "supervised_next_tokens": [
+        178605
+      ],
+      "missing_reply_positions": [
+        111
+      ],
+      "supervised_next_after_missing": [
+        7897
+      ],
+      "tokens_sha256": "99857ae99d69e0c8879b0a42118ce705349ac5d76bb9e0708a213eef2bd2352e",
+      "targets_sha256": "0bffe060be50517be84968971e913e0d3984dbe9b5ff0059ad62a4655f1594b6"
+    },
+    {
+      "document_id": "74ffeb2cbb6b707d46356dd2ae9e9e9a15510395cfdb1cea81bf72cac3b672d2",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00687",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "c9912127abb5166bd426edeb7e858dd3b990e8b1d8f7b5d150a297248c39ab40",
+      "targets_sha256": "4b28c69c19b20d8df84b0813d3e6cfa8f883dee007303a072164afeb902d3815"
+    },
+    {
+      "document_id": "b6ee253da75f3026f7a23ef41f620f276ffd6ff22c3311b2cfd04e59fe972e1b",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00698",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "66c0b489d26b83b0784b13eb4a8f56d73a511603ed061341dbf1c0c3776b53a4",
+      "targets_sha256": "d22081816a0b39692158a619eb6a73101b940a0e489fbd13c4c5b3e44769fa82"
+    },
+    {
+      "document_id": "3aa1c9456664726a99d048af3e850d84167aa83525f3a55f8e00adee8e1289c0",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00709",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "c36168b66dd86b4b26dd8949f37dd2c5802e8f59d1db05d44468e431a640445f",
+      "targets_sha256": "4023fd122d1da23817f6909a9bcda0fa5c0ff98af49047a825c940d72f559e99"
+    },
+    {
+      "document_id": "c9d49fb00100796da101b75777c9054dd48908a6e4258c3fdca07ef442709f41",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00720",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        25
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "c03f274259a8278882cc7ce3da61a81663e0c18503e1aaad4028bb9b5bfd09a9",
+      "targets_sha256": "74ea77dcbab0d9081454146b24c25e7ae1735a666600adeedd66060b0db1d027"
+    },
+    {
+      "document_id": "28c30d93092803a4e23845e96f5c48a4d08ea22e20a1d8b390229b4b7293fcf7",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00731",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "87552e32ff7476fd652a29deee601bf49430c19914933caab377162a76cebb47",
+      "targets_sha256": "8e0d761bff47e23b233360fc43650772e30286515aa79df74d02f1a594b2343c"
+    },
+    {
+      "document_id": "6a461690422b11927b3832a42418c5bc76c4f867770a8ebc0e66a742b1c89300",
+      "family": "dictionary.compare_known_and_missing",
+      "shard": "native/row_00742",
+      "successful_reply_positions": [
+        102
+      ],
+      "supervised_next_tokens": [
+        178605
+      ],
+      "missing_reply_positions": [
+        110
+      ],
+      "supervised_next_after_missing": [
+        7897
+      ],
+      "tokens_sha256": "408e4e80223e5a16f9e04bed8c3a9f812eaad87c3fa826dee2d69ec7831e7387",
+      "targets_sha256": "2f858ad072f7b7ea23ebb795c95e609c99e9533e59b4307a347ddd6d42eec18c"
+    },
+    {
+      "document_id": "08a9cb87f398c46500e50c59af15f4d993c074b74eb795e7a0057ea790725f44",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00753",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        25
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "6922db4763290e26c2e7e97bdf391aa111b5a42375322c99a2f6181aeb519b93",
+      "targets_sha256": "d8a38b5f596de800eeed0c0de34162d1e41a31d992bd7d203f9f791115843fa1"
+    },
+    {
+      "document_id": "8ec8febdb3264b13395e818af3e2379bb3842caa4c129a8b8464f9ae3d4671f4",
+      "family": "dictionary.compare_known_and_missing",
+      "shard": "native/row_00764",
+      "successful_reply_positions": [
+        103
+      ],
+      "supervised_next_tokens": [
+        178605
+      ],
+      "missing_reply_positions": [
+        111
+      ],
+      "supervised_next_after_missing": [
+        7897
+      ],
+      "tokens_sha256": "59f05539c90497955bb6679104f7ae4c524ab2aeead17ee1c4ac773911028b96",
+      "targets_sha256": "2e0bec287229fb1912599666bf09a1cfa7c91deac98bf5fcb2194dcbbe5c2b9b"
+    },
+    {
+      "document_id": "25e018f14f80ce983847a54b0214a89259e02ab9ae76ca49cfe54cf051da8d96",
+      "family": "dictionary.compare_known_and_missing",
+      "shard": "native/row_00775",
+      "successful_reply_positions": [
+        104
+      ],
+      "supervised_next_tokens": [
+        178605
+      ],
+      "missing_reply_positions": [
+        112
+      ],
+      "supervised_next_after_missing": [
+        7897
+      ],
+      "tokens_sha256": "2070fbe6e2347de8734f983510c82d7b520c0a0c70a8269666353a69d16e07c0",
+      "targets_sha256": "ce2c273b1ef8a873499c38c5ec4ed9f04a996bc6cf9c5e370ed2239acabe674d"
+    },
+    {
+      "document_id": "02a7b64c10fa241e10545749ad189f1ec99e7e742227cccdf3cae31d872cee95",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00786",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "8f9b784038b838d5bab1d5d2d29f8abc6ac831a702058623c301920f020a2192",
+      "targets_sha256": "758e76aebd32f76b56d05cea8b95a3fcd5070f1ee5437d13396b37fb09d5748f"
+    },
+    {
+      "document_id": "1dde0a4defa34320258b8195d8094675c0bdcc1fa44556de458dedbf3b1fe667",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00797",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "bb7b33b86f22c70542d2cb46bbb2fda39cd03978d2139f21a8e08f7e8633cd14",
+      "targets_sha256": "0534b66f793a0cd0d69c750ba4e7a3225704594fdeef98b9b44cb79a93936be9"
+    },
+    {
+      "document_id": "a5efa82783e85891bcb9413a0636559e20bdad4190db10244b4bbca1aedfee27",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00808",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        25
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "afb1872bef919017d8de6ac2d48da8c8e1436d2abd083f0b305e4133d949c105",
+      "targets_sha256": "471acb8755cdb26c425374a28bce7546664008821863895de6e2579e93b688e4"
+    },
+    {
+      "document_id": "743dfb972e87bb0af2b04c2f45c6e2458a8d3d268ef1f3534403df9d8b19f780",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00819",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "7e8ecc7f6142398060401ad8bc76e97e90471f6dd98b93fd43bb4362751437e7",
+      "targets_sha256": "f588b4526ebf22045192b216042957e1e734225daee13da7f19e228e9054e727"
+    },
+    {
+      "document_id": "c687e6514286b7f26554f0d2c098e62ec5e1b70ac28ee4e84852f10ab9610496",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00830",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "da22260120b08748ff73bd59b2a9e63f37fdaaff22c8cf50307c0c495117aeef",
+      "targets_sha256": "4f6eca15f35ba7d222262074d046067f34e18e244053eb0ced04f08f7f501df4"
+    },
+    {
+      "document_id": "2e554400631e5d4d7452dc1dba63477aec9e268be853ea057d7702c6de9559cf",
+      "family": "dictionary.compare_known_and_missing",
+      "shard": "native/row_00841",
+      "successful_reply_positions": [
+        103
+      ],
+      "supervised_next_tokens": [
+        178605
+      ],
+      "missing_reply_positions": [
+        112
+      ],
+      "supervised_next_after_missing": [
+        7897
+      ],
+      "tokens_sha256": "ca1cb2c4e4fe89dbeee0b84a0ac09769ec6c5f4ad0f4869b604b3aa25f333a23",
+      "targets_sha256": "f246ebd6a3d64e10b94074591e56eaf167b996a88213a11598886adedd5a5f32"
+    },
+    {
+      "document_id": "99d268b64f9fd26f8e05be8c0956307b1fb38dc5ffc6efa293050cb6789776dc",
+      "family": "dictionary.compare_known_and_missing",
+      "shard": "native/row_00852",
+      "successful_reply_positions": [
+        105
+      ],
+      "supervised_next_tokens": [
+        178605
+      ],
+      "missing_reply_positions": [
+        114
+      ],
+      "supervised_next_after_missing": [
+        7897
+      ],
+      "tokens_sha256": "e8fac45db0acdb913c35497e308c38cd80f62ec3973fd0db2844928cfad944b4",
+      "targets_sha256": "5519dc794f1fa302fdb181ec925e4d3f98878542735dc19aace9e584ab9357e7"
+    },
+    {
+      "document_id": "f602001a8a657a4cf1a8e85976c2ba19a9b3592471ed49c3347eb1a1d9afaf49",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00863",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        25
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "0f2dfb2b0d16728e7c9f086aa8169717a4bfb5188ceff4c754bf065d1bb18baf",
+      "targets_sha256": "745f35e93262192dafc2f695c8c1c8055930138d0d2c9aa4e8f02dc3119298ce"
+    },
+    {
+      "document_id": "125d06349eee7f9cba5cb7b3c78e22f60e25abff1b6e577b11e9b40689f2dea2",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00874",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "cd263d6806fa394cb2da4590def9bb897d3ce06116112c031052804b135904b3",
+      "targets_sha256": "8aeab0ae5e09d738966c5246a4ad44e3c872ad7584d9753a6cd1d2941440b23c"
+    },
+    {
+      "document_id": "3822b6566022340047c24ff9cf7627154c9672e2bd81b47181a4118f85325d28",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00885",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        25
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "cb9126c9eee2482d378d3dabb0ed128597ad978df7c68137550bfe2d8755d0c3",
+      "targets_sha256": "3ef03eb9a0df670640e25007c3044c7742689c66f505785d5bb5ad55b2cdef52"
+    },
+    {
+      "document_id": "506a4bca3dd27343fb2bd6db9dfef0a4098a5c5904635b3bd46fbe64845db84f",
+      "family": "dictionary.compare_known_and_missing",
+      "shard": "native/row_00896",
+      "successful_reply_positions": [
+        104
+      ],
+      "supervised_next_tokens": [
+        178605
+      ],
+      "missing_reply_positions": [
+        112
+      ],
+      "supervised_next_after_missing": [
+        7897
+      ],
+      "tokens_sha256": "89935895f474a8211d3ccfd11d823c4c735bb4aa02d3fb638514504d48a6cb12",
+      "targets_sha256": "61f68d90e8d12ab5615159c6da92499da9eab947ef192e11f487a03ad42d2a95"
+    },
+    {
+      "document_id": "6c2a60fa58e66c043e39a73e217a8d005ed5a2be6c6e9ee994f770e448bcf3ee",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00907",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "c6a66e8a66622a9bc41c77102132a4cfadbe63f48b1459bd7a1f3deb362ad588",
+      "targets_sha256": "91eb0efcdac81d30fc42d5412889eda14175afb5ba53ac45735ca81226fa6d14"
+    },
+    {
+      "document_id": "55aa0d1fe4c95075491f890f05bdf61a3c7616687eea8da687e0d4df678061a2",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00918",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "43da2152f01bada0439975a23da0e4769c006366409749a16e6010e30aacc3e1",
+      "targets_sha256": "c1d848ca3b6b94e3af45a7a3bda6d26c2708c5eba87a39e3af14977e6497a635"
+    },
+    {
+      "document_id": "9b2ed494e236af19f753038a5cae7b76692bcfe51a77958a63f966ecc8fd6924",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00929",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "5295eb14f7bc279539a77f8d4ef78407f6f061719b2e62c907148b77967576d4",
+      "targets_sha256": "0947429714211bb4482a4774ad6e9653d636591aebe7af78531fe21f10d0d0bc"
+    },
+    {
+      "document_id": "4dea6734e55db5dc38c4cdfe3ef98704ee85708790fd814bbbf93286f03f8cec",
+      "family": "dictionary.compare_known_and_missing",
+      "shard": "native/row_00940",
+      "successful_reply_positions": [
+        103
+      ],
+      "supervised_next_tokens": [
+        178605
+      ],
+      "missing_reply_positions": [
+        112
+      ],
+      "supervised_next_after_missing": [
+        7897
+      ],
+      "tokens_sha256": "6b9bbf45d6259589cac4d2033f4f5f9252a10c90113b4b00c99a0afb8de5cb29",
+      "targets_sha256": "8d6d1f8fb3419e0546071d673cd4ba39a77eaf667ab6fe827dba15c4091cf478"
+    },
+    {
+      "document_id": "d88c7cb6b0735e3e792f70e673e7d0d5e69e16cdd09b7feab4898250bcb14036",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00951",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "dda3917b689e3a042afe43d51543ada7de7da67da87f5e507756a32dd7d9b8b8",
+      "targets_sha256": "883576203dac38aa038581c2f028bba0d0bfc540c134f9321015ac86cecaf7ee"
+    },
+    {
+      "document_id": "e9dc3aa8f8b8879db8eaa6beb6989dd3781984f0810b722081d1d37031df36d8",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00962",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "91c4ebee2cef520cb1be870bb5e6853563c2041cd7e02f4b4df1b22af332ebb4",
+      "targets_sha256": "9a2e73196fbb83437c86212ee64effc582d80462ac95b2618f77e88867c3bb90"
+    },
+    {
+      "document_id": "c242c53ff9a1317e46822d33476c84532d3b30df73994e36a17d892af2bc8cf5",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00973",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "d05c7569d4a8ae5fde22adbc2287e3291ecef680fc2c6485e2e745fbcabd869d",
+      "targets_sha256": "2471d78a6466bc19098b4d45ac1f4fa0deb69eb1991fa713bbd973f86fe97227"
+    },
+    {
+      "document_id": "18ad3348a4ea3879580a72db8740bbe3f6f9a22ebff87e53e62fe2ea6e7a8504",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00984",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "8b4db5c378e8c34d62ade505101f022214b9815af91b4b97c7dd7f687b345fc6",
+      "targets_sha256": "c2e83a1347107f150ac855aaccee8735d4bdea700fe84c0a2e279a1486796cfa"
+    },
+    {
+      "document_id": "e4f4943aa99876b7261680f41bb65d30728004a04f405b3c22c1cd72bcc8440c",
+      "family": "dictionary.lookup",
+      "shard": "native/row_00995",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "7e05380ee0cfbcfac17fc4a3c72b09555e8923f269a866db0e1db9ba1a2bfcb4",
+      "targets_sha256": "1ce159b5ef50556330cb8085a620847b1093672ed7a2e64c06a98f3f4794275a"
+    },
+    {
+      "document_id": "e96d71aa51431640d71cf1eda36bc2e2a8b9dd3c9c188dfa9131b2d36a896e40",
+      "family": "dictionary.lookup",
+      "shard": "native/row_01006",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "4feb19765733e2d76a4759e7c5c59c249130450ae3d7a0a0a3bb4b3272b8b54a",
+      "targets_sha256": "cb9a20c75e098de027b036154a7682df70169f3ff448d8a70e17c97e25b1764a"
+    },
+    {
+      "document_id": "e61f8156fe83ccad0ff81f02aa5bdc61208b672e0c979e4a576406636b3fe600",
+      "family": "dictionary.compare_known_and_missing",
+      "shard": "native/row_01017",
+      "successful_reply_positions": [
+        107
+      ],
+      "supervised_next_tokens": [
+        178605
+      ],
+      "missing_reply_positions": [
+        116
+      ],
+      "supervised_next_after_missing": [
+        7897
+      ],
+      "tokens_sha256": "42f7715faaf543bb6095bf8cf0bcca1bf6fc411c510116fd4e4aab54c4c58657",
+      "targets_sha256": "7c369dbf37fa33ab5a3bf7d23a55ea8a0285951df827074d899b7cb178670403"
+    },
+    {
+      "document_id": "4348615a228500d573566950911d4c17909657fae95466215c0cbd5a8216c8d9",
+      "family": "dictionary.lookup",
+      "shard": "native/row_01028",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        25
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "9bd66a328ac2931d390e71149179001a149d8e4004fd6fd0f51f491c9a47a2f8",
+      "targets_sha256": "d64953d994c41f4886271402ed290480b689452f75d3c97f2cbadd397a9347b6"
+    },
+    {
+      "document_id": "6dcd7bba89dab5968b313bf678ca303aa818b2ca8f081d04f1aa38200d49cad4",
+      "family": "dictionary.lookup",
+      "shard": "native/row_01039",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "06df98eaefb79059813e9070a31be89b86b63a72ce5f2a04c211695ff571e234",
+      "targets_sha256": "5ad03d90bcc6c7a949d878aa06974be5b2a6a8b73ab801777cbfd78e26e54170"
+    },
+    {
+      "document_id": "3d977e972158e84c46ae8e34480b0719764c9c7815fc6432d35c8bb1954afc8a",
+      "family": "dictionary.compare_known_and_missing",
+      "shard": "native/row_01050",
+      "successful_reply_positions": [
+        105
+      ],
+      "supervised_next_tokens": [
+        178605
+      ],
+      "missing_reply_positions": [
+        114
+      ],
+      "supervised_next_after_missing": [
+        7897
+      ],
+      "tokens_sha256": "715a22f1c33b7094800a083dc09985c3928f23aca7890e1ccf06842a87b0595a",
+      "targets_sha256": "a771f9b3f49e0b50a8d1e99698f4cd6470b36bd07fadc52236498a659f7dd35e"
+    },
+    {
+      "document_id": "406761fda9866e4a399e7b66531352ce72b8e5a356e842cba2ec8715f01f327c",
+      "family": "dictionary.compare_known_and_missing",
+      "shard": "native/row_01061",
+      "successful_reply_positions": [
+        101
+      ],
+      "supervised_next_tokens": [
+        178605
+      ],
+      "missing_reply_positions": [
+        108
+      ],
+      "supervised_next_after_missing": [
+        7897
+      ],
+      "tokens_sha256": "9dfedfe3a4f1abdad159f745c683b274ce72748c36819c1cfde14eb9fd53fd97",
+      "targets_sha256": "9f0388bf0a181d0a5bf058c3d566eab3994f16229ea2e943ab8e830240a92ec1"
+    },
+    {
+      "document_id": "8023eae6197d64821707c44c9989484f86d5fe8577e26106ec81d9903a8ef037",
+      "family": "dictionary.lookup",
+      "shard": "native/row_01072",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "94b7a2724d0c8e3aaafda332dbf894947091362f790fc5b64112803519575b74",
+      "targets_sha256": "134476e0092bad42c0ad008a7970025bbb94b0904b88e3faf7a2a5741887db62"
+    },
+    {
+      "document_id": "7afb6ae7b15ae235369c5896244258af7dd43aff72164d47ad8720cce8157446",
+      "family": "dictionary.compare_known_and_missing",
+      "shard": "native/row_01083",
+      "successful_reply_positions": [
+        106
+      ],
+      "supervised_next_tokens": [
+        178605
+      ],
+      "missing_reply_positions": [
+        115
+      ],
+      "supervised_next_after_missing": [
+        7897
+      ],
+      "tokens_sha256": "7d98635334722ce52de72b985a8d36732e44c182c7c32788d98408eaef1bd1ab",
+      "targets_sha256": "7abf5afad53ce93d38ac555c937aee2cf9bf193ed7ec0e8f15863b8a1e432086"
+    },
+    {
+      "document_id": "fa7c306440db8bfd2cdad6f4339d023d217492ade989c5b50f5e4a6057ac9742",
+      "family": "dictionary.compare_known_and_missing",
+      "shard": "native/row_01094",
+      "successful_reply_positions": [
+        105
+      ],
+      "supervised_next_tokens": [
+        178605
+      ],
+      "missing_reply_positions": [
+        114
+      ],
+      "supervised_next_after_missing": [
+        7897
+      ],
+      "tokens_sha256": "d5203d227884605164e99ce1ed70f28f5547e33dfea619116593614ee4d31480",
+      "targets_sha256": "b88d3727dc61fff5859e285720310fddeb02c5dde38973a12c7eac4800e4ce0d"
+    },
+    {
+      "document_id": "6adaee19cf0f63a2a6d084adf7fe03c3301cd2b52a4ad5e0547a42c89d382763",
+      "family": "dictionary.compare_known_and_missing",
+      "shard": "native/row_01105",
+      "successful_reply_positions": [
+        41
+      ],
+      "supervised_next_tokens": [
+        178605
+      ],
+      "missing_reply_positions": [
+        50
+      ],
+      "supervised_next_after_missing": [
+        7897
+      ],
+      "tokens_sha256": "9d4c2467fae6c62488977a4cc4c910b759698721db3bf05795260211061d2bc0",
+      "targets_sha256": "088fc831257c1d23c7b0112ce8cabee98b8598abed3c5c18b6d4c6b415d120f0"
+    },
+    {
+      "document_id": "cc8a3994ca0790f43b2d1d3279d6b2ae4f39b1c73aa0f7e37ed26b7e72da6e06",
+      "family": "dictionary.lookup",
+      "shard": "native/row_01116",
+      "successful_reply_positions": [],
+      "supervised_next_tokens": [],
+      "missing_reply_positions": [
+        27
+      ],
+      "supervised_next_after_missing": [
+        538
+      ],
+      "tokens_sha256": "4c66532d9473ce178ff0d2d5907964829f5b75c5947e34a2522dbd8bc8dd5b62",
+      "targets_sha256": "ba1bd8a2d5c7882510c1f1596ca4329a2bb5f82dcf14a9f10813ab954b27b564"
+    },
+    {
+      "document_id": "16a98e914697bb20925bddfe091ac3aaf95f9f665e298fa65fe80bb017833f9b",
+      "family": "dictionary.compare_known_and_missing",
+      "shard": "native/row_01127",
+      "successful_reply_positions": [
+        107
+      ],
+      "supervised_next_tokens": [
+        178605
+      ],
+      "missing_reply_positions": [
+        116
+      ],
+      "supervised_next_after_missing": [
+        7897
+      ],
+      "tokens_sha256": "5f0b5df80d333b29ab24d6227159df05a3f888c292da1c8f466c96ab8da3ac90",
+      "targets_sha256": "c63c13f7c9dbea93aa0cb69efde4db310449a819003c4f95da66b0362404f82a"
+    }
+  ],
+  "validation": [
+    {
+      "case": 0,
+      "successful_lookup": true,
+      "first_call_token_role_span_identical": true,
+      "first_call_scope_status_identical": true,
+      "baseline_span": [
+        14,
+        22
+      ],
+      "candidate_span": [
+        14,
+        22
+      ],
+      "baseline_next_token": 7897,
+      "candidate_next_token": 178605,
+      "baseline_trace_sha256": "7b20a79cc6e33909eacfcc52e266def23e08fa901600b8d9c0e4f9a19f47665e",
+      "candidate_trace_sha256": "a09ec3fd6fb4e5e2a4a7060ac5962d887aea0ed52e4df2fb0e658b24a7f769f1"
+    },
+    {
+      "case": 1,
+      "successful_lookup": true,
+      "first_call_token_role_span_identical": true,
+      "first_call_scope_status_identical": true,
+      "baseline_span": [
+        14,
+        26
+      ],
+      "candidate_span": [
+        14,
+        26
+      ],
+      "baseline_next_token": 7897,
+      "candidate_next_token": 178605,
+      "baseline_trace_sha256": "01379ad52e28edcec8456a49001085ee6535edf712c35631c114c8fcfdacd6c4",
+      "candidate_trace_sha256": "8dd4737ccb731db92b4d55f9a949898e6f81dde17aeceea190a624411fc9c9db"
+    },
+    {
+      "case": 2,
+      "successful_lookup": true,
+      "first_call_token_role_span_identical": true,
+      "first_call_scope_status_identical": true,
+      "baseline_span": [
+        14,
+        27
+      ],
+      "candidate_span": [
+        14,
+        27
+      ],
+      "baseline_next_token": 7897,
+      "candidate_next_token": 178605,
+      "baseline_trace_sha256": "3a1a1e186a88a12dee41018e1111e0c213590b62187978fc46b25d02fb2b5e11",
+      "candidate_trace_sha256": "527de88fcbd9ac6264d1d5b0c24e4e1b2ef797c8cf0af72a79b5698fc8e52504"
+    },
+    {
+      "case": 3,
+      "successful_lookup": true,
+      "first_call_token_role_span_identical": true,
+      "first_call_scope_status_identical": true,
+      "baseline_span": [
+        14,
+        24
+      ],
+      "candidate_span": [
+        14,
+        24
+      ],
+      "baseline_next_token": 7897,
+      "candidate_next_token": 178605,
+      "baseline_trace_sha256": "182e78757fb8e9f6740cc7d38e0ef4ce28ec39ab682312b4f859c07631730dbf",
+      "candidate_trace_sha256": "ea2b7e44f14d0575e9edc86ee8e13d33a5614f27285bfee331b5119e25c3d146"
+    },
+    {
+      "case": 4,
+      "successful_lookup": true,
+      "first_call_token_role_span_identical": true,
+      "first_call_scope_status_identical": true,
+      "baseline_span": [
+        14,
+        26
+      ],
+      "candidate_span": [
+        14,
+        26
+      ],
+      "baseline_next_token": 7897,
+      "candidate_next_token": 178605,
+      "baseline_trace_sha256": "cea4ef153a60d8b1329ed0eef7d6202c040b74d1a9d9b3d77f2639245c2eb91a",
+      "candidate_trace_sha256": "f6fe05fb02bfaca84b676cb72429a1b9cbe1eb892a6afe8b644173558dd71011"
+    },
+    {
+      "case": 5,
+      "successful_lookup": true,
+      "first_call_token_role_span_identical": true,
+      "first_call_scope_status_identical": true,
+      "baseline_span": [
+        14,
+        26
+      ],
+      "candidate_span": [
+        14,
+        26
+      ],
+      "baseline_next_token": 7897,
+      "candidate_next_token": 178605,
+      "baseline_trace_sha256": "e64cbd4e12ad6bc1a901d977c53f893af0ba78bf9f11586d9f990b60479fbd85",
+      "candidate_trace_sha256": "ea179bfbe809de8f149e779a9a5075d401f03b005d817da8292fc7a9a156aaa4"
+    },
+    {
+      "case": 6,
+      "successful_lookup": true,
+      "first_call_token_role_span_identical": true,
+      "first_call_scope_status_identical": true,
+      "baseline_span": [
+        14,
+        25
+      ],
+      "candidate_span": [
+        14,
+        25
+      ],
+      "baseline_next_token": 7897,
+      "candidate_next_token": 178605,
+      "baseline_trace_sha256": "98745cbdd439eb433830c260be8c8a511a6f445f32e0f9c010fc1102b0de50b6",
+      "candidate_trace_sha256": "cdca5cd50939d409ef2715c7c49519fe7c3705ccb0cec0724cdd68e02a51b604"
+    },
+    {
+      "case": 7,
+      "successful_lookup": true,
+      "first_call_token_role_span_identical": true,
+      "first_call_scope_status_identical": true,
+      "baseline_span": [
+        14,
+        25
+      ],
+      "candidate_span": [
+        14,
+        25
+      ],
+      "baseline_next_token": 7897,
+      "candidate_next_token": 178605,
+      "baseline_trace_sha256": "32477a2506d611412ec0c18f04f0ff26f889eadf852f5a23234856ee241a6c17",
+      "candidate_trace_sha256": "934bd27bad55852013536f870d9b44c5e5d742e08bbf854e031adede290b9d12"
+    },
+    {
+      "case": 8,
+      "successful_lookup": true,
+      "first_call_token_role_span_identical": true,
+      "first_call_scope_status_identical": true,
+      "baseline_span": [
+        14,
+        27
+      ],
+      "candidate_span": [
+        14,
+        27
+      ],
+      "baseline_next_token": 7897,
+      "candidate_next_token": 178605,
+      "baseline_trace_sha256": "91ac9288470074abef85f987fccb3fbc43e740c9ff45850aa25a0d9def4c5e8b",
+      "candidate_trace_sha256": "20f53a2fff74d4633c3566e469ec6f22a7067f974146332a7601a764badde48a"
+    },
+    {
+      "case": 9,
+      "successful_lookup": true,
+      "first_call_token_role_span_identical": true,
+      "first_call_scope_status_identical": true,
+      "baseline_span": [
+        16,
+        89
+      ],
+      "candidate_span": [
+        16,
+        89
+      ],
+      "baseline_next_token": 7897,
+      "candidate_next_token": 178605,
+      "baseline_trace_sha256": "e4cc82a1780f733ecb50133e2f3b4344d4d08813c2c169fa1b9345072a8ca023",
+      "candidate_trace_sha256": "0f27dea01c24c122479286de43ce0bd5f596e4892803fd6d9e0cf5f505c741c1"
+    },
+    {
+      "case": 10,
+      "successful_lookup": true,
+      "first_call_token_role_span_identical": true,
+      "first_call_scope_status_identical": true,
+      "baseline_span": [
+        18,
+        93
+      ],
+      "candidate_span": [
+        18,
+        93
+      ],
+      "baseline_next_token": 7897,
+      "candidate_next_token": 178605,
+      "baseline_trace_sha256": "b9311400c79a0d29c43245aac1f344cca86008e509519d4d67785a1f97507a5b",
+      "candidate_trace_sha256": "3e9b9811bded4437357d9db08f66eb9c505a11684af19ba6308e7dca0c94eee5"
+    },
+    {
+      "case": 11,
+      "successful_lookup": true,
+      "first_call_token_role_span_identical": true,
+      "first_call_scope_status_identical": true,
+      "baseline_span": [
+        16,
+        90
+      ],
+      "candidate_span": [
+        16,
+        90
+      ],
+      "baseline_next_token": 7897,
+      "candidate_next_token": 178605,
+      "baseline_trace_sha256": "ce7e973c6d811e0893ea077cd0ddf26719f9c62d0c15c89b8bdf1f977fb062fe",
+      "candidate_trace_sha256": "4063dd24c41d27c270bdecae3c526af066b919a886655c33aaa331075ed3e79c"
+    },
+    {
+      "case": 12,
+      "successful_lookup": true,
+      "first_call_token_role_span_identical": true,
+      "first_call_scope_status_identical": true,
+      "baseline_span": [
+        16,
+        90
+      ],
+      "candidate_span": [
+        16,
+        90
+      ],
+      "baseline_next_token": 7897,
+      "candidate_next_token": 178605,
+      "baseline_trace_sha256": "edcbbe14104e5e61f9d0bef90df960b052deda874884bbfe2263bfde55adf113",
+      "candidate_trace_sha256": "ac2365591dc4b9ca2650eba0a65347f3e33f606390590785ab2643721c7b387c"
+    },
+    {
+      "case": 13,
+      "successful_lookup": true,
+      "first_call_token_role_span_identical": true,
+      "first_call_scope_status_identical": true,
+      "baseline_span": [
+        16,
+        89
+      ],
+      "candidate_span": [
+        16,
+        89
+      ],
+      "baseline_next_token": 7897,
+      "candidate_next_token": 178605,
+      "baseline_trace_sha256": "78e76a043475217d8f36bb7d413d6f7e62beb95a22dd5fd235fe2642773609c2",
+      "candidate_trace_sha256": "d5cf75c2bf2176e4c0e4c9e5775e382b3355fac494d2cb96018f03da22964527"
+    },
+    {
+      "case": 14,
+      "successful_lookup": true,
+      "first_call_token_role_span_identical": true,
+      "first_call_scope_status_identical": true,
+      "baseline_span": [
+        16,
+        89
+      ],
+      "candidate_span": [
+        16,
+        89
+      ],
+      "baseline_next_token": 7897,
+      "candidate_next_token": 178605,
+      "baseline_trace_sha256": "a2f6fab453e5b11ebf3d255764da5311377b46e900f4a6af7ff07d1e7b0c1fd5",
+      "candidate_trace_sha256": "bc35ceb1b9d81bd093967cb47c2e38213e15aa78083e3a0d08ad0e6cb7f835cd"
+    },
+    {
+      "case": 15,
+      "successful_lookup": true,
+      "first_call_token_role_span_identical": true,
+      "first_call_scope_status_identical": true,
+      "baseline_span": [
+        16,
+        88
+      ],
+      "candidate_span": [
+        16,
+        88
+      ],
+      "baseline_next_token": 7897,
+      "candidate_next_token": 178605,
+      "baseline_trace_sha256": "b768aa1053b919a98451da189e399c7910b50e0cdf109839180fa6ba460c628d",
+      "candidate_trace_sha256": "e5bda633a9d8c999094327da7721e3e8ee7b57915eee3f0ffa95db3e0df284ee"
+    },
+    {
+      "case": 16,
+      "successful_lookup": true,
+      "first_call_token_role_span_identical": true,
+      "first_call_scope_status_identical": true,
+      "baseline_span": [
+        17,
+        90
+      ],
+      "candidate_span": [
+        17,
+        90
+      ],
+      "baseline_next_token": 7897,
+      "candidate_next_token": 178605,
+      "baseline_trace_sha256": "5376c5eb3d18e6fa61087ada16226c299276e75641a8049ffe1adb9a677b02bf",
+      "candidate_trace_sha256": "0577b8dfdcb86a39d32a12f3d41c772e4df75f960535970d6583f68c9a6b84b7"
+    },
+    {
+      "case": 17,
+      "successful_lookup": true,
+      "first_call_token_role_span_identical": true,
+      "first_call_scope_status_identical": true,
+      "baseline_span": [
+        16,
+        84
+      ],
+      "candidate_span": [
+        16,
+        84
+      ],
+      "baseline_next_token": 7897,
+      "candidate_next_token": 178605,
+      "baseline_trace_sha256": "8a9517c7e6f8a8f3a86a63acb362e593898092091a42a3e9e4f912b34f9a68cb",
+      "candidate_trace_sha256": "f2b5e3b8b5b75428a934c888c7a8e3452b095972aff6abe3fac8b98de092d6fc"
+    },
+    {
+      "case": 18,
+      "successful_lookup": true,
+      "first_call_token_role_span_identical": true,
+      "first_call_scope_status_identical": true,
+      "baseline_span": [
+        16,
+        84
+      ],
+      "candidate_span": [
+        16,
+        84
+      ],
+      "baseline_next_token": 7897,
+      "candidate_next_token": 178605,
+      "baseline_trace_sha256": "1346bbad0d4f8790180ae0e1223ff277ccdeb3558c17737cb9a755bb5925d80c",
+      "candidate_trace_sha256": "4f442d2335bbdf229fba316759671ede7eb088698bd317f2c9ac50aa1a255299"
+    },
+    {
+      "case": 19,
+      "successful_lookup": true,
+      "first_call_token_role_span_identical": true,
+      "first_call_scope_status_identical": true,
+      "baseline_span": [
+        16,
+        86
+      ],
+      "candidate_span": [
+        16,
+        86
+      ],
+      "baseline_next_token": 7897,
+      "candidate_next_token": 178605,
+      "baseline_trace_sha256": "04c82f692180bba43fe5d66c5d3a9ca04d4172425cf284ae09ba9f2f64cbd50b",
+      "candidate_trace_sha256": "246c727817cb888f9def56c2897d62749c9575182b136c9bce5bb7349efc82f3"
+    },
+    {
+      "case": 20,
+      "successful_lookup": true,
+      "first_call_token_role_span_identical": true,
+      "first_call_scope_status_identical": true,
+      "baseline_span": [
+        17,
+        88
+      ],
+      "candidate_span": [
+        17,
+        88
+      ],
+      "baseline_next_token": 7897,
+      "candidate_next_token": 178605,
+      "baseline_trace_sha256": "d413c1868e6bb175a795261ecdc7ba6b063a52bb61319ccd7758b672f3e6ca06",
+      "candidate_trace_sha256": "9f31a6698df5882df34c8c0c538d5d1bf267ec65f5f5b289311a7ff170dc583f"
+    },
+    {
+      "case": 50,
+      "successful_lookup": false,
+      "first_call_token_role_span_identical": true,
+      "first_call_scope_status_identical": true,
+      "baseline_span": [
+        18,
+        26
+      ],
+      "candidate_span": [
+        18,
+        26
+      ],
+      "baseline_next_token": 538,
+      "candidate_next_token": 538,
+      "baseline_trace_sha256": "c9f55fcc0e9f84a417c6793428505f939c9bdf218dfd70be549b241ed5818a1d",
+      "candidate_trace_sha256": "de309db7d65e79fb12c35034b520f2088d0d621cc0b2099bf4798c2e82f3ce30"
+    },
+    {
+      "case": 84,
+      "successful_lookup": false,
+      "first_call_token_role_span_identical": true,
+      "first_call_scope_status_identical": true,
+      "baseline_span": [
+        18,
+        26
+      ],
+      "candidate_span": [
+        18,
+        26
+      ],
+      "baseline_next_token": 538,
+      "candidate_next_token": 538,
+      "baseline_trace_sha256": "53aac353a2eff15ca4dc0cafa1df4ba5267cc15952b2cc6ca953818f1ebebfbc",
+      "candidate_trace_sha256": "9f92760a23052421e4db8aa49f5cd47cc6d8b8ed85f1e92d3f117fa2b85be314"
+    }
+  ],
+  "scope": "Observed sealed-data/behavior match, not a causal intervention. Original training, checkpoints and gates remain unchanged. Any later repair must use holdout-disjoint TRAIN examples."
+}

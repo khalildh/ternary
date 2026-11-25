@@ -1,0 +1,29 @@
+{
+  "phase": "compare",
+  "base": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+  "initial": "runs/outer-adaptation-v1/language-0512",
+  "source_sha256": {
+    "examples/tryte_codec.tern": "13311a50c94af82860a9bc6ade5be7894cdd56d1ac2b80f1192a3be2f789fb03",
+    "examples/tryte_hnet.tern": "fade0e8b5801208c09ddefe5b86aceca1f29b6c6ab428966b955ad35cc0b594c",
+    "examples/tryte_hnet_adapt.tern": "6d54e03fc54e549d5af05ce9a0a667c275df96e0a317180eb42a5be74bb2e71c",
+    "examples/tryte_hnet_baseline.tern": "08c9321a1282f403e904cd2b5ae11e36a3578066ff3167bd73cffddcd2e1325c",
+    "examples/tryte_hnet_baseline_event.tern": "efad6346683b7880d4a529c4594bc8abd238aed0a5a724c66307c92687e1594a",
+    "examples/tryte_hnet_data.tern": "5666eeaaf01d2482465157abe3fbfc1e249abdf1b159991bd9d7afbc3f1bf443",
+    "examples/tryte_hnet_generate.tern": "62f9e5773e6d59251bfd94fe0f929e2688467a02e398be2fc7ae2a3f463fa9e3",
+    "examples/tryte_hnet_gradient.tern": "a6b8f3982f0e84a3d24722dd5b095163353b7fe925d442f2fff402ab5a2156ff",
+    "examples/tryte_hnet_m5c.tern": "7aad80cf2633eccd4eca618287441baad9964daef9346bdbd2215e4b50148ca0",
+    "examples/tryte_hnet_pilot.tern": "2a688c4eec28b38591b493f02b5440b69514e033f2dd5933b602fd70d53c0562",
+    "examples/tryte_hnet_scale_test.tern": "1b6c2fca52d282392d99d20dc1e74047089a47c1b4ddae6ac45b5bff05f1dc09",
+    "examples/tryte_hnet_score.tern": "52bde57f689c30eb1f688670b2c96644940b3adffa84e49ee4927ca4cd9d4a33",
+    "examples/tryte_hnet_test.tern": "9c2caeac64240d1d9fcc27e6c538fa43486191ebc53118212c7e807b303c827f",
+    "examples/tryte_hnet_train.tern": "2ee17acfb4b8b525c206e4c8ef63d385d1c01bfb2dd6a3217d127bf0ab167dc2",
+    "examples/tryte_skill_bridge.tern": "3d5d499d8d6bc8c773f3bd6d37c5f0ece4f5a67fc63523c69e57e85d8634ab65",
+    "examples/tryte_skill_bridge_test.tern": "770961b9e9803d0e1cad98d57151a240461d9a8eaa1882b3c8b7d478fa3ef102"
+  },
+  "binaries": {
+    "tryte_hnet_baseline": "72262847b80b1aefe7287eec409beb2356c1a7d0fc3e5cd90db955349056eed4",
+    "tryte_hnet_score": "ad66521280a7f644632fdfd42f6526ecc0717a268c87fe337573ac780bf60eac",
+    "tryte_hnet_baseline_event": "68ffd12079314b3885b0ab9bebd7699c99dcc18bb9bc49b2ae8a7e579333b4a9",
+    "tryte_hnet_generate": "c4e6d9c8cd6a54930d5c6d9ac7873983cc1e253393d32fcb209ce274d3f27124"
+  }
+}

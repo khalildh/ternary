@@ -1,0 +1,20 @@
+{
+ "stats": {
+  "none_ok": 1448,
+  "chose_ask": 0,
+  "chose_direct": 552,
+  "n": 2000
+ },
+ "gen_s": 32,
+ "selected_ft_step": 0,
+ "val": 0.113,
+ "total_s": 278,
+ "val_direct_success": 0.113,
+ "val_S1_direct_success": 0.263,
+ "val_direct_by_S": {
+  "1": 0.263,
+  "2": 0.09,
+  "3": 0.059,
+  "4": 0.035
+ }
+}

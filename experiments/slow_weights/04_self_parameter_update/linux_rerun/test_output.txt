@@ -1,0 +1,26 @@
+test_audit (test_self_update.T.test_audit) ... <linux_run_dir>/validate.py:21: ResourceWarning: unclosed file <_io.TextIOWrapper name='evaluator.py' mode='r' encoding='UTF-8'>
+  tree = ast.parse(open(f).read())
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<linux_run_dir>/validate.py:21: ResourceWarning: unclosed file <_io.TextIOWrapper name='module.py' mode='r' encoding='UTF-8'>
+  tree = ast.parse(open(f).read())
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<linux_run_dir>/validate.py:21: ResourceWarning: unclosed file <_io.TextIOWrapper name='experiment.py' mode='r' encoding='UTF-8'>
+  tree = ast.parse(open(f).read())
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<linux_run_dir>/validate.py:30: ResourceWarning: unclosed file <_io.TextIOWrapper name='evaluator.py' mode='r' encoding='UTF-8'>
+  ev, mo = ast.parse(open("evaluator.py").read()), ast.parse(open("module.py").read())
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<linux_run_dir>/validate.py:30: ResourceWarning: unclosed file <_io.TextIOWrapper name='module.py' mode='r' encoding='UTF-8'>
+  ev, mo = ast.parse(open("evaluator.py").read()), ast.parse(open("module.py").read())
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+ok
+test_checkpoint_fresh_instance (test_self_update.T.test_checkpoint_fresh_instance) ... ok
+test_no_commit_and_invalid_commit_leave_params (test_self_update.T.test_no_commit_and_invalid_commit_leave_params) ... ok
+test_proposal_matches_oracle_and_commit_copies_in_place (test_self_update.T.test_proposal_matches_oracle_and_commit_copies_in_place) ... ok
+test_readout_proposal (test_self_update.T.test_readout_proposal) ... ok
+test_updater_and_protected_readonly (test_self_update.T.test_updater_and_protected_readonly) ... ok
+
+----------------------------------------------------------------------
+Ran 6 tests in 0.048s
+
+OK

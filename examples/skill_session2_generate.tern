@@ -1,0 +1,156 @@
+# Free generation through a self-contained Session2 checkpoint. Prompt bytes
+# are opaque; after the prefix every token is the actual GPU decoder sample.
+# Run the offline package verifier before launching this program.
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+import skill_session_v2 as Q
+import skill_calls as C
+import native_training_marker as NativeTraining
+
+extern { fn setenv(name: str, value: str, overwrite: int32) -> int32 }
+if -has_env("TERN_DEVICE") { setenv("TERN_DEVICE", "gpu", 0) }
+assert(env("TERN_DEVICE") == "gpu", "Session2 full-model proof requires native GPU")
+HM.forward_only()
+let a = args()
+NativeTraining.require_binding(a)
+assert(-file_exists(a[4]), "generation output already exists")
+let c = Dec.load_cfg(a[0])
+assert(c.D == 768 & c.NL == 12 & c.NG > 0, "actual full next6 checkpoint required")
+let P = Dec.load_params_frozen(c, a[0])
+Dec.load_window(c, a[0])
+let rg = Dec.load_rope_glob(a[0])
+HM.set_rope_glob(rg[0], rg[1])
+let ri = 1
+let ql = 0
+let ry = tensor([0,0], "int64")
+for dir in [a[0] + "/..", a[0]] {
+    if file_exists(dir + "/ropeint.npy") { ri = load_tensor(dir + "/ropeint.npy", "int64", 1)[0] }
+    if file_exists(dir + "/qlevels.npy") { ql = load_tensor(dir + "/qlevels.npy", "int64", 1)[0] }
+    if file_exists(dir + "/rope.npy") { ry = load_tensor(dir + "/rope.npy", "int64", 1) }
+}
+HM.set_rope_int(ri)
+let cy = c
+if ry[0] > 0 { cy = Dec.with_bt(c, c.B, ry[0]) }
+let prefixes = load_tensor(a[1], "int64", 2)
+let lengths = load_tensor(a[2], "int64", 1)
+let case = parse_int(a[3])
+let budget = parse_int(a[5])
+assert(case >= 0 && case < len(prefixes) && len(lengths) == len(prefixes), "prefix case bounds")
+let count = lengths[case]
+assert(count > 1 & count <= shape(prefixes)[1] & budget > 0 & budget <= 1024, "bounded generation dimensions")
+let prefix = reshape(contiguous(prefixes[case..case+1]), [shape(prefixes)[1]])
+assert(prefix[0] == 0, "explicit MODEL BOS0 required")
+let limit = count + budget
+let d = Dec.new_opts(cy, P, 1, limit, true, [ry[1],ql,32,0,-1,0,ri,15])
+Dec.load_padding(d, a[0])
+assert(d.mv, "native GPU decoder path required")
+Dec.set_lazy(d, true)
+let s = Q.load(a[0] + "/native_session")
+let calls = C.load(a[0] + "/native_calls")
+let blocked = zeros("int64", [0,2])
+if file_exists(a[0] + "/native_session/blocked_ranges.npy") {
+    blocked = load_tensor(a[0] + "/native_session/blocked_ranges.npy", "int64", 2)
+}
+assert(s.vocabulary == c.V & calls.caps == s.caps, "Session2 model/ledger vocabulary binding")
+let actor = tensor([0], "int64")
+let epoch = tensor([1], "int64")
+let token = zeros("int64", [1])
+let role = zeros("int64", [1])
+let outer = zeros("int64", [1])
+let result = zeros("int64", [limit,32])
+let stopped = zeros("int64", [1])
+let positions = 0
+let calc_index = -1
+for i in 0..s.components { if s.cap_ids[i] == 1 { calc_index = i } }
+assert(calc_index >= 0, "calculator component descriptor missing")
+gpu_batch_begin()
+C.queue_initialize(calls, actor, epoch)
+gpu_batch_end()
+
+gpu kernel prepare(prefix: buf[int64], sampled: buf[int64], control: buf[int64], token: buf[int64],
+                   role: buf[int64], outer: buf[int64], p: uint32, count: uint32) group 1 {
+    if p < count {
+        token[0] = prefix[p]
+        role[0] = 1
+        outer[0] = 0
+        if p == 0 {
+            role[0] = 0
+            outer[0] = 1
+        }
+    } else {
+        token[0] = sampled[0]
+        role[0] = control[0]
+        outer[0] = 1
+    }
+}
+gpu kernel stop(token: buf[int64], role: buf[int64], owner: buf[int64], stopped: buf[int64]) group 1 {
+    if role[0] == 0 & owner[0] < 0 & token[0] >= 0 & token[0] <= 4 { stopped[0] = 1 }
+}
+gpu kernel record(token: buf[int64], role: buf[int64], outer: buf[int64], sampled: buf[int64],
+    ctrl: buf[int64], event: buf[int64], owner: buf[int64], actor_enable: buf[int64],
+    ledger: buf[int64], admission: buf[int64], fs_clock: buf[int64], calc_clock: buf[int64],
+    state: buf[int64], resolved: buf[int64], result: buf[int64], p: uint32, model_position: int64) group 1 {
+    let at = 32*p
+    result[at] = token[0]
+    result[at+1] = role[0]
+    result[at+2] = outer[0]
+    result[at+3] = sampled[0]
+    result[at+4] = ctrl[0]
+    result[at+5] = ctrl[1]
+    for j in uint32(0)..12 { result[at+6+j] = event[j] }
+    result[at+18] = owner[0]
+    result[at+19] = actor_enable[0]
+    result[at+20] = ledger[1]
+    result[at+21] = ledger[2]
+    for j in uint32(0)..4 { result[at+22+j] = admission[j] }
+    result[at+26] = fs_clock[0]
+    result[at+27] = calc_clock[0]
+    result[at+28] = state[0]
+    result[at+29] = resolved[0]
+    result[at+30] = model_position
+    result[at+31] = state[1]
+    if ctrl[0] != 0 & sampled[0] != ctrl[1] { gpu_fail(71) }
+    if ctrl[0] == 0 & ctrl[2+sampled[0]] != 0 { gpu_fail(73) }
+}
+gpu kernel audit_masks(control: buf[int64], ranges: buf[int64], n: uint32) group 1 {
+    for i in uint32(0)..n {
+        for token in ranges[2*i]..ranges[2*i+1] {
+            if control[2+token] != 1 { gpu_fail(72) }
+        }
+    }
+}
+for p in 0..limit {
+    gpu_batch_begin()
+    launch(prepare, 1, prefix, d.TOK, s.control, token, role, outer, p, count)
+    gpu_batch_end()
+    Dec.step(d, token)
+    gpu_batch_begin()
+    Q.queue_preview(s, token, role, outer)
+    C.queue_admit(calls, s.router.output, role, outer, actor, epoch)
+    Q.queue_prepare(s, calls.grants, calls.tickets)
+    gpu_batch_end()
+    Q.execute(s)
+    gpu_batch_begin()
+    C.queue_complete(calls, s.event, s.resolved_operation, s.route_input)
+    launch(audit_masks, 1, s.control, blocked, len(blocked))
+    gpu_batch_end()
+    Dec.skill_sample(d, s.control)
+    gpu_batch_begin()
+    launch(record, 1, token, role, outer, d.TOK, s.control, s.event, s.current_owner, s.current_actor_enable,
+        calls.ledger.output, calls.admission, s.fs.fs.clock, s.engines[calc_index].clock,
+        s.route_input, s.resolved_operation, result, p, d.pos[0])
+    if p >= count { launch(stop, 1, token, role, s.current_owner, stopped) }
+    gpu_batch_end()
+    positions = p + 1
+    if (p+1) % 8 == 0 {
+        save_tensor(a[4] + ".partial.npy", result)
+        write_file(a[4] + ".progress", str(p+1))
+    }
+    if stopped[0] != 0 { break }
+}
+assert(d.pos[0] == positions, "each raw model token must advance the LM exactly once")
+save_tensor(a[4], result)
+save_tensor(a[4] + ".ledger.npy", calls.ledger.output)
+write_file(a[4] + ".progress", str(positions))
+write_file(a[4] + ".stopped", str(stopped[0]))
+print(format("native Session2/full D{} L{} V{}: {} model positions, {} components", c.D,c.NL,c.V,positions,s.components))

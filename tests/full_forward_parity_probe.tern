@@ -1,0 +1,130 @@
+# SOURCE PLAN_DIR -- frozen full-model diagnostic, never updates parameters.
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+# Metadata-only assertions. Never map/read the half payloads merely to test
+# lifetime; stop before any kernel can consume a malformed tensor descriptor.
+fn copies_ok(x: HM.Ctx, label: str, position) {
+    for i in 0..HM.n_mats(x.cfg) {
+        let sh=HM.mat_shape(x.cfg,i)
+        let expected_wh=HM.p64(sh[0])*HM.p64(sh[1])
+        let expected_wt=HM.wt_rows(x.cfg,x.KP,i)*HM.p64(sh[0])
+        let wh=len(x.G.WH[i]);let wt=len(x.G.WT[i])
+        if wh!=expected_wh | wt!=expected_wt {
+            print(format("copy lifetime BAD stage={} pos={} matrix={} WH={} expected={} WT={} expected={}",label,position,i,wh,expected_wh,wt,expected_wt))
+            assert(false,"derived weight descriptor corrupted before sync")
+        }
+    }
+    print(format("copy lifetime OK stage={} pos={} EWH={} EWT={}",label,position,len(x.G.WH[0]),len(x.G.WT[0])))
+}
+fn source_file(source: str, name: str) -> str {
+    let local=source+"/"+name
+    if file_exists(local) { return local }
+    let run=source+"/../"+name
+    if file_exists(run) { return run }
+    return ""
+}
+
+# No trainer/phase-IO import: trainer initialization globally enables a
+# gathered [N,S] output, unsafe for the full-vocabulary incremental head.
+fn configure(source: str, c: HM.Cfg) {
+    Dec.load_window(c,source)
+    let rg=Dec.load_rope_glob(source)
+    HM.set_rope_glob(rg[0],rg[1])
+    let qp=source_file(source,"qlevels.npy")
+    let q=load_tensor(qp,"int64",1)
+    let rip=source_file(source,"ropeint.npy")
+    let ri=1
+    if rip!="" { ri=load_tensor(rip,"int64",1)[0] }
+    let ry=load_tensor(source_file(source,"rope.npy"),"int64",1)
+    assert(len(q)==1 & q[0]==4 & ri==1 & len(ry)==2 & ry[0]==1024 & ry[1]==8192,"actual source q4/ri1/YaRN profile")
+    HM.set_qlevels(q[0]);HM.set_rope_int(ri);HM.set_yarn(ry[0],ry[1])
+    let rp=source_file(source,"rot.npy")
+    if rp!="" {
+        let r=load_tensor(rp,"int64",1)
+        assert(c.FK>0 & len(r)==c.D+c.F,"actual source rotation dimensions")
+        HM.set_rot(contiguous(r[0..c.D]),contiguous(r[c.D..c.D+c.F]))
+    }
+    let gp=source_file(source,"codegate.npy")
+    if gp!="" { HM.set_codegate_rec(load_tensor(gp,"int64",1)) }
+}
+
+fn full_head(x: HM.Ctx, n) {
+    assert(-HM.gathered(x.cfg) & shape(x.LOG)[0]==n & shape(x.LOG)[1]==x.cfg.V & shape(x.GL)[0]==n & shape(x.GL)[1]==x.cfg.NG,
+        "paired diagnostic requires full token and group score buffers")
+}
+
+let a=args()
+assert(len(a)==3 & a[0]=="forward-parity","forward-parity SOURCE PLAN_DIR")
+assert(env("TERN_DEVICE")=="gpu" & env("TERN_NO_GPU")=="0","paired diagnostic needs explicitly traced native Metal")
+let original=Dec.load_cfg(a[1])
+assert(original.D==768 & original.NL==12 & original.V==179334 & original.NG==246 & original.KVQ==4 & original.B==4 & original.T==512,"actual raw896 config")
+let cases=load_tensor(a[2]+"/cases.npy","int64",2)
+let paths=split(trim(read_file(a[2]+"/case_paths.tsv")),"\n")
+assert(len(paths)==len(cases),"paired case index")
+configure(a[1],original)
+assert(HM.qlevels()==4,"paired actual qlevels4")
+let params=Dec.load_params_frozen(original,a[1])
+HM.forward_only()
+let cy=Dec.with_bt(original,1,1024)
+print("copy lifetime checkpoint before Dec.new: no half descriptors exist yet")
+let d=Dec.new_opts(cy,params,1,512,true,[8192,4,0,0,-1,0,1,15])
+full_head(d.X,1)
+copies_ok(d.X,"after_Dec_new",0)
+# Raw STEP padding overrides RUN; retain the actual source hierarchy explicitly.
+if file_exists(a[1]+"/padding.npy") { Dec.load_padding(d,a[1]) } else { Dec.load_padding(d,a[1]+"/..") }
+Dec.set_lazy(d,false)
+save_tensor(a[2]+"/groups.npy",HM.groups())
+save_tensor(a[2]+"/padding.npy",d.padding)
+for record in 0..len(cases) {
+    let path=paths[record]
+    let tokens=load_tensor(path+"/tokens.npy","int64",1)
+    let n=len(tokens)
+    assert(n==cases[record][0] & tmin(tokens)>=0 & tmax(tokens)<original.V,"paired prefix dimensions")
+    Dec.reset(d)
+    for i in 0..n {
+        copies_ok(d.X,"before_feed",i)
+        let lg=Dec.feed(d,[contiguous(tokens[i..i+1])])
+        copies_ok(d.X,"after_feed",i+1)
+    }
+    let dec_layers=zeros("int32",[original.NL+1,original.D])
+    for l in 0..original.NL+1 { assign(dec_layers[l],d.X.X[l][0]) }
+    save_tensor(path+"/dec.layers.npy",dec_layers)
+    save_tensor(path+"/dec.logits.npy",d.X.LOG)
+    save_tensor(path+"/dec.groups.npy",d.X.GL)
+    gpu_batch_begin();Dec.sample_launch(d,0,0,0,0);gpu_batch_end()
+    save_tensor(path+"/dec.greedy.npy",d.TOK)
+    copies_ok(d.X,"after_sampler_and_capture",n)
+    let c=Dec.with_bt(original,1,n)
+    copies_ok(d.X,"before_infer_ctx",n)
+    let x=HM.infer_ctx(d.X,c)
+    full_head(x,n)
+    copies_ok(d.X,"after_infer_ctx_parent",n)
+    copies_ok(x,"after_infer_ctx_child",n)
+    let targets=zeros("int64",[n])-1
+    targets[n-1]=cases[record][1]
+    if record==0 {
+        print(format("first HM sync: E.W{}x{} WH{} WT{} sync{} sharedWH{} sharedWT{}",
+            shape(params.mats[0].W)[0],shape(params.mats[0].W)[1],len(x.G.WH[0]),len(x.G.WT[0]),
+            x.G.sync[0],len(d.X.G.WH[0]),len(d.X.G.WT[0])))
+    }
+    gpu_batch_begin();HM.forward(x,params,tokens,targets);gpu_batch_end()
+    let hm_layers=zeros("int32",[original.NL+1,original.D])
+    for l in 0..original.NL+1 { assign(hm_layers[l],x.X[l][n-1]) }
+    save_tensor(path+"/hm.layers.npy",hm_layers)
+    save_tensor(path+"/hm.loss.npy",x.LOSS)
+    # forward's CE overwrites LOG and GL with gradients. Recompute only its
+    # standard readout on the unchanged tape, never another layer/forward.
+    gpu_batch_begin();HM.gpu_head(x,params);gpu_batch_end()
+    save_tensor(path+"/hm.logits.npy",contiguous(x.LOG[n-1..n]))
+    save_tensor(path+"/hm.groups.npy",contiguous(x.GL[n-1..n]))
+    let same_layers=dec_layers==hm_layers
+    let same_logits=d.X.LOG==contiguous(x.LOG[n-1..n])
+    let same_groups=d.X.GL==contiguous(x.GL[n-1..n])
+    let exact=zeros("int64",[3])
+    if same_layers { exact[0]=1 }
+    if same_logits { exact[1]=1 }
+    if same_groups { exact[2]=1 }
+    save_tensor(path+"/native.exact.npy",exact)
+    print(format("record{} N{} layers={} fullVlogits={} groups={}",record,n,same_layers,same_logits,same_groups))
+}
+print("paired frozen full12layer/head diagnostic complete; inspect independent result, no training")

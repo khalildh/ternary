@@ -1,0 +1,33 @@
+lower 0 take wires 198305
+lower 100 reglu_level wires 204692
+lower 200 reglu_level wires 219949
+lower 300 take wires 220420
+lower 400 sub wires 224457
+lower 500 sub wires 1028653
+lower 600 tuple_item wires 2460400
+lower 700 tuple_item wires 6758485
+lower 800 add wires 7261504
+lower 877 add wires 7511072
+EXPORTED inline 8.220461249991786 {'scalar_wires': 6091150, 'scalar_gates': 5908241, 'nonzero_trits': 15593046}
+lower 0 take wires 198305
+lower 100 reglu_level wires 204692
+lower 200 reglu_level wires 219949
+lower 300 take wires 220420
+lower 400 mul wires 224937
+lower 500 rshr wires 1068205
+lower 600 tuple_item wires 2460400
+lower 700 linear wires 6949077
+lower 800 clip wires 7262272
+lower 872 add wires 7509792
+EXPORTED token 7.461524582991842 {'scalar_wires': 6089662, 'scalar_gates': 5906754, 'nonzero_trits': 15585452}
+lower 0 take wires 198305
+lower 100 reglu_level wires 204692
+lower 200 reglu_level wires 219949
+lower 300 take wires 220420
+lower 400 add wires 224297
+lower 500 mul wires 1028589
+lower 600 reglu_network wires 2460400
+lower 700 tuple_item wires 6758485
+lower 800 clip wires 7261376
+lower 878 add wires 7510688
+EXPORTED zero 6.119353707996197 {'scalar_wires': 6090416, 'scalar_gates': 5907508, 'nonzero_trits': 15587453}

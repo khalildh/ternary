@@ -1,0 +1,62 @@
+# BASE LEGACY_DATA OUT CASES GPU: original model's first-event comparison.
+# Same held-out prompt IDs as tryte_hnet_generate; raw policy, no grammar repair.
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+import train_files as Files
+let a = args()
+assert(len(a) == 5, "tryte baseline event: BASE DATA OUT CASES GPU")
+let count = parse_int(a[3])
+let gpu = a[4] == "1"
+assert(count > 0 & count <= 32, "tryte baseline event: bounded cases")
+assert(-gpu || env("TERN_DEVICE") == "gpu", "tryte baseline event GPU environment")
+assert(Files.make_dir(a[2]) == 0, "tryte baseline event fresh output")
+let ids = load_tensor(a[1] + "/legacy_ids.npy", "int32", 1)
+let mask = load_tensor(a[1] + "/legacy_mask.npy", "int8", 1)
+let docs = load_tensor(a[1] + "/documents.npy", "int64", 2)
+assert(count <= len(docs), "tryte baseline event: no repeated held-out cases")
+let c = Dec.load_cfg(a[0])
+HM.forward_only()
+let p = Dec.load_params_frozen(c, a[0])
+Dec.load_window(c, a[0])
+let rg = Dec.load_rope_glob(a[0])
+HM.set_rope_glob(rg[0], rg[1])
+let ri = 1
+let ql = 0
+let ry = tensor([0, 0], "int64")
+for dir in [a[0] + "/..", a[0]] {
+    if file_exists(dir + "/ropeint.npy") { ri = load_tensor(dir + "/ropeint.npy", "int64", 1)[0] }
+    if file_exists(dir + "/qlevels.npy") { ql = load_tensor(dir + "/qlevels.npy", "int64", 1)[0] }
+    if file_exists(dir + "/rope.npy") { ry = load_tensor(dir + "/rope.npy", "int64", 1) }
+    if file_exists(dir + "/codegate.npy") { HM.set_codegate_rec(load_tensor(dir + "/codegate.npy", "int64", 1)) }
+}
+HM.set_rope_int(ri)
+let cy = c
+if ry[0] > 0 { cy = Dec.with_bt(c, c.B, ry[0]) }
+let decoder = Dec.new_opts(cy, p, 1, 1024, gpu, [ry[1], ql, 32, 0, -1, 0, ri, 15])
+if gpu { Dec.set_lazy(decoder, true) }
+let result = zeros("float64", [count, 6])
+for d in 0..count {
+    let first = docs[d][0]
+    let last = docs[d][1]
+    let stop = first + 1
+    while stop < last && mask[stop] == 0 { stop = stop + 1 }
+    assert(stop < last & stop - first < 1024, "tryte baseline event: prompt bounds")
+    let prompt: list[tensor[int64, 1]] = []
+    for j in first..stop { push(prompt, tensor([ids[j]], "int64")) }
+    Dec.reset(decoder)
+    let start = clock_ns()
+    let logits = Dec.feed(decoder, prompt)
+    let predicted = 0
+    if gpu & c.NG > 0 { predicted = Dec.sample_independent(decoder, [20261116], 0, [1])[0] } else {
+        if c.NG > 0 { predicted = Dec.sample2(logits[0], decoder.X.GL[0], 0, c.V, 20261116, stop - first, 0, 1) } else {
+            predicted = targmax(logits[0])
+        }
+    }
+    let duration = float(clock_ns() - start) / 1000000000.0
+    let exact = 0
+    if predicted == ids[stop] { exact = 1 }
+    assign(result[d], tensor([float(d), float(stop - first), float(predicted), float(ids[stop]), float(exact), duration], "float64"))
+    print(format("case={} prompt_tokens={} predicted={} expected={} exact={} seconds={}", d, stop - first, predicted, ids[stop], exact, duration))
+}
+save_tensor(a[2] + "/cases.npy", result)
+write_file(a[2] + "/configuration.txt", join(a, "\n") + "\n")

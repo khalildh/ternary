@@ -1,0 +1,801 @@
+{
+ "description": "SYNTHETIC facts; NumPy simulation of explicit stateful forward learning",
+ "config": {
+  "lr": 1.0,
+  "batch": 32,
+  "wake_steps": 2000,
+  "sleep_steps": 600,
+  "seeds": [
+   0,
+   1,
+   2,
+   3,
+   4
+  ],
+  "n_old": 200,
+  "n_new": 50,
+  "n_keys": 310,
+  "n_values": 32,
+  "d_in": 64,
+  "hidden": 256,
+  "corrupt_offers_per_new": 1
+ },
+ "grad_check": {
+  "readout": {
+   "max_abs_err": 2.6179475254295426e-10,
+   "max_rel_err": 5.6130506220185875e-09,
+   "n_params_checked": 32
+  },
+  "mlp": {
+   "max_abs_err": 1.9590373767641722e-10,
+   "max_rel_err": 6.568196718622877e-08,
+   "n_params_checked": 74
+  }
+ },
+ "determinism_seed0_rerun_match": true,
+ "env": {
+  "python": "3.11.18",
+  "numpy": "2.4.3",
+  "machine": "x86_64",
+  "node": "<linux-host-redacted>",
+  "threads_env": {
+   "OMP_NUM_THREADS": "1",
+   "OPENBLAS_NUM_THREADS": "1",
+   "VECLIB_MAXIMUM_THREADS": "1"
+  }
+ },
+ "summary": {
+  "readout": {
+   "frozen_init_old": {
+    "mean": 0.042,
+    "min": 0.03,
+    "max": 0.06
+   },
+   "frozen_init_new": {
+    "mean": 0.012,
+    "min": 0.0,
+    "max": 0.04
+   },
+   "pre_old": {
+    "mean": 0.994,
+    "min": 0.985,
+    "max": 1.0
+   },
+   "pre_new_no_fast": {
+    "mean": 0.016,
+    "min": 0.0,
+    "max": 0.04
+   },
+   "pre_new_with_fast": {
+    "mean": 1.0,
+    "min": 1.0,
+    "max": 1.0
+   },
+   "no_replay_old": {
+    "mean": 0.642,
+    "min": 0.52,
+    "max": 0.72
+   },
+   "no_replay_new": {
+    "mean": 1.0,
+    "min": 1.0,
+    "max": 1.0
+   },
+   "no_replay_heldout": {
+    "mean": 0.026666666666666665,
+    "min": 0.0,
+    "max": 0.05
+   },
+   "no_replay_forgetting_old": {
+    "mean": 0.352,
+    "min": 0.28,
+    "max": 0.47
+   },
+   "no_replay_sleep_time_s": {
+    "mean": 0.04585848239985353,
+    "min": 0.04334641799960082,
+    "max": 0.04986777500016615
+   },
+   "replay_old": {
+    "mean": 0.984,
+    "min": 0.98,
+    "max": 0.99
+   },
+   "replay_new": {
+    "mean": 0.944,
+    "min": 0.9,
+    "max": 0.98
+   },
+   "replay_heldout": {
+    "mean": 0.013333333333333332,
+    "min": 0.0,
+    "max": 0.03333333333333333
+   },
+   "replay_forgetting_old": {
+    "mean": 0.010000000000000009,
+    "min": 0.0,
+    "max": 0.020000000000000018
+   },
+   "replay_sleep_time_s": {
+    "mean": 0.05005019279979024,
+    "min": 0.048087641000165604,
+    "max": 0.05458766399988235
+   }
+  },
+  "mlp": {
+   "frozen_init_old": {
+    "mean": 0.042,
+    "min": 0.03,
+    "max": 0.06
+   },
+   "frozen_init_new": {
+    "mean": 0.012,
+    "min": 0.0,
+    "max": 0.04
+   },
+   "pre_old": {
+    "mean": 1.0,
+    "min": 1.0,
+    "max": 1.0
+   },
+   "pre_new_no_fast": {
+    "mean": 0.032,
+    "min": 0.0,
+    "max": 0.06
+   },
+   "pre_new_with_fast": {
+    "mean": 1.0,
+    "min": 1.0,
+    "max": 1.0
+   },
+   "no_replay_old": {
+    "mean": 0.9199999999999999,
+    "min": 0.855,
+    "max": 0.97
+   },
+   "no_replay_new": {
+    "mean": 1.0,
+    "min": 1.0,
+    "max": 1.0
+   },
+   "no_replay_heldout": {
+    "mean": 0.019999999999999997,
+    "min": 0.0,
+    "max": 0.03333333333333333
+   },
+   "no_replay_forgetting_old": {
+    "mean": 0.08,
+    "min": 0.030000000000000027,
+    "max": 0.14500000000000002
+   },
+   "no_replay_sleep_time_s": {
+    "mean": 0.07577060180028639,
+    "min": 0.07180586000049516,
+    "max": 0.08075251700029185
+   },
+   "replay_old": {
+    "mean": 1.0,
+    "min": 1.0,
+    "max": 1.0
+   },
+   "replay_new": {
+    "mean": 1.0,
+    "min": 1.0,
+    "max": 1.0
+   },
+   "replay_heldout": {
+    "mean": 0.013333333333333332,
+    "min": 0.0,
+    "max": 0.03333333333333333
+   },
+   "replay_forgetting_old": {
+    "mean": 0.0,
+    "min": 0.0,
+    "max": 0.0
+   },
+   "replay_sleep_time_s": {
+    "mean": 0.07954772400025831,
+    "min": 0.0772260190005909,
+    "max": 0.08358189800037508
+   }
+  }
+ },
+ "runs": [
+  {
+   "seed": 0,
+   "chance": 0.03125,
+   "fast_store": {
+    "admitted": 50,
+    "rejected": 50
+   },
+   "readout": {
+    "n_slow_params": 8224,
+    "frozen_init": {
+     "old": 0.03,
+     "new": 0.02
+    },
+    "wake_time_s": 0.15068743000028917,
+    "wake_loss_first_last": [
+     3.4657359027997265,
+     0.6279671014525045
+    ],
+    "pre_sleep": {
+     "old": 0.99,
+     "new_no_fast": 0.04,
+     "new_with_fast": 1.0,
+     "heldout": 0.0
+    },
+    "no_replay": {
+     "old": 0.52,
+     "new": 1.0,
+     "heldout": 0.05,
+     "forgetting_old": 0.47,
+     "sleep_time_s": 0.04334641799960082,
+     "sleep_loss_first_last": [
+      4.063933012831283,
+      0.28608203647272906
+     ],
+     "n_slow_params_changed": 8224,
+     "checkpoint": {
+      "path": "ckpt_seed0_readout_no_replay.npz",
+      "state_sha256": "228c42ba51a0f489edae16966226fd417244517d45d08d5b17b7a5fbc2e3f0f5",
+      "reload_state_identical": true,
+      "reload_logits_identical": true
+     }
+    },
+    "replay": {
+     "old": 0.98,
+     "new": 0.98,
+     "heldout": 0.016666666666666666,
+     "forgetting_old": 0.010000000000000009,
+     "sleep_time_s": 0.049220532999243005,
+     "sleep_loss_first_last": [
+      2.322340328656031,
+      0.843048816592349
+     ],
+     "n_slow_params_changed": 8224,
+     "checkpoint": {
+      "path": "ckpt_seed0_readout_replay.npz",
+      "state_sha256": "ecb489986b8801c3878f861062776939a192eb1792e29b12b629b230bf72de22",
+      "reload_state_identical": true,
+      "reload_logits_identical": true
+     }
+    }
+   },
+   "mlp": {
+    "n_slow_params": 24864,
+    "frozen_init": {
+     "old": 0.03,
+     "new": 0.02
+    },
+    "wake_time_s": 0.2549717279998731,
+    "wake_loss_first_last": [
+     3.4657359027997265,
+     0.008883044618853995
+    ],
+    "pre_sleep": {
+     "old": 1.0,
+     "new_no_fast": 0.06,
+     "new_with_fast": 1.0,
+     "heldout": 0.016666666666666666
+    },
+    "no_replay": {
+     "old": 0.855,
+     "new": 1.0,
+     "heldout": 0.03333333333333333,
+     "forgetting_old": 0.14500000000000002,
+     "sleep_time_s": 0.07301981000000524,
+     "sleep_loss_first_last": [
+      5.06481762220038,
+      0.00546471168636436
+     ],
+     "n_slow_params_changed": 24864,
+     "checkpoint": {
+      "path": "ckpt_seed0_mlp_no_replay.npz",
+      "state_sha256": "88fed78caeee8bb3e880feac503ab8fa86081bce913637e1c2d2cd07dc4d1893",
+      "reload_state_identical": true,
+      "reload_logits_identical": true
+     }
+    },
+    "replay": {
+     "old": 1.0,
+     "new": 1.0,
+     "heldout": 0.016666666666666666,
+     "forgetting_old": 0.0,
+     "sleep_time_s": 0.07825190400035353,
+     "sleep_loss_first_last": [
+      2.4620628554839645,
+      0.016473003391664385
+     ],
+     "n_slow_params_changed": 24864,
+     "checkpoint": {
+      "path": "ckpt_seed0_mlp_replay.npz",
+      "state_sha256": "39dad843378c1c61dfe3cec7720edc9e468f9fea42fce1d15cdcc1b29a74a2fa",
+      "reload_state_identical": true,
+      "reload_logits_identical": true
+     }
+    }
+   },
+   "theta_sha256_before": "fd6575d92457e7fed33296a0a1e2fdb6ef7a9aafcf77d3218e1eac132441587d",
+   "theta_sha256_after": "fd6575d92457e7fed33296a0a1e2fdb6ef7a9aafcf77d3218e1eac132441587d",
+   "theta_unchanged": true
+  },
+  {
+   "seed": 1,
+   "chance": 0.03125,
+   "fast_store": {
+    "admitted": 50,
+    "rejected": 50
+   },
+   "readout": {
+    "n_slow_params": 8224,
+    "frozen_init": {
+     "old": 0.06,
+     "new": 0.0
+    },
+    "wake_time_s": 0.14163234300031036,
+    "wake_loss_first_last": [
+     3.4657359027997265,
+     0.6799797544717898
+    ],
+    "pre_sleep": {
+     "old": 1.0,
+     "new_no_fast": 0.0,
+     "new_with_fast": 1.0,
+     "heldout": 0.016666666666666666
+    },
+    "no_replay": {
+     "old": 0.7,
+     "new": 1.0,
+     "heldout": 0.03333333333333333,
+     "forgetting_old": 0.30000000000000004,
+     "sleep_time_s": 0.04466085199965164,
+     "sleep_loss_first_last": [
+      3.9904380831601296,
+      0.33976606871514475
+     ],
+     "n_slow_params_changed": 8224,
+     "checkpoint": {
+      "path": "ckpt_seed1_readout_no_replay.npz",
+      "state_sha256": "dbca3be299b5f36f8cdd128910c05bf4547048d880c45994ba33ff962cfc5127",
+      "reload_state_identical": true,
+      "reload_logits_identical": true
+     }
+    },
+    "replay": {
+     "old": 0.98,
+     "new": 0.98,
+     "heldout": 0.016666666666666666,
+     "forgetting_old": 0.020000000000000018,
+     "sleep_time_s": 0.048087641000165604,
+     "sleep_loss_first_last": [
+      2.0933751177499893,
+      0.9622782705353896
+     ],
+     "n_slow_params_changed": 8224,
+     "checkpoint": {
+      "path": "ckpt_seed1_readout_replay.npz",
+      "state_sha256": "ab79d7ecd195aef5ad72651a2f9399d885046eafa5c0ac51a3718b0c4e01869e",
+      "reload_state_identical": true,
+      "reload_logits_identical": true
+     }
+    }
+   },
+   "mlp": {
+    "n_slow_params": 24864,
+    "frozen_init": {
+     "old": 0.06,
+     "new": 0.0
+    },
+    "wake_time_s": 0.2475101749996611,
+    "wake_loss_first_last": [
+     3.4657359027997265,
+     0.00880305797358455
+    ],
+    "pre_sleep": {
+     "old": 1.0,
+     "new_no_fast": 0.0,
+     "new_with_fast": 1.0,
+     "heldout": 0.03333333333333333
+    },
+    "no_replay": {
+     "old": 0.92,
+     "new": 1.0,
+     "heldout": 0.03333333333333333,
+     "forgetting_old": 0.07999999999999996,
+     "sleep_time_s": 0.07180586000049516,
+     "sleep_loss_first_last": [
+      5.482013850045123,
+      0.005963442842049709
+     ],
+     "n_slow_params_changed": 24864,
+     "checkpoint": {
+      "path": "ckpt_seed1_mlp_no_replay.npz",
+      "state_sha256": "ee369f69b792f2a291fc331e2d8ca9b7955db2e6ef66c1f0d2269542e851c8bc",
+      "reload_state_identical": true,
+      "reload_logits_identical": true
+     }
+    },
+    "replay": {
+     "old": 1.0,
+     "new": 1.0,
+     "heldout": 0.03333333333333333,
+     "forgetting_old": 0.0,
+     "sleep_time_s": 0.0772260190005909,
+     "sleep_loss_first_last": [
+      2.280616152331282,
+      0.01845393813217303
+     ],
+     "n_slow_params_changed": 24864,
+     "checkpoint": {
+      "path": "ckpt_seed1_mlp_replay.npz",
+      "state_sha256": "efd41f0f1eb9d3112b2a9cfecf5ff185806618be3b8bb73fe979bfe225495be8",
+      "reload_state_identical": true,
+      "reload_logits_identical": true
+     }
+    }
+   },
+   "theta_sha256_before": "d191098b1e50a23572a870a4f6fb07c595a0d7016ee09fd9b6e728702c1d30d2",
+   "theta_sha256_after": "d191098b1e50a23572a870a4f6fb07c595a0d7016ee09fd9b6e728702c1d30d2",
+   "theta_unchanged": true
+  },
+  {
+   "seed": 2,
+   "chance": 0.03125,
+   "fast_store": {
+    "admitted": 50,
+    "rejected": 50
+   },
+   "readout": {
+    "n_slow_params": 8224,
+    "frozen_init": {
+     "old": 0.05,
+     "new": 0.0
+    },
+    "wake_time_s": 0.143101306999597,
+    "wake_loss_first_last": [
+     3.4657359027997265,
+     0.689989279014031
+    ],
+    "pre_sleep": {
+     "old": 0.995,
+     "new_no_fast": 0.02,
+     "new_with_fast": 1.0,
+     "heldout": 0.016666666666666666
+    },
+    "no_replay": {
+     "old": 0.615,
+     "new": 1.0,
+     "heldout": 0.016666666666666666,
+     "forgetting_old": 0.38,
+     "sleep_time_s": 0.04571451900028478,
+     "sleep_loss_first_last": [
+      3.915658329360239,
+      0.31541998195581966
+     ],
+     "n_slow_params_changed": 8224,
+     "checkpoint": {
+      "path": "ckpt_seed2_readout_no_replay.npz",
+      "state_sha256": "1ea019687b61a5f50b61f870708d32ca9195cd7b54d2fb537aa50e2a8bde01b7",
+      "reload_state_identical": true,
+      "reload_logits_identical": true
+     }
+    },
+    "replay": {
+     "old": 0.985,
+     "new": 0.96,
+     "heldout": 0.0,
+     "forgetting_old": 0.010000000000000009,
+     "sleep_time_s": 0.048356657000113046,
+     "sleep_loss_first_last": [
+      2.325988652963561,
+      0.9200466014593115
+     ],
+     "n_slow_params_changed": 8224,
+     "checkpoint": {
+      "path": "ckpt_seed2_readout_replay.npz",
+      "state_sha256": "025c358d1f8aabe7a0c180ad0e9c78ef0b5fa7b44696ab4f2081af648c427dab",
+      "reload_state_identical": true,
+      "reload_logits_identical": true
+     }
+    }
+   },
+   "mlp": {
+    "n_slow_params": 24864,
+    "frozen_init": {
+     "old": 0.05,
+     "new": 0.0
+    },
+    "wake_time_s": 0.2570006050000302,
+    "wake_loss_first_last": [
+     3.4657359027997265,
+     0.009056430748906559
+    ],
+    "pre_sleep": {
+     "old": 1.0,
+     "new_no_fast": 0.04,
+     "new_with_fast": 1.0,
+     "heldout": 0.016666666666666666
+    },
+    "no_replay": {
+     "old": 0.95,
+     "new": 1.0,
+     "heldout": 0.016666666666666666,
+     "forgetting_old": 0.050000000000000044,
+     "sleep_time_s": 0.08075251700029185,
+     "sleep_loss_first_last": [
+      5.31299038881499,
+      0.005864053259300092
+     ],
+     "n_slow_params_changed": 24864,
+     "checkpoint": {
+      "path": "ckpt_seed2_mlp_no_replay.npz",
+      "state_sha256": "0a78ec958c69c031c48ba1e21f4638a033dd64d46d85fd85f70816735431d5b6",
+      "reload_state_identical": true,
+      "reload_logits_identical": true
+     }
+    },
+    "replay": {
+     "old": 1.0,
+     "new": 1.0,
+     "heldout": 0.0,
+     "forgetting_old": 0.0,
+     "sleep_time_s": 0.079544229000021,
+     "sleep_loss_first_last": [
+      2.688946349915387,
+      0.017560330117558004
+     ],
+     "n_slow_params_changed": 24864,
+     "checkpoint": {
+      "path": "ckpt_seed2_mlp_replay.npz",
+      "state_sha256": "bdc042b282bc4f4698abb28cc10a108fc9e9e064c5f51254fe9c4d595136c97a",
+      "reload_state_identical": true,
+      "reload_logits_identical": true
+     }
+    }
+   },
+   "theta_sha256_before": "8ee0da22a884251920ef59223eb00df9eb79c46127f1af0968b0c977e4c474ee",
+   "theta_sha256_after": "8ee0da22a884251920ef59223eb00df9eb79c46127f1af0968b0c977e4c474ee",
+   "theta_unchanged": true
+  },
+  {
+   "seed": 3,
+   "chance": 0.03125,
+   "fast_store": {
+    "admitted": 50,
+    "rejected": 50
+   },
+   "readout": {
+    "n_slow_params": 8224,
+    "frozen_init": {
+     "old": 0.035,
+     "new": 0.0
+    },
+    "wake_time_s": 0.14614516900019225,
+    "wake_loss_first_last": [
+     3.4657359027997265,
+     0.6222926809977558
+    ],
+    "pre_sleep": {
+     "old": 0.985,
+     "new_no_fast": 0.0,
+     "new_with_fast": 1.0,
+     "heldout": 0.0
+    },
+    "no_replay": {
+     "old": 0.655,
+     "new": 1.0,
+     "heldout": 0.0,
+     "forgetting_old": 0.32999999999999996,
+     "sleep_time_s": 0.04986777500016615,
+     "sleep_loss_first_last": [
+      4.204355089278565,
+      0.34886405453906355
+     ],
+     "n_slow_params_changed": 8224,
+     "checkpoint": {
+      "path": "ckpt_seed3_readout_no_replay.npz",
+      "state_sha256": "97db71a2fdbd91b6dc10b84f7bdedfa667758707590ba5b43eddd3891ada97ab",
+      "reload_state_identical": true,
+      "reload_logits_identical": true
+     }
+    },
+    "replay": {
+     "old": 0.985,
+     "new": 0.9,
+     "heldout": 0.0,
+     "forgetting_old": 0.0,
+     "sleep_time_s": 0.049998468999547185,
+     "sleep_loss_first_last": [
+      2.426013545876789,
+      0.9555271624565641
+     ],
+     "n_slow_params_changed": 8224,
+     "checkpoint": {
+      "path": "ckpt_seed3_readout_replay.npz",
+      "state_sha256": "368492bf163701d416b42bbab49670b2bef585df82f71f09e85f3f7ecd35e57e",
+      "reload_state_identical": true,
+      "reload_logits_identical": true
+     }
+    }
+   },
+   "mlp": {
+    "n_slow_params": 24864,
+    "frozen_init": {
+     "old": 0.035,
+     "new": 0.0
+    },
+    "wake_time_s": 0.25763437899968267,
+    "wake_loss_first_last": [
+     3.4657359027997265,
+     0.008698570156399922
+    ],
+    "pre_sleep": {
+     "old": 1.0,
+     "new_no_fast": 0.04,
+     "new_with_fast": 1.0,
+     "heldout": 0.0
+    },
+    "no_replay": {
+     "old": 0.905,
+     "new": 1.0,
+     "heldout": 0.0,
+     "forgetting_old": 0.09499999999999997,
+     "sleep_time_s": 0.07526005999989138,
+     "sleep_loss_first_last": [
+      5.524627299602531,
+      0.006355767772242244
+     ],
+     "n_slow_params_changed": 24864,
+     "checkpoint": {
+      "path": "ckpt_seed3_mlp_no_replay.npz",
+      "state_sha256": "a839e7a9b1428ca711ce85695479d1e1f5be3f599cdcd5ad867bd3109c2e98ae",
+      "reload_state_identical": true,
+      "reload_logits_identical": true
+     }
+    },
+    "replay": {
+     "old": 1.0,
+     "new": 1.0,
+     "heldout": 0.0,
+     "forgetting_old": 0.0,
+     "sleep_time_s": 0.07913456999995105,
+     "sleep_loss_first_last": [
+      2.8240204879229944,
+      0.018386409972697228
+     ],
+     "n_slow_params_changed": 24864,
+     "checkpoint": {
+      "path": "ckpt_seed3_mlp_replay.npz",
+      "state_sha256": "f76db55c24b871161188c46d43836f73045b00cef9cf49419d332619c848d8bd",
+      "reload_state_identical": true,
+      "reload_logits_identical": true
+     }
+    }
+   },
+   "theta_sha256_before": "df16cfe09f8259b98ac37788d810f14e504c5108042faa6af503dabcfadcf469",
+   "theta_sha256_after": "df16cfe09f8259b98ac37788d810f14e504c5108042faa6af503dabcfadcf469",
+   "theta_unchanged": true
+  },
+  {
+   "seed": 4,
+   "chance": 0.03125,
+   "fast_store": {
+    "admitted": 50,
+    "rejected": 50
+   },
+   "readout": {
+    "n_slow_params": 8224,
+    "frozen_init": {
+     "old": 0.035,
+     "new": 0.04
+    },
+    "wake_time_s": 0.1512726279997878,
+    "wake_loss_first_last": [
+     3.4657359027997265,
+     0.6352763459717452
+    ],
+    "pre_sleep": {
+     "old": 1.0,
+     "new_no_fast": 0.02,
+     "new_with_fast": 1.0,
+     "heldout": 0.0
+    },
+    "no_replay": {
+     "old": 0.72,
+     "new": 1.0,
+     "heldout": 0.03333333333333333,
+     "forgetting_old": 0.28,
+     "sleep_time_s": 0.045702847999564256,
+     "sleep_loss_first_last": [
+      4.174538553834736,
+      0.34816797906361
+     ],
+     "n_slow_params_changed": 8224,
+     "checkpoint": {
+      "path": "ckpt_seed4_readout_no_replay.npz",
+      "state_sha256": "f61f3cefb2dbe21815ba7703fc1557885f3a93ae58ece7035f30d92b95a00f63",
+      "reload_state_identical": true,
+      "reload_logits_identical": true
+     }
+    },
+    "replay": {
+     "old": 0.99,
+     "new": 0.9,
+     "heldout": 0.03333333333333333,
+     "forgetting_old": 0.010000000000000009,
+     "sleep_time_s": 0.05458766399988235,
+     "sleep_loss_first_last": [
+      2.5399557528213648,
+      0.9707608433163961
+     ],
+     "n_slow_params_changed": 8224,
+     "checkpoint": {
+      "path": "ckpt_seed4_readout_replay.npz",
+      "state_sha256": "820da8c522cf9fb2c8c20d95090421da4aa84546a9cdb06c0b9bf05638d66f5d",
+      "reload_state_identical": true,
+      "reload_logits_identical": true
+     }
+    }
+   },
+   "mlp": {
+    "n_slow_params": 24864,
+    "frozen_init": {
+     "old": 0.035,
+     "new": 0.04
+    },
+    "wake_time_s": 0.2509982100000343,
+    "wake_loss_first_last": [
+     3.4657359027997265,
+     0.009048589350084043
+    ],
+    "pre_sleep": {
+     "old": 1.0,
+     "new_no_fast": 0.02,
+     "new_with_fast": 1.0,
+     "heldout": 0.016666666666666666
+    },
+    "no_replay": {
+     "old": 0.97,
+     "new": 1.0,
+     "heldout": 0.016666666666666666,
+     "forgetting_old": 0.030000000000000027,
+     "sleep_time_s": 0.0780147620007483,
+     "sleep_loss_first_last": [
+      5.699219225749214,
+      0.005837489262601656
+     ],
+     "n_slow_params_changed": 24864,
+     "checkpoint": {
+      "path": "ckpt_seed4_mlp_no_replay.npz",
+      "state_sha256": "8e4c83faaa8f77eae8a0f80a94ff458d98317e184df6f4488197ebdc0a5e0b58",
+      "reload_state_identical": true,
+      "reload_logits_identical": true
+     }
+    },
+    "replay": {
+     "old": 1.0,
+     "new": 1.0,
+     "heldout": 0.016666666666666666,
+     "forgetting_old": 0.0,
+     "sleep_time_s": 0.08358189800037508,
+     "sleep_loss_first_last": [
+      3.0889339145771726,
+      0.017857297354707643
+     ],
+     "n_slow_params_changed": 24864,
+     "checkpoint": {
+      "path": "ckpt_seed4_mlp_replay.npz",
+      "state_sha256": "daacd4db49e0d421b8cc9c3a581f5fad15062b6a9900fc6c53bfb18623a03c9e",
+      "reload_state_identical": true,
+      "reload_logits_identical": true
+     }
+    }
+   },
+   "theta_sha256_before": "c85fe30976088d77312325550cff61fe4a78ff22fb6c2d4dcdcccced3967e451",
+   "theta_sha256_after": "c85fe30976088d77312325550cff61fe4a78ff22fb6c2d4dcdcccced3967e451",
+   "theta_unchanged": true
+  }
+ ],
+ "total_wall_s": 4.0964410769993265
+}

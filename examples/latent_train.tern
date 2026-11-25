@@ -1,0 +1,351 @@
+# Native integer unrolled reason_more training, version2 trit-only profile.
+# One model context is checkpoint-recomputed; tape is O(KD), not K contexts.
+# Earlier committed steering is constant; gradients truncate across commits.
+# Existing grouped CE is used at EVERY explicitly supervised phase.
+import hybrid_int_model as HM
+import hybrid_int_kernels as K
+import latent_runtime as Lat
+import latent_kernels as L
+import trit_update as U
+import train_files as Files
+
+type Train = {
+    lp: Lat.Params, base: HM.Params, X: HM.Ctx, Bw: HM.Bwd, gain: HM.Gain,
+    norm_h: tensor[int16, 1], q: tensor[int8, 2], a: tensor[int64, 1], hwork: tensor[int32, 2],
+    u: tensor[int32, 2], du: tensor[int32, 2], dh: tensor[int32, 2], carry: tensor[int32, 2],
+    extra: tensor[int32, 2], shift: tensor[int32, 2], z: tensor[int32, 2], dummy: tensor[int64, 1],
+    control: tensor[int64, 1], grad: tensor[int32, 2], gain_grad: tensor[int32, 2],
+    seed: int, base_backward_seed: list[int], index: int, state: U.TState, sums: tensor[int64, 1],
+    gmul: tensor[int64, 1], flags: tensor[int32, 1], zero_k: tensor[int64, 1], counters: list[int]
+}
+type Tape = {
+    tokens: tensor[int64, 1], targets: tensor[int64, 2], committed: tensor[int32, 2],
+    z: tensor[int32, 2], h: tensor[int32, 2], zmask: tensor[int8, 2], umask: tensor[int8, 2],
+    losses: tensor[int64, 2], k: int
+}
+
+fn create(c: HM.Cfg, base: HM.Params, lp: Lat.Params, gpu: logic, max_k, seed) -> Train {
+    return create_with_h2(c,base,lp,gpu,max_k,seed,[])
+}
+
+fn create_with_h2(c: HM.Cfg, base: HM.Params, lp: Lat.Params, gpu: logic, max_k, seed,
+                  reusable: list[HM.H2Shared]) -> Train {
+    assert(lp.enabled & lp.version == 2 & lp.kind == 1, "latent training: version2 trit module required")
+    assert(c.B == 1 & max_k >= 0 & max_k <= lp.kmax, "latent training: one prefix and bounded K")
+    assert(shape(lp.matrix.G)[0] == c.D, "latent training: load_training required")
+    assert(len(lp.meta) >= 10 && lp.meta[8] == 1 & lp.meta[9] == 1, "latent training: gains/scales must be frozen")
+    let previous_freeze = HM.FRZ[0]
+    HM.set_freeze(2)                         # all base parameters, including DI>0 projector
+    if c.NG > 0 { HM.use_gathered() }
+    let X = HM.ctx_with_h2(c,gpu,reusable)
+    let ix = len(base.mats)
+    if gpu {
+        push(X.G.WH, zeros("int16", [HM.p64(c.D) * HM.p64(c.D)]))
+        push(X.G.WT, zeros("int16", [HM.p64(c.D) * HM.p64(c.D)]))
+    }
+    let t = Train { lp: lp, base: base, X: X, Bw: HM.bwd_bufs(X), gain: HM.gain_of(lp.gain, seed),
+        norm_h: zeros("int16", [HM.p64(X.N) * HM.p64(c.D)]), q: zeros("int8", [X.N, c.D]), a: zeros("int64", [X.N]),
+        hwork: zeros("int32", [X.N, c.D]), u: zeros("int32", [X.N, c.D]), du: zeros("int32", [X.N, c.D]),
+        dh: zeros("int32", [X.N, c.D]), carry: zeros("int32", [1, c.D]), extra: zeros("int32", [X.N, c.D]),
+        shift: zeros("int32", [X.N, c.D]), z: zeros("int32", [1, c.D]), dummy: zeros("int64", [c.D]),
+        control: tensor([1,0,0,0,0,0,0,4], "int64"), grad: zeros("int32", [c.D, c.D]), gain_grad: zeros("int32", [1, c.D]),
+        seed: seed, base_backward_seed: [seed], index: ix, state: U.state_frac(cast(lp.matrix.W, "ptrit"), seed, 5), sums: zeros("int64", [3 * c.D]),
+        gmul: tensor([65536], "int64"), flags: zeros("int32", [2]), zero_k: zeros("int64", [c.D]),
+        counters: [lp.meta[6], max_k, 0, 0, 0] }
+    if lp.meta[6] > 0 { t.counters[2] = 1 }    # restoring optimizer is mandatory before further updates
+    HM.set_latent(X, lp.layer, t.shift)
+    refresh(t)
+    HM.set_freeze(previous_freeze)
+    return t
+}
+
+# Default preserves the prior numeric API. A joint wrapper can preserve the
+# base's gradient-quantization stream independently of latent recurrence/U.
+fn set_base_backward_seed(t: Train, seed: int) { t.base_backward_seed[0] = seed }
+
+# Reuse an existing context when restoring: avoids a second model allocation.
+fn restore(t: Train, step: str) {
+    let loaded = Lat.load_training(step, t.X.cfg)
+    assert(loaded.version == 2 & loaded.layer == t.lp.layer & loaded.kmax == t.lp.kmax, "latent restore: parameter profile")
+    assign(t.lp.meta, loaded.meta)
+    assign(t.lp.matrix.P, loaded.matrix.P)
+    assign(t.lp.matrix.W, loaded.matrix.W)
+    assign(t.lp.matrix.e, loaded.matrix.e)
+    assign(t.lp.gain, loaded.gain)
+    assign(t.gain.g, reshape(loaded.gain, [1, t.X.cfg.D]))
+    restore_optimizer(t, step)
+    refresh(t)
+}
+
+fn refresh(t: Train) {
+    if -t.X.gpu { return () }
+    let d = t.X.cfg.D
+    gpu_batch_begin()
+    launch(K.w2h, [HM.cdiv(d, 256), d], t.lp.matrix.W, t.X.G.WH[t.index], t.X.G.WT[t.index], d, d, HM.p64(d), HM.p64(d))
+    gpu_batch_end()
+}
+
+fn norm_update(t: Train, tape: Tape, phase) {
+    let n = t.X.N
+    let d = t.X.cfg.D
+    if t.X.gpu {
+        gpu_batch_begin()
+        launch(L.seed_last, HM.cdiv(n * d, 256), tape.h[phase - 1], t.hwork, n, d)
+        launch(K.norm_fwd, HM.cdiv(n * 32, 256), t.hwork, t.lp.gain, t.norm_h, t.a, d, t.X.cfg.D0, n, HM.p64(d))
+        HM.glin(t.X, t.norm_h, t.a, t.index, t.lp.matrix, t.u, t.u, [16, HM.HI32, 0])
+        launch(L.update, HM.cdiv(d, 256), t.z, t.u[n - 1..n], t.dummy, t.control,
+               tape.zmask[phase - 1], tape.umask[phase - 1], d)
+        launch(K.pf_copy, HM.cdiv(d, 256), t.z, tape.z[phase], 0, d)
+        gpu_batch_end()
+    } else {
+        assign(t.hwork[n - 1], tape.h[phase - 1])
+        HM.inorm(t.hwork, t.lp.gain, t.q, t.a, t.X.cfg.D0)
+        HM.lin(t.q, t.a, t.lp.matrix, t.u, 16, HM.HI32, t.u, false)
+        let raw = cast(t.z[0], "int64") + cast(t.u[n - 1], "int64")
+        assign(tape.zmask[phase - 1], cast(cast(gt(raw, -HM.HI32), "int32") * cast(lt(raw, HM.HI32), "int32"), "int8"))
+        let u = t.u[n - 1]
+        assign(tape.umask[phase - 1], cast(cast(gt(u, -HM.HI32), "int32") * cast(lt(u, HM.HI32), "int32"), "int8"))
+        assign(t.z[0], cast(clamp(raw, -HM.HI32, HM.HI32), "int32"))
+        assign(tape.z[phase], t.z[0])
+    }
+}
+
+fn phase_forward(t: Train, tape: Tape, phase) {
+    let n = t.X.N
+    let d = t.X.cfg.D
+    if t.X.gpu {
+        gpu_batch_begin()
+        launch(L.ledger, HM.cdiv(n * d, 256), tape.committed, tape.z[phase], t.shift, n, d, 1)
+        gpu_batch_end()
+    } else {
+        assign(t.shift, tape.committed)
+        assign(t.shift[n - 1], tape.z[phase])
+    }
+    if t.X.gpu { gpu_batch_begin() }
+    HM.forward(t.X, t.base, tape.tokens, contiguous(tape.targets[phase]))
+    if t.X.gpu {
+        launch(K.pf_copy, HM.cdiv(d, 256), t.X.X[t.X.cfg.NL], tape.h[phase], (n - 1) * d, d)
+        launch(L.copy64, HM.cdiv(n, 256), t.X.LOSS, tape.losses[phase], n)
+        gpu_batch_end()
+    } else {
+        assign(tape.h[phase], t.X.X[t.X.cfg.NL][n - 1])
+        assign(tape.losses[phase], t.X.LOSS)
+    }
+}
+
+fn forward(t: Train, tokens: tensor[int64, 1], targets: tensor[int64, 2], ledger: tensor[int32, 2],
+           initial_z: tensor[int32, 2]) -> Tape {
+    let k = shape(targets)[0] - 1
+    let d = t.X.cfg.D
+    assert(len(tokens) == t.X.N & shape(targets)[1] == t.X.N & k >= 0 & k <= t.counters[1], "latent forward: dimensions/K")
+    assert(shape(ledger)[0] == t.X.N & shape(ledger)[1] == d & shape(initial_z)[0] == 1 & shape(initial_z)[1] == d, "latent forward: state shape")
+    # An ordinary SFT call may have cleared this context's hook. Every explicit
+    # latent unroll restores its own steering before touching model state.
+    HM.set_latent(t.X,t.lp.layer,t.shift)
+    let tape = Tape { tokens: tokens, targets: targets, committed: ledger,
+        z: zeros("int32", [k + 1, d]), h: zeros("int32", [k + 1, d]), zmask: zeros("int8", [k, d]),
+        umask: zeros("int8", [k, d]), losses: zeros("int64", [k + 1, t.X.N]), k: k }
+    if t.X.gpu {
+        gpu_batch_begin()
+        launch(K.pf_copy, HM.cdiv(d, 256), initial_z, t.z, 0, d)
+        launch(K.pf_copy, HM.cdiv(d, 256), initial_z, tape.z[0], 0, d)
+        gpu_batch_end()
+    } else { assign(t.z, initial_z); assign(tape.z[0], initial_z[0]) }
+    for phase in 0..k + 1 {
+        if phase > 0 { norm_update(t, tape, phase) }
+        phase_forward(t, tape, phase)
+    }
+    return tape
+}
+
+fn no_policy(X: HM.Ctx, P: HM.Params, phase) { return () }
+
+fn backward(t: Train, tape: Tape, optimizer_step) {
+    backward_policy(t, tape, optimizer_step, false, no_policy)
+}
+
+# Callback lifetime: X/base gradients are this phase's live scratch. Accumulate
+# or copy them BEFORE returning; the next phase overwrites them. Never update
+# parameters or retain scratch views during this reverse unroll. A GPU callback
+# owns/ends its own batch. LoRA uses existing HM paths; full base/head dW requires
+# ordinary non-frozen gradient buffers (expensive at the real vocabulary).
+fn backward_policy(t: Train, tape: Tape, optimizer_step, train_base: logic, callback) {
+    let previous_freeze = HM.FRZ[0]
+    if train_base {
+        for m in t.base.mats { assert(shape(m.G)[0] == shape(m.W)[0], "latent policy backward: frozen base has no gradient buffers") }
+        HM.set_freeze(0)
+    } else { HM.set_freeze(2) }
+    let n = t.X.N
+    let d = t.X.cfg.D
+    let ds = d * d
+    if t.X.gpu {
+        gpu_batch_begin()
+        launch(L.zero32, HM.cdiv(ds, 256), t.grad, ds)
+        launch(L.zero32, HM.cdiv(d, 256), t.gain_grad, d)
+        launch(L.zero32, HM.cdiv(d, 256), t.carry, d)
+        launch(L.zero32, HM.cdiv(n * d, 256), t.extra, n * d)
+        gpu_batch_end()
+    } else {
+        assign(t.grad, zeros("int32", [d, d])); assign(t.gain_grad, zeros("int32", [1, d]))
+        assign(t.carry, zeros("int32", [1, d])); assign(t.extra, zeros("int32", [n, d]))
+    }
+    let phase = tape.k
+    while phase >= 0 {
+        phase_forward(t, tape, phase)              # one context, deterministic checkpoint recomputation
+        let counter = optimizer_step * 65 + phase
+        HM.set_dxin(true, t.extra)
+        if t.X.gpu { gpu_batch_begin() }
+        HM.backward(t.X, t.base, t.Bw, tape.tokens, counter, t.base_backward_seed[0])
+        if t.X.gpu { gpu_batch_end() }
+        HM.set_dxin(false, t.extra)
+        callback(t.X, t.base, phase)               # includes phase0 THINK loss; no THINK token is fed
+        if phase == 0 { break }                   # truncate only across earlier committed state
+        if t.X.gpu {
+            gpu_batch_begin()
+            launch(L.recurrence_backward, HM.cdiv(n * d, 256), t.X.latent.grad[0], t.carry,
+                   tape.zmask[phase - 1], tape.umask[phase - 1], t.du, n, d)
+            launch(L.seed_last, HM.cdiv(n * d, 256), tape.h[phase - 1], t.hwork, n, d)
+            launch(K.norm_fwd, HM.cdiv(n * 32, 256), t.hwork, t.lp.gain, t.norm_h, t.a, d, t.X.cfg.D0, n, HM.p64(d))
+            HM.gdw(t.X, t.du, t.a, t.norm_h, [d, 24], t.lp.matrix, HM.prng_key(t.seed + 30064771072000, 256 * counter + 1), 0)
+            launch(L.add_gradient, HM.cdiv(ds, 256), t.grad, t.lp.matrix.G, ds)
+            HM.gdx(t.X, t.du, t.index, t.lp.matrix, t.dh, HM.prng_key(t.seed + 30064771072000, 256 * counter), 0)
+            HM.gnorm_bwd(t.X, t.hwork, t.gain, t.dh, t.extra, t.extra, 0)
+            launch(L.gain_add, HM.cdiv(d, 256), t.gain_grad, t.gain.G[0], d)
+            gpu_batch_end()
+        } else {
+            let incoming = clamp(cast(t.X.latent.grad[0][n - 1], "int64") + cast(t.carry[0], "int64"), -HM.HI32, HM.HI32)
+            assign(t.carry[0], cast(incoming, "int32") * cast(tape.zmask[phase - 1], "int32"))
+            assign(t.du[n - 1], t.carry[0] * cast(tape.umask[phase - 1], "int32"))
+            assign(t.hwork[n - 1], tape.h[phase - 1])
+            HM.inorm(t.hwork, t.lp.gain, t.q, t.a, t.X.cfg.D0)
+            HM.lin_dw(t.du, t.a, t.q, 24, t.lp.matrix, t.seed + 30064771072000, 256 * counter + 1, 0)
+            assign(t.grad, cast(clamp(cast(t.grad, "int64") + cast(t.lp.matrix.G, "int64"), -HM.HI32, HM.HI32), "int32"))
+            HM.lin_dx(t.du, t.lp.matrix, t.dh, t.seed + 30064771072000, 256 * counter, 0)
+            HM.norm_bwd(t.hwork, t.lp.gain, t.dh, t.extra, t.extra, false, t.gain.G[0], t.X.cfg.D0)
+            assign(t.gain_grad, cast(clamp(cast(t.gain_grad, "int64") + t.gain.G[0], -HM.HI32, HM.HI32), "int32"))
+        }
+        phase = phase - 1
+    }
+    if t.X.gpu {
+        gpu_batch_begin()
+        launch(K.pf_copy, HM.cdiv(ds, 256), t.grad, t.lp.matrix.G, 0, ds)
+        gpu_batch_end()
+    } else { assign(t.lp.matrix.G, t.grad) }
+    HM.set_freeze(previous_freeze)
+}
+
+fn update(t: Train, eta, gamma) -> int {
+    assert(t.counters[2] == 0, "latent update: restore optimizer before continuing trained checkpoint")
+    let st = t.state
+    let d = t.X.cfg.D
+    let flips = 0
+    if t.X.gpu & st.s[U.S_T] >= 1 {
+        st.s[U.S_T] = st.s[U.S_T] + 1
+        U.params(st, eta, gamma)                   # existing Tern-host training-control normalizer
+        gpu_batch_begin()
+        launch(K.etrit_row, d, t.grad, t.gmul, t.lp.matrix.W, reshape(t.lp.matrix.P, [-1]), reshape(st.acc[0], [-1]),
+               t.lp.matrix.e, t.X.G.WH[t.index], t.X.G.WT[t.index], t.sums, t.flags, d, st.s[U.S_K], st.s[U.S_S],
+               HM.prng_key(st.s[U.S_SEED], st.s[U.S_T]), 65536 - gamma, st.s[U.S_F], 0, HM.p64(d), HM.p64(d),
+               t.flags, t.gmul, 0, t.flags, 0, 0, t.zero_k)
+        gpu_batch_end()
+        let values = tsum(cast(transpose(reshape(t.sums, [-1, 3])), "int128"))
+        U.ema(st, shl(values[1..2], 62) + values[0..1])
+        flips = cast(values[2..3], "int64")[0]
+        st.s[U.S_FLIPS] = st.s[U.S_FLIPS] + flips
+    } else {
+        # Existing trit rule's first step needs current-gradient statistics;
+        # retain its documented Tern-host first-step path, never Python.
+        let w = cast(t.lp.matrix.W, "ptrit")
+        flips = U.update(w, st, cast(t.grad, "int64"), eta, gamma)
+        assign(t.lp.matrix.W, cast(w, "int8"))
+        assign(t.lp.matrix.P, cast(shl(cast(t.lp.matrix.W, "int64"), 8), "int16"))
+        refresh(t)
+    }
+    t.counters[0] = t.counters[0] + 1
+    t.counters[3] = eta
+    t.counters[4] = gamma
+    t.lp.meta[6] = t.counters[0]
+    t.lp.meta[7] = st.s[U.S_FLIPS]
+    t.lp.meta[3] = 0
+    if st.s[U.S_FLIPS] > 0 & tmax(tmax(abs(cast(t.lp.matrix.W, "int64")))) > 0 { t.lp.meta[3] = 1 }
+    return flips
+}
+
+fn step(t: Train, tokens: tensor[int64, 1], targets: tensor[int64, 2], ledger: tensor[int32, 2],
+        initial_z: tensor[int32, 2], eta, gamma) -> Tape {
+    let tape = forward(t, tokens, targets, ledger, initial_z)
+    backward(t, tape, t.counters[0] + 1)
+    let changes = update(t, eta, gamma)
+    return tape
+}
+
+fn save(t: Train, out: str) {
+    let path = out + "/latent"
+    assert(-file_exists(path + "/meta.npy"), "latent save: refuses existing checkpoint")
+    Files.make_dir(out)
+    Files.make_dir(path)
+    save_tensor(path + "/meta.npy", t.lp.meta)
+    save_tensor(path + "/lat.npy", t.lp.matrix.P)
+    save_tensor(path + "/lat.e.npy", t.lp.matrix.e)
+    save_tensor(path + "/lat.g.npy", t.lp.gain)
+    save_tensor(path + "/trit.acc.npy", t.state.acc[0])
+    let s = t.state.s
+    let high = cast(floordiv(t.state.r2[0], 4611686018427387904), "int64")[0]
+    let low = cast(t.state.r2[0] - shl(U.wide(high), 62), "int64")[0]
+    save_tensor(path + "/trit.meta.npy", tensor([s[U.S_T],s[U.S_FLIPS],s[U.S_RMS],s[U.S_K],s[U.S_S],s[U.S_C],s[U.S_F],s[U.S_SEED],high,low], "int64"))
+    save_tensor(path + "/train.meta.npy", tensor([2,t.counters[0],t.seed,t.counters[3],t.counters[4],0,1,1], "int64"))
+    let trained = "false"
+    if t.lp.meta[3] != 0 { trained = "true" }
+    write_file(path + "/latent.json", format("{{\"kind\":\"latent\",\"version\":2,\"layer\":{},\"kmax\":{},\"D\":{},\"trained\":{},\"quantization\":\"trit\",\"training_steps\":{},\"effective_updates\":{},\"gains_frozen\":true,\"scales_frozen\":true,\"backward\":\"unrolled_ste_reencode\",\"truncation\":\"prior_commits\",\"benefit\":\"unestablished\"}}\n",
+        t.lp.layer, t.lp.kmax, t.X.cfg.D, trained, t.counters[0], s[U.S_FLIPS]))
+}
+
+# Ordinary-only checkpoints must retain the source payload's exact bytes,
+# including valid JSON formatting/NPY headers. Validate numeric equality first;
+# a changed recurrence/U state requires the ordinary save path instead.
+fn assert_unchanged(t: Train, source: str) {
+    let from=source+"/latent"
+    assert(t.lp.matrix.P==cast(shl(cast(t.lp.matrix.W,"int64"),8),"int16") & reshape(t.gain.g,[-1])==t.lp.gain,"latent unchanged save effective parameter mismatch")
+    assert(load_tensor(from+"/meta.npy","int64",1)==t.lp.meta & load_tensor(from+"/lat.npy","int16",2)==t.lp.matrix.P & load_tensor(from+"/lat.e.npy","int64",1)==t.lp.matrix.e & load_tensor(from+"/lat.g.npy","int64",1)==t.lp.gain,"latent unchanged save parameter mismatch")
+    assert(load_tensor(from+"/trit.acc.npy","int8",2)==t.state.acc[0],"latent unchanged save accumulator mismatch")
+    let s=t.state.s
+    let high=cast(floordiv(t.state.r2[0],4611686018427387904),"int64")[0]
+    let low=cast(t.state.r2[0]-shl(U.wide(high),62),"int64")[0]
+    let rule=tensor([s[U.S_T],s[U.S_FLIPS],s[U.S_RMS],s[U.S_K],s[U.S_S],s[U.S_C],s[U.S_F],s[U.S_SEED],high,low],"int64")
+    let train=tensor([2,t.counters[0],t.seed,t.counters[3],t.counters[4],0,1,1],"int64")
+    assert(load_tensor(from+"/trit.meta.npy","int64",1)==rule & load_tensor(from+"/train.meta.npy","int64",1)==train,"latent unchanged save optimizer mismatch")
+    assert(file_exists(from+"/latent.json"),"latent unchanged save missing description")
+}
+fn save_unchanged(t: Train, source: str, out: str) {
+    let from=source+"/latent"
+    let path=out+"/latent"
+    assert(-file_exists(path+"/meta.npy"),"latent unchanged save refuses existing checkpoint")
+    assert_unchanged(t,source)
+    Files.make_dir(out)
+    assert(Files.make_dir(path)==0,"latent unchanged save requires fresh payload directory")
+    for name in ["meta.npy","lat.npy","lat.e.npy","lat.g.npy","trit.acc.npy","trit.meta.npy","train.meta.npy","latent.json"] {
+        let input=from+"/"+name
+        let output=path+"/"+name
+        write_bytes(output,ints_zeros(0))
+        let off=0; let total=file_size(input)
+        while off<total {
+            let size=min(262144,total-off)
+            append_bytes(output,read_bytes_at(input,off,size))
+            off=off+size
+        }
+    }
+}
+
+fn restore_optimizer(t: Train, step: str) {
+    let path = step + "/latent"
+    let meta = load_tensor(path + "/train.meta.npy", "int64", 1)
+    assert(len(meta) == 8 && meta[0] == 2 & meta[1] == t.lp.meta[6] & meta[2] == t.seed & meta[5] == 0 & meta[6] == 1 & meta[7] == 1, "latent restore: training metadata mismatch")
+    let v = load_tensor(path + "/trit.meta.npy", "int64", 1)
+    assert(len(v) == 10 && v[0] == meta[1] & v[1] == t.lp.meta[7] & v[7] == t.seed, "latent restore: trit state mismatch")
+    assign(t.state.acc[0], load_tensor(path + "/trit.acc.npy", "int8", 2))
+    let s = t.state.s
+    s[U.S_T] = v[0]; s[U.S_FLIPS] = v[1]; s[U.S_RMS] = v[2]; s[U.S_K] = v[3]; s[U.S_S] = v[4]
+    s[U.S_C] = v[5]; s[U.S_F] = v[6]; s[U.S_SEED] = v[7]
+    t.state.r2[0] = shl(cast(v[8..9], "int128"), 62) + cast(v[9..10], "int128")
+    t.counters[0] = meta[1]; t.counters[2] = 0; t.counters[3] = meta[3]; t.counters[4] = meta[4]
+}

@@ -1,0 +1,84 @@
+# MODE TOKENIZER TOKENS MASK OUT LIMIT. MODE=bytes or legacy.
+# Convert a bounded prefix of complete BOS-delimited documents. Language bytes
+# come from BPE's exact byte pieces, NEVER Unicode replacement-character decode.
+# Legacy mode frames every ID for exact compiled-skill compatibility.
+import bpe
+import tokfile
+import tryte_codec as Codec
+import train_files as Files
+let a = args()
+assert(len(a) == 6 & (a[0] == "bytes" || a[0] == "legacy"), "tryte data: MODE TOKENIZER TOKENS MASK OUT LIMIT")
+let limit = parse_int(a[5])
+assert(limit > 0 & limit <= 1048576, "tryte data: bounded at 1M source tokens")
+assert(Files.make_dir(a[4]) == 0, "tryte data: fresh output directory required")
+let tok = expect(bpe.load(a[1]), "tryte tokenizer")
+let n = min(limit, tokfile.count(a[2]))
+let raw_ids = tokfile.load(a[2], 0, n)
+let raw_mask = read_bytes_at(a[3], 0, n)
+assert(len(raw_mask) == n, "tryte data: missing mask")
+# Packed corpora may start with a trailing fragment. Exclude that fragment
+# explicitly and record its original offset; never invent document context.
+let first = 0
+while first < n && raw_ids[first] != 0 { first = first + 1 }
+assert(first < n - 1, "tryte data: no BOS in bounded source prefix")
+let ids = raw_ids[first..n]
+let mask = raw_mask[first..n]
+let end = len(ids) - 1
+while end > 0 && ids[end] != 0 { end = end - 1 }
+assert(end > 1, "tryte data: prefix has no complete document")
+let symbols: list[int] = []
+let labels: list[int] = []
+let byte_flags: list[int] = []
+let offsets: list[int] = []
+let docs: list[int] = []
+let controls = zeros("int8", [tok.nv])
+for t in 0..tok.nv { if set_has(tok.special_ids, t) { controls[t] = 1 } }
+let old_start = 0
+let new_start = 0
+let raw_bytes = 0
+let supervised_bytes = 0
+for i in 0..end + 1 {
+    let id = ids[i]
+    assert(id >= 0 & id < tok.nv, "tryte data: source/tokenizer ID mismatch")
+    if i > 0 & id == 0 {
+        for v in [old_start, i, new_start, len(symbols), raw_bytes, supervised_bytes] { push(docs, v) }
+        old_start = i
+        new_start = len(symbols)
+        raw_bytes = 0
+        supervised_bytes = 0
+    }
+    if i == end { break }
+    assert(mask[i] == 0 || mask[i] == 1, "tryte data: mask must be a bit")
+    push(offsets, len(symbols))
+    let special = controls[id] != 0
+    let values: list[int] = []
+    let is_byte = 0
+    if a[0] == "legacy" || special { values = Codec.frame(id, special, tok.nv) } else {
+        for byte in tok.pieces[id] { push(values, byte) }
+        is_byte = 1
+    }
+    if -special {
+        raw_bytes = raw_bytes + len(tok.pieces[id])
+        supervised_bytes = supervised_bytes + len(tok.pieces[id]) * mask[i]
+    }
+    for symbol in values {
+        push(symbols, symbol)
+        let label = -1
+        # The document BOS is conditioning in both representations. None of
+        # its frame's internal symbols may acquire an artificial loss target.
+        if mask[i] == 1 & id != 0 { label = symbol }
+        push(labels, label)
+        push(byte_flags, is_byte)
+    }
+}
+push(offsets, len(symbols))
+save_tensor(a[4] + "/symbols.npy", cast(tensor(symbols, "int64"), "int16"))
+save_tensor(a[4] + "/labels.npy", cast(tensor(labels, "int64"), "int16"))
+save_tensor(a[4] + "/byte_flags.npy", cast(tensor(byte_flags, "int64"), "int8"))
+save_tensor(a[4] + "/legacy_ids.npy", cast(tensor_of(ids[0..end]), "int32"))
+save_tensor(a[4] + "/legacy_mask.npy", cast(tensor_of(mask[0..end]), "int8"))
+save_tensor(a[4] + "/legacy_offsets.npy", tensor(offsets, "int64"))
+save_tensor(a[4] + "/documents.npy", reshape(tensor(docs, "int64"), [-1, 6]))
+save_tensor(a[4] + "/controls.npy", controls)
+write_file(a[4] + "/source.txt", a[0] + "\n" + a[1] + "\n" + a[2] + "\n" + a[3] + "\n" + str(first) + "\n" + str(end) + "\n")
+print(format("tryte data: mode={} source_tokens={} symbols={} documents={}", a[0], end, len(symbols), len(docs) / 6))

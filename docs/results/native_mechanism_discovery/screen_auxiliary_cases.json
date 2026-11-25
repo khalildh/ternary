@@ -1,0 +1,17 @@
+{
+  "purpose": "Within-screen book-only and operand-only controls; confirmation pairs remain untouched.",
+  "cases": [
+    [
+      "delegate",
+      11,
+      15,
+      0
+    ],
+    [
+      "delegate",
+      2,
+      15,
+      1
+    ]
+  ]
+}

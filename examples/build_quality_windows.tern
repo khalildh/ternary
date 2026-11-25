@@ -1,0 +1,51 @@
+# TOKENS MASK FRAMING PACK.tsv PACK_SHA OUTPUT N
+# Each packed window is exactly N+1 tokens, complete original TRAIN documents.
+# Input PACK rows: window ordinal, source token offset, length, canonical digest.
+import ordinary_k0_format as F
+import tokfile
+import train_files as Files
+import json as J
+from json import JObj, JInt, JStr
+
+let a=args()
+assert(len(a)==7,"TOKENS MASK FRAMING PACK PACK_SHA OUTPUT N")
+let n=parse_int(a[6]); let out=a[5]
+assert(n>1 & n<=8192 & -file_exists(out),"quality window size/fresh output")
+let source_n=tokfile.count_with(a[0],4)
+assert(source_n>0 & file_size(a[0])==4*source_n & file_size(a[1])==source_n,"quality window source sizes")
+assert(a[2]=="uint32-le-eot0-v1" | a[2]=="chat-v1-bos","quality window source framing")
+assert(F.bounded_hash(a[3])==a[4],"quality window plan pin")
+Files.make_dir(out)
+write_bytes(out+"/train.bin",ints_zeros(0)); write_bytes(out+"/train.mask.bin",ints_zeros(0))
+let starts: list[int]=[]
+let window=-1; let cells=0; let offset=0; let docs=0; let targets=0
+let seen=map_new()
+for line in split(read_file(a[3]),"\n") {
+    if line=="" { continue }
+    let f=split(line,"\t")
+    assert(len(f)==4,"quality window row width")
+    let id=parse_int(f[0]); let lo=parse_int(f[1]); let count=parse_int(f[2])
+    assert(lo>=0 & count>=2 & count<=n & lo+count<=source_n,"quality window source span bounds")
+    if id!=window {
+        assert(id==window+1 & (window==-1 | cells==n+1),"quality window exact partition")
+        window=id; cells=0; seen=map_new(); push(starts,offset)
+    }
+    assert(cells+count<=n+1 & -map_get_or(seen,lo,false),"quality window duplicate or overflow")
+    map_set(seen,lo,true)
+    F.digest(f[3])
+    let ids=tokfile.load_with(a[0],lo,count,4); let masks=read_bytes_at(a[1],lo,count)
+    assert(F.document_hash(ids,a[2])==f[3],"quality window source document hash")
+    for i in 0..count {
+        assert(ids[i]>=0 & ids[i]<179334 & ids[i]!=178363,"quality window input identity")
+        assert(masks[i]==0 | masks[i]==1,"quality window mask bit")
+        if cells+i>0 { targets=targets+masks[i] }
+    }
+    append_bytes(out+"/train.bin",read_bytes_at(a[0],4*lo,4*count))
+    append_bytes(out+"/train.mask.bin",masks)
+    offset=offset+count; cells=cells+count; docs=docs+1
+}
+assert(len(starts)>0 & cells==n+1 & targets>0,"quality window nonempty exact final partition")
+save_tensor(out+"/train.starts.npy",tensor(starts,"int64"))
+write_file(out+"/meta.json",J.dump(JObj([("dtype",JStr("uint32")),("vocab_size",JInt(179334)),
+    ("train_tokens",JInt(offset)),("windows",JInt(len(starts))),("document_visits",JInt(docs)),
+    ("scored_targets",JInt(targets))]))+"\n")

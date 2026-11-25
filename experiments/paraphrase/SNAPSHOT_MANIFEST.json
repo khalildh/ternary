@@ -1,0 +1,199 @@
+{
+  "files": [
+    {
+      "path": ".gitignore",
+      "bytes": 68,
+      "sha256": "335c8d83ae17bcbeb85e2b36cde7a33fd8efed523c793bb0a3e2a427c7f4e483"
+    },
+    {
+      "path": "README.md",
+      "bytes": 3541,
+      "sha256": "0e2367cc885882641212c65b101e5dd248c4cba40231fb5bc91e4850b5c42a5c"
+    },
+    {
+      "path": "executor.py",
+      "bytes": 1263,
+      "sha256": "c8d4eb7a009456f97d499b3be797273672e5485fed511afe4619f68e686a2480"
+    },
+    {
+      "path": "manifests.json",
+      "bytes": 9966,
+      "sha256": "3e0ef196bb4d3492fbe657bd8901c95f53fbad18db182c0074f40509546421ba"
+    },
+    {
+      "path": "paraphrase/RESULTS.md",
+      "bytes": 399,
+      "sha256": "6d37bdc3215d00309f88d0bc1f4d1947c11ebbc0a8133e156713ac5c0f7226cd"
+    },
+    {
+      "path": "paraphrase/SUMMARY.txt",
+      "bytes": 8465,
+      "sha256": "a2c3f74f04924201e7b72b2a71f5048f0f97adce35aa7cfe9041f885734daabb"
+    },
+    {
+      "path": "paraphrase/gen_splits.py",
+      "bytes": 3465,
+      "sha256": "a160d1ce6ec7e88db89bc84da8d71dd11d97baa67e84f74b48761b3089c251e9"
+    },
+    {
+      "path": "paraphrase/lang.py",
+      "bytes": 3396,
+      "sha256": "d45933eab5f0a6f773393816bfe06ce9d399b8a92208e81cb4e6e416c444c1dc"
+    },
+    {
+      "path": "paraphrase/results_literal_s0.json",
+      "bytes": 6214,
+      "sha256": "bea7ec42a264ad6e3cc65640531b805605f5be8e61e918ae66593dce19864f90"
+    },
+    {
+      "path": "paraphrase/results_literal_s1.json",
+      "bytes": 3174,
+      "sha256": "b73acf014a97ce9f82eb6e43ba044098e0aa973c845e63828a78a12d42981ee0"
+    },
+    {
+      "path": "paraphrase/results_literal_s2.json",
+      "bytes": 3177,
+      "sha256": "56ad8c0a015b5b6e9c1468c3806cc1a3420092cf84fe975fe0f5cc25af95ab9f"
+    },
+    {
+      "path": "paraphrase/results_para_s0.json",
+      "bytes": 6180,
+      "sha256": "17dddb58df0c0b2603ca5f509b6d5cc73c21a34880b25add1ab3d734aba8efc3"
+    },
+    {
+      "path": "paraphrase/results_para_s1.json",
+      "bytes": 3154,
+      "sha256": "51f52f0fad75ceebd8cda98bdc7fd790b8a0be16d93afc4e98c88534a8dcbb78"
+    },
+    {
+      "path": "paraphrase/results_para_s2.json",
+      "bytes": 3150,
+      "sha256": "482877b51e047780fc7baee9b5a3426a6610882ec75cc091a1b7bfff28aa7866"
+    },
+    {
+      "path": "paraphrase/summarize.py",
+      "bytes": 830,
+      "sha256": "2af013b8d9123e6ef370a88f8b7bf39099e95918a0aa41c6a694b22c26450e7d"
+    },
+    {
+      "path": "paraphrase/train.py",
+      "bytes": 5298,
+      "sha256": "cb540c8871530db6c3c48201bfcb96233081b55b1ef206d186efc46d2dce302c"
+    },
+    {
+      "path": "registry_circuit.py",
+      "bytes": 1780,
+      "sha256": "57954e45bd2d7223583ffd7ac66c86fd2bc797a9830c885eb8d32b7f9b750f4f"
+    },
+    {
+      "path": "registry_v2.npz",
+      "bytes": 50438,
+      "sha256": "3e50d0bd81e84fb535f327ec7f474b9a86daec9ec3bc7a2c6a46076da25127fe"
+    },
+    {
+      "path": "requirements.txt",
+      "bytes": 175,
+      "sha256": "9a0b490d14146d628aa06d71e7d936181780c4dbd2633cecc706fa1502c87d28"
+    },
+    {
+      "path": "validate_snapshot.py",
+      "bytes": 1370,
+      "sha256": "73a7b97ee2a69eaad14645678061280240bcde4ba55fb788bf7180130852dd8c"
+    }
+  ],
+  "provenance": [
+    {
+      "path": "registry_circuit.py",
+      "source": "grok-tool-registry-experiment-20261106/registry_circuit.py",
+      "source_sha256": "57954e45bd2d7223583ffd7ac66c86fd2bc797a9830c885eb8d32b7f9b750f4f"
+    },
+    {
+      "path": "executor.py",
+      "source": "grok-tool-registry-experiment-20261106/executor.py",
+      "source_sha256": "c8d4eb7a009456f97d499b3be797273672e5485fed511afe4619f68e686a2480"
+    },
+    {
+      "path": "manifests.json",
+      "source": "grok-tool-registry-experiment-20261106/manifests.json",
+      "source_sha256": "3e0ef196bb4d3492fbe657bd8901c95f53fbad18db182c0074f40509546421ba"
+    },
+    {
+      "path": "registry_v2.npz",
+      "source": "grok-tool-registry-experiment-20261106/registry_v2.npz",
+      "source_sha256": "3e50d0bd81e84fb535f327ec7f474b9a86daec9ec3bc7a2c6a46076da25127fe"
+    },
+    {
+      "path": "paraphrase/lang.py",
+      "source": "grok-tool-registry-experiment-20261106/paraphrase/lang.py",
+      "source_sha256": "d45933eab5f0a6f773393816bfe06ce9d399b8a92208e81cb4e6e416c444c1dc"
+    },
+    {
+      "path": "paraphrase/results_literal_s1.json",
+      "source": "grok-tool-registry-experiment-20261106/paraphrase/results_literal_s1.json",
+      "source_sha256": "b73acf014a97ce9f82eb6e43ba044098e0aa973c845e63828a78a12d42981ee0"
+    },
+    {
+      "path": "paraphrase/results_literal_s2.json",
+      "source": "grok-tool-registry-experiment-20261106/paraphrase/results_literal_s2.json",
+      "source_sha256": "56ad8c0a015b5b6e9c1468c3806cc1a3420092cf84fe975fe0f5cc25af95ab9f"
+    },
+    {
+      "path": "paraphrase/results_para_s0.json",
+      "source": "grok-tool-registry-experiment-20261106/paraphrase/results_para_s0.json",
+      "source_sha256": "17dddb58df0c0b2603ca5f509b6d5cc73c21a34880b25add1ab3d734aba8efc3"
+    },
+    {
+      "path": "paraphrase/gen_splits.py",
+      "source": "grok-tool-registry-experiment-20261106/paraphrase/gen_splits.py",
+      "source_sha256": "a160d1ce6ec7e88db89bc84da8d71dd11d97baa67e84f74b48761b3089c251e9"
+    },
+    {
+      "path": "paraphrase/SUMMARY.txt",
+      "source": "grok-tool-registry-experiment-20261106/paraphrase/SUMMARY.txt",
+      "source_sha256": "a2c3f74f04924201e7b72b2a71f5048f0f97adce35aa7cfe9041f885734daabb"
+    },
+    {
+      "path": "paraphrase/results_para_s1.json",
+      "source": "grok-tool-registry-experiment-20261106/paraphrase/results_para_s1.json",
+      "source_sha256": "51f52f0fad75ceebd8cda98bdc7fd790b8a0be16d93afc4e98c88534a8dcbb78"
+    },
+    {
+      "path": "paraphrase/RESULTS.md",
+      "source": "grok-tool-registry-experiment-20261106/paraphrase/RESULTS.md",
+      "source_sha256": "6d37bdc3215d00309f88d0bc1f4d1947c11ebbc0a8133e156713ac5c0f7226cd"
+    },
+    {
+      "path": "paraphrase/lang.py",
+      "source": "grok-tool-registry-experiment-20261106/paraphrase/lang.py",
+      "source_sha256": "d45933eab5f0a6f773393816bfe06ce9d399b8a92208e81cb4e6e416c444c1dc"
+    },
+    {
+      "path": "paraphrase/summarize.py",
+      "source": "grok-tool-registry-experiment-20261106/paraphrase/summarize.py",
+      "source_sha256": "2af013b8d9123e6ef370a88f8b7bf39099e95918a0aa41c6a694b22c26450e7d"
+    },
+    {
+      "path": "paraphrase/train.py",
+      "source": "grok-tool-registry-experiment-20261106/paraphrase/train.py",
+      "source_sha256": "cb540c8871530db6c3c48201bfcb96233081b55b1ef206d186efc46d2dce302c"
+    },
+    {
+      "path": "paraphrase/results_literal_s0.json",
+      "source": "grok-tool-registry-experiment-20261106/paraphrase/results_literal_s0.json",
+      "source_sha256": "bea7ec42a264ad6e3cc65640531b805605f5be8e61e918ae66593dce19864f90"
+    },
+    {
+      "path": "paraphrase/results_para_s2.json",
+      "source": "grok-tool-registry-experiment-20261106/paraphrase/results_para_s2.json",
+      "source_sha256": "482877b51e047780fc7baee9b5a3426a6610882ec75cc091a1b7bfff28aa7866"
+    }
+  ],
+  "portability_changes": [],
+  "exclusions": [
+    "checkpoints",
+    "generated splits",
+    "runtime logs",
+    "candidate dumps over 250KB"
+  ],
+  "source_scope": "approved standalone home directories only"
+}

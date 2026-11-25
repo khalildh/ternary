@@ -1,0 +1,109 @@
+# BASE DATA OUT INITIAL STEPS MAX_SYMBOLS RATE GPU [DOCUMENT_OFFSET]
+# Positive STEPS trains; negative STEPS evaluates abs(STEPS) documents.
+# INITIAL '-' initializes width64; otherwise load a previous outer checkpoint.
+# Frozen-trunk, bounded adaptation. DATA is tryte_hnet_data's pinned output.
+# Each update uses one complete-document prefix ending on a legacy-ID boundary;
+# loss masks expand exactly, forced controls/results never become CE targets.
+import hybrid_int_model as HM
+import tryte_hnet as H
+import tryte_hnet_train as Train
+import tryte_hnet_m5c as Main
+import train_files as Files
+let a = args()
+assert(len(a) == 8 || len(a) == 9, "tryte adapt: BASE DATA OUT INITIAL STEPS MAX_SYMBOLS RATE GPU [DOCUMENT_OFFSET]")
+let offset = 0
+if len(a) == 9 { offset = parse_int(a[8]) }
+assert(offset >= 0, "tryte adapt: negative document offset")
+let steps = parse_int(a[4])
+let maximum = parse_int(a[5])
+let rate = parse_float(a[6])
+let gpu = a[7] == "1"
+assert(steps != 0 & abs(steps) <= 1024 & maximum >= 8 & maximum <= 2048 & rate > 0.0 & rate <= 0.1,
+       "tryte adaptation budget: <=1024 updates, <=2048 symbols")
+assert(-gpu || env("TERN_DEVICE") == "gpu", "adaptation GPU needs explicit TERN_DEVICE=gpu")
+assert(Files.make_dir(a[2]) == 0, "tryte adaptation needs fresh output directory")
+let symbols = load_tensor(a[1] + "/symbols.npy", "int16", 1)
+let labels = load_tensor(a[1] + "/labels.npy", "int16", 1)
+let bytes = load_tensor(a[1] + "/byte_flags.npy", "int8", 1)
+let documents = load_tensor(a[1] + "/documents.npy", "int64", 2)
+let offsets = load_tensor(a[1] + "/legacy_offsets.npy", "int64", 1)
+assert(len(symbols) == len(labels) & len(labels) == len(bytes) & len(documents) > 0,
+       "tryte adaptation corpus shapes differ")
+if steps < 0 { assert(offset + abs(steps) <= len(documents), "tryte eval: cannot repeat held-out documents") }
+let trunk = Main.load(a[0])
+let p = Train.initialize(64, trunk.cfg.D)
+if a[3] != "-" { p = H.load(a[3]) }
+let total_symbols = 0
+let total_bytes = 0
+let total_chunks = 0
+let result = zeros("float64", [abs(steps), 10])
+let begin = clock_ns()
+for step in 0..abs(steps) {
+    let index = offset + step
+    let chosen = index - len(documents) * HM.fdiv(index, len(documents))
+    let doc = documents[chosen]
+    let first = doc[2]
+    let last = doc[3]
+    let old_end = doc[1]
+    while last - first > maximum + 1 {
+        old_end = old_end - 1
+        last = offsets[old_end]
+    }
+    assert(last - first > 1, "tryte adaptation: empty document window")
+    let input: list[int] = []
+    let targets: list[int] = []
+    let supervised = 0
+    let language_bytes = 0
+    for j in first..last - 1 {
+        push(input, symbols[j])
+        push(targets, labels[j + 1])
+        if labels[j + 1] >= 0 {
+            supervised = supervised + 1
+            if bytes[j + 1] != 0 { language_bytes = language_bytes + 1 }
+        }
+    }
+    if supervised == 0 { print(format("step={} skipped: no supervised target", step)); continue }
+    let start = clock_ns()
+    let encoded = H.encode(p, input)
+    let X = Main.context(trunk, len(encoded.starts), gpu)
+    let hidden = Main.forward(trunk, X, encoded.chunks)
+    let tape = Train.tape(p, encoded, hidden)
+    let gradient = Train.decoder_backward(p, tape, targets, 4.0, 0.03)
+    let norm = 0.0
+    if steps > 0 {
+        let dx = Main.backward(trunk, X, gradient.main, step)
+        Train.encoder_backward(p, tape, gradient, input, dx)
+        norm = Train.update(p, gradient, rate)
+    }
+    # Per-target, stable CE. Only raw language byte targets contribute BPB.
+    let byte_nll = 0.0
+    let control_nll = 0.0
+    for j in 0..len(targets) {
+        let y = targets[j]
+        if y < 0 { continue }
+        let row = tape.logits[j]
+        let mx = tmax(row)
+        let loss = log(float(tsum(texp(row - mx)))) + float(mx) - float(row[y])
+        if bytes[first + j + 1] != 0 { byte_nll = byte_nll + loss } else { control_nll = control_nll + loss }
+    }
+    total_symbols = total_symbols + len(input)
+    total_bytes = total_bytes + language_bytes
+    total_chunks = total_chunks + len(encoded.starts)
+    let seconds = float(clock_ns() - start) / 1000000000.0
+    assign(result[step], tensor([float(chosen), float(doc[0]), float(old_end), float(len(input)),
+        float(language_bytes), byte_nll, control_nll, seconds, float(len(encoded.starts)), float(supervised)], "float64"))
+    print(format("step={} doc={} old_start={} old_end={} symbols={} chunks={} supervised={} byte_targets={}",
+        step, chosen, doc[0], old_end, len(input), len(encoded.starts), supervised, language_bytes))
+    print(format("nll={} byte_nll={} control_nll={} ratio={} grad={} seconds={}",
+        gradient.nll, byte_nll, control_nll, gradient.ratio, norm, seconds))
+    if (step + 1) % 64 == 0 {
+        let checkpoint = a[2] + "/step_" + str(step + 1)
+        assert(Files.make_dir(checkpoint) == 0, "adaptation checkpoint already exists")
+        Train.save(p, checkpoint)
+    }
+}
+Train.save(p, a[2])
+save_tensor(a[2] + "/documents.npy", result)
+write_file(a[2] + "/configuration.txt", join(a, "\n") + "\n")
+print(format("done updates_budget={} observed_symbols={} supervised_bytes={} chunks={} seconds={}",
+    steps, total_symbols, total_bytes, total_chunks, float(clock_ns() - begin) / 1000000000.0))

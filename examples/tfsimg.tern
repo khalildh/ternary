@@ -1,0 +1,337 @@
+# tfs disk images (docs/tfs.md "Disk images", "Shared images"): read and write the TFS1 format of tfs/disk.py, list,
+# diff, and merge images that come from a common base (three-way). examples/tfs_image.tern is the command line over it;
+# tfs/shared.py runs that for the chat's concurrent saves.
+#
+#   b"TFS1"  u32 V0  u32 n     then per file:  u8 path length, path ids, u32 text length, text ids
+#
+# Ids are 3 bytes little-endian (< 2^24), lengths little-endian. A file is its path (1..8 token ids) and its latest
+# text; the file's index (the k of <|fs_new_k|>) is its place in the list.
+#
+# Merge (merge3): base B, ours O, theirs T, all from one V0. Files are matched by path.
+#   - kept files in B's order, then O's new files in O's order, then T's new files not in O;
+#   - a path changed on one side only takes that side (also a deletion: present in B, missing on one side, the same as
+#     B on the other);
+#   - a path changed on both sides merges its texts (merge_text): each side's edit of B's text is one hunk (B with the
+#     common prefix and suffix cut off). Hunks that don't overlap are both applied; two insertions at the same place
+#     (both appended to a note: the shared-log case) are both kept, ours first. Anything else is a conflict;
+#   - a conflict (overlapping edits, a delete against an edit, two different new files at one path) is resolved by
+#     the rule and always reported:
+#       "both"   (the default) P + O' + T' + S: the two texts with their common prefix P and suffix S kept once, ours
+#                first. No write is lost: each side's text is a subsequence of the result. A deleted file against an
+#                edited one keeps the edit.
+#       "ours" / "theirs"  that side's text (or deletion);
+#       "fail"   no image: the merge reports the conflicts and the caller decides.
+#   - the result must fit the net: at most 32 files, paths of 1..8 tokens, mounted texts of at most 510 tokens, ids
+#     below 2^24 (check). A merge over a limit fails with the reason rather than truncating anything.
+
+let MAX_FILES = 32
+let MAX_PATH = 8
+let MAX_TEXT = 510
+let MAX_ID = 16777216
+
+type File = { path: list[int], text: list[int] }
+type Image = { v0: int, files: list[File] }
+type Merged = { image: Image, conflicts: list[str], errors: list[str] }
+
+fn empty(v0) {
+    let fs: list[File] = []
+    return Image { v0: v0, files: fs }
+}
+
+# ---- bytes
+
+fn _u(b, at, n) {
+    let v = 0
+    let m = 1
+    for i in 0..n {
+        v = v + b[at + i] * m
+        m = m * 256
+    }
+    return v
+}
+
+fn _ids(b, at, n) {
+    let out: list[int] = []
+    for i in 0..n { push(out, _u(b, at + 3 * i, 3)) }
+    return out
+}
+
+fn _mod256(x) {
+    let r = x % 256
+    if r < 0 { r = r + 256 }
+    return r
+}
+
+fn _put_u(out, v, n) {
+    let x = v
+    for i in 0..n {
+        let r = _mod256(x)
+        push(out, r)
+        x = (x - r) / 256
+    }
+}
+
+fn decode(b) {
+    if len(b) < 12 { return Err("not a tfs image (too short)") }
+    if b[0] != 84 || b[1] != 70 || b[2] != 83 || b[3] != 49 { return Err("not a tfs image (no TFS1)") }
+    let v0 = _u(b, 4, 4)
+    let n = _u(b, 8, 4)
+    let fs: list[File] = []
+    let at = 12
+    for k in 0..n {
+        if at + 1 > len(b) { return Err(format("truncated at file {}", k)) }
+        let pl = b[at]
+        at = at + 1
+        if at + 3 * pl + 4 > len(b) { return Err(format("truncated in the path of file {}", k)) }
+        let p = _ids(b, at, pl)
+        at = at + 3 * pl
+        let tl = _u(b, at, 4)
+        at = at + 4
+        if at + 3 * tl > len(b) { return Err(format("truncated in the text of file {}", k)) }
+        push(fs, File { path: p, text: _ids(b, at, tl) })
+        at = at + 3 * tl
+    }
+    if at != len(b) { return Err(format("{} bytes after the last file", len(b) - at)) }
+    return Ok(Image { v0: v0, files: fs })
+}
+
+fn encode(im) {
+    let out: list[int] = [84, 70, 83, 49]
+    _put_u(out, im.v0, 4)
+    _put_u(out, len(im.files), 4)
+    for f in im.files {
+        _put_u(out, len(f.path), 1)
+        for t in f.path { _put_u(out, t, 3) }
+        _put_u(out, len(f.text), 4)
+        for t in f.text { _put_u(out, t, 3) }
+    }
+    let v = ints_zeros(len(out))
+    for i in 0..len(out) { v[i] = out[i] }
+    return v
+}
+
+fn read(p) {
+    let b = try_read_bytes(p)?
+    return map_err(decode(b), fn_prefix(p))
+}
+
+fn fn_prefix(p) {
+    fn add(e) { return p + ": " + e }
+    return add
+}
+
+fn write(p, im) {
+    write_bytes(p, encode(im))
+}
+
+# ---- limits
+
+fn check(im) {
+    let errs: list[str] = []
+    if len(im.files) > MAX_FILES { push(errs, format("{} files (at most {})", len(im.files), MAX_FILES)) }
+    if im.v0 < 0 || im.v0 + 139 > MAX_ID { push(errs, format("V0 {} out of range", im.v0)) }
+    for k in 0..len(im.files) {
+        let f = im.files[k]
+        let pl = len(f.path)
+        if pl < 1 || pl > MAX_PATH { push(errs, format("file {}: path of {} tokens (1..{})", k, pl, MAX_PATH)) }
+        if len(f.text) > MAX_TEXT { push(errs, format("file {} {}: {} tokens (at most {})", k, show(f.path), len(f.text), MAX_TEXT)) }
+        for t in concat(f.path, f.text) {
+            if t < 0 || t >= im.v0 {
+                push(errs, format("file {} {}: id {} is not a base token (V0 {})", k, show(f.path), t, im.v0))
+                break
+            }
+        }
+        for j in 0..k {
+            if list_eq(im.files[j].path, f.path) { push(errs, format("files {} and {}: the same path {}", j, k, show(f.path))) }
+        }
+    }
+    return errs
+}
+
+# ---- queries
+
+fn strs(ids) {
+    let parts: list[str] = []
+    for t in ids { push(parts, str(t)) }
+    return parts
+}
+
+fn show(ids) { return join(strs(ids), ".") }
+
+fn find(im, path) {
+    for k in 0..len(im.files) {
+        if list_eq(im.files[k].path, path) { return Some(k) }
+    }
+    return None
+}
+
+fn get(im, path) {
+    return match find(im, path) { Some(k) => Some(im.files[k].text), None => None }
+}
+
+# a copy of im with path's text set (a new file at the end if it is not there)
+fn put(im, path, text) {
+    let fs: list[File] = []
+    let found = false
+    for f in im.files {
+        if list_eq(f.path, path) {
+            push(fs, File { path: path, text: text })
+            found = true
+        } else {
+            push(fs, f)
+        }
+    }
+    if found == false { push(fs, File { path: path, text: text }) }
+    return Image { v0: im.v0, files: fs }
+}
+
+fn remove(im, path) {
+    let fs: list[File] = []
+    for f in im.files {
+        if list_eq(f.path, path) == false { push(fs, f) }
+    }
+    return Image { v0: im.v0, files: fs }
+}
+
+fn same(a, b) {
+    if a.v0 != b.v0 || len(a.files) != len(b.files) { return false }
+    for k in 0..len(a.files) {
+        if list_eq(a.files[k].path, b.files[k].path) == false || list_eq(a.files[k].text, b.files[k].text) == false {
+            return false
+        }
+    }
+    return true
+}
+
+# what changed from a to b, by path: "+ path (n tokens)", "- path", "~ path (n -> m tokens)", "> path k -> j" (moved)
+fn diff(a, b) {
+    let out: list[str] = []
+    if a.v0 != b.v0 { push(out, format("! V0 {} -> {}", a.v0, b.v0)) }
+    for k in 0..len(a.files) {
+        let f = a.files[k]
+        match find(b, f.path) {
+            None => push(out, format("- {}", show(f.path)))
+            Some(j) => {
+                if list_eq(f.text, b.files[j].text) == false {
+                    push(out, format("~ {} ({} -> {} tokens)", show(f.path), len(f.text), len(b.files[j].text)))
+                }
+                if j != k { push(out, format("> {} {} -> {}", show(f.path), k, j)) }
+            }
+        }
+    }
+    for g in b.files {
+        if is_none(find(a, g.path)) { push(out, format("+ {} ({} tokens)", show(g.path), len(g.text))) }
+    }
+    return out
+}
+
+# ---- three-way merge
+
+fn _prefix(a, b) {
+    let n = 0
+    while n < len(a) && n < len(b) && a[n] == b[n] { n = n + 1 }
+    return n
+}
+
+fn _suffix(a, b, lim) {
+    let n = 0
+    while n < lim && a[len(a) - 1 - n] == b[len(b) - 1 - n] { n = n + 1 }
+    return n
+}
+
+# side's edit of base as one hunk: (lo, hi, mid) with side = base[..lo] + mid + base[hi..]
+fn hunk(base, side) {
+    let p = _prefix(base, side)
+    let s = _suffix(base, side, min(len(base), len(side)) - p)
+    return (p, len(base) - s, side[p..len(side) - s])
+}
+
+fn _cat3(a, b, c) { return concat(concat(a, b), c) }
+
+# the texts' merge: (text, conflict). rule: "both" | "ours" | "theirs" | "fail" (fail: ours, flagged)
+fn merge_text(base, o, t, rule) {
+    if list_eq(o, t) || list_eq(t, base) { return (o, false) }
+    if list_eq(o, base) { return (t, false) }
+    let (a1, e1, x) = hunk(base, o)
+    let (a2, e2, y) = hunk(base, t)
+    # order the hunks by place: (lo, then an insertion before a replacement, then ours first)
+    let ours_first = a1 < a2 || a1 == a2 && e1 <= e2
+    if ours_first && e1 <= a2 {
+        return (_cat3(_cat3(base[0..a1], x, base[e1..a2]), y, base[e2..len(base)]), false)
+    }
+    if ours_first == false && e2 <= a1 {
+        return (_cat3(_cat3(base[0..a2], y, base[e2..a1]), x, base[e1..len(base)]), false)
+    }
+    return (resolve(o, t, rule), true)
+}
+
+fn resolve(o, t, rule) {
+    if rule == "theirs" { return t }
+    if rule == "both" {
+        let p = _prefix(o, t)
+        let s = _suffix(o, t, min(len(o), len(t)) - p)
+        return _cat3(o[0..len(o) - s], t[p..len(t) - s], o[len(o) - s..len(o)])
+    }
+    return o
+}
+
+fn rules() { return ["both", "ours", "theirs", "fail"] }
+
+fn merge3(base, ours, theirs, rule) {
+    let errs: list[str] = []
+    let conf: list[str] = []
+    let fs: list[File] = []
+    if has(rules(), rule) == false { push(errs, format("unknown rule {} (both, ours, theirs, fail)", rule)) }
+    if base.v0 != ours.v0 || base.v0 != theirs.v0 {
+        push(errs, format("different vocabularies: V0 {} / {} / {}", base.v0, ours.v0, theirs.v0))
+    }
+    for f in base.files {
+        let o = get(ours, f.path)
+        let t = get(theirs, f.path)
+        let name = show(f.path)
+        match (o, t) {
+            (Some(ot), Some(tt)) => {
+                let (text, c) = merge_text(f.text, ot, tt, rule)
+                if c { push(conf, format("edit/edit {}", name)) }
+                push(fs, File { path: f.path, text: text })
+            }
+            (None, Some(tt)) => {
+                if list_eq(tt, f.text) == false {
+                    push(conf, format("delete/edit {}", name))
+                    if rule != "ours" { push(fs, File { path: f.path, text: tt }) }
+                }
+            }
+            (Some(ot), None) => {
+                if list_eq(ot, f.text) == false {
+                    push(conf, format("edit/delete {}", name))
+                    if rule != "theirs" { push(fs, File { path: f.path, text: ot }) }
+                }
+            }
+            (None, None) => ()
+        }
+    }
+    for g in ours.files {
+        if is_none(find(base, g.path)) {
+            match get(theirs, g.path) {
+                Some(tt) => {
+                    if list_eq(tt, g.text) {
+                        push(fs, g)
+                    } else {
+                        push(conf, format("add/add {}", show(g.path)))
+                        push(fs, File { path: g.path, text: resolve(g.text, tt, rule) })
+                    }
+                }
+                None => push(fs, g)
+            }
+        }
+    }
+    for g in theirs.files {
+        if is_none(find(base, g.path)) && is_none(find(ours, g.path)) {
+            push(fs, g)
+        }
+    }
+    let im = Image { v0: base.v0, files: fs }
+    if rule == "fail" && len(conf) > 0 { push(errs, format("{} conflicts (rule fail)", len(conf))) }
+    for e in check(im) { push(errs, e) }
+    return Merged { image: im, conflicts: conf, errors: errs }
+}

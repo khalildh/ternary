@@ -56,6 +56,13 @@ static id<MTLCommandQueue> queue;
 static NSMutableDictionary<NSNumber *, id<MTLComputePipelineState>> *pipelines;
 static int gpu_state;  // 0 not tried, 1 ready, -1 unavailable
 static int gpu_log;    // TERN_GPU_LOG=1: one line per GPU loop on stderr
+static long gpu_log_left = -1;  // optional count of named kernel dispatch lines
+
+static int log_kernel_dispatch(void) {
+    if (!gpu_log || gpu_log_left == 0) return 0;
+    if (gpu_log_left > 0) gpu_log_left--;
+    return 1;
+}
 
 int rt_no_gpu(void);  // tern/rt_metal.m: TERN_NO_GPU=1
 
@@ -67,6 +74,12 @@ static int gpu_init(void) {
             pipelines = [NSMutableDictionary new];
             gpu_state = queue ? 1 : -1;
             gpu_log = getenv("TERN_GPU_LOG") && !strcmp(getenv("TERN_GPU_LOG"), "1");
+            const char *limit = getenv("TERN_GPU_LOG_LIMIT");
+            if (limit && *limit) {
+                char *end = NULL;
+                long count = strtol(limit, &end, 10);
+                if (!*end && count >= 0) gpu_log_left = count;
+            }
             if (gpu_log) fprintf(stderr, "gpu: %s\n", queue ? device.name.UTF8String : "no Metal device, using the CPU");
         }
     }
@@ -219,7 +232,7 @@ static uint32_t run_kernel(const char *desc, int64_t *ctx, int64_t lo, uint64_t 
     for (int b = 0; b < nbufs; b++)
         if (bufs[b].copied && written[b]) memcpy(bufs[b].host, bufs[b].buf.contents, bufs[b].bytes);
     failed = *(uint32_t *)ebuf.contents;
-    if (gpu_log) {
+    if (gpu_log && gpu_log_left < 0) {
         int copies = 0;
         for (int b = 0; b < nbufs; b++) copies += bufs[b].copied;
         fprintf(stderr, "gpu: %llu threads, %d buffers, %d copied%s\n", (unsigned long long)n, nbufs, copies,
@@ -236,6 +249,8 @@ id<MTLComputeCommandEncoder> rt_batch_encoder(void);
 void rt_batch_keep(const void *p);
 void rt_batch_out_n(const void *p, int bits, int64_t bytes);
 id<MTLBuffer> rt_metal_view(const void *p, size_t n, NSUInteger *off);  // tern/rt_metal.m
+id<MTLBuffer> rt_metal_view_named(const void *p, size_t n, NSUInteger *off, const char *kernel,
+                                const char *argument, int argument_length, int rank, const int64_t *shape);
 
 void rt_gpu_par_for(const char *desc, int64_t *ctx, par_body fn, int64_t lo, int64_t hi, const char *msl) {
     rt_batch_sync();
@@ -467,7 +482,8 @@ static void gk_launch_batched(const char *msl, const char *mname, const char *na
                 const gk_tensor_t *t = (const gk_tensor_t *)argv[k];
                 size_t bytes = (size_t)t->size * gk_esize(t->dtype);
                 NSUInteger off = 0;
-                id<MTLBuffer> b = rt_metal_view(t->data, bytes ? bytes : 1, &off);
+                id<MTLBuffer> b = rt_metal_view_named(t->data, bytes ? bytes : 1, &off, name,
+                                                    ps[k].name, ps[k].nlen, (int)t->rank, t->shape);
                 [enc setBuffer:b offset:off atIndex:index++];
                 rt_batch_keep(t);
                 rt_batch_out_once(t->data, (int64_t)bytes);
@@ -500,7 +516,7 @@ static void gk_launch_batched(const char *msl, const char *mname, const char *na
         }
         [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)g[0], (NSUInteger)g[1], (NSUInteger)g[2])
             threadsPerThreadgroup:MTLSizeMake(tx, ty, tz)];
-        if (gpu_log)
+        if (log_kernel_dispatch())
             fprintf(stderr, "gpu: kernel %s, %lld x %lld x %lld groups of %u x %u x %u, queued\n", name, (long long)g[0],
                     (long long)g[1], (long long)g[2], tx, ty, tz);
     }
@@ -640,7 +656,7 @@ void rt_gpuk_launch(const char *msl, const char *mname, const char *sig, const i
             snprintf(msg, sizeof msg, "gpu kernel %s: gpu_fail(%u) (a broken precondition: no exact result)", name, fw[3]);
             rt_error(msg);
         }
-        if (gpu_log)
+        if (log_kernel_dispatch())
             fprintf(stderr, "gpu: kernel %s, %lld x %lld x %lld groups of %u x %u x %u, GPU %.1f us\n", name,
                     (long long)g[0], (long long)g[1], (long long)g[2], tx, ty, tz, (cb.GPUEndTime - cb.GPUStartTime) * 1e6);
     }
@@ -1059,7 +1075,7 @@ int64_t rt_t_gpu_fused(const int64_t *prog, const int64_t *outs, int64_t n_out, 
             }
             ok = 1;
         }
-        if (gpu_log)
+        if (gpu_log && gpu_log_left < 0)
             fprintf(stderr, "gpu: fused tensor op, %lld elements, %lld ops, %lld outputs%s (wrap %.0f us, total %.0f us, GPU %.0f us)\n",
                     (long long)size, (long long)n_ins, (long long)n_out, ok ? "" : " (failed: CPU)", (t1 - t0) * 1e6,
                     (CFAbsoluteTimeGetCurrent() - t0) * 1e6, (cb.GPUEndTime - cb.GPUStartTime) * 1e6);

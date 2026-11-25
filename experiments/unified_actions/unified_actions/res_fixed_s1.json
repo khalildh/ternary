@@ -1,0 +1,83 @@
+{
+ "arm": "fixed",
+ "seed": 1,
+ "selected_step": 4000,
+ "val_success": 0.965,
+ "train_s": 1094,
+ "note": "test re-eval with OOV-history patch",
+ "easy_seen": {
+  "success": 0.987,
+  "budget_exhausted": 0.0,
+  "exec_err": 0.0,
+  "stage1_ok": 0.986,
+  "reason_per_task": 4.0,
+  "reason_per_ext_action": 2.0,
+  "asks": 0.0,
+  "calls": 1.0,
+  "transitions": {
+   "call->result": 1000
+  },
+  "reason_count_dist": {
+   "4": 1000
+  }
+ },
+ "hard_seen": {
+  "success": 0.94,
+  "budget_exhausted": 0.0,
+  "exec_err": 0.0,
+  "stage1_ok": 0.982,
+  "stage2_ok": 0.938,
+  "reason_per_task": 6.0,
+  "reason_per_ext_action": 2.0,
+  "asks": 0.581,
+  "calls": 2.0,
+  "transitions": {
+   "ask->call": 581,
+   "call->call": 419,
+   "call->result": 1000
+  },
+  "reason_count_dist": {
+   "6": 1000
+  }
+ },
+ "hard_heldout_wording": {
+  "success": 0.821,
+  "budget_exhausted": 0.0,
+  "exec_err": 0.0,
+  "stage1_ok": 0.823,
+  "stage2_ok": 0.826,
+  "reason_per_task": 6.0,
+  "reason_per_ext_action": 2.0,
+  "asks": 0.618,
+  "calls": 2.0,
+  "transitions": {
+   "ask->call": 618,
+   "call->call": 382,
+   "call->result": 1000
+  },
+  "reason_count_dist": {
+   "6": 1000
+  }
+ },
+ "hard_newcombo": {
+  "success": 0.335,
+  "budget_exhausted": 0.0,
+  "exec_err": 0.002,
+  "stage1_ok": 0.574,
+  "stage2_ok": 0.316,
+  "reason_per_task": 5.994,
+  "reason_per_ext_action": 2.0,
+  "asks": 0.581,
+  "calls": 1.999,
+  "transitions": {
+   "ask->call": 581,
+   "call->call": 418,
+   "call->result": 998
+  },
+  "reason_count_dist": {
+   "2": 2,
+   "6": 997,
+   "8": 1
+  }
+ }
+}

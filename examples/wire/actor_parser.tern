@@ -1,0 +1,76 @@
+# act.py's token framing parser as a recurrent trit-weight circuit. Token spans
+# point into an actor's GPU context; no Python string decoding is required here.
+import wire as W
+import actor_control as C
+type ParserNet = { c: W.Circuit, inputs: list[int], outputs: list[int], v0: int, maxfield: int }
+
+# Inputs: [kind,phase,start0,len0,start1,len1,position,token].
+# kind=0 idle, otherwise action opener's offset + 1. phase=0 or1.
+# Outputs: next six state cells,valid,action,error,start0,len0,start1,len1,nfields.
+# action is the opener offset in act.NAMES; malformed action=16.
+# error: reserved=1,unexpected=2,nested=3,empty=4,field-too-long=5.
+fn build_opts(v0: int, maxfield: int, literal_fields: logic) -> ParserNet {
+    assert(v0 >= 0 & maxfield > 0, "actor parser bounds")
+    let c = W.w_new()
+    let x: list[int] = []
+    for i in 0..8 { push(x, W.w_input(c)) }
+    let z = C.kon(c, 0)
+    let one = C.kon(c, 1)
+    let t = W.w_addk(c, x[7], -v0)
+    let inact = C.band(c, W.w_ge(c, t, z), W.w_lt(c, t, C.kon(c, 16)))
+    let reserved = C.band(c, inact, W.w_ge(c, t, C.kon(c, 10)))
+    let inside = W.w_gt(c, x[0], z)
+    let idle = C.inv(c, inside)
+    let openers = W.w_sum(c, [C.eqk(c, t, 0), C.eqk(c, t, 1), C.eqk(c, t, 3), C.eqk(c, t, 4),
+        C.eqk(c, t, 5), C.eqk(c, t, 6), C.eqk(c, t, 7), C.eqk(c, t, 8)])
+    let bare = W.w_sum(c, [C.eqk(c, t, 0), C.eqk(c, t, 4), C.eqk(c, t, 5), C.eqk(c, t, 7)])
+    let start = C.band(c, idle, C.band(c, openers, C.inv(c, bare)))
+    let sep = C.band(c, inside, C.band(c, C.eqk(c, x[0], 2), C.band(c, C.eqk(c, x[1], 0), C.eqk(c, t, 2))))
+    let end = C.band(c, inside, C.eqk(c, t, 9))
+    let plain = C.band(c, inside, C.inv(c, inact))
+    if literal_fields {
+        plain = C.band(c, inside, C.inv(c, C.bor(c, sep, end)))
+        reserved = C.band(c, reserved, idle)
+    }
+    let length = C.choose(c, C.eqk(c, x[1], 0), x[3], x[5])
+    let too_long = C.band(c, plain, W.w_ge(c, length, C.kon(c, maxfield)))
+    let empty = C.band(c, end, C.eqk(c, W.w_add(c, x[3], x[5]), 0))
+    let unexpected = C.band(c, idle, C.band(c, inact, C.inv(c, openers)))
+    let nested = C.band(c, inside, C.band(c, inact, C.inv(c, C.bor(c, sep, end))))
+    if literal_fields { nested = z }
+    let error = z
+    error = C.choose(c, unexpected, C.kon(c, 2), error)
+    error = C.choose(c, nested, C.kon(c, 3), error)
+    error = C.choose(c, empty, C.kon(c, 4), error)
+    error = C.choose(c, too_long, C.kon(c, 5), error)
+    error = C.choose(c, reserved, one, error)
+    let bad = W.w_gt(c, error, z)
+    let valid = C.bor(c, bad, C.bor(c, end, C.band(c, idle, bare)))
+    let nxt: list[int] = []
+    for i in 0..6 { push(nxt, x[i]) }
+    nxt[0] = C.choose(c, start, W.w_addk(c, t, 1), nxt[0])
+    nxt[1] = C.choose(c, sep, one, nxt[1])
+    nxt[2] = C.choose(c, start, W.w_addk(c, x[6], 1), nxt[2])
+    nxt[3] = W.w_add(c, nxt[3], C.band(c, plain, C.eqk(c, x[1], 0)))
+    nxt[4] = C.choose(c, sep, W.w_addk(c, x[6], 1), nxt[4])
+    nxt[5] = W.w_add(c, nxt[5], C.band(c, plain, C.eqk(c, x[1], 1)))
+    for i in 0..6 { nxt[i] = C.choose(c, valid, z, nxt[i]) }
+    let action = C.choose(c, bad, C.kon(c, 16), C.choose(c, inside, W.w_addk(c, x[0], -1), t))
+    push(nxt, valid)
+    push(nxt, C.choose(c, valid, action, C.kon(c, -1)))
+    push(nxt, error)
+    push(nxt, x[2])
+    push(nxt, x[3])
+    push(nxt, x[4])
+    push(nxt, x[5])
+    push(nxt, C.choose(c, inside, W.w_addk(c, x[1], 1), z))
+    return ParserNet { c: c, inputs: x, outputs: nxt, v0: v0, maxfield: maxfield }
+}
+
+# The literal profile preserves raw payload IDs except framing END and the
+# first CALL ARGS separator. Their literal text uses ordinary base-byte IDs.
+# Legacy parser semantics are retained by build(); callers opt in explicitly.
+fn build(v0: int, maxfield: int) -> ParserNet { return build_opts(v0, maxfield, false) }
+fn build_literal(v0: int, maxfield: int) -> ParserNet { return build_opts(v0, maxfield, true) }
+
+fn export(net: ParserNet, dir: str) { C.export_graph(net.c, net.inputs, net.outputs, [net.v0, net.maxfield], dir) }

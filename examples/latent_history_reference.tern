@@ -1,0 +1,37 @@
+# history-reference BASE LATENT CAPTURE_DIR -- separate from decoder process.
+# Positive states come only from capture. The flattened history is a deliberate
+# negative control, constructed through tensor copies, never the positive data.
+import hybrid_int_model as HM
+import hybrid_int_decode as Dec
+import latent_runtime as Lat
+import latent_train as LT
+import latent_phase_io as IO
+
+let a=args()
+assert(len(a)==4 && a[0]=="history-reference","history-reference BASE LATENT CAPTURE_DIR")
+let cfg=Dec.load_cfg(a[1]); IO.configure(Dec.with_bt(cfg,1,1),cfg,a[1])
+let base=Dec.load_params_frozen(cfg,a[1]); HM.forward_only()
+let lp=Lat.load_training(a[2],cfg)
+let gpu=env("TERN_DEVICE")=="gpu"
+for record in 0..4 {
+    let pre=a[3]+"/record"+str(record)
+    let tokens=load_tensor(pre+".tokens.npy","int64",1)
+    let ledger=load_tensor(pre+".ledger.npy","int32",2)
+    let z0=load_tensor(pre+".initial_z.npy","int32",2)
+    let actual_h=load_tensor(pre+".h.npy","int32",2)
+    let actual_z=load_tensor(pre+".z.npy","int32",2)
+    let n=len(tokens); let k=shape(actual_h)[0]-1
+    let c=Dec.with_bt(cfg,1,n); IO.configure(c,cfg,a[1])
+    let tr=LT.create(c,base,lp,gpu,k,0)
+    let targets=zeros("int64",[k+1,n])-1  # no policy/SFT labels claimed by proof
+    let tape=LT.forward(tr,tokens,targets,ledger,z0)
+    save_tensor(pre+".reference.h.npy",tape.h); save_tensor(pre+".reference.z.npy",tape.z)
+    assert(tape.h==actual_h && tape.z==actual_z,"nonzero history runtime/LT phase parity failed")
+    let wrong=zeros("int32",[n,c.D])
+    for row in 0..n { assign(wrong[row],z0[0]) }
+    let flattened=LT.forward(tr,tokens,targets,wrong,z0)
+    save_tensor(pre+".flattened.h.npy",flattened.h)
+    assert(-(flattened.h[0]==actual_h[0]),"wrong-history control failed to detect lost history")
+    print(format("record{} N{} K{} genuine nonzero history h/z exact; flattened history differs",record,n,k))
+}
+write_file(a[3]+"/reference_complete.txt","nonzero history runtime/LT and flattening control PASS\n")

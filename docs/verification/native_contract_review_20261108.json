@@ -1,0 +1,71 @@
+{
+  "format": "tern-lightweight-contract-review-v1",
+  "date": "2026-11-08",
+  "scope": "Independent small-artifact integrity and schema review; no model/compiler/GPU execution",
+  "fresh_init": {
+    "contract_commit": "d7e65c169180e9e5736e08afd4778ef7ea7e8956",
+    "contract_raw_sha256": "535340f89d798cc9185e2d682d12c32629546775d27888732bffb22a3706d4bf",
+    "writer_commit": "8c469b72c688700226980f62ddba61cf743d92ef",
+    "receipt_raw_sha256": "872039c0ed88f38523b2e8a3ccb1f62634436056e8b02b53a0aed2a5aeed7450",
+    "output_inventory_sha256": "322be0950598b8ac58a878c52e0279aee35dd27b4ad98e918e8c62bffd55e51c",
+    "verified_files": 23,
+    "verified_payload_bytes": 9324,
+    "verified_typed_latent_arrays": 7,
+    "dimensions": [
+      32,
+      70,
+      8
+    ],
+    "trained": false,
+    "compiled_model_rerun": false,
+    "full_model_checked": false,
+    "source_base_bytes_independently_rehashed": false,
+    "outer_admission_enabled": false,
+    "source_inventory_domain": "raw SHA256 of complete canonical relative-name -> size/SHA table; separate from package ID and initial native binding",
+    "owner_validation": {
+      "native_writer_inventory_verified": true,
+      "reference_cpu_forward_identity": true,
+      "reference_nonzero_dw": 1024,
+      "reference_first_u_step": 1,
+      "reference_first_u_flips": 56,
+      "reference_first_u_rms": 3197306,
+      "reference_first_u_nonzero_trits": 56,
+      "source_bytes_unchanged": true,
+      "compiled_model_proof": false,
+      "receipt_pin": "872039c0ed88f38523b2e8a3ccb1f62634436056e8b02b53a0aed2a5aeed7450",
+      "output_inventory_sha256": "322be0950598b8ac58a878c52e0279aee35dd27b4ad98e918e8c62bffd55e51c"
+    },
+    "owner_rejections": {
+      "passed": [
+        "seed",
+        "kmax",
+        "cfg",
+        "cursor",
+        "existing",
+        "history",
+        "clock"
+      ],
+      "scope": "synthetic interpreter controls",
+      "source_bytes_unchanged": true
+    }
+  },
+  "canonical_documents": {
+    "helper_raw_sha256": "d006aa9d8a65a3a954a7d866435691a2ab99c5d4e3967e666cc6a5b8345b33a4",
+    "golden_raw_sha256": "4454e3df1964eaaf8d926e3be49472f191ff455afb1ebc78d58282439f8a6be9",
+    "vectors_checked": 5,
+    "accepted": [
+      "bos_only",
+      "eot_only"
+    ],
+    "rejected": [
+      "both",
+      "empty",
+      "neither"
+    ],
+    "canonical_hex": "0b0000000c00000000000000",
+    "canonical_sha256": "9902a4e06a95184a6e1f1223fcceddebdde6aa197c35f3885ad726b98922431f",
+    "validation": "Executed actual helper function AST in isolation; independently packed uint32-LE bytes and recomputed SHA256"
+  },
+  "quality_promotion": false,
+  "serving_advertised": false
+}

@@ -1,0 +1,337 @@
+{
+ "seeds": {
+  "0": {
+   "rec": {
+    "one_step_30_max_err": {
+     "w": 4.440892098500626e-16,
+     "phi": 8.604228440844963e-16,
+     "H": 7.105427357601002e-15,
+     "dphi": 1.3322676295501878e-15
+    },
+    "tied_ok": true,
+    "n_tied_blocks": 2,
+    "n_blocks": 20,
+    "stream_dim": 522,
+    "fixed_sha256": "757d585ff6f44200493ba4c698507a0f6309767bc2db4118326f05327fcc6fb1",
+    "protected_writable": false,
+    "nan_commit_rejected": true,
+    "theta_size": 20
+   },
+   "fixed_self": {
+    "one_step_30_max_err": {
+     "w": 4.440892098500626e-16,
+     "phi": 1.304512053934559e-15,
+     "H": 4.263256414560601e-14,
+     "dphi": 7.105427357601002e-15
+    },
+    "tied_ok": true,
+    "n_tied_blocks": 1,
+    "n_blocks": 19,
+    "stream_dim": 522,
+    "fixed_sha256": "7b729c4662b5172ff81de5b62f99b0c081f34e8170c6c09dc151575c1f32eaef",
+    "protected_writable": false,
+    "nan_commit_rejected": true,
+    "theta_size": 40
+   },
+   "none": {
+    "one_step_30_max_err": {
+     "w": 8.881784197001252e-16,
+     "phi": 2.220446049250313e-16,
+     "H": 3.552713678800501e-14,
+     "dphi": 0.0
+    },
+    "tied_ok": true,
+    "n_tied_blocks": 1,
+    "n_blocks": 16,
+    "stream_dim": 522,
+    "fixed_sha256": "8c5053db5cdeb2361d8d3184576f742c416778dc1726e5d7f0abf6e821f0b2e6",
+    "protected_writable": false,
+    "nan_commit_rejected": true,
+    "theta_size": 20
+   },
+   "torch_fixture_traj_max_err": 2.970956813896919e-13,
+   "numpy_ref_traj100_max_err": {
+    "rec": 2.1038726316646716e-14,
+    "fixed_self": 1.5487611193520934e-14
+   }
+  },
+  "1": {
+   "rec": {
+    "one_step_30_max_err": {
+     "w": 8.881784197001252e-16,
+     "phi": 1.5459855617905305e-14,
+     "H": 3.552713678800501e-14,
+     "dphi": 5.684341886080802e-14
+    },
+    "tied_ok": true,
+    "n_tied_blocks": 2,
+    "n_blocks": 20,
+    "stream_dim": 522,
+    "fixed_sha256": "757d585ff6f44200493ba4c698507a0f6309767bc2db4118326f05327fcc6fb1",
+    "protected_writable": false,
+    "nan_commit_rejected": true,
+    "theta_size": 20
+   },
+   "fixed_self": {
+    "one_step_30_max_err": {
+     "w": 2.220446049250313e-16,
+     "phi": 6.106226635438361e-16,
+     "H": 7.105427357601002e-15,
+     "dphi": 5.329070518200751e-15
+    },
+    "tied_ok": true,
+    "n_tied_blocks": 1,
+    "n_blocks": 19,
+    "stream_dim": 522,
+    "fixed_sha256": "7b729c4662b5172ff81de5b62f99b0c081f34e8170c6c09dc151575c1f32eaef",
+    "protected_writable": false,
+    "nan_commit_rejected": true,
+    "theta_size": 40
+   },
+   "none": {
+    "one_step_30_max_err": {
+     "w": 2.220446049250313e-16,
+     "phi": 2.220446049250313e-16,
+     "H": 7.105427357601002e-15,
+     "dphi": 0.0
+    },
+    "tied_ok": true,
+    "n_tied_blocks": 1,
+    "n_blocks": 16,
+    "stream_dim": 522,
+    "fixed_sha256": "8c5053db5cdeb2361d8d3184576f742c416778dc1726e5d7f0abf6e821f0b2e6",
+    "protected_writable": false,
+    "nan_commit_rejected": true,
+    "theta_size": 20
+   },
+   "torch_fixture_traj_max_err": 6.708522626297508e-14,
+   "numpy_ref_traj100_max_err": {
+    "rec": 1.7930101847696278e-14,
+    "fixed_self": 1.8783585797876867e-14
+   }
+  },
+  "2": {
+   "rec": {
+    "one_step_30_max_err": {
+     "w": 4.440892098500626e-16,
+     "phi": 2.463307335887066e-15,
+     "H": 2.842170943040401e-14,
+     "dphi": 8.881784197001252e-15
+    },
+    "tied_ok": true,
+    "n_tied_blocks": 2,
+    "n_blocks": 20,
+    "stream_dim": 522,
+    "fixed_sha256": "757d585ff6f44200493ba4c698507a0f6309767bc2db4118326f05327fcc6fb1",
+    "protected_writable": false,
+    "nan_commit_rejected": true,
+    "theta_size": 20
+   },
+   "fixed_self": {
+    "one_step_30_max_err": {
+     "w": 4.440892098500626e-16,
+     "phi": 1.3830950273963083e-14,
+     "H": 5.684341886080802e-14,
+     "dphi": 1.2789769243681803e-13
+    },
+    "tied_ok": true,
+    "n_tied_blocks": 1,
+    "n_blocks": 19,
+    "stream_dim": 522,
+    "fixed_sha256": "7b729c4662b5172ff81de5b62f99b0c081f34e8170c6c09dc151575c1f32eaef",
+    "protected_writable": false,
+    "nan_commit_rejected": true,
+    "theta_size": 40
+   },
+   "none": {
+    "one_step_30_max_err": {
+     "w": 2.220446049250313e-16,
+     "phi": 2.220446049250313e-16,
+     "H": 7.105427357601002e-15,
+     "dphi": 0.0
+    },
+    "tied_ok": true,
+    "n_tied_blocks": 1,
+    "n_blocks": 16,
+    "stream_dim": 522,
+    "fixed_sha256": "8c5053db5cdeb2361d8d3184576f742c416778dc1726e5d7f0abf6e821f0b2e6",
+    "protected_writable": false,
+    "nan_commit_rejected": true,
+    "theta_size": 20
+   },
+   "torch_fixture_traj_max_err": 1.156852391659413e-13,
+   "numpy_ref_traj100_max_err": {
+    "rec": 1.912359159916832e-14,
+    "fixed_self": 1.8637869025894815e-14
+   }
+  },
+  "3": {
+   "rec": {
+    "one_step_30_max_err": {
+     "w": 4.440892098500626e-16,
+     "phi": 1.2975731600306517e-15,
+     "H": 1.4210854715202004e-14,
+     "dphi": 2.1316282072803006e-14
+    },
+    "tied_ok": true,
+    "n_tied_blocks": 2,
+    "n_blocks": 20,
+    "stream_dim": 522,
+    "fixed_sha256": "757d585ff6f44200493ba4c698507a0f6309767bc2db4118326f05327fcc6fb1",
+    "protected_writable": false,
+    "nan_commit_rejected": true,
+    "theta_size": 20
+   },
+   "fixed_self": {
+    "one_step_30_max_err": {
+     "w": 2.220446049250313e-16,
+     "phi": 4.468647674116255e-15,
+     "H": 4.440892098500626e-15,
+     "dphi": 6.661338147750939e-16
+    },
+    "tied_ok": true,
+    "n_tied_blocks": 1,
+    "n_blocks": 19,
+    "stream_dim": 522,
+    "fixed_sha256": "7b729c4662b5172ff81de5b62f99b0c081f34e8170c6c09dc151575c1f32eaef",
+    "protected_writable": false,
+    "nan_commit_rejected": true,
+    "theta_size": 40
+   },
+   "none": {
+    "one_step_30_max_err": {
+     "w": 2.220446049250313e-16,
+     "phi": 2.220446049250313e-16,
+     "H": 1.4210854715202004e-14,
+     "dphi": 0.0
+    },
+    "tied_ok": true,
+    "n_tied_blocks": 1,
+    "n_blocks": 16,
+    "stream_dim": 522,
+    "fixed_sha256": "8c5053db5cdeb2361d8d3184576f742c416778dc1726e5d7f0abf6e821f0b2e6",
+    "protected_writable": false,
+    "nan_commit_rejected": true,
+    "theta_size": 20
+   },
+   "torch_fixture_traj_max_err": 4.048983370807946e-13,
+   "numpy_ref_traj100_max_err": {
+    "rec": 1.3433698597964394e-14,
+    "fixed_self": 1.1213252548714081e-14
+   }
+  },
+  "4": {
+   "rec": {
+    "one_step_30_max_err": {
+     "w": 2.220446049250313e-16,
+     "phi": 3.608224830031759e-16,
+     "H": 1.4210854715202004e-14,
+     "dphi": 1.7763568394002505e-15
+    },
+    "tied_ok": true,
+    "n_tied_blocks": 2,
+    "n_blocks": 20,
+    "stream_dim": 522,
+    "fixed_sha256": "757d585ff6f44200493ba4c698507a0f6309767bc2db4118326f05327fcc6fb1",
+    "protected_writable": false,
+    "nan_commit_rejected": true,
+    "theta_size": 20
+   },
+   "fixed_self": {
+    "one_step_30_max_err": {
+     "w": 2.220446049250313e-16,
+     "phi": 6.036837696399289e-16,
+     "H": 1.4210854715202004e-14,
+     "dphi": 5.329070518200751e-15
+    },
+    "tied_ok": true,
+    "n_tied_blocks": 1,
+    "n_blocks": 19,
+    "stream_dim": 522,
+    "fixed_sha256": "7b729c4662b5172ff81de5b62f99b0c081f34e8170c6c09dc151575c1f32eaef",
+    "protected_writable": false,
+    "nan_commit_rejected": true,
+    "theta_size": 40
+   },
+   "none": {
+    "one_step_30_max_err": {
+     "w": 4.440892098500626e-16,
+     "phi": 2.220446049250313e-16,
+     "H": 2.1316282072803006e-14,
+     "dphi": 0.0
+    },
+    "tied_ok": true,
+    "n_tied_blocks": 1,
+    "n_blocks": 16,
+    "stream_dim": 522,
+    "fixed_sha256": "8c5053db5cdeb2361d8d3184576f742c416778dc1726e5d7f0abf6e821f0b2e6",
+    "protected_writable": false,
+    "nan_commit_rejected": true,
+    "theta_size": 20
+   },
+   "torch_fixture_traj_max_err": 1.829647544582258e-13,
+   "numpy_ref_traj100_max_err": {
+    "rec": 4.463096558993129e-14,
+    "fixed_self": 1.8096635301390052e-14
+   }
+  }
+ },
+ "audit": {
+  "circuit_forbidden_hits": [],
+  "run": {
+   "binops": [
+    "Add",
+    "MatMult",
+    "Mult"
+   ],
+   "calls": [
+    "np.maximum"
+   ]
+  },
+  "commit": {
+   "binops": [],
+   "calls": [
+    "np.copyto",
+    "np.isfinite",
+    "np.isfinite(theta_new).all"
+   ]
+  },
+  "evaluate_imports": [
+   "Adam",
+   "Circuit",
+   "FLOPS_PER_UPDATE",
+   "NLMS",
+   "SGD",
+   "baselines",
+   "circuit_macs",
+   "circuit_rst",
+   "compile_rst",
+   "json",
+   "numpy",
+   "ols",
+   "os",
+   "platform",
+   "sys",
+   "tasks",
+   "time"
+  ],
+  "evaluate_direct_theta_assignments": [],
+  "ExtAdam_constructions": [
+   "ExtAdam(len(PH['pre']), best['ext_adam_phi'], pmax)",
+   "ExtAdam(len(PH['pre']), g, pmax)",
+   "auc1(run_online(C('none_pre'), t, ext=ExtAdam(len(PH['pre']), g, pmax)))",
+   "float(np.mean([auc1(run_online(C('none_pre'), t, ext=ExtAdam(len(PH['pre']), g, pmax))) for t in tune]))",
+   "np.mean([auc1(run_online(C('none_pre'), t, ext=ExtAdam(len(PH['pre']), g, pmax))) for t in tune])",
+   "run_online(C('none_pre'), t, ext=ExtAdam(len(PH['pre']), best['ext_adam_phi'], pmax))",
+   "run_online(C('none_pre'), t, ext=ExtAdam(len(PH['pre']), g, pmax))",
+   "timed('external_adam_phi_pretrained', lambda t: run_online(C('none_pre'), t, ext=ExtAdam(len(PH['pre']), best['ext_adam_phi'], pmax)))"
+  ],
+  "checks": {
+   "run_allowlisted": true,
+   "commit_copy_only": true,
+   "circuit_no_forbidden": true,
+   "evaluate_no_torch_or_reference": true,
+   "no_direct_theta_assignment_in_evaluate": true
+  }
+ }
+}

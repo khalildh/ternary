@@ -1,0 +1,11 @@
+# Run through Python Tern interpreter with TERN_NO_GPU=1, never native launch.
+import skill_runtime as S
+let a=args()
+let engine=S.load(a[0])
+let inputs=load_tensor(a[1],"int64",2)
+let outputs=zeros("int64",[shape(inputs)[0],len(engine.output)])
+for i in 0..shape(inputs)[0] {
+    let result=S.step(engine,0,i,inputs[i])
+    for j in 0..len(engine.output) { outputs[i][j]=result[j] }
+}
+save_tensor(a[2],outputs)

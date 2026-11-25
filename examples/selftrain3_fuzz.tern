@@ -1,0 +1,150 @@
+# The split, fuzzer v3, tool and serializer of the verified self-training loop, step 2c (docs/verified_selftrain.md
+# "Step 2c: a loop that learns"; tfs/selftrain3_spec.py is the Python spec, and the ReGLU circuit tfs/selftrain3.py
+# computes the same in gates). A second, independent reference: tests/test_selftrain3.py checks its output against
+# the spec.
+#
+#   uv run python -m tern examples/selftrain3_fuzz.tern N KIND INST COUNT   # the windows of ticks 0..COUNT-1
+#
+# Tasks: a OP b, a, b in 0..N-1, add, or sub with a >= b. Split: tasks ranked by SHA-256 of
+# "selftrain-v3-split:N:a:op:b"; the first nd = round(0.15 n) are dev, the next nd sealed, the rest TRAIN.
+# Fuzzer v3: u = lowbias32(prng_key(FUZZ_SEED, n + INST 2^20)) (32 bits); the task TRAIN[u mod |TRAIN|].
+# Formats (KIND): digits 0..9, ADD = 10, SUB = 11, least significant digit first, d = digits of N - 1;
+#   col   [OP, a0, b0, r0, a1, b1, r1, ..., r_d]
+#   colc  [OP, a0, b0, r0, c0, a1, b1, r1, c1, ...], c_i the column's carry (borrow for sub)
+#   colx  colc with X(op, c) = 10 + op + 2 c in place of each carry c
+#   colr  colx with the result digits as tokens 14 + r_i
+# One line per tick: "n a op b r | tok... | tgt..." (tok = seq without its last token, tgt = seq without its first).
+
+import sha256
+
+let FUZZ_VERSION = 3
+let FUZZ_SEED = 1579121169 + FUZZ_VERSION * 4294967296     # 0x5E1F7A11 + (version << 32)
+
+# floor(a / b) for a >= 0, b > 0 (tern's `/` rounds to nearest)
+fn fdiv(a: int, b: int) -> int {
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+
+# x * c mod 2^32 for 0 <= x, c < 2^32, in 16-bit halves (within the 40-trit range)
+fn mul32(x: int, c: int) -> int {
+    let lo = bit_and(x, 65535)
+    let hi = bit_shr(x, 16)
+    return bit_and(lo * c + bit_shl(bit_and(hi * c, 65535), 16), 4294967295)
+}
+
+fn lowbias32(x: int) -> int {
+    let y = bit_xor(x, bit_shr(x, 16))
+    y = mul32(y, 2146121005)
+    y = bit_xor(y, bit_shr(y, 15))
+    y = mul32(y, 2221713035)
+    return bit_xor(y, bit_shr(y, 16))
+}
+
+fn prng_key(seed: int, ctr: int) -> int {
+    let lo = bit_and(seed, 4294967295)
+    return bit_xor(lowbias32(bit_xor(lo, lowbias32(bit_and(ctr, 4294967295)))), bit_and(bit_shr(seed, 32), 4294967295))
+}
+
+# the tool: calc's a OP b (op 0 add, 1 sub)
+fn calc(a: int, op: int, b: int) -> int {
+    if op == 1 { return a - b }
+    return a + b
+}
+
+# digit i of x >= 0 (least significant first)
+fn digit(x: int, i: int) -> int {
+    let p = 1
+    for k in 0..i { p = p * 10 }
+    let q = fdiv(x, p)
+    return q - 10 * fdiv(q, 10)
+}
+
+fn ndigits(x: int) -> int {
+    let d = 1
+    let p = 10
+    while x >= p {
+        d = d + 1
+        p = p * 10
+    }
+    return d
+}
+
+fn sequence(kind: str, d: int, a: int, op: int, b: int, r: int) -> list[int] {
+    let s = [10 + op]
+    let c = 0
+    for i in 0..d {
+        let x = digit(a, i)
+        let y = digit(b, i)
+        let z = digit(r, i)
+        push(s, x)
+        push(s, y)
+        if kind == "colr" { push(s, 14 + z) } else { push(s, z) }
+        if kind != "col" {
+            let v = x + y + c - z
+            if op == 1 { v = z - x + y + c }
+            c = 0
+            if v == 10 { c = 1 }
+            if kind == "colc" { push(s, c) } else { push(s, 10 + op + 2 * c) }
+        }
+    }
+    if kind == "col" { push(s, digit(r, d)) }
+    return s
+}
+
+fn join(xs: list[int], lo: int, hi: int) -> str {
+    let out = ""
+    for i in lo..hi {
+        if i > lo { out = out + " " }
+        out = out + format("{}", xs[i])
+    }
+    return out
+}
+
+let av = args()
+let N = parse_int(av[0])
+let kind = av[1]
+let inst = parse_int(av[2])
+let n_ticks = parse_int(av[3])
+let d = ndigits(N - 1)
+
+# the split: "hex a op b" strings sort by their hash (64 hex digits, unique), then the rank order's tail is TRAIN
+let keyed = []
+for op in 0..2 {
+    for a in 0..N {
+        for b in 0..N {
+            if op == 0 || a >= b {
+                let h = sha256.hex(format("selftrain-v3-split:{}:{}:{}:{}", N, a, op, b))
+                push(keyed, format("{} {} {} {}", h, a, op, b))
+            }
+        }
+    }
+}
+sort(keyed)
+let n_all = len(keyed)
+let nd = fdiv(15 * n_all + 50, 100)
+let ta = []
+let to = []
+let tb = []
+for i in 2 * nd..n_all {
+    let f = split(keyed[i], " ")
+    push(ta, parse_int(f[1]))
+    push(to, parse_int(f[2]))
+    push(tb, parse_int(f[3]))
+}
+let nt = len(ta)
+
+for n in 0..n_ticks {
+    let key = prng_key(FUZZ_SEED, n + inst * 1048576)
+    let u = lowbias32(bit_and(key, 4294967295))
+    let j = u - nt * fdiv(u, nt)
+    let a = ta[j]
+    let op = to[j]
+    let b = tb[j]
+    let r = calc(a, op, b)
+    if r < 0 || r > 2 * N - 2 { print("error: the answer is out of range") }
+    let s = sequence(kind, d, a, op, b, r)
+    let m = len(s)
+    print(format("{} {} {} {} {} | {} | {}", n, a, op, b, r, join(s, 0, m - 1), join(s, 1, m)))
+}

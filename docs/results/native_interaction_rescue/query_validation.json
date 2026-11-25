@@ -1,0 +1,1348 @@
+{
+  "query_checks": [
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": null,
+        "direction": "factorial"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "B",
+        "candidate": null,
+        "direction": "factorial"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "C",
+        "candidate": null,
+        "direction": "factorial"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "BC",
+        "candidate": null,
+        "direction": "factorial"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "BC",
+        "candidate": "attended",
+        "direction": "rescue"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "attended",
+        "direction": "reproduce"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "attended",
+        "direction": "sham"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "BC",
+        "candidate": "quant",
+        "direction": "rescue"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "quant",
+        "direction": "reproduce"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "quant",
+        "direction": "sham"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "BC",
+        "candidate": "projected",
+        "direction": "rescue"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "projected",
+        "direction": "reproduce"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "projected",
+        "direction": "sham"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "BC",
+        "candidate": "residual",
+        "direction": "rescue"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "residual",
+        "direction": "reproduce"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "residual",
+        "direction": "sham"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "BC",
+        "candidate": "norm",
+        "direction": "rescue"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "norm",
+        "direction": "reproduce"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "norm",
+        "direction": "sham"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "BC",
+        "candidate": "ffn_input",
+        "direction": "rescue"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "ffn_input",
+        "direction": "reproduce"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "ffn_input",
+        "direction": "sham"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "BC",
+        "candidate": "ffn_codes",
+        "direction": "rescue"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "ffn_codes",
+        "direction": "reproduce"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "ffn_codes",
+        "direction": "sham"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "BC",
+        "candidate": "block",
+        "direction": "rescue"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "block",
+        "direction": "reproduce"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "block",
+        "direction": "sham"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "BC",
+        "candidate": "qmax",
+        "direction": "rescue"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "qmax",
+        "direction": "reproduce"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": false,
+      "domain_violation": {
+        "operation": "round32",
+        "input_max": 1632229668182,
+        "exclusive_bound": 1099511627776
+      }
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "qmax",
+        "direction": "sham"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "BC",
+        "candidate": "qcodes",
+        "direction": "rescue"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "qcodes",
+        "direction": "reproduce"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "qcodes",
+        "direction": "sham"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "BC",
+        "candidate": "qscale",
+        "direction": "rescue"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "qscale",
+        "direction": "reproduce"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "qscale",
+        "direction": "sham"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": null,
+        "direction": "factorial"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "B",
+        "candidate": null,
+        "direction": "factorial"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "C",
+        "candidate": null,
+        "direction": "factorial"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "BC",
+        "candidate": null,
+        "direction": "factorial"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "BC",
+        "candidate": "attended",
+        "direction": "rescue"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "attended",
+        "direction": "reproduce"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "attended",
+        "direction": "sham"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "BC",
+        "candidate": "quant",
+        "direction": "rescue"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "quant",
+        "direction": "reproduce"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "quant",
+        "direction": "sham"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "BC",
+        "candidate": "projected",
+        "direction": "rescue"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "projected",
+        "direction": "reproduce"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "projected",
+        "direction": "sham"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "BC",
+        "candidate": "residual",
+        "direction": "rescue"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "residual",
+        "direction": "reproduce"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "residual",
+        "direction": "sham"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "BC",
+        "candidate": "norm",
+        "direction": "rescue"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "norm",
+        "direction": "reproduce"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "norm",
+        "direction": "sham"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "BC",
+        "candidate": "ffn_input",
+        "direction": "rescue"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "ffn_input",
+        "direction": "reproduce"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "ffn_input",
+        "direction": "sham"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "BC",
+        "candidate": "ffn_codes",
+        "direction": "rescue"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "ffn_codes",
+        "direction": "reproduce"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "ffn_codes",
+        "direction": "sham"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "BC",
+        "candidate": "block",
+        "direction": "rescue"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "block",
+        "direction": "reproduce"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "block",
+        "direction": "sham"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "BC",
+        "candidate": "qmax",
+        "direction": "rescue"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "qmax",
+        "direction": "reproduce"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": false,
+      "domain_violation": {
+        "operation": "round32",
+        "input_max": 1378626548330,
+        "exclusive_bound": 1099511627776
+      }
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "qmax",
+        "direction": "sham"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "BC",
+        "candidate": "qcodes",
+        "direction": "rescue"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "qcodes",
+        "direction": "reproduce"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "qcodes",
+        "direction": "sham"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "BC",
+        "candidate": "qscale",
+        "direction": "rescue"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "qscale",
+        "direction": "reproduce"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "experiment": {
+        "condition": "N",
+        "candidate": "qscale",
+        "direction": "sham"
+      },
+      "raw_scalars": 171752,
+      "internal_values": 875,
+      "native_lowered_exact": true,
+      "structured_exact": true,
+      "domain_violation": null
+    }
+  ],
+  "raw_scalars": 12709648,
+  "all_native_lowered_exact": true,
+  "structured_domain_failures": 2,
+  "meaning": "Independent structured operations, lowered executor, and generated native C; full outputs checked at each intervention tick, plus bounded native SSA cells against lowered bank."
+}

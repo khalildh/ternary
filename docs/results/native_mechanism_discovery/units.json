@@ -1,0 +1,5550 @@
+{
+  "delegate": [
+    {
+      "component": "actor.control",
+      "phase": 0,
+      "source_branches": 210,
+      "different_predicates": 0
+    },
+    {
+      "component": "actor.control",
+      "phase": 1,
+      "source_branches": 210,
+      "different_predicates": 0
+    },
+    {
+      "component": "actor.control",
+      "phase": 2,
+      "source_branches": 210,
+      "different_predicates": 0
+    },
+    {
+      "component": "actor.control",
+      "phase": 3,
+      "source_branches": 210,
+      "different_predicates": 0
+    },
+    {
+      "component": "actor.control",
+      "phase": 4,
+      "source_branches": 210,
+      "different_predicates": 0
+    },
+    {
+      "component": "actor.control",
+      "phase": 5,
+      "source_branches": 210,
+      "different_predicates": 0
+    },
+    {
+      "component": "actor.control_read",
+      "phase": 0,
+      "source_branches": 49,
+      "different_predicates": 0
+    },
+    {
+      "component": "actor.control_read",
+      "phase": 1,
+      "source_branches": 49,
+      "different_predicates": 0
+    },
+    {
+      "component": "actor.control_read",
+      "phase": 2,
+      "source_branches": 49,
+      "different_predicates": 0
+    },
+    {
+      "component": "actor.control_read",
+      "phase": 3,
+      "source_branches": 49,
+      "different_predicates": 0
+    },
+    {
+      "component": "actor.control_read",
+      "phase": 4,
+      "source_branches": 49,
+      "different_predicates": 0
+    },
+    {
+      "component": "actor.control_read",
+      "phase": 5,
+      "source_branches": 49,
+      "different_predicates": 0
+    },
+    {
+      "component": "attn.dots",
+      "phase": 0,
+      "source_branches": 64000,
+      "different_predicates": 8635
+    },
+    {
+      "component": "attn.dots",
+      "phase": 1,
+      "source_branches": 64000,
+      "different_predicates": 8635
+    },
+    {
+      "component": "attn.dots",
+      "phase": 2,
+      "source_branches": 64000,
+      "different_predicates": 12359
+    },
+    {
+      "component": "attn.dots",
+      "phase": 3,
+      "source_branches": 64000,
+      "different_predicates": 19588
+    },
+    {
+      "component": "attn.dots",
+      "phase": 4,
+      "source_branches": 64000,
+      "different_predicates": 23188
+    },
+    {
+      "component": "attn.dots",
+      "phase": 5,
+      "source_branches": 64000,
+      "different_predicates": 8635
+    },
+    {
+      "component": "attn.mask",
+      "phase": 0,
+      "source_branches": 1280,
+      "different_predicates": 0
+    },
+    {
+      "component": "attn.mask",
+      "phase": 1,
+      "source_branches": 1280,
+      "different_predicates": 0
+    },
+    {
+      "component": "attn.mask",
+      "phase": 2,
+      "source_branches": 1280,
+      "different_predicates": 0
+    },
+    {
+      "component": "attn.mask",
+      "phase": 3,
+      "source_branches": 1280,
+      "different_predicates": 0
+    },
+    {
+      "component": "attn.mask",
+      "phase": 4,
+      "source_branches": 1280,
+      "different_predicates": 0
+    },
+    {
+      "component": "attn.mask",
+      "phase": 5,
+      "source_branches": 1280,
+      "different_predicates": 0
+    },
+    {
+      "component": "attn.mix",
+      "phase": 0,
+      "source_branches": 134528,
+      "different_predicates": 75418
+    },
+    {
+      "component": "attn.mix",
+      "phase": 1,
+      "source_branches": 134528,
+      "different_predicates": 61945
+    },
+    {
+      "component": "attn.mix",
+      "phase": 2,
+      "source_branches": 134528,
+      "different_predicates": 81224
+    },
+    {
+      "component": "attn.mix",
+      "phase": 3,
+      "source_branches": 134528,
+      "different_predicates": 86441
+    },
+    {
+      "component": "attn.mix",
+      "phase": 4,
+      "source_branches": 134528,
+      "different_predicates": 83130
+    },
+    {
+      "component": "attn.mix",
+      "phase": 5,
+      "source_branches": 134528,
+      "different_predicates": 75418
+    },
+    {
+      "component": "attn.norm",
+      "phase": 0,
+      "source_branches": 135628,
+      "different_predicates": 314093
+    },
+    {
+      "component": "attn.norm",
+      "phase": 1,
+      "source_branches": 135628,
+      "different_predicates": 84159
+    },
+    {
+      "component": "attn.norm",
+      "phase": 2,
+      "source_branches": 135628,
+      "different_predicates": 277290
+    },
+    {
+      "component": "attn.norm",
+      "phase": 3,
+      "source_branches": 135628,
+      "different_predicates": 304316
+    },
+    {
+      "component": "attn.norm",
+      "phase": 4,
+      "source_branches": 135628,
+      "different_predicates": 308053
+    },
+    {
+      "component": "attn.norm",
+      "phase": 5,
+      "source_branches": 135628,
+      "different_predicates": 314093
+    },
+    {
+      "component": "attn.o",
+      "phase": 0,
+      "source_branches": 168320,
+      "different_predicates": 128221
+    },
+    {
+      "component": "attn.o",
+      "phase": 1,
+      "source_branches": 168320,
+      "different_predicates": 107906
+    },
+    {
+      "component": "attn.o",
+      "phase": 2,
+      "source_branches": 168320,
+      "different_predicates": 129709
+    },
+    {
+      "component": "attn.o",
+      "phase": 3,
+      "source_branches": 168320,
+      "different_predicates": 119861
+    },
+    {
+      "component": "attn.o",
+      "phase": 4,
+      "source_branches": 168320,
+      "different_predicates": 119722
+    },
+    {
+      "component": "attn.o",
+      "phase": 5,
+      "source_branches": 168320,
+      "different_predicates": 128221
+    },
+    {
+      "component": "attn.qkv",
+      "phase": 0,
+      "source_branches": 489600,
+      "different_predicates": 324917
+    },
+    {
+      "component": "attn.qkv",
+      "phase": 1,
+      "source_branches": 489600,
+      "different_predicates": 113844
+    },
+    {
+      "component": "attn.qkv",
+      "phase": 2,
+      "source_branches": 489600,
+      "different_predicates": 298897
+    },
+    {
+      "component": "attn.qkv",
+      "phase": 3,
+      "source_branches": 489600,
+      "different_predicates": 308705
+    },
+    {
+      "component": "attn.qkv",
+      "phase": 4,
+      "source_branches": 489600,
+      "different_predicates": 312789
+    },
+    {
+      "component": "attn.qkv",
+      "phase": 5,
+      "source_branches": 489600,
+      "different_predicates": 324917
+    },
+    {
+      "component": "attn.quant",
+      "phase": 0,
+      "source_branches": 13459,
+      "different_predicates": 35455
+    },
+    {
+      "component": "attn.quant",
+      "phase": 1,
+      "source_branches": 13459,
+      "different_predicates": 24318
+    },
+    {
+      "component": "attn.quant",
+      "phase": 2,
+      "source_branches": 13459,
+      "different_predicates": 37991
+    },
+    {
+      "component": "attn.quant",
+      "phase": 3,
+      "source_branches": 13459,
+      "different_predicates": 37451
+    },
+    {
+      "component": "attn.quant",
+      "phase": 4,
+      "source_branches": 13459,
+      "different_predicates": 36013
+    },
+    {
+      "component": "attn.quant",
+      "phase": 5,
+      "source_branches": 13459,
+      "different_predicates": 35455
+    },
+    {
+      "component": "attn.residual",
+      "phase": 0,
+      "source_branches": 896,
+      "different_predicates": 0
+    },
+    {
+      "component": "attn.residual",
+      "phase": 1,
+      "source_branches": 896,
+      "different_predicates": 0
+    },
+    {
+      "component": "attn.residual",
+      "phase": 2,
+      "source_branches": 896,
+      "different_predicates": 0
+    },
+    {
+      "component": "attn.residual",
+      "phase": 3,
+      "source_branches": 896,
+      "different_predicates": 0
+    },
+    {
+      "component": "attn.residual",
+      "phase": 4,
+      "source_branches": 896,
+      "different_predicates": 0
+    },
+    {
+      "component": "attn.residual",
+      "phase": 5,
+      "source_branches": 896,
+      "different_predicates": 0
+    },
+    {
+      "component": "attn.rope_k",
+      "phase": 0,
+      "source_branches": 74287,
+      "different_predicates": 49696
+    },
+    {
+      "component": "attn.rope_k",
+      "phase": 1,
+      "source_branches": 74287,
+      "different_predicates": 17407
+    },
+    {
+      "component": "attn.rope_k",
+      "phase": 2,
+      "source_branches": 74287,
+      "different_predicates": 44735
+    },
+    {
+      "component": "attn.rope_k",
+      "phase": 3,
+      "source_branches": 74287,
+      "different_predicates": 47250
+    },
+    {
+      "component": "attn.rope_k",
+      "phase": 4,
+      "source_branches": 74287,
+      "different_predicates": 48371
+    },
+    {
+      "component": "attn.rope_k",
+      "phase": 5,
+      "source_branches": 74287,
+      "different_predicates": 49696
+    },
+    {
+      "component": "attn.rope_q",
+      "phase": 0,
+      "source_branches": 74287,
+      "different_predicates": 49787
+    },
+    {
+      "component": "attn.rope_q",
+      "phase": 1,
+      "source_branches": 74287,
+      "different_predicates": 17362
+    },
+    {
+      "component": "attn.rope_q",
+      "phase": 2,
+      "source_branches": 74287,
+      "different_predicates": 43929
+    },
+    {
+      "component": "attn.rope_q",
+      "phase": 3,
+      "source_branches": 74287,
+      "different_predicates": 47613
+    },
+    {
+      "component": "attn.rope_q",
+      "phase": 4,
+      "source_branches": 74287,
+      "different_predicates": 47009
+    },
+    {
+      "component": "attn.rope_q",
+      "phase": 5,
+      "source_branches": 74287,
+      "different_predicates": 49787
+    },
+    {
+      "component": "attn.scores",
+      "phase": 0,
+      "source_branches": 278400,
+      "different_predicates": 35888
+    },
+    {
+      "component": "attn.scores",
+      "phase": 1,
+      "source_branches": 278400,
+      "different_predicates": 18822
+    },
+    {
+      "component": "attn.scores",
+      "phase": 2,
+      "source_branches": 278400,
+      "different_predicates": 35844
+    },
+    {
+      "component": "attn.scores",
+      "phase": 3,
+      "source_branches": 278400,
+      "different_predicates": 34370
+    },
+    {
+      "component": "attn.scores",
+      "phase": 4,
+      "source_branches": 278400,
+      "different_predicates": 35682
+    },
+    {
+      "component": "attn.scores",
+      "phase": 5,
+      "source_branches": 278400,
+      "different_predicates": 35888
+    },
+    {
+      "component": "attn.softmax",
+      "phase": 0,
+      "source_branches": 2256676,
+      "different_predicates": 207435
+    },
+    {
+      "component": "attn.softmax",
+      "phase": 1,
+      "source_branches": 2256676,
+      "different_predicates": 120287
+    },
+    {
+      "component": "attn.softmax",
+      "phase": 2,
+      "source_branches": 2256676,
+      "different_predicates": 184552
+    },
+    {
+      "component": "attn.softmax",
+      "phase": 3,
+      "source_branches": 2256676,
+      "different_predicates": 213744
+    },
+    {
+      "component": "attn.softmax",
+      "phase": 4,
+      "source_branches": 2256676,
+      "different_predicates": 211263
+    },
+    {
+      "component": "attn.softmax",
+      "phase": 5,
+      "source_branches": 2256676,
+      "different_predicates": 207435
+    },
+    {
+      "component": "cache.address",
+      "phase": 0,
+      "source_branches": 1920,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.address",
+      "phase": 1,
+      "source_branches": 1920,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.address",
+      "phase": 2,
+      "source_branches": 1920,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.address",
+      "phase": 3,
+      "source_branches": 1920,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.address",
+      "phase": 4,
+      "source_branches": 1920,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.address",
+      "phase": 5,
+      "source_branches": 1920,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.read.KS",
+      "phase": 0,
+      "source_branches": 8320,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.read.KS",
+      "phase": 1,
+      "source_branches": 8320,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.read.KS",
+      "phase": 2,
+      "source_branches": 8320,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.read.KS",
+      "phase": 3,
+      "source_branches": 8320,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.read.KS",
+      "phase": 4,
+      "source_branches": 8320,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.read.KS",
+      "phase": 5,
+      "source_branches": 8320,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.read.KT",
+      "phase": 0,
+      "source_branches": 266240,
+      "different_predicates": 63770
+    },
+    {
+      "component": "cache.read.KT",
+      "phase": 1,
+      "source_branches": 266240,
+      "different_predicates": 59846
+    },
+    {
+      "component": "cache.read.KT",
+      "phase": 2,
+      "source_branches": 266240,
+      "different_predicates": 60704
+    },
+    {
+      "component": "cache.read.KT",
+      "phase": 3,
+      "source_branches": 266240,
+      "different_predicates": 62140
+    },
+    {
+      "component": "cache.read.KT",
+      "phase": 4,
+      "source_branches": 266240,
+      "different_predicates": 63770
+    },
+    {
+      "component": "cache.read.KT",
+      "phase": 5,
+      "source_branches": 266240,
+      "different_predicates": 63770
+    },
+    {
+      "component": "cache.read.VS",
+      "phase": 0,
+      "source_branches": 8320,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.read.VS",
+      "phase": 1,
+      "source_branches": 8320,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.read.VS",
+      "phase": 2,
+      "source_branches": 8320,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.read.VS",
+      "phase": 3,
+      "source_branches": 8320,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.read.VS",
+      "phase": 4,
+      "source_branches": 8320,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.read.VS",
+      "phase": 5,
+      "source_branches": 8320,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.read.VT",
+      "phase": 0,
+      "source_branches": 266240,
+      "different_predicates": 84736
+    },
+    {
+      "component": "cache.read.VT",
+      "phase": 1,
+      "source_branches": 266240,
+      "different_predicates": 79503
+    },
+    {
+      "component": "cache.read.VT",
+      "phase": 2,
+      "source_branches": 266240,
+      "different_predicates": 81168
+    },
+    {
+      "component": "cache.read.VT",
+      "phase": 3,
+      "source_branches": 266240,
+      "different_predicates": 83079
+    },
+    {
+      "component": "cache.read.VT",
+      "phase": 4,
+      "source_branches": 266240,
+      "different_predicates": 84736
+    },
+    {
+      "component": "cache.read.VT",
+      "phase": 5,
+      "source_branches": 266240,
+      "different_predicates": 84736
+    },
+    {
+      "component": "cache.write.KS",
+      "phase": 0,
+      "source_branches": 13916,
+      "different_predicates": 2582
+    },
+    {
+      "component": "cache.write.KS",
+      "phase": 1,
+      "source_branches": 13916,
+      "different_predicates": 1171
+    },
+    {
+      "component": "cache.write.KS",
+      "phase": 2,
+      "source_branches": 13916,
+      "different_predicates": 1322
+    },
+    {
+      "component": "cache.write.KS",
+      "phase": 3,
+      "source_branches": 13916,
+      "different_predicates": 1914
+    },
+    {
+      "component": "cache.write.KS",
+      "phase": 4,
+      "source_branches": 13916,
+      "different_predicates": 1908
+    },
+    {
+      "component": "cache.write.KS",
+      "phase": 5,
+      "source_branches": 13916,
+      "different_predicates": 2582
+    },
+    {
+      "component": "cache.write.KT",
+      "phase": 0,
+      "source_branches": 469888,
+      "different_predicates": 996153
+    },
+    {
+      "component": "cache.write.KT",
+      "phase": 1,
+      "source_branches": 469888,
+      "different_predicates": 346435
+    },
+    {
+      "component": "cache.write.KT",
+      "phase": 2,
+      "source_branches": 469888,
+      "different_predicates": 570156
+    },
+    {
+      "component": "cache.write.KT",
+      "phase": 3,
+      "source_branches": 469888,
+      "different_predicates": 922748
+    },
+    {
+      "component": "cache.write.KT",
+      "phase": 4,
+      "source_branches": 469888,
+      "different_predicates": 1042807
+    },
+    {
+      "component": "cache.write.KT",
+      "phase": 5,
+      "source_branches": 469888,
+      "different_predicates": 996153
+    },
+    {
+      "component": "cache.write.VS",
+      "phase": 0,
+      "source_branches": 13916,
+      "different_predicates": 2021
+    },
+    {
+      "component": "cache.write.VS",
+      "phase": 1,
+      "source_branches": 13916,
+      "different_predicates": 1156
+    },
+    {
+      "component": "cache.write.VS",
+      "phase": 2,
+      "source_branches": 13916,
+      "different_predicates": 2503
+    },
+    {
+      "component": "cache.write.VS",
+      "phase": 3,
+      "source_branches": 13916,
+      "different_predicates": 2986
+    },
+    {
+      "component": "cache.write.VS",
+      "phase": 4,
+      "source_branches": 13916,
+      "different_predicates": 2778
+    },
+    {
+      "component": "cache.write.VS",
+      "phase": 5,
+      "source_branches": 13916,
+      "different_predicates": 2021
+    },
+    {
+      "component": "cache.write.VT",
+      "phase": 0,
+      "source_branches": 469888,
+      "different_predicates": 1265245
+    },
+    {
+      "component": "cache.write.VT",
+      "phase": 1,
+      "source_branches": 469888,
+      "different_predicates": 546809
+    },
+    {
+      "component": "cache.write.VT",
+      "phase": 2,
+      "source_branches": 469888,
+      "different_predicates": 1070688
+    },
+    {
+      "component": "cache.write.VT",
+      "phase": 3,
+      "source_branches": 469888,
+      "different_predicates": 1221428
+    },
+    {
+      "component": "cache.write.VT",
+      "phase": 4,
+      "source_branches": 469888,
+      "different_predicates": 1069681
+    },
+    {
+      "component": "cache.write.VT",
+      "phase": 5,
+      "source_branches": 469888,
+      "different_predicates": 1265245
+    },
+    {
+      "component": "clock.decision",
+      "phase": 0,
+      "source_branches": 18960,
+      "different_predicates": 2899
+    },
+    {
+      "component": "clock.decision",
+      "phase": 1,
+      "source_branches": 18960,
+      "different_predicates": 2787
+    },
+    {
+      "component": "clock.decision",
+      "phase": 2,
+      "source_branches": 18960,
+      "different_predicates": 2787
+    },
+    {
+      "component": "clock.decision",
+      "phase": 3,
+      "source_branches": 18960,
+      "different_predicates": 2787
+    },
+    {
+      "component": "clock.decision",
+      "phase": 4,
+      "source_branches": 18960,
+      "different_predicates": 2787
+    },
+    {
+      "component": "clock.decision",
+      "phase": 5,
+      "source_branches": 18960,
+      "different_predicates": 2787
+    },
+    {
+      "component": "embed",
+      "phase": 0,
+      "source_branches": 9067,
+      "different_predicates": 0
+    },
+    {
+      "component": "embed",
+      "phase": 1,
+      "source_branches": 9067,
+      "different_predicates": 0
+    },
+    {
+      "component": "embed",
+      "phase": 2,
+      "source_branches": 9067,
+      "different_predicates": 0
+    },
+    {
+      "component": "embed",
+      "phase": 3,
+      "source_branches": 9067,
+      "different_predicates": 0
+    },
+    {
+      "component": "embed",
+      "phase": 4,
+      "source_branches": 9067,
+      "different_predicates": 0
+    },
+    {
+      "component": "embed",
+      "phase": 5,
+      "source_branches": 9067,
+      "different_predicates": 0
+    },
+    {
+      "component": "ffn.codes",
+      "phase": 0,
+      "source_branches": 7144,
+      "different_predicates": 14402
+    },
+    {
+      "component": "ffn.codes",
+      "phase": 1,
+      "source_branches": 7144,
+      "different_predicates": 13148
+    },
+    {
+      "component": "ffn.codes",
+      "phase": 2,
+      "source_branches": 7144,
+      "different_predicates": 14761
+    },
+    {
+      "component": "ffn.codes",
+      "phase": 3,
+      "source_branches": 7144,
+      "different_predicates": 14433
+    },
+    {
+      "component": "ffn.codes",
+      "phase": 4,
+      "source_branches": 7144,
+      "different_predicates": 14796
+    },
+    {
+      "component": "ffn.codes",
+      "phase": 5,
+      "source_branches": 7144,
+      "different_predicates": 14402
+    },
+    {
+      "component": "ffn.cube",
+      "phase": 0,
+      "source_branches": 124680,
+      "different_predicates": 122758
+    },
+    {
+      "component": "ffn.cube",
+      "phase": 1,
+      "source_branches": 124680,
+      "different_predicates": 112824
+    },
+    {
+      "component": "ffn.cube",
+      "phase": 2,
+      "source_branches": 124680,
+      "different_predicates": 127486
+    },
+    {
+      "component": "ffn.cube",
+      "phase": 3,
+      "source_branches": 124680,
+      "different_predicates": 126196
+    },
+    {
+      "component": "ffn.cube",
+      "phase": 4,
+      "source_branches": 124680,
+      "different_predicates": 131042
+    },
+    {
+      "component": "ffn.cube",
+      "phase": 5,
+      "source_branches": 124680,
+      "different_predicates": 122758
+    },
+    {
+      "component": "ffn.norm",
+      "phase": 0,
+      "source_branches": 135628,
+      "different_predicates": 321168
+    },
+    {
+      "component": "ffn.norm",
+      "phase": 1,
+      "source_branches": 135628,
+      "different_predicates": 275931
+    },
+    {
+      "component": "ffn.norm",
+      "phase": 2,
+      "source_branches": 135628,
+      "different_predicates": 304449
+    },
+    {
+      "component": "ffn.norm",
+      "phase": 3,
+      "source_branches": 135628,
+      "different_predicates": 308666
+    },
+    {
+      "component": "ffn.norm",
+      "phase": 4,
+      "source_branches": 135628,
+      "different_predicates": 313404
+    },
+    {
+      "component": "ffn.norm",
+      "phase": 5,
+      "source_branches": 135628,
+      "different_predicates": 321168
+    },
+    {
+      "component": "ffn.pair",
+      "phase": 0,
+      "source_branches": 614,
+      "different_predicates": 1580
+    },
+    {
+      "component": "ffn.pair",
+      "phase": 1,
+      "source_branches": 614,
+      "different_predicates": 1262
+    },
+    {
+      "component": "ffn.pair",
+      "phase": 2,
+      "source_branches": 614,
+      "different_predicates": 1688
+    },
+    {
+      "component": "ffn.pair",
+      "phase": 3,
+      "source_branches": 614,
+      "different_predicates": 1586
+    },
+    {
+      "component": "ffn.pair",
+      "phase": 4,
+      "source_branches": 614,
+      "different_predicates": 1642
+    },
+    {
+      "component": "ffn.pair",
+      "phase": 5,
+      "source_branches": 614,
+      "different_predicates": 1580
+    },
+    {
+      "component": "ffn.xy",
+      "phase": 0,
+      "source_branches": 21040,
+      "different_predicates": 16119
+    },
+    {
+      "component": "ffn.xy",
+      "phase": 1,
+      "source_branches": 21040,
+      "different_predicates": 14646
+    },
+    {
+      "component": "ffn.xy",
+      "phase": 2,
+      "source_branches": 21040,
+      "different_predicates": 16556
+    },
+    {
+      "component": "ffn.xy",
+      "phase": 3,
+      "source_branches": 21040,
+      "different_predicates": 15995
+    },
+    {
+      "component": "ffn.xy",
+      "phase": 4,
+      "source_branches": 21040,
+      "different_predicates": 16456
+    },
+    {
+      "component": "ffn.xy",
+      "phase": 5,
+      "source_branches": 21040,
+      "different_predicates": 16119
+    },
+    {
+      "component": "final.norm",
+      "phase": 0,
+      "source_branches": 135500,
+      "different_predicates": 318458
+    },
+    {
+      "component": "final.norm",
+      "phase": 1,
+      "source_branches": 135500,
+      "different_predicates": 85533
+    },
+    {
+      "component": "final.norm",
+      "phase": 2,
+      "source_branches": 135500,
+      "different_predicates": 282453
+    },
+    {
+      "component": "final.norm",
+      "phase": 3,
+      "source_branches": 135500,
+      "different_predicates": 310504
+    },
+    {
+      "component": "final.norm",
+      "phase": 4,
+      "source_branches": 135500,
+      "different_predicates": 315423
+    },
+    {
+      "component": "final.norm",
+      "phase": 5,
+      "source_branches": 135500,
+      "different_predicates": 318458
+    },
+    {
+      "component": "kv.quant.K",
+      "phase": 0,
+      "source_branches": 30252,
+      "different_predicates": 37994
+    },
+    {
+      "component": "kv.quant.K",
+      "phase": 1,
+      "source_branches": 30252,
+      "different_predicates": 13586
+    },
+    {
+      "component": "kv.quant.K",
+      "phase": 2,
+      "source_branches": 30252,
+      "different_predicates": 26588
+    },
+    {
+      "component": "kv.quant.K",
+      "phase": 3,
+      "source_branches": 30252,
+      "different_predicates": 34976
+    },
+    {
+      "component": "kv.quant.K",
+      "phase": 4,
+      "source_branches": 30252,
+      "different_predicates": 36384
+    },
+    {
+      "component": "kv.quant.K",
+      "phase": 5,
+      "source_branches": 30252,
+      "different_predicates": 37994
+    },
+    {
+      "component": "kv.quant.V",
+      "phase": 0,
+      "source_branches": 30252,
+      "different_predicates": 43858
+    },
+    {
+      "component": "kv.quant.V",
+      "phase": 1,
+      "source_branches": 30252,
+      "different_predicates": 17214
+    },
+    {
+      "component": "kv.quant.V",
+      "phase": 2,
+      "source_branches": 30252,
+      "different_predicates": 35198
+    },
+    {
+      "component": "kv.quant.V",
+      "phase": 3,
+      "source_branches": 30252,
+      "different_predicates": 40847
+    },
+    {
+      "component": "kv.quant.V",
+      "phase": 4,
+      "source_branches": 30252,
+      "different_predicates": 38075
+    },
+    {
+      "component": "kv.quant.V",
+      "phase": 5,
+      "source_branches": 30252,
+      "different_predicates": 43858
+    },
+    {
+      "component": "phase",
+      "phase": 0,
+      "source_branches": 2075,
+      "different_predicates": 288
+    },
+    {
+      "component": "phase",
+      "phase": 1,
+      "source_branches": 2075,
+      "different_predicates": 288
+    },
+    {
+      "component": "phase",
+      "phase": 2,
+      "source_branches": 2075,
+      "different_predicates": 288
+    },
+    {
+      "component": "phase",
+      "phase": 3,
+      "source_branches": 2075,
+      "different_predicates": 288
+    },
+    {
+      "component": "phase",
+      "phase": 4,
+      "source_branches": 2075,
+      "different_predicates": 288
+    },
+    {
+      "component": "phase",
+      "phase": 5,
+      "source_branches": 2075,
+      "different_predicates": 288
+    },
+    {
+      "component": "skill.add",
+      "phase": 0,
+      "source_branches": 69,
+      "different_predicates": 16
+    },
+    {
+      "component": "skill.add",
+      "phase": 1,
+      "source_branches": 69,
+      "different_predicates": 16
+    },
+    {
+      "component": "skill.add",
+      "phase": 2,
+      "source_branches": 69,
+      "different_predicates": 16
+    },
+    {
+      "component": "skill.add",
+      "phase": 3,
+      "source_branches": 69,
+      "different_predicates": 16
+    },
+    {
+      "component": "skill.add",
+      "phase": 4,
+      "source_branches": 69,
+      "different_predicates": 16
+    },
+    {
+      "component": "skill.add",
+      "phase": 5,
+      "source_branches": 69,
+      "different_predicates": 16
+    },
+    {
+      "component": "skill.inject",
+      "phase": 0,
+      "source_branches": 1280,
+      "different_predicates": 130
+    },
+    {
+      "component": "skill.inject",
+      "phase": 1,
+      "source_branches": 1280,
+      "different_predicates": 130
+    },
+    {
+      "component": "skill.inject",
+      "phase": 2,
+      "source_branches": 1280,
+      "different_predicates": 130
+    },
+    {
+      "component": "skill.inject",
+      "phase": 3,
+      "source_branches": 1280,
+      "different_predicates": 130
+    },
+    {
+      "component": "skill.inject",
+      "phase": 4,
+      "source_branches": 1280,
+      "different_predicates": 130
+    },
+    {
+      "component": "skill.inject",
+      "phase": 5,
+      "source_branches": 1280,
+      "different_predicates": 130
+    },
+    {
+      "component": "skill.projection",
+      "phase": 0,
+      "source_branches": 221,
+      "different_predicates": 0
+    },
+    {
+      "component": "skill.projection",
+      "phase": 1,
+      "source_branches": 221,
+      "different_predicates": 0
+    },
+    {
+      "component": "skill.projection",
+      "phase": 2,
+      "source_branches": 221,
+      "different_predicates": 0
+    },
+    {
+      "component": "skill.projection",
+      "phase": 3,
+      "source_branches": 221,
+      "different_predicates": 0
+    },
+    {
+      "component": "skill.projection",
+      "phase": 4,
+      "source_branches": 221,
+      "different_predicates": 0
+    },
+    {
+      "component": "skill.projection",
+      "phase": 5,
+      "source_branches": 221,
+      "different_predicates": 0
+    },
+    {
+      "component": "skill.result_port",
+      "phase": 0,
+      "source_branches": 207,
+      "different_predicates": 38
+    },
+    {
+      "component": "skill.result_port",
+      "phase": 1,
+      "source_branches": 207,
+      "different_predicates": 38
+    },
+    {
+      "component": "skill.result_port",
+      "phase": 2,
+      "source_branches": 207,
+      "different_predicates": 38
+    },
+    {
+      "component": "skill.result_port",
+      "phase": 3,
+      "source_branches": 207,
+      "different_predicates": 38
+    },
+    {
+      "component": "skill.result_port",
+      "phase": 4,
+      "source_branches": 207,
+      "different_predicates": 38
+    },
+    {
+      "component": "skill.result_port",
+      "phase": 5,
+      "source_branches": 207,
+      "different_predicates": 38
+    },
+    {
+      "component": "state.at",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.at",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.at",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.at",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.at",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.at",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.c",
+      "phase": 0,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.c",
+      "phase": 1,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.c",
+      "phase": 2,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.c",
+      "phase": 3,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.c",
+      "phase": 4,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.c",
+      "phase": 5,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_active",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_active",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_active",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_active",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_active",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_active",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_address",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_address",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_address",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_address",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_address",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_address",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_argmax",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 4
+    },
+    {
+      "component": "state.ctx_argmax",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_argmax",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_argmax",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_argmax",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_argmax",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_bad_copy",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_bad_copy",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_bad_copy",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_bad_copy",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_bad_copy",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_bad_copy",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_bad_prompt",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_bad_prompt",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_bad_prompt",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_bad_prompt",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_bad_prompt",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_bad_prompt",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_before",
+      "phase": 0,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_before",
+      "phase": 1,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_before",
+      "phase": 2,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_before",
+      "phase": 3,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_before",
+      "phase": 4,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_before",
+      "phase": 5,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_candidate",
+      "phase": 0,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_candidate",
+      "phase": 1,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_candidate",
+      "phase": 2,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_candidate",
+      "phase": 3,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_candidate",
+      "phase": 4,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_candidate",
+      "phase": 5,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_fault",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_fault",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_fault",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_fault",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_fault",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_fault",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_forced",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_forced",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_forced",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_forced",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_forced",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_forced",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_from_model",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_from_model",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_from_model",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_from_model",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_from_model",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_from_model",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_from_prompt",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_from_prompt",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_from_prompt",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_from_prompt",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_from_prompt",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_from_prompt",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_k",
+      "phase": 0,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_k",
+      "phase": 1,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_k",
+      "phase": 2,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_k",
+      "phase": 3,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_k",
+      "phase": 4,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_k",
+      "phase": 5,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_live",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_live",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_live",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_live",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_live",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_live",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_local",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_local",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_local",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_local",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_local",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_local",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_next_at",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_next_at",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_next_at",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_next_at",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_next_at",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_next_at",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_owner",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_owner",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_owner",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_owner",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_owner",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_owner",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_skill",
+      "phase": 0,
+      "source_branches": 175,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_skill",
+      "phase": 1,
+      "source_branches": 175,
+      "different_predicates": 4
+    },
+    {
+      "component": "state.ctx_skill",
+      "phase": 2,
+      "source_branches": 175,
+      "different_predicates": 4
+    },
+    {
+      "component": "state.ctx_skill",
+      "phase": 3,
+      "source_branches": 175,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_skill",
+      "phase": 4,
+      "source_branches": 175,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_skill",
+      "phase": 5,
+      "source_branches": 175,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_skill_forced",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_skill_forced",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_skill_forced",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_skill_forced",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_skill_forced",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_skill_forced",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_tail",
+      "phase": 0,
+      "source_branches": 35,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_tail",
+      "phase": 1,
+      "source_branches": 35,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_tail",
+      "phase": 2,
+      "source_branches": 35,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_tail",
+      "phase": 3,
+      "source_branches": 35,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_tail",
+      "phase": 4,
+      "source_branches": 35,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_tail",
+      "phase": 5,
+      "source_branches": 35,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_token",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_token",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_token",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_token",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_token",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_token",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.fault",
+      "phase": 0,
+      "source_branches": 11,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.fault",
+      "phase": 1,
+      "source_branches": 11,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.fault",
+      "phase": 2,
+      "source_branches": 11,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.fault",
+      "phase": 3,
+      "source_branches": 11,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.fault",
+      "phase": 4,
+      "source_branches": 11,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.fault",
+      "phase": 5,
+      "source_branches": 11,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.j",
+      "phase": 0,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.j",
+      "phase": 1,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.j",
+      "phase": 2,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.j",
+      "phase": 3,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.j",
+      "phase": 4,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.j",
+      "phase": 5,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.logits",
+      "phase": 0,
+      "source_branches": 425,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.logits",
+      "phase": 1,
+      "source_branches": 425,
+      "different_predicates": 1268
+    },
+    {
+      "component": "state.logits",
+      "phase": 2,
+      "source_branches": 425,
+      "different_predicates": 1094
+    },
+    {
+      "component": "state.logits",
+      "phase": 3,
+      "source_branches": 425,
+      "different_predicates": 1206
+    },
+    {
+      "component": "state.logits",
+      "phase": 4,
+      "source_branches": 425,
+      "different_predicates": 1230
+    },
+    {
+      "component": "state.logits",
+      "phase": 5,
+      "source_branches": 425,
+      "different_predicates": 1312
+    },
+    {
+      "component": "state.o",
+      "phase": 0,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.o",
+      "phase": 1,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.o",
+      "phase": 2,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.o",
+      "phase": 3,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.o",
+      "phase": 4,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.o",
+      "phase": 5,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.pending",
+      "phase": 0,
+      "source_branches": 10,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.pending",
+      "phase": 1,
+      "source_branches": 10,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.pending",
+      "phase": 2,
+      "source_branches": 10,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.pending",
+      "phase": 3,
+      "source_branches": 10,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.pending",
+      "phase": 4,
+      "source_branches": 10,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.pending",
+      "phase": 5,
+      "source_branches": 10,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.regs",
+      "phase": 0,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.regs",
+      "phase": 1,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.regs",
+      "phase": 2,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.regs",
+      "phase": 3,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.regs",
+      "phase": 4,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.regs",
+      "phase": 5,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.t",
+      "phase": 0,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.t",
+      "phase": 1,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.t",
+      "phase": 2,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.t",
+      "phase": 3,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.t",
+      "phase": 4,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.t",
+      "phase": 5,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.tlast",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.tlast",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.tlast",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.tlast",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.tlast",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.tlast",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.x",
+      "phase": 0,
+      "source_branches": 1280,
+      "different_predicates": 3782
+    },
+    {
+      "component": "state.x",
+      "phase": 1,
+      "source_branches": 1280,
+      "different_predicates": 1212
+    },
+    {
+      "component": "state.x",
+      "phase": 2,
+      "source_branches": 1280,
+      "different_predicates": 3490
+    },
+    {
+      "component": "state.x",
+      "phase": 3,
+      "source_branches": 1280,
+      "different_predicates": 3626
+    },
+    {
+      "component": "state.x",
+      "phase": 4,
+      "source_branches": 1280,
+      "different_predicates": 3954
+    },
+    {
+      "component": "state.x",
+      "phase": 5,
+      "source_branches": 1280,
+      "different_predicates": 3694
+    },
+    {
+      "component": "state.xlast",
+      "phase": 0,
+      "source_branches": 640,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.xlast",
+      "phase": 1,
+      "source_branches": 640,
+      "different_predicates": 1818
+    },
+    {
+      "component": "state.xlast",
+      "phase": 2,
+      "source_branches": 640,
+      "different_predicates": 1636
+    },
+    {
+      "component": "state.xlast",
+      "phase": 3,
+      "source_branches": 640,
+      "different_predicates": 1712
+    },
+    {
+      "component": "state.xlast",
+      "phase": 4,
+      "source_branches": 640,
+      "different_predicates": 1712
+    },
+    {
+      "component": "state.xlast",
+      "phase": 5,
+      "source_branches": 640,
+      "different_predicates": 1812
+    },
+    {
+      "component": "unembed",
+      "phase": 0,
+      "source_branches": 89319,
+      "different_predicates": 92186
+    },
+    {
+      "component": "unembed",
+      "phase": 1,
+      "source_branches": 89319,
+      "different_predicates": 32034
+    },
+    {
+      "component": "unembed",
+      "phase": 2,
+      "source_branches": 89319,
+      "different_predicates": 83151
+    },
+    {
+      "component": "unembed",
+      "phase": 3,
+      "source_branches": 89319,
+      "different_predicates": 91264
+    },
+    {
+      "component": "unembed",
+      "phase": 4,
+      "source_branches": 89319,
+      "different_predicates": 92603
+    },
+    {
+      "component": "unembed",
+      "phase": 5,
+      "source_branches": 89319,
+      "different_predicates": 92186
+    },
+    {
+      "component": "weights.C",
+      "phase": 0,
+      "source_branches": 10004,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.C",
+      "phase": 1,
+      "source_branches": 10004,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.C",
+      "phase": 2,
+      "source_branches": 10004,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.C",
+      "phase": 3,
+      "source_branches": 10004,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.C",
+      "phase": 4,
+      "source_branches": 10004,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.C",
+      "phase": 5,
+      "source_branches": 10004,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.ga",
+      "phase": 0,
+      "source_branches": 638,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.ga",
+      "phase": 1,
+      "source_branches": 638,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.ga",
+      "phase": 2,
+      "source_branches": 638,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.ga",
+      "phase": 3,
+      "source_branches": 638,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.ga",
+      "phase": 4,
+      "source_branches": 638,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.ga",
+      "phase": 5,
+      "source_branches": 638,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.gm",
+      "phase": 0,
+      "source_branches": 636,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.gm",
+      "phase": 1,
+      "source_branches": 636,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.gm",
+      "phase": 2,
+      "source_branches": 636,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.gm",
+      "phase": 3,
+      "source_branches": 636,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.gm",
+      "phase": 4,
+      "source_branches": 636,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.gm",
+      "phase": 5,
+      "source_branches": 636,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.o",
+      "phase": 0,
+      "source_branches": 18165,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.o",
+      "phase": 1,
+      "source_branches": 18165,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.o",
+      "phase": 2,
+      "source_branches": 18165,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.o",
+      "phase": 3,
+      "source_branches": 18165,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.o",
+      "phase": 4,
+      "source_branches": 18165,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.o",
+      "phase": 5,
+      "source_branches": 18165,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.qkv",
+      "phase": 0,
+      "source_branches": 52290,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.qkv",
+      "phase": 1,
+      "source_branches": 52290,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.qkv",
+      "phase": 2,
+      "source_branches": 52290,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.qkv",
+      "phase": 3,
+      "source_branches": 52290,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.qkv",
+      "phase": 4,
+      "source_branches": 52290,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.qkv",
+      "phase": 5,
+      "source_branches": 52290,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.xy",
+      "phase": 0,
+      "source_branches": 3061,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.xy",
+      "phase": 1,
+      "source_branches": 3061,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.xy",
+      "phase": 2,
+      "source_branches": 3061,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.xy",
+      "phase": 3,
+      "source_branches": 3061,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.xy",
+      "phase": 4,
+      "source_branches": 3061,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.xy",
+      "phase": 5,
+      "source_branches": 3061,
+      "different_predicates": 0
+    }
+  ],
+  "chain": [
+    {
+      "component": "actor.control",
+      "phase": 0,
+      "source_branches": 210,
+      "different_predicates": 0
+    },
+    {
+      "component": "actor.control",
+      "phase": 1,
+      "source_branches": 210,
+      "different_predicates": 0
+    },
+    {
+      "component": "actor.control",
+      "phase": 2,
+      "source_branches": 210,
+      "different_predicates": 0
+    },
+    {
+      "component": "actor.control",
+      "phase": 3,
+      "source_branches": 210,
+      "different_predicates": 0
+    },
+    {
+      "component": "actor.control",
+      "phase": 4,
+      "source_branches": 210,
+      "different_predicates": 0
+    },
+    {
+      "component": "actor.control",
+      "phase": 5,
+      "source_branches": 210,
+      "different_predicates": 0
+    },
+    {
+      "component": "actor.control_read",
+      "phase": 0,
+      "source_branches": 49,
+      "different_predicates": 0
+    },
+    {
+      "component": "actor.control_read",
+      "phase": 1,
+      "source_branches": 49,
+      "different_predicates": 0
+    },
+    {
+      "component": "actor.control_read",
+      "phase": 2,
+      "source_branches": 49,
+      "different_predicates": 0
+    },
+    {
+      "component": "actor.control_read",
+      "phase": 3,
+      "source_branches": 49,
+      "different_predicates": 0
+    },
+    {
+      "component": "actor.control_read",
+      "phase": 4,
+      "source_branches": 49,
+      "different_predicates": 0
+    },
+    {
+      "component": "actor.control_read",
+      "phase": 5,
+      "source_branches": 49,
+      "different_predicates": 0
+    },
+    {
+      "component": "attn.dots",
+      "phase": 0,
+      "source_branches": 64000,
+      "different_predicates": 38676
+    },
+    {
+      "component": "attn.dots",
+      "phase": 1,
+      "source_branches": 64000,
+      "different_predicates": 38676
+    },
+    {
+      "component": "attn.dots",
+      "phase": 2,
+      "source_branches": 64000,
+      "different_predicates": 35974
+    },
+    {
+      "component": "attn.dots",
+      "phase": 3,
+      "source_branches": 64000,
+      "different_predicates": 54809
+    },
+    {
+      "component": "attn.dots",
+      "phase": 4,
+      "source_branches": 64000,
+      "different_predicates": 66984
+    },
+    {
+      "component": "attn.dots",
+      "phase": 5,
+      "source_branches": 64000,
+      "different_predicates": 38676
+    },
+    {
+      "component": "attn.mask",
+      "phase": 0,
+      "source_branches": 1280,
+      "different_predicates": 0
+    },
+    {
+      "component": "attn.mask",
+      "phase": 1,
+      "source_branches": 1280,
+      "different_predicates": 0
+    },
+    {
+      "component": "attn.mask",
+      "phase": 2,
+      "source_branches": 1280,
+      "different_predicates": 0
+    },
+    {
+      "component": "attn.mask",
+      "phase": 3,
+      "source_branches": 1280,
+      "different_predicates": 0
+    },
+    {
+      "component": "attn.mask",
+      "phase": 4,
+      "source_branches": 1280,
+      "different_predicates": 0
+    },
+    {
+      "component": "attn.mask",
+      "phase": 5,
+      "source_branches": 1280,
+      "different_predicates": 0
+    },
+    {
+      "component": "attn.mix",
+      "phase": 0,
+      "source_branches": 134528,
+      "different_predicates": 153492
+    },
+    {
+      "component": "attn.mix",
+      "phase": 1,
+      "source_branches": 134528,
+      "different_predicates": 133975
+    },
+    {
+      "component": "attn.mix",
+      "phase": 2,
+      "source_branches": 134528,
+      "different_predicates": 170347
+    },
+    {
+      "component": "attn.mix",
+      "phase": 3,
+      "source_branches": 134528,
+      "different_predicates": 175712
+    },
+    {
+      "component": "attn.mix",
+      "phase": 4,
+      "source_branches": 134528,
+      "different_predicates": 165598
+    },
+    {
+      "component": "attn.mix",
+      "phase": 5,
+      "source_branches": 134528,
+      "different_predicates": 153492
+    },
+    {
+      "component": "attn.norm",
+      "phase": 0,
+      "source_branches": 135628,
+      "different_predicates": 545909
+    },
+    {
+      "component": "attn.norm",
+      "phase": 1,
+      "source_branches": 135628,
+      "different_predicates": 176936
+    },
+    {
+      "component": "attn.norm",
+      "phase": 2,
+      "source_branches": 135628,
+      "different_predicates": 494700
+    },
+    {
+      "component": "attn.norm",
+      "phase": 3,
+      "source_branches": 135628,
+      "different_predicates": 528242
+    },
+    {
+      "component": "attn.norm",
+      "phase": 4,
+      "source_branches": 135628,
+      "different_predicates": 536628
+    },
+    {
+      "component": "attn.norm",
+      "phase": 5,
+      "source_branches": 135628,
+      "different_predicates": 545909
+    },
+    {
+      "component": "attn.o",
+      "phase": 0,
+      "source_branches": 168320,
+      "different_predicates": 222300
+    },
+    {
+      "component": "attn.o",
+      "phase": 1,
+      "source_branches": 168320,
+      "different_predicates": 196731
+    },
+    {
+      "component": "attn.o",
+      "phase": 2,
+      "source_branches": 168320,
+      "different_predicates": 221556
+    },
+    {
+      "component": "attn.o",
+      "phase": 3,
+      "source_branches": 168320,
+      "different_predicates": 208012
+    },
+    {
+      "component": "attn.o",
+      "phase": 4,
+      "source_branches": 168320,
+      "different_predicates": 208142
+    },
+    {
+      "component": "attn.o",
+      "phase": 5,
+      "source_branches": 168320,
+      "different_predicates": 222300
+    },
+    {
+      "component": "attn.qkv",
+      "phase": 0,
+      "source_branches": 489600,
+      "different_predicates": 576926
+    },
+    {
+      "component": "attn.qkv",
+      "phase": 1,
+      "source_branches": 489600,
+      "different_predicates": 249282
+    },
+    {
+      "component": "attn.qkv",
+      "phase": 2,
+      "source_branches": 489600,
+      "different_predicates": 537060
+    },
+    {
+      "component": "attn.qkv",
+      "phase": 3,
+      "source_branches": 489600,
+      "different_predicates": 532075
+    },
+    {
+      "component": "attn.qkv",
+      "phase": 4,
+      "source_branches": 489600,
+      "different_predicates": 528863
+    },
+    {
+      "component": "attn.qkv",
+      "phase": 5,
+      "source_branches": 489600,
+      "different_predicates": 576926
+    },
+    {
+      "component": "attn.quant",
+      "phase": 0,
+      "source_branches": 13459,
+      "different_predicates": 62791
+    },
+    {
+      "component": "attn.quant",
+      "phase": 1,
+      "source_branches": 13459,
+      "different_predicates": 42841
+    },
+    {
+      "component": "attn.quant",
+      "phase": 2,
+      "source_branches": 13459,
+      "different_predicates": 65311
+    },
+    {
+      "component": "attn.quant",
+      "phase": 3,
+      "source_branches": 13459,
+      "different_predicates": 62532
+    },
+    {
+      "component": "attn.quant",
+      "phase": 4,
+      "source_branches": 13459,
+      "different_predicates": 60895
+    },
+    {
+      "component": "attn.quant",
+      "phase": 5,
+      "source_branches": 13459,
+      "different_predicates": 62791
+    },
+    {
+      "component": "attn.residual",
+      "phase": 0,
+      "source_branches": 896,
+      "different_predicates": 0
+    },
+    {
+      "component": "attn.residual",
+      "phase": 1,
+      "source_branches": 896,
+      "different_predicates": 0
+    },
+    {
+      "component": "attn.residual",
+      "phase": 2,
+      "source_branches": 896,
+      "different_predicates": 0
+    },
+    {
+      "component": "attn.residual",
+      "phase": 3,
+      "source_branches": 896,
+      "different_predicates": 0
+    },
+    {
+      "component": "attn.residual",
+      "phase": 4,
+      "source_branches": 896,
+      "different_predicates": 0
+    },
+    {
+      "component": "attn.residual",
+      "phase": 5,
+      "source_branches": 896,
+      "different_predicates": 0
+    },
+    {
+      "component": "attn.rope_k",
+      "phase": 0,
+      "source_branches": 74287,
+      "different_predicates": 85154
+    },
+    {
+      "component": "attn.rope_k",
+      "phase": 1,
+      "source_branches": 74287,
+      "different_predicates": 37735
+    },
+    {
+      "component": "attn.rope_k",
+      "phase": 2,
+      "source_branches": 74287,
+      "different_predicates": 79952
+    },
+    {
+      "component": "attn.rope_k",
+      "phase": 3,
+      "source_branches": 74287,
+      "different_predicates": 80723
+    },
+    {
+      "component": "attn.rope_k",
+      "phase": 4,
+      "source_branches": 74287,
+      "different_predicates": 84003
+    },
+    {
+      "component": "attn.rope_k",
+      "phase": 5,
+      "source_branches": 74287,
+      "different_predicates": 85154
+    },
+    {
+      "component": "attn.rope_q",
+      "phase": 0,
+      "source_branches": 74287,
+      "different_predicates": 85792
+    },
+    {
+      "component": "attn.rope_q",
+      "phase": 1,
+      "source_branches": 74287,
+      "different_predicates": 36919
+    },
+    {
+      "component": "attn.rope_q",
+      "phase": 2,
+      "source_branches": 74287,
+      "different_predicates": 80025
+    },
+    {
+      "component": "attn.rope_q",
+      "phase": 3,
+      "source_branches": 74287,
+      "different_predicates": 80685
+    },
+    {
+      "component": "attn.rope_q",
+      "phase": 4,
+      "source_branches": 74287,
+      "different_predicates": 82334
+    },
+    {
+      "component": "attn.rope_q",
+      "phase": 5,
+      "source_branches": 74287,
+      "different_predicates": 85792
+    },
+    {
+      "component": "attn.scores",
+      "phase": 0,
+      "source_branches": 278400,
+      "different_predicates": 104882
+    },
+    {
+      "component": "attn.scores",
+      "phase": 1,
+      "source_branches": 278400,
+      "different_predicates": 66576
+    },
+    {
+      "component": "attn.scores",
+      "phase": 2,
+      "source_branches": 278400,
+      "different_predicates": 108976
+    },
+    {
+      "component": "attn.scores",
+      "phase": 3,
+      "source_branches": 278400,
+      "different_predicates": 100644
+    },
+    {
+      "component": "attn.scores",
+      "phase": 4,
+      "source_branches": 278400,
+      "different_predicates": 106110
+    },
+    {
+      "component": "attn.scores",
+      "phase": 5,
+      "source_branches": 278400,
+      "different_predicates": 104882
+    },
+    {
+      "component": "attn.softmax",
+      "phase": 0,
+      "source_branches": 2256676,
+      "different_predicates": 520775
+    },
+    {
+      "component": "attn.softmax",
+      "phase": 1,
+      "source_branches": 2256676,
+      "different_predicates": 332842
+    },
+    {
+      "component": "attn.softmax",
+      "phase": 2,
+      "source_branches": 2256676,
+      "different_predicates": 465075
+    },
+    {
+      "component": "attn.softmax",
+      "phase": 3,
+      "source_branches": 2256676,
+      "different_predicates": 522539
+    },
+    {
+      "component": "attn.softmax",
+      "phase": 4,
+      "source_branches": 2256676,
+      "different_predicates": 527034
+    },
+    {
+      "component": "attn.softmax",
+      "phase": 5,
+      "source_branches": 2256676,
+      "different_predicates": 520775
+    },
+    {
+      "component": "cache.address",
+      "phase": 0,
+      "source_branches": 1920,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.address",
+      "phase": 1,
+      "source_branches": 1920,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.address",
+      "phase": 2,
+      "source_branches": 1920,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.address",
+      "phase": 3,
+      "source_branches": 1920,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.address",
+      "phase": 4,
+      "source_branches": 1920,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.address",
+      "phase": 5,
+      "source_branches": 1920,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.read.KS",
+      "phase": 0,
+      "source_branches": 8320,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.read.KS",
+      "phase": 1,
+      "source_branches": 8320,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.read.KS",
+      "phase": 2,
+      "source_branches": 8320,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.read.KS",
+      "phase": 3,
+      "source_branches": 8320,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.read.KS",
+      "phase": 4,
+      "source_branches": 8320,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.read.KS",
+      "phase": 5,
+      "source_branches": 8320,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.read.KT",
+      "phase": 0,
+      "source_branches": 266240,
+      "different_predicates": 196443
+    },
+    {
+      "component": "cache.read.KT",
+      "phase": 1,
+      "source_branches": 266240,
+      "different_predicates": 189705
+    },
+    {
+      "component": "cache.read.KT",
+      "phase": 2,
+      "source_branches": 266240,
+      "different_predicates": 191267
+    },
+    {
+      "component": "cache.read.KT",
+      "phase": 3,
+      "source_branches": 266240,
+      "different_predicates": 193686
+    },
+    {
+      "component": "cache.read.KT",
+      "phase": 4,
+      "source_branches": 266240,
+      "different_predicates": 196443
+    },
+    {
+      "component": "cache.read.KT",
+      "phase": 5,
+      "source_branches": 266240,
+      "different_predicates": 196443
+    },
+    {
+      "component": "cache.read.VS",
+      "phase": 0,
+      "source_branches": 8320,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.read.VS",
+      "phase": 1,
+      "source_branches": 8320,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.read.VS",
+      "phase": 2,
+      "source_branches": 8320,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.read.VS",
+      "phase": 3,
+      "source_branches": 8320,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.read.VS",
+      "phase": 4,
+      "source_branches": 8320,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.read.VS",
+      "phase": 5,
+      "source_branches": 8320,
+      "different_predicates": 0
+    },
+    {
+      "component": "cache.read.VT",
+      "phase": 0,
+      "source_branches": 266240,
+      "different_predicates": 250230
+    },
+    {
+      "component": "cache.read.VT",
+      "phase": 1,
+      "source_branches": 266240,
+      "different_predicates": 241769
+    },
+    {
+      "component": "cache.read.VT",
+      "phase": 2,
+      "source_branches": 266240,
+      "different_predicates": 244543
+    },
+    {
+      "component": "cache.read.VT",
+      "phase": 3,
+      "source_branches": 266240,
+      "different_predicates": 247564
+    },
+    {
+      "component": "cache.read.VT",
+      "phase": 4,
+      "source_branches": 266240,
+      "different_predicates": 250230
+    },
+    {
+      "component": "cache.read.VT",
+      "phase": 5,
+      "source_branches": 266240,
+      "different_predicates": 250230
+    },
+    {
+      "component": "cache.write.KS",
+      "phase": 0,
+      "source_branches": 13916,
+      "different_predicates": 6904
+    },
+    {
+      "component": "cache.write.KS",
+      "phase": 1,
+      "source_branches": 13916,
+      "different_predicates": 5001
+    },
+    {
+      "component": "cache.write.KS",
+      "phase": 2,
+      "source_branches": 13916,
+      "different_predicates": 4878
+    },
+    {
+      "component": "cache.write.KS",
+      "phase": 3,
+      "source_branches": 13916,
+      "different_predicates": 5023
+    },
+    {
+      "component": "cache.write.KS",
+      "phase": 4,
+      "source_branches": 13916,
+      "different_predicates": 6240
+    },
+    {
+      "component": "cache.write.KS",
+      "phase": 5,
+      "source_branches": 13916,
+      "different_predicates": 6904
+    },
+    {
+      "component": "cache.write.KT",
+      "phase": 0,
+      "source_branches": 469888,
+      "different_predicates": 1544409
+    },
+    {
+      "component": "cache.write.KT",
+      "phase": 1,
+      "source_branches": 469888,
+      "different_predicates": 956691
+    },
+    {
+      "component": "cache.write.KT",
+      "phase": 2,
+      "source_branches": 469888,
+      "different_predicates": 1053953
+    },
+    {
+      "component": "cache.write.KT",
+      "phase": 3,
+      "source_branches": 469888,
+      "different_predicates": 1562762
+    },
+    {
+      "component": "cache.write.KT",
+      "phase": 4,
+      "source_branches": 469888,
+      "different_predicates": 1766085
+    },
+    {
+      "component": "cache.write.KT",
+      "phase": 5,
+      "source_branches": 469888,
+      "different_predicates": 1544409
+    },
+    {
+      "component": "cache.write.VS",
+      "phase": 0,
+      "source_branches": 13916,
+      "different_predicates": 5856
+    },
+    {
+      "component": "cache.write.VS",
+      "phase": 1,
+      "source_branches": 13916,
+      "different_predicates": 4567
+    },
+    {
+      "component": "cache.write.VS",
+      "phase": 2,
+      "source_branches": 13916,
+      "different_predicates": 4644
+    },
+    {
+      "component": "cache.write.VS",
+      "phase": 3,
+      "source_branches": 13916,
+      "different_predicates": 7638
+    },
+    {
+      "component": "cache.write.VS",
+      "phase": 4,
+      "source_branches": 13916,
+      "different_predicates": 7931
+    },
+    {
+      "component": "cache.write.VS",
+      "phase": 5,
+      "source_branches": 13916,
+      "different_predicates": 5856
+    },
+    {
+      "component": "cache.write.VT",
+      "phase": 0,
+      "source_branches": 469888,
+      "different_predicates": 2033073
+    },
+    {
+      "component": "cache.write.VT",
+      "phase": 1,
+      "source_branches": 469888,
+      "different_predicates": 1245222
+    },
+    {
+      "component": "cache.write.VT",
+      "phase": 2,
+      "source_branches": 469888,
+      "different_predicates": 1797171
+    },
+    {
+      "component": "cache.write.VT",
+      "phase": 3,
+      "source_branches": 469888,
+      "different_predicates": 1941422
+    },
+    {
+      "component": "cache.write.VT",
+      "phase": 4,
+      "source_branches": 469888,
+      "different_predicates": 1732956
+    },
+    {
+      "component": "cache.write.VT",
+      "phase": 5,
+      "source_branches": 469888,
+      "different_predicates": 2033073
+    },
+    {
+      "component": "clock.decision",
+      "phase": 0,
+      "source_branches": 18960,
+      "different_predicates": 4692
+    },
+    {
+      "component": "clock.decision",
+      "phase": 1,
+      "source_branches": 18960,
+      "different_predicates": 4668
+    },
+    {
+      "component": "clock.decision",
+      "phase": 2,
+      "source_branches": 18960,
+      "different_predicates": 4668
+    },
+    {
+      "component": "clock.decision",
+      "phase": 3,
+      "source_branches": 18960,
+      "different_predicates": 4668
+    },
+    {
+      "component": "clock.decision",
+      "phase": 4,
+      "source_branches": 18960,
+      "different_predicates": 4668
+    },
+    {
+      "component": "clock.decision",
+      "phase": 5,
+      "source_branches": 18960,
+      "different_predicates": 4668
+    },
+    {
+      "component": "embed",
+      "phase": 0,
+      "source_branches": 9067,
+      "different_predicates": 0
+    },
+    {
+      "component": "embed",
+      "phase": 1,
+      "source_branches": 9067,
+      "different_predicates": 0
+    },
+    {
+      "component": "embed",
+      "phase": 2,
+      "source_branches": 9067,
+      "different_predicates": 0
+    },
+    {
+      "component": "embed",
+      "phase": 3,
+      "source_branches": 9067,
+      "different_predicates": 0
+    },
+    {
+      "component": "embed",
+      "phase": 4,
+      "source_branches": 9067,
+      "different_predicates": 0
+    },
+    {
+      "component": "embed",
+      "phase": 5,
+      "source_branches": 9067,
+      "different_predicates": 0
+    },
+    {
+      "component": "ffn.codes",
+      "phase": 0,
+      "source_branches": 7144,
+      "different_predicates": 25119
+    },
+    {
+      "component": "ffn.codes",
+      "phase": 1,
+      "source_branches": 7144,
+      "different_predicates": 23292
+    },
+    {
+      "component": "ffn.codes",
+      "phase": 2,
+      "source_branches": 7144,
+      "different_predicates": 25258
+    },
+    {
+      "component": "ffn.codes",
+      "phase": 3,
+      "source_branches": 7144,
+      "different_predicates": 25023
+    },
+    {
+      "component": "ffn.codes",
+      "phase": 4,
+      "source_branches": 7144,
+      "different_predicates": 25653
+    },
+    {
+      "component": "ffn.codes",
+      "phase": 5,
+      "source_branches": 7144,
+      "different_predicates": 25119
+    },
+    {
+      "component": "ffn.cube",
+      "phase": 0,
+      "source_branches": 124680,
+      "different_predicates": 215339
+    },
+    {
+      "component": "ffn.cube",
+      "phase": 1,
+      "source_branches": 124680,
+      "different_predicates": 204364
+    },
+    {
+      "component": "ffn.cube",
+      "phase": 2,
+      "source_branches": 124680,
+      "different_predicates": 220696
+    },
+    {
+      "component": "ffn.cube",
+      "phase": 3,
+      "source_branches": 124680,
+      "different_predicates": 224638
+    },
+    {
+      "component": "ffn.cube",
+      "phase": 4,
+      "source_branches": 124680,
+      "different_predicates": 226364
+    },
+    {
+      "component": "ffn.cube",
+      "phase": 5,
+      "source_branches": 124680,
+      "different_predicates": 215339
+    },
+    {
+      "component": "ffn.norm",
+      "phase": 0,
+      "source_branches": 135628,
+      "different_predicates": 554039
+    },
+    {
+      "component": "ffn.norm",
+      "phase": 1,
+      "source_branches": 135628,
+      "different_predicates": 496040
+    },
+    {
+      "component": "ffn.norm",
+      "phase": 2,
+      "source_branches": 135628,
+      "different_predicates": 528422
+    },
+    {
+      "component": "ffn.norm",
+      "phase": 3,
+      "source_branches": 135628,
+      "different_predicates": 536257
+    },
+    {
+      "component": "ffn.norm",
+      "phase": 4,
+      "source_branches": 135628,
+      "different_predicates": 541995
+    },
+    {
+      "component": "ffn.norm",
+      "phase": 5,
+      "source_branches": 135628,
+      "different_predicates": 554039
+    },
+    {
+      "component": "ffn.pair",
+      "phase": 0,
+      "source_branches": 614,
+      "different_predicates": 2756
+    },
+    {
+      "component": "ffn.pair",
+      "phase": 1,
+      "source_branches": 614,
+      "different_predicates": 2214
+    },
+    {
+      "component": "ffn.pair",
+      "phase": 2,
+      "source_branches": 614,
+      "different_predicates": 2882
+    },
+    {
+      "component": "ffn.pair",
+      "phase": 3,
+      "source_branches": 614,
+      "different_predicates": 2856
+    },
+    {
+      "component": "ffn.pair",
+      "phase": 4,
+      "source_branches": 614,
+      "different_predicates": 2902
+    },
+    {
+      "component": "ffn.pair",
+      "phase": 5,
+      "source_branches": 614,
+      "different_predicates": 2756
+    },
+    {
+      "component": "ffn.xy",
+      "phase": 0,
+      "source_branches": 21040,
+      "different_predicates": 28730
+    },
+    {
+      "component": "ffn.xy",
+      "phase": 1,
+      "source_branches": 21040,
+      "different_predicates": 27016
+    },
+    {
+      "component": "ffn.xy",
+      "phase": 2,
+      "source_branches": 21040,
+      "different_predicates": 28354
+    },
+    {
+      "component": "ffn.xy",
+      "phase": 3,
+      "source_branches": 21040,
+      "different_predicates": 27028
+    },
+    {
+      "component": "ffn.xy",
+      "phase": 4,
+      "source_branches": 21040,
+      "different_predicates": 28243
+    },
+    {
+      "component": "ffn.xy",
+      "phase": 5,
+      "source_branches": 21040,
+      "different_predicates": 28730
+    },
+    {
+      "component": "final.norm",
+      "phase": 0,
+      "source_branches": 135500,
+      "different_predicates": 553493
+    },
+    {
+      "component": "final.norm",
+      "phase": 1,
+      "source_branches": 135500,
+      "different_predicates": 179664
+    },
+    {
+      "component": "final.norm",
+      "phase": 2,
+      "source_branches": 135500,
+      "different_predicates": 502855
+    },
+    {
+      "component": "final.norm",
+      "phase": 3,
+      "source_branches": 135500,
+      "different_predicates": 540034
+    },
+    {
+      "component": "final.norm",
+      "phase": 4,
+      "source_branches": 135500,
+      "different_predicates": 547777
+    },
+    {
+      "component": "final.norm",
+      "phase": 5,
+      "source_branches": 135500,
+      "different_predicates": 553493
+    },
+    {
+      "component": "kv.quant.K",
+      "phase": 0,
+      "source_branches": 30252,
+      "different_predicates": 61299
+    },
+    {
+      "component": "kv.quant.K",
+      "phase": 1,
+      "source_branches": 30252,
+      "different_predicates": 32281
+    },
+    {
+      "component": "kv.quant.K",
+      "phase": 2,
+      "source_branches": 30252,
+      "different_predicates": 47125
+    },
+    {
+      "component": "kv.quant.K",
+      "phase": 3,
+      "source_branches": 30252,
+      "different_predicates": 60228
+    },
+    {
+      "component": "kv.quant.K",
+      "phase": 4,
+      "source_branches": 30252,
+      "different_predicates": 62047
+    },
+    {
+      "component": "kv.quant.K",
+      "phase": 5,
+      "source_branches": 30252,
+      "different_predicates": 61299
+    },
+    {
+      "component": "kv.quant.V",
+      "phase": 0,
+      "source_branches": 30252,
+      "different_predicates": 73823
+    },
+    {
+      "component": "kv.quant.V",
+      "phase": 1,
+      "source_branches": 30252,
+      "different_predicates": 36366
+    },
+    {
+      "component": "kv.quant.V",
+      "phase": 2,
+      "source_branches": 30252,
+      "different_predicates": 61136
+    },
+    {
+      "component": "kv.quant.V",
+      "phase": 3,
+      "source_branches": 30252,
+      "different_predicates": 67563
+    },
+    {
+      "component": "kv.quant.V",
+      "phase": 4,
+      "source_branches": 30252,
+      "different_predicates": 64376
+    },
+    {
+      "component": "kv.quant.V",
+      "phase": 5,
+      "source_branches": 30252,
+      "different_predicates": 73823
+    },
+    {
+      "component": "phase",
+      "phase": 0,
+      "source_branches": 2075,
+      "different_predicates": 280
+    },
+    {
+      "component": "phase",
+      "phase": 1,
+      "source_branches": 2075,
+      "different_predicates": 280
+    },
+    {
+      "component": "phase",
+      "phase": 2,
+      "source_branches": 2075,
+      "different_predicates": 280
+    },
+    {
+      "component": "phase",
+      "phase": 3,
+      "source_branches": 2075,
+      "different_predicates": 280
+    },
+    {
+      "component": "phase",
+      "phase": 4,
+      "source_branches": 2075,
+      "different_predicates": 280
+    },
+    {
+      "component": "phase",
+      "phase": 5,
+      "source_branches": 2075,
+      "different_predicates": 280
+    },
+    {
+      "component": "skill.add",
+      "phase": 0,
+      "source_branches": 69,
+      "different_predicates": 12
+    },
+    {
+      "component": "skill.add",
+      "phase": 1,
+      "source_branches": 69,
+      "different_predicates": 12
+    },
+    {
+      "component": "skill.add",
+      "phase": 2,
+      "source_branches": 69,
+      "different_predicates": 12
+    },
+    {
+      "component": "skill.add",
+      "phase": 3,
+      "source_branches": 69,
+      "different_predicates": 12
+    },
+    {
+      "component": "skill.add",
+      "phase": 4,
+      "source_branches": 69,
+      "different_predicates": 12
+    },
+    {
+      "component": "skill.add",
+      "phase": 5,
+      "source_branches": 69,
+      "different_predicates": 12
+    },
+    {
+      "component": "skill.inject",
+      "phase": 0,
+      "source_branches": 1280,
+      "different_predicates": 246
+    },
+    {
+      "component": "skill.inject",
+      "phase": 1,
+      "source_branches": 1280,
+      "different_predicates": 246
+    },
+    {
+      "component": "skill.inject",
+      "phase": 2,
+      "source_branches": 1280,
+      "different_predicates": 246
+    },
+    {
+      "component": "skill.inject",
+      "phase": 3,
+      "source_branches": 1280,
+      "different_predicates": 246
+    },
+    {
+      "component": "skill.inject",
+      "phase": 4,
+      "source_branches": 1280,
+      "different_predicates": 246
+    },
+    {
+      "component": "skill.inject",
+      "phase": 5,
+      "source_branches": 1280,
+      "different_predicates": 246
+    },
+    {
+      "component": "skill.projection",
+      "phase": 0,
+      "source_branches": 221,
+      "different_predicates": 0
+    },
+    {
+      "component": "skill.projection",
+      "phase": 1,
+      "source_branches": 221,
+      "different_predicates": 0
+    },
+    {
+      "component": "skill.projection",
+      "phase": 2,
+      "source_branches": 221,
+      "different_predicates": 0
+    },
+    {
+      "component": "skill.projection",
+      "phase": 3,
+      "source_branches": 221,
+      "different_predicates": 0
+    },
+    {
+      "component": "skill.projection",
+      "phase": 4,
+      "source_branches": 221,
+      "different_predicates": 0
+    },
+    {
+      "component": "skill.projection",
+      "phase": 5,
+      "source_branches": 221,
+      "different_predicates": 0
+    },
+    {
+      "component": "skill.result_port",
+      "phase": 0,
+      "source_branches": 207,
+      "different_predicates": 36
+    },
+    {
+      "component": "skill.result_port",
+      "phase": 1,
+      "source_branches": 207,
+      "different_predicates": 36
+    },
+    {
+      "component": "skill.result_port",
+      "phase": 2,
+      "source_branches": 207,
+      "different_predicates": 36
+    },
+    {
+      "component": "skill.result_port",
+      "phase": 3,
+      "source_branches": 207,
+      "different_predicates": 36
+    },
+    {
+      "component": "skill.result_port",
+      "phase": 4,
+      "source_branches": 207,
+      "different_predicates": 36
+    },
+    {
+      "component": "skill.result_port",
+      "phase": 5,
+      "source_branches": 207,
+      "different_predicates": 36
+    },
+    {
+      "component": "state.at",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.at",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.at",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.at",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.at",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.at",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.c",
+      "phase": 0,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.c",
+      "phase": 1,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.c",
+      "phase": 2,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.c",
+      "phase": 3,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.c",
+      "phase": 4,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.c",
+      "phase": 5,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_active",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_active",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_active",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_active",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_active",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_active",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_address",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_address",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_address",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_address",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_address",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_address",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_argmax",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 11
+    },
+    {
+      "component": "state.ctx_argmax",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_argmax",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_argmax",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_argmax",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_argmax",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_bad_copy",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_bad_copy",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_bad_copy",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_bad_copy",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_bad_copy",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_bad_copy",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_bad_prompt",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_bad_prompt",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_bad_prompt",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_bad_prompt",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_bad_prompt",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_bad_prompt",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_before",
+      "phase": 0,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_before",
+      "phase": 1,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_before",
+      "phase": 2,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_before",
+      "phase": 3,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_before",
+      "phase": 4,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_before",
+      "phase": 5,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_candidate",
+      "phase": 0,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_candidate",
+      "phase": 1,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_candidate",
+      "phase": 2,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_candidate",
+      "phase": 3,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_candidate",
+      "phase": 4,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_candidate",
+      "phase": 5,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_fault",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_fault",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_fault",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_fault",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_fault",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_fault",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_forced",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_forced",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_forced",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_forced",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_forced",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_forced",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_from_model",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_from_model",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_from_model",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_from_model",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_from_model",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_from_model",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_from_prompt",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_from_prompt",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_from_prompt",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_from_prompt",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_from_prompt",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_from_prompt",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_k",
+      "phase": 0,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_k",
+      "phase": 1,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_k",
+      "phase": 2,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_k",
+      "phase": 3,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_k",
+      "phase": 4,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_k",
+      "phase": 5,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_live",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_live",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_live",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_live",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_live",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_live",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_local",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_local",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_local",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_local",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_local",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_local",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_next_at",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_next_at",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_next_at",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_next_at",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_next_at",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_next_at",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_owner",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_owner",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_owner",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_owner",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_owner",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_owner",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_skill",
+      "phase": 0,
+      "source_branches": 175,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_skill",
+      "phase": 1,
+      "source_branches": 175,
+      "different_predicates": 8
+    },
+    {
+      "component": "state.ctx_skill",
+      "phase": 2,
+      "source_branches": 175,
+      "different_predicates": 8
+    },
+    {
+      "component": "state.ctx_skill",
+      "phase": 3,
+      "source_branches": 175,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_skill",
+      "phase": 4,
+      "source_branches": 175,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_skill",
+      "phase": 5,
+      "source_branches": 175,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_skill_forced",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_skill_forced",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_skill_forced",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_skill_forced",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_skill_forced",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_skill_forced",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_tail",
+      "phase": 0,
+      "source_branches": 35,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_tail",
+      "phase": 1,
+      "source_branches": 35,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_tail",
+      "phase": 2,
+      "source_branches": 35,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_tail",
+      "phase": 3,
+      "source_branches": 35,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_tail",
+      "phase": 4,
+      "source_branches": 35,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_tail",
+      "phase": 5,
+      "source_branches": 35,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_token",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_token",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_token",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_token",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_token",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.ctx_token",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.fault",
+      "phase": 0,
+      "source_branches": 11,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.fault",
+      "phase": 1,
+      "source_branches": 11,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.fault",
+      "phase": 2,
+      "source_branches": 11,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.fault",
+      "phase": 3,
+      "source_branches": 11,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.fault",
+      "phase": 4,
+      "source_branches": 11,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.fault",
+      "phase": 5,
+      "source_branches": 11,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.j",
+      "phase": 0,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.j",
+      "phase": 1,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.j",
+      "phase": 2,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.j",
+      "phase": 3,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.j",
+      "phase": 4,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.j",
+      "phase": 5,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.logits",
+      "phase": 0,
+      "source_branches": 425,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.logits",
+      "phase": 1,
+      "source_branches": 425,
+      "different_predicates": 2254
+    },
+    {
+      "component": "state.logits",
+      "phase": 2,
+      "source_branches": 425,
+      "different_predicates": 2002
+    },
+    {
+      "component": "state.logits",
+      "phase": 3,
+      "source_branches": 425,
+      "different_predicates": 2184
+    },
+    {
+      "component": "state.logits",
+      "phase": 4,
+      "source_branches": 425,
+      "different_predicates": 2228
+    },
+    {
+      "component": "state.logits",
+      "phase": 5,
+      "source_branches": 425,
+      "different_predicates": 2274
+    },
+    {
+      "component": "state.o",
+      "phase": 0,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.o",
+      "phase": 1,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.o",
+      "phase": 2,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.o",
+      "phase": 3,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.o",
+      "phase": 4,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.o",
+      "phase": 5,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.pending",
+      "phase": 0,
+      "source_branches": 10,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.pending",
+      "phase": 1,
+      "source_branches": 10,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.pending",
+      "phase": 2,
+      "source_branches": 10,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.pending",
+      "phase": 3,
+      "source_branches": 10,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.pending",
+      "phase": 4,
+      "source_branches": 10,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.pending",
+      "phase": 5,
+      "source_branches": 10,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.regs",
+      "phase": 0,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.regs",
+      "phase": 1,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.regs",
+      "phase": 2,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.regs",
+      "phase": 3,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.regs",
+      "phase": 4,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.regs",
+      "phase": 5,
+      "source_branches": 70,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.t",
+      "phase": 0,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.t",
+      "phase": 1,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.t",
+      "phase": 2,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.t",
+      "phase": 3,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.t",
+      "phase": 4,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.t",
+      "phase": 5,
+      "source_branches": 800,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.tlast",
+      "phase": 0,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.tlast",
+      "phase": 1,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.tlast",
+      "phase": 2,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.tlast",
+      "phase": 3,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.tlast",
+      "phase": 4,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.tlast",
+      "phase": 5,
+      "source_branches": 5,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.x",
+      "phase": 0,
+      "source_branches": 1280,
+      "different_predicates": 6433
+    },
+    {
+      "component": "state.x",
+      "phase": 1,
+      "source_branches": 1280,
+      "different_predicates": 2138
+    },
+    {
+      "component": "state.x",
+      "phase": 2,
+      "source_branches": 1280,
+      "different_predicates": 6114
+    },
+    {
+      "component": "state.x",
+      "phase": 3,
+      "source_branches": 1280,
+      "different_predicates": 6318
+    },
+    {
+      "component": "state.x",
+      "phase": 4,
+      "source_branches": 1280,
+      "different_predicates": 6548
+    },
+    {
+      "component": "state.x",
+      "phase": 5,
+      "source_branches": 1280,
+      "different_predicates": 6456
+    },
+    {
+      "component": "state.xlast",
+      "phase": 0,
+      "source_branches": 640,
+      "different_predicates": 0
+    },
+    {
+      "component": "state.xlast",
+      "phase": 1,
+      "source_branches": 640,
+      "different_predicates": 3214
+    },
+    {
+      "component": "state.xlast",
+      "phase": 2,
+      "source_branches": 640,
+      "different_predicates": 2912
+    },
+    {
+      "component": "state.xlast",
+      "phase": 3,
+      "source_branches": 640,
+      "different_predicates": 3132
+    },
+    {
+      "component": "state.xlast",
+      "phase": 4,
+      "source_branches": 640,
+      "different_predicates": 3137
+    },
+    {
+      "component": "state.xlast",
+      "phase": 5,
+      "source_branches": 640,
+      "different_predicates": 3226
+    },
+    {
+      "component": "unembed",
+      "phase": 0,
+      "source_branches": 89319,
+      "different_predicates": 160837
+    },
+    {
+      "component": "unembed",
+      "phase": 1,
+      "source_branches": 89319,
+      "different_predicates": 70546
+    },
+    {
+      "component": "unembed",
+      "phase": 2,
+      "source_branches": 89319,
+      "different_predicates": 147973
+    },
+    {
+      "component": "unembed",
+      "phase": 3,
+      "source_branches": 89319,
+      "different_predicates": 158255
+    },
+    {
+      "component": "unembed",
+      "phase": 4,
+      "source_branches": 89319,
+      "different_predicates": 159020
+    },
+    {
+      "component": "unembed",
+      "phase": 5,
+      "source_branches": 89319,
+      "different_predicates": 160837
+    },
+    {
+      "component": "weights.C",
+      "phase": 0,
+      "source_branches": 10004,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.C",
+      "phase": 1,
+      "source_branches": 10004,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.C",
+      "phase": 2,
+      "source_branches": 10004,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.C",
+      "phase": 3,
+      "source_branches": 10004,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.C",
+      "phase": 4,
+      "source_branches": 10004,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.C",
+      "phase": 5,
+      "source_branches": 10004,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.ga",
+      "phase": 0,
+      "source_branches": 638,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.ga",
+      "phase": 1,
+      "source_branches": 638,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.ga",
+      "phase": 2,
+      "source_branches": 638,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.ga",
+      "phase": 3,
+      "source_branches": 638,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.ga",
+      "phase": 4,
+      "source_branches": 638,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.ga",
+      "phase": 5,
+      "source_branches": 638,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.gm",
+      "phase": 0,
+      "source_branches": 636,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.gm",
+      "phase": 1,
+      "source_branches": 636,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.gm",
+      "phase": 2,
+      "source_branches": 636,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.gm",
+      "phase": 3,
+      "source_branches": 636,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.gm",
+      "phase": 4,
+      "source_branches": 636,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.gm",
+      "phase": 5,
+      "source_branches": 636,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.o",
+      "phase": 0,
+      "source_branches": 18165,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.o",
+      "phase": 1,
+      "source_branches": 18165,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.o",
+      "phase": 2,
+      "source_branches": 18165,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.o",
+      "phase": 3,
+      "source_branches": 18165,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.o",
+      "phase": 4,
+      "source_branches": 18165,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.o",
+      "phase": 5,
+      "source_branches": 18165,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.qkv",
+      "phase": 0,
+      "source_branches": 52290,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.qkv",
+      "phase": 1,
+      "source_branches": 52290,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.qkv",
+      "phase": 2,
+      "source_branches": 52290,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.qkv",
+      "phase": 3,
+      "source_branches": 52290,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.qkv",
+      "phase": 4,
+      "source_branches": 52290,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.qkv",
+      "phase": 5,
+      "source_branches": 52290,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.xy",
+      "phase": 0,
+      "source_branches": 3061,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.xy",
+      "phase": 1,
+      "source_branches": 3061,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.xy",
+      "phase": 2,
+      "source_branches": 3061,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.xy",
+      "phase": 3,
+      "source_branches": 3061,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.xy",
+      "phase": 4,
+      "source_branches": 3061,
+      "different_predicates": 0
+    },
+    {
+      "component": "weights.xy",
+      "phase": 5,
+      "source_branches": 3061,
+      "different_predicates": 0
+    }
+  ]
+}

@@ -1,0 +1,139 @@
+# Native integer latent-state and opt-in training-hook kernels.
+# Norm/matvec and backward reuse hybrid_int_kernels' exact integer operators.
+
+gpu kernel steer_forward(x: buf[int32], shift: buf[int32], mask: buf[int8], n: uint32) group 256 {
+    let i = global_id()
+    if i < n {
+        let v = int64(x[i]) + int64(shift[i])
+        mask[i] = int8(select(v > -2147483647 & v < 2147483647, 1, 0))
+        x[i] = int32(clamp(v, -2147483647, 2147483647))
+    }
+}
+
+gpu kernel steer_backward(dx: buf[int32], mask: buf[int8], dz: buf[int32], n: uint32) group 256 {
+    let i = global_id()
+    if i < n {
+        let v = dx[i] * int32(mask[i])
+        dx[i] = v
+        dz[i] = v
+    }
+}
+
+gpu kernel add_gradient(dx: buf[int32], extra: buf[int32], n: uint32) group 256 {
+    let i = global_id()
+    if i < n { dx[i] = int32(clamp(int64(dx[i]) + int64(extra[i]), -2147483647, 2147483647)) }
+}
+
+# Existing GPU norm gradients are bounded to int32, stored in int64.
+gpu kernel add_gain_gradient(dx: buf[int64], extra: buf[int64], n: uint32) group 256 {
+    let i = global_id()
+    if i < n { dx[i] = clamp(dx[i] + extra[i], -2147483647, 2147483647) }
+}
+
+# The gathered head leaves off-row gradients stale. Read only rows flagged by
+# this phase and retain their union for the single aggregate optimizer update.
+gpu kernel accumulate_head(sum: buf[int32], gradient: buf[int32], phase_rows: buf[int32],
+                           union_rows: buf[int32], d: uint32, n: uint32) group 256 {
+    let i = global_id()
+    if i < n {
+        let row = floordiv(i, d)
+        if phase_rows[row] != 0 {
+            sum[i] = int32(clamp(int64(sum[i]) + int64(gradient[i]), -2147483647, 2147483647))
+            if i - row * d == 0 { union_rows[row] = 1 }
+        }
+    }
+}
+
+# Copies remain device-to-device. last_token is separate from the sampler's
+# proposed-token buffer, so selecting THINK cannot replace committed identity.
+gpu kernel capture(hidden: buf[int32], token: buf[int64], h: buf[int32], last_token: buf[int64],
+                   valid: buf[int64], committed_position: buf[int64], z: buf[int32], ledger: buf[int32], d: uint32, position: uint32, start: uint32) group 256 {
+    let i = global_id()
+    if i < d {
+        h[i] = hidden[i]
+        for p in start..position { ledger[p * d + i] = z[i] }
+    }
+    if i == 0 { last_token[0] = token[0]; valid[0] = 1; committed_position[0] = int64(position) }
+}
+
+gpu kernel copy_control(source: buf[int64], target: buf[int64]) group 256 {
+    let i = global_id()
+    if i < 8 { target[i] = source[i] }
+}
+
+gpu kernel update(z: buf[int32], u: buf[int32], steer: buf[int64], control: buf[int64],
+                  zmask: buf[int8], umask: buf[int8], d: uint32) group 256 {
+    let i = global_id()
+    if i < d & control[0] != 0 {
+        let v = int64(z[i]) + int64(u[i])
+        zmask[i] = int8(select(v > -2147483647 & v < 2147483647, 1, 0))
+        umask[i] = int8(select(u[i] > -2147483647 & u[i] < 2147483647, 1, 0))
+        z[i] = int32(clamp(v, -2147483647, 2147483647))
+        steer[i] = int64(z[i])
+    }
+}
+
+gpu kernel clear(z: buf[int32], h: buf[int32], steer: buf[int64], valid: buf[int64], d: uint32) group 256 {
+    let i = global_id()
+    if i < d { z[i] = 0; h[i] = 0; steer[i] = 0 }
+    if i == 0 { valid[0] = 0 }
+}
+
+gpu kernel reset_working(z: buf[int32], steer: buf[int64], d: uint32) group 256 {
+    let i = global_id()
+    if i < d { z[i] = 0; steer[i] = 0 }
+}
+
+# Training helpers only route/copy integer tensors; the mathematical backward
+# remains the model's norm/linear/attention/codes operators.
+gpu kernel seed_last(row: buf[int32], matrix: buf[int32], n: uint32, d: uint32) group 256 {
+    let i = global_id()
+    if i < n * d {
+        let v: int32 = 0
+        if i >= (n - 1) * d { v = row[floormod(i, d)] }
+        matrix[i] = v
+    }
+}
+gpu kernel ledger(committed: buf[int32], z: buf[int32], out: buf[int32], n: uint32, d: uint32,
+                  replace_last: uint32) group 256 {
+    let i = global_id()
+    if i < n * d {
+        let v = committed[i]
+        if replace_last != 0 & i >= (n - 1) * d { v = z[floormod(i, d)] }
+        out[i] = v
+    }
+}
+gpu kernel copy64(source: buf[int64], target: buf[int64], n: uint32) group 256 {
+    let i = global_id()
+    if i < n { target[i] = source[i] }
+}
+gpu kernel recurrence_backward(model_dz: buf[int32], carry: buf[int32], zmask: buf[int8], umask: buf[int8],
+                               du: buf[int32], n: uint32, d: uint32) group 256 {
+    let i = global_id()
+    if i < n * d {
+        let v: int32 = 0
+        if i >= (n - 1) * d {
+            let j = floormod(i, d)
+            let total = clamp(int64(model_dz[i]) + int64(carry[j]), -2147483647, 2147483647)
+            let dz = int32(total) * int32(zmask[j])
+            carry[j] = dz
+            v = dz * int32(umask[j])
+        }
+        du[i] = v
+    }
+}
+gpu kernel gain_add(total: buf[int32], phase: buf[int64], d: uint32) group 256 {
+    let i = global_id()
+    if i < d { total[i] = int32(clamp(int64(total[i]) + phase[i], -2147483647, 2147483647)) }
+}
+gpu kernel zero32(x: buf[int32], n: uint32) group 256 {
+    let i = global_id()
+    if i < n { x[i] = 0 }
+}
+
+
+# Reconcile W8/P16 across shape transitions without a full-vocabulary int64 temporary.
+gpu kernel sync_trit_master(w:buf[int8], p:buf[int16], n:uint32) group 256 {
+    let i=global_id()
+    if i<n { p[i]=int16(int32(w[i])*256) }
+}

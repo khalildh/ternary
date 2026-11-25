@@ -1,0 +1,27 @@
+# Safe physical ingress followed by compiled structural admission. Always use
+# the bounded returned fields, never raw external cells, in a control circuit.
+import actor_external as E
+import skill_runtime as S
+from skill_runtime import Engine
+type Validated = { fields: tensor[int64, 1], verdict: tensor[int64, 1] }
+
+gpu kernel reject_unbounded(verdict: buf[int64], valid: buf[int64]) group 1 {
+    if valid[0] == 0 {
+        verdict[0] = 0
+        verdict[1] = 0
+        verdict[2] = 4
+        verdict[3] = 4
+    }
+}
+
+fn validate(engine: Engine, raw: tensor[int64, 1]) -> Validated {
+    assert(len(raw) == engine.a[17], "external ingress input shape")
+    let bounded = zeros("int64", [len(raw)])
+    let valid = zeros("int64", [1])
+    gpu_batch_begin()
+    launch(E.ingress_guard, 1, raw, bounded, valid, len(raw))
+    let verdict = S.step(engine, 0, 0, bounded)
+    launch(reject_unbounded, 1, verdict, valid)
+    gpu_batch_end()
+    return Validated { fields: bounded, verdict: verdict }
+}

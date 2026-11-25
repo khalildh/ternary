@@ -1,0 +1,6 @@
+{
+ "rounds": 20,
+ "state_hashes_compared": 50,
+ "mismatches": [],
+ "ledger_heads_equal": true
+}

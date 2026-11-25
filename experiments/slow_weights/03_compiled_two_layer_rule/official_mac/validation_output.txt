@@ -1,0 +1,165 @@
+{
+ "readout": {
+  "graph": {
+   "stream_dim": 1696,
+   "n_blocks": 3,
+   "hidden_widths": [
+    96,
+    3072,
+    3072
+   ],
+   "block_names": [
+    "encoder_relu",
+    "predict_p=Wf",
+    "update_W"
+   ],
+   "stored_nonzeros": 24768,
+   "dense_equivalent_entries": 31761600,
+   "dense_equivalent_MB_float64": 254.0928,
+   "nonzero_pm1": 15552,
+   "nonzero_other": 9216,
+   "distinct_non_pm1_values_sample": [
+    -0.562833,
+    -0.544481,
+    -0.5,
+    -0.461497,
+    -0.449541,
+    -0.448361
+   ],
+   "all_ternary": false
+  },
+  "one_step_30_cases": {
+   "max_abs_err": 1.7763568394002505e-15,
+   "max_err_relative_to_update": 1.0734502507687754e-15,
+   "all_learner_matrices_changed": true
+  },
+  "finite_difference": {
+   "W": {
+    "max_abs_err": 3.095721012869035e-09,
+    "grad_max_abs": 2.4351759364549252,
+    "n_params": 1536
+   }
+  },
+  "trajectory_300_steps": {
+   "max_abs_divergence": 3.3306690738754696e-16,
+   "distance_moved": {
+    "W": 4.109680797851568
+   }
+  },
+  "lr0_graph_learner_unchanged": true,
+  "graph_hash_constant": true,
+  "graph_sha256": "515456a8928b933226fe8062ac005837c836bb81fea9a6afea09df415a27779b"
+ },
+ "twolayer": {
+  "graph": {
+   "stream_dim": 1728,
+   "n_blocks": 6,
+   "hidden_widths": [
+    2048,
+    64,
+    1024,
+    2048,
+    64,
+    2048
+   ],
+   "block_names": [
+    "z=W1x",
+    "h=g*z^2",
+    "p=W2h",
+    "dh=W2^T(p-y) and W2-=lr(p-y)h^T  [both read pre-update W2]",
+    "dz=2g*z*dh",
+    "W1-=lr dz x^T"
+   ],
+   "stored_nonzeros": 23936,
+   "dense_equivalent_entries": 37837056,
+   "dense_equivalent_MB_float64": 302.696448,
+   "nonzero_pm1": 19712,
+   "nonzero_other": 4224,
+   "distinct_non_pm1_values_sample": [
+    -0.5,
+    -0.204124,
+    -0.102062,
+    0.102062,
+    0.204124,
+    0.5
+   ],
+   "all_ternary": false
+  },
+  "one_step_30_cases": {
+   "max_abs_err": 1.4210854715202004e-13,
+   "max_err_relative_to_update": 3.3675951746536812e-15,
+   "all_learner_matrices_changed": true
+  },
+  "finite_difference": {
+   "W1": {
+    "max_abs_err": 1.5480160042713464e-08,
+    "grad_max_abs": 20.24488530594226,
+    "n_params": 1024
+   },
+   "W2": {
+    "max_abs_err": 1.1058743476510813e-08,
+    "grad_max_abs": 16.60200416608859,
+    "n_params": 512
+   }
+  },
+  "trajectory_300_steps": {
+   "max_abs_divergence": 8.881784197001252e-16,
+   "distance_moved": {
+    "W1": 2.472511047229567,
+    "W2": 3.090347393654784
+   }
+  },
+  "lr0_graph_learner_unchanged": true,
+  "graph_hash_constant": true,
+  "graph_sha256": "c5dc197e588f9b6b37e69cb80bbd40a37398ef57a8cfe91cd34d639c3c8a1e7c"
+ },
+ "source_audit": {
+  "evaluator.py": {
+   "imports": [
+    "hashlib",
+    "json",
+    "numpy",
+    "scipy.sparse"
+   ],
+   "forbidden_hits": []
+  },
+  "runtime.py": {
+   "imports": [
+    "evaluator",
+    "numpy",
+    "run"
+   ],
+   "forbidden_hits": []
+  },
+  "experiment.py": {
+   "imports": [
+    "compile_graphs",
+    "compile_readout",
+    "compile_twolayer",
+    "evaluator",
+    "graph_hash",
+    "json",
+    "load_graph",
+    "numpy",
+    "os",
+    "platform",
+    "runtime",
+    "sys",
+    "time"
+   ],
+   "forbidden_hits": []
+  },
+  "evaluator.run": {
+   "binops": [
+    "Add",
+    "MatMult",
+    "Mult"
+   ],
+   "calls": [
+    "np.maximum"
+   ],
+   "allowlisted": true
+  }
+ },
+ "wall_s": 0.1106879580183886
+}

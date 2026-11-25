@@ -1,0 +1,329 @@
+# A speller compiled into exact ternary-weight layers beside the integer hybrid (docs/tfs_spell.md): a compiled tool
+# (examples/wire/toolnet.tern) that counts and spells the letters of the model's own tokens. No training: every weight
+# is set by construction. The letter table (every token's letters) is the net's token embedding, filled from the
+# tokenizer by tfs/spell.py; the circuit depends only on M (word tokens) and K (letters per token).
+#
+#   <|spell|> WORD <|spell_eq|>                       ->  its letters, first to last, <|spell_done|>
+#   <|spell_rev|> WORD <|spell_eq|>                   ->  last to first, <|spell_done|>
+#   <|spell_len|> WORD <|spell_eq|>                   ->  the number of letters (digits), <|spell_done|>
+#   <|spell_count|> X <|spell_in|> WORD <|spell_eq|>  ->  how many letters X the word has (digits), <|spell_done|>
+#   <|spell_at|> D [D] <|spell_in|> WORD <|spell_eq|> ->  the D-th letter, <|spell_done|>
+#                                                     ->  <|spell_err|>   anything else
+#
+# The spec is tfs/spell.py. The circuit:
+#   1. heads on the inputs: the latest marker (is it <|spell_eq|>: answer mode), the latest call (its kind and
+#      position), the latest <|spell_in|> (its position and its two left neighbours' position table), the latest
+#      eq / done / err; the word's M token slots (abs heads on the positions just before this one: slot i is the
+#      token i + 1 before, with its letter count TL and letters L0 .. L{K-1});
+#   2. the latest eq / done / err before this position; the call's argument (abs heads on the two tokens before
+#      <|spell_in|>);
+#   3. at the eq: the word's start (the call, or <|spell_in|>), its length m in tokens, every slot a word token, the
+#      letters per slot TLm_i (0 past the word) and their suffix sums P_i (slot i holds the letters P_i .. P_i +
+#      TLm_i - 1 counted from the word's end), n = P_M; the count of X (M K comparisons [L_ik == X]); the index; the
+#      validity per kind; the answer's length and the decimal digits of n or the count;
+#   4. the latest <|spell_eq|> carries all that, and its position table of offsets -1 .. -M, to the answer positions;
+#   5. the answer positions read the word's slots again (abs heads at eq - 1 - i), and the letter at reverse position
+#      s (spell: n - 1 - o, rev: o, at: n - D) is the sum over slots and k of L_ik [P_i + TLm_i - 1 - s == k] in range;
+#   6. four case bits (err, letter, digit, done), each an AND that includes answer mode; the output code is the sum of
+#      case * code(token).
+#
+# Silence (proved below when the file loads): at a position whose latest speller marker is not <|spell_eq|> every case
+# bit is 0, so the output code and the fire bit are exactly 0.
+#
+#     uv run python -m tern examples/wire/spell_net.tern LO V M K LETTERS DIGITS [OUT_DIR]
+#
+# LO: the first id of the tool's S = 45 tokens, V: the merged vocabulary, M: word tokens at most, K: letters per token
+# at most; LETTERS: 26 comma-separated ids (the answer's a .. z), DIGITS: 10 ids (or "own" for the tool's own tokens).
+import wire
+import toolnet
+from wire import w_lin, w_reglu
+from toolnet import tok_feat, pos_feat, latest, abs_head, kr, eq_terms, eqb, geb, geb_k, leb, andb, and_eq, gate_by
+
+let S = 45
+let T_LET0 = 7
+let T_DIG0 = 33
+let T_DONE = 43
+let T_ERR = 44
+let NDIG = 3           # decimal digits of a length or count (at most M K <= 999)
+
+fn flags(K: int) -> list[str] {
+    let f = ["MARK", "CALL", "K_SPELL", "K_REV", "K_LEN", "K_COUNT", "K_AT", "IN", "EQ", "XM", "WORD", "TL"]
+    for k in 0..K { push(f, format("L{}", k)) }
+    for x in ["LET", "DIG", "DVAL"] { push(f, x) }
+    return f
+}
+
+fn pow10(k: int) -> int {
+    let x = 1
+    for _ in 0..k { x = x * 10 }
+    return x
+}
+
+fn name(g: toolnet.G, n: str, w: int) { toolnet.name(g, n, w) }
+
+fn build(lo: int, V: int, M: int, K: int, letters: list[int], digits: list[int]) -> toolnet.Built {
+    assert(M * K <= 999, "spell_net: M K must stay below 1000 (three answer digits)")
+    let nb = toolnet.bitlen_of(V - 1)
+    let offs: list[int] = []
+    for i in 1..M + 1 { push(offs, -i) }
+    let g = toolnet.new_graph(nb, flags(K), offs)
+    let c = g.c
+    let pos = pos_feat(g, "pos")
+    let lw: list[int] = []
+    for k in 0..K { push(lw, tok_feat(g, format("L{}", k))) }
+
+    # level 1: the latest marker, call, in, closer; the word's token slots (the positions just before this one)
+    let am = latest(g, "last_mark", tok_feat(g, "MARK"), [tok_feat(g, "EQ")])[0]          # answer mode
+    let lc = latest(g, "last_call", tok_feat(g, "CALL"), [tok_feat(g, "CALL"), pos, tok_feat(g, "K_SPELL"),
+        tok_feat(g, "K_REV"), tok_feat(g, "K_LEN"), tok_feat(g, "K_COUNT"), tok_feat(g, "K_AT")])
+    let c_found = lc[0]
+    let c_pos = lc[1]
+    let k_spell = lc[2]
+    let k_rev = lc[3]
+    let k_len = lc[4]
+    let k_count = lc[5]
+    let k_at = lc[6]
+    let iv: list[int] = [pos]
+    for o in [-1, -2] {
+        let (a, b, cc, ss) = toolnet.off_digits(g, o)
+        for w in [a, b, cc, ss] { push(iv, w) }
+    }
+    let li = latest(g, "last_in", tok_feat(g, "IN"), iv)
+    let i_pos = li[0]
+    let lx = latest(g, "last_x", tok_feat(g, "XM"), [pos])
+    let sw: list[int] = []        # slot i: WORD
+    let st: list[int] = []        # slot i: TL
+    let sl: list[list[int]] = []  # slot i: L0 .. L{K-1}
+    for i in 0..M {
+        let (a, b, cc, ss) = toolnet.off_digits(g, -(i + 1))
+        let v: list[int] = [tok_feat(g, "WORD"), tok_feat(g, "TL")]
+        for w in lw { push(v, w) }
+        let r = abs_head(g, format("w{}", i), a, b, cc, [(ss, 1)], v)
+        push(sw, r[0])
+        push(st, r[1])
+        push(sl, r[2..len(r)])
+    }
+    # level 2: the latest closer before this position; the argument's two tokens (before <|spell_in|>)
+    let (pa, pb, pc, pss) = toolnet.off_digits(g, -1)
+    let x_prev = abs_head(g, "prev_x", pa, pb, pc, [(pss, 1)], [lx[0]])[0]
+    let a1 = abs_head(g, "arg1", li[1], li[2], li[3], [(li[4], 1)], [tok_feat(g, "LET"), tok_feat(g, "DIG"),
+        tok_feat(g, "DVAL")])
+    let a2 = abs_head(g, "arg2", li[5], li[6], li[7], [(li[8], 1)], [tok_feat(g, "DIG"), tok_feat(g, "DVAL")])
+
+    # level 3: at the eq
+    let is_arg = w_lin(c, [(k_count, 1), (k_at, 1)], 0)           # count / at: the word follows <|spell_in|>
+    let is_word = w_lin(c, [(k_spell, 1), (k_rev, 1), (k_len, 1)], 0)
+    let in_after = geb(c, w_lin(c, [(i_pos, 1), (c_pos, -1)], 0), 1)
+    let start = w_lin(c, [(c_pos, 1), (gate_by(c, w_lin(c, [(i_pos, 1), (c_pos, -1)], 0), is_arg), 1)], 0)
+    let m = w_lin(c, [(pos, 1), (start, -1)], -1)                  # the word's tokens
+    let inb: list[int] = []
+    for i in 0..M { push(inb, geb(c, m, i + 1)) }
+    let wts: list[(int, int)] = [(m, -1)]
+    for i in 0..M { push(wts, (gate_by(c, sw[i], inb[i]), 1)) }
+    let words_ok = andb(c, [geb(c, m, 1), leb(c, m, M), eqb(c, w_lin(c, wts, 0), 0)], [])
+    let tlm: list[int] = []
+    let ps: list[int] = []
+    let acc: list[(int, int)] = []
+    for i in 0..M {
+        push(ps, w_lin(c, slice(acc, 0, len(acc)), 0))         # a copy: the op keeps its term list
+        let t = gate_by(c, st[i], inb[i])
+        push(tlm, t)
+        push(acc, (t, 1))
+    }
+    let n = w_lin(c, acc, 0)                                       # the word's letters
+    name(g, "n", n)
+    # the count of X: sum over in-range slots and k of [L_ik == X] (L_ik = 0 past the token's letters, X >= 1)
+    let X = a1[0]
+    let cts: list[(int, int)] = []
+    for i in 0..M {
+        for k in 0..K { push(cts, (and_eq(c, inb[i], eq_terms(c, w_lin(c, [(sl[i][k], 1), (X, -1)], 0), 0)), 1)) }
+    }
+    let cnt = w_lin(c, cts, 0)
+    name(g, "cnt", cnt)
+    let argc = w_lin(c, [(i_pos, 1), (c_pos, -1)], -1)              # the argument's tokens
+    let count_ok = andb(c, [k_count, in_after, eqb(c, argc, 1), geb(c, X, 1)], [])
+    let two = eqb(c, argc, 2)
+    let D = w_lin(c, [(a1[2], 1), (kr(c, 10, [(gate_by(c, a2[1], two), 1)], 0), 1)], 0)
+    let dig_n = w_lin(c, [(a1[1], 1), (gate_by(c, a2[0], two), 1), (argc, -1)], 0)
+    let at_ok = andb(c, [k_at, in_after, geb(c, argc, 1), leb(c, argc, 2), eqb(c, dig_n, 0), geb(c, D, 1),
+        geb(c, w_lin(c, [(n, 1), (D, -1)], 0), 0)], [])
+    let word_ok = andb(c, [is_word], [in_after])
+    let mode_ok = w_lin(c, [(word_ok, 1), (count_ok, 1), (at_ok, 1)], 0)
+    let x_ok = geb(c, w_lin(c, [(c_pos, 1), (x_prev, -1)], 0), 1)  # nothing closed a call since it
+    let valid = andb(c, [c_found, x_ok, words_ok, mode_ok], [])
+    name(g, "valid", valid)
+    # the number answered (len: n, count: cnt), its decimal digits and their count
+    let val = w_lin(c, [(gate_by(c, n, k_len), 1), (gate_by(c, cnt, k_count), 1)], 0)
+    let r = val
+    let ds: list[int] = []
+    for kk in 0..NDIG { push(ds, 0) }
+    for kk in 0..NDIG {
+        let k = NDIG - 1 - kk
+        let dt: list[(int, int)] = []
+        let sub: list[(int, int)] = [(r, 1)]
+        for t in 1..10 {
+            for x in geb_k(c, r, t * pow10(k), 1) { push(dt, x) }
+            for x in geb_k(c, r, t * pow10(k), pow10(k)) { push(sub, (x.0, -x.1)) }
+        }
+        ds[k] = w_lin(c, dt, 0)
+        r = w_lin(c, sub, 0)
+    }
+    let lts: list[(int, int)] = []
+    for k in 1..NDIG {
+        for x in geb_k(c, val, pow10(k), 1) { push(lts, x) }
+    }
+    let ldig = w_lin(c, lts, 1)
+    let is_num = w_lin(c, [(k_len, 1), (k_count, 1)], 0)
+    let is_seq = w_lin(c, [(k_spell, 1), (k_rev, 1)], 0)
+    let rlen = w_lin(c, [(gate_by(c, n, is_seq), 1), (k_at, 1), (gate_by(c, ldig, is_num), 1)], 0)   # answer body
+    let s0 = w_lin(c, [(gate_by(c, w_lin(c, [(n, 1)], -1), k_spell), 1), (gate_by(c, w_lin(c, [(n, 1), (D, -1)], 0),
+        k_at), 1)], 0)                                             # reverse position of the first letter answered
+    name(g, "rlen", rlen)
+
+    # level 4: the answer's state, from the latest <|spell_eq|>
+    let carry: list[int] = [valid, is_num, rlen, s0, k_spell, k_rev, ldig, pos]
+    for d in ds { push(carry, d) }
+    for i in 0..M {
+        push(carry, inb[i])
+        push(carry, tlm[i])
+        push(carry, ps[i])
+    }
+    for i in 0..M {
+        let (a, b, cc, ss) = toolnet.off_digits(g, -(i + 1))
+        for w in [a, b, cc, ss] { push(carry, w) }
+    }
+    let an = latest(g, "answer", tok_feat(g, "EQ"), carry)
+    let a_valid = an[0]
+    let a_num = an[1]
+    let a_rlen = an[2]
+    let a_s0 = an[3]
+    let a_ldig = an[6]
+    let o = w_lin(c, [(pos, 1), (an[7], -1)], 0)                   # offset in the answer
+    name(g, "o", o)
+    let base = 8 + NDIG
+    let tb = base + 3 * M
+    # level 5: the word's slots again, from the eq's position table
+    let s = w_lin(c, [(a_s0, 1), (gate_by(c, o, an[5]), 1), (gate_by(c, o, an[4]), -1)], 0)
+    name(g, "s", s)
+    let lts2: list[(int, int)] = []
+    for i in 0..M {
+        let j = tb + 4 * i
+        let rd = abs_head(g, format("r{}", i), an[j], an[j + 1], an[j + 2], [(an[j + 3], 1)], wcopy(lw))
+        let u = w_lin(c, [(an[base + 3 * i + 2], 1), (an[base + 3 * i + 1], 1), (s, -1)], -1)
+        for k in 0..K {
+            let gt = eq_terms(c, u, k)
+            push(gt, (an[base + 3 * i], 1))
+            push(lts2, (w_reglu(c, [(rd[k], 1)], 0, gt, -2), 1))
+        }
+    }
+    let letter = w_lin(c, lts2, 0)
+    name(g, "letter", letter)
+    # the digit at this offset: d[ldig - 1 - o]
+    let idx = w_lin(c, [(a_ldig, 1), (o, -1)], -1)
+    let sts: list[(int, int)] = []
+    for j in 0..NDIG { push(sts, (w_reglu(c, [(an[8 + j], 1)], 0, eq_terms(c, idx, j), -1), 1)) }
+    let dsel = w_lin(c, sts, 0)
+    name(g, "dsel", dsel)
+
+    # level 6: the cases (0 / 1 bits, at most one is 1) and the output code
+    let o0 = eqb(c, o, 0)
+    let body = geb(c, w_lin(c, [(a_rlen, 1), (o, -1)], 0), 1)       # o < rlen
+    let c_err = andb(c, [am, o0], [a_valid])
+    let c_let = andb(c, [am, a_valid, body], [a_num])
+    let c_dig = andb(c, [am, a_valid, body, a_num], [])
+    let c_done = andb(c, [am, a_valid, eqb(c, w_lin(c, [(a_rlen, 1), (o, -1)], 0), 0)], [])
+    let ot: list[list[(int, int)]] = []
+    for b in 0..nb { push(ot, []) }
+    toolnet.emit(ot, c_err, lo + T_ERR)
+    toolnet.emit(ot, c_done, lo + T_DONE)
+    for v in 1..27 { toolnet.emit(ot, and_eq(c, c_let, eq_terms(c, letter, v)), letters[v - 1]) }
+    for v in 0..10 { toolnet.emit(ot, and_eq(c, c_dig, eq_terms(c, dsel, v)), digits[v]) }
+    let cases = [("c_err", c_err), ("c_let", c_let), ("c_dig", c_dig), ("c_done", c_done)]
+    let fts: list[(int, int)] = []
+    for cs in cases {
+        name(g, cs.0, cs.1)
+        push(fts, (cs.1, 1))
+    }
+    let fire = w_lin(c, fts, 0)
+    name(g, "fire", fire)
+    let out: list[int] = []
+    for b in 0..nb { push(out, w_lin(c, ot[b], 0)) }
+    let notfire = kr(c, nb, [(fire, -1)], 1)                         # nb * (1 - fire)
+    for x in [("am", am), ("c_pos", c_pos), ("i_pos", i_pos), ("m", m), ("D", D), ("X", X), ("words_ok", words_ok),
+        ("mode_ok", mode_ok)] { name(g, x.0, x.1) }
+    return toolnet.built(g, "spell", nb, lo, S, out, fire, notfire)
+}
+
+fn wcopy(ws: list[int]) -> list[int] {
+    let out: list[int] = []
+    for w in ws { push(out, w) }
+    return out
+}
+
+# ---- why the net is silent (proved when this file loads) -------------------------------------------------------
+# Every case bit is andb(pos, neg) = relu(sum pos - sum neg - n + 1) over 0/1 bits with am (the latest speller marker
+# is <|spell_eq|>) among pos. With am = 0, sum pos <= n - 1 and sum neg >= 0, so the bit is 0 (`and_off`). The letter
+# and digit outputs are relu(case + e - 1) with e = [x == v] a 0/1 bit (`eq_bit`), so 0 when the case bit is
+# (`and_eq_off`). The output code and fire are sums of those bits times constants: exactly 0; notfire = nb.
+fn relu(x) {
+    if x > 0 { return x }
+    return 0
+}
+fn eq_ref(d, v) {
+    if d == v { return 1 }
+    return 0
+}
+theorem and_off(s, z, n) {
+    requires 1 <= n & n <= 100
+    requires 0 <= s & s <= n - 1
+    requires 0 <= z & z <= 100
+    ensures relu(s - z - n + 1) == 0
+}
+theorem eq_bit(d, v) {
+    requires -1000000 <= d & d <= 1000000
+    requires -1000000 <= v & v <= 1000000
+    ensures relu(d - v + 1) - relu(d - v) + relu(v - d + 1) - relu(v - d) - 1 == eq_ref(d, v)
+}
+theorem and_eq_off(e) {
+    requires e == 0 | e == 1
+    ensures relu(0 + e - 1) == 0
+}
+theorem not_fired(nb) {
+    requires 1 <= nb & nb <= 64
+    ensures nb * relu(0 - 0 + 1) == nb
+}
+
+fn parse_ids(s: str, own: int, n: int) -> list[int] {
+    let out: list[int] = []
+    if s == "own" {
+        for v in 0..n { push(out, own + v) }
+        return out
+    }
+    for p in split(s, ",") { push(out, unwrap(try_parse_int(p))) }
+    assert(len(out) == n, format("spell_net: {} ids expected", n))
+    return out
+}
+
+let argv = args()
+let lo0 = 512
+let vv = 512 + S
+let mm = 8
+let kk0 = 10
+if len(argv) > 3 {
+    lo0 = unwrap(try_parse_int(argv[0]))
+    vv = unwrap(try_parse_int(argv[1]))
+    mm = unwrap(try_parse_int(argv[2]))
+    kk0 = unwrap(try_parse_int(argv[3]))
+}
+let lt = parse_ids("own", lo0 + T_LET0, 26)
+let dg = parse_ids("own", lo0 + T_DIG0, 10)
+if len(argv) > 5 {
+    lt = parse_ids(argv[4], lo0 + T_LET0, 26)
+    dg = parse_ids(argv[5], lo0 + T_DIG0, 10)
+}
+let bt = build(lo0, vv, mm, kk0, lt, dg)
+print(toolnet.summary(bt))
+if len(argv) > 6 {
+    toolnet.export(bt, argv[6])
+    print("exported to", argv[6])
+}

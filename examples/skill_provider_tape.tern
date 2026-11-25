@@ -1,0 +1,69 @@
+# Opt-in protected-byte -> compiled virtual-tape bridge. No I/O or token reply.
+# The owner must bind the immutable engine/actor/capability profile separately.
+import skill_runtime as S
+
+type Port = { engine:S.Engine,projector:S.Engine,maps:tensor[int64,2],config:list[int] }
+
+fn make(engine:S.Engine,projector:S.Engine,maps:tensor[int64,2],config:list[int]) -> Port {
+    # [version,actor,epoch,cap,op,maxbytes,windowlo,windowhi,virtualbase,NONE,EOF]
+    assert(len(config)==11 & config[0]==1 & config[1]>=0 & config[2]>0 & config[3]>=0 & config[4]>=0,
+        "provider tape owner profile")
+    assert(config[5]>0 & config[5]<=4096 & config[6]<=0 & config[7]>=0 & config[7]-config[6]<64,
+        "provider tape bounds")
+    assert(config[8]>=0 & config[9]==300 & config[10]==256,
+        "provider tape uses existing opaque byte/EOF alphabet")
+    assert(projector.inputs==3+config[7]-config[6] & shape(maps)[1]==5 & len(maps)>0,
+        "provider tape projector shape")
+    assert(engine.a[28]>0,"provider tape requires virtual page descriptors")
+    for i in 0..len(maps) {
+        let head=maps[i][0]
+        assert(head>=0 & head<engine.heads & engine.a[engine.a[28]+head]>=config[5]+2,
+            "provider tape virtual capacity is not installed")
+    }
+    return Port { engine:engine,projector:projector,maps:maps,config:config }
+}
+
+# Byte-window staging is mechanical; original compiled projection weights
+# determine all K/V values. Provider bytes never become executable token IDs.
+gpu kernel stage_window(payload:buf[int8],row:buf[int64],length:int64,slot:int64,
+                        low:int64,high:int64,base:int64,none:int64,eof:int64) group 64 {
+    let i=int64(global_id())
+    if i==0 { row[0]=0;row[1]=base+slot }
+    if i<=high-low {
+        let source=slot+low+i
+        let value=none
+        if source>=0 {
+            value=eof
+            if source<length {
+                value=int64(payload[source])
+                if value<0 { value=value+256 }
+            }
+        }
+        row[2+i]=value
+    }
+}
+gpu kernel page_descriptor(maps:buf[int64],desc:buf[int64],mapping:int64,slot:int64) group 1 {
+    for j in int64(0)..5 { desc[j]=maps[5*mapping+j] }
+    desc[1]=slot;desc[4]=0
+    if slot==0 { desc[4]=1 }
+}
+
+# Mechanical entry exposed for supplied-byte CPU conformance only. Production
+# ingress must call the ingress take_protected() so compiled RunContext admission precedes installation.
+fn install_payload(p:Port,payload:tensor[int8,1]) -> logic {
+    let c=p.config
+    assert(len(payload)<=c[5],"provider tape payload bound")
+    let row=zeros("int64",[p.projector.inputs])
+    let desc=zeros("int64",[5])
+    for slot in 0..len(payload)+2 {
+        gpu_batch_begin()
+        launch(stage_window,1,payload,row,len(payload),slot,c[6],c[7],c[8],c[9],c[10])
+        let values=S.queue_enabled(p.projector,row,tensor([1],"int64"))
+        for mapping in 0..len(p.maps) {
+            launch(page_descriptor,1,p.maps,desc,mapping,slot)
+            S.page_commit(p.engine,desc,values)
+        }
+        gpu_batch_end()
+    }
+    return true
+}

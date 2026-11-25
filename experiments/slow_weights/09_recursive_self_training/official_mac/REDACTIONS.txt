@@ -1,0 +1,4 @@
+Redactions applied ONLY to these committed copies of official Mac outputs (numbers unchanged).
+Replaced: the absolute Mac run-root path -> <mac_run_root>; the Mac hostname -> <mac-host-redacted>.
+Only the paths inside Python ResourceWarning lines of tests.txt were affected. Original file hashes:
+out/tests.txt  original_sha256=09c532639f5e68ac1a3ae6f53c3c3525334c0ff6ca57c7b476eb5f8c4b027ad9  committed_sha256=031cdea153175cc04e7d0875a107620b66442198b6dded15bb8ccd54a5d934aa

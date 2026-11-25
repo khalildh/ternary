@@ -1,0 +1,66 @@
+{
+  "status": "passed",
+  "backend": "existing CPU tool_nets.c over converted exact normalized SHA artifact",
+  "TERN_NO_GPU": "1",
+  "native_metal_executed": false,
+  "model_executed": false,
+  "positions": 4271,
+  "forced_positions": 4250,
+  "allocated_cpu_positions": 4271,
+  "artifact_capacity": 8192,
+  "calls": [
+    {
+      "index": 0,
+      "payload_hex": "",
+      "start": 1,
+      "end": 853,
+      "forced": 850,
+      "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "index": 1,
+      "payload_hex": "61",
+      "start": 853,
+      "end": 1706,
+      "forced": 850,
+      "digest": "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"
+    },
+    {
+      "index": 2,
+      "payload_hex": "6162",
+      "start": 1706,
+      "end": 2560,
+      "forced": 850,
+      "digest": "fb8e20fc2e4c3f248c60c39bd652f3c1347298bb977b8b4d5903b85055620603"
+    },
+    {
+      "index": 3,
+      "payload_hex": "616263",
+      "start": 2560,
+      "end": 3415,
+      "forced": 850,
+      "digest": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    },
+    {
+      "index": 4,
+      "payload_hex": "61626364",
+      "start": 3415,
+      "end": 4271,
+      "forced": 850,
+      "digest": "88d4266fd4e6338d13b845fcf289579d209c897823b9217da3e161936f031589"
+    }
+  ],
+  "seconds": 3.5759003330022097,
+  "session_manifest_sha256": "f8be525ba5ed8a7d3a2ffc7458f33b0d3e0464e90ffd26d5a4e638fbed6e7f8a",
+  "sha_artifact_sha256": "9595b99e6364d77296da9d2341992a8a6633de1844c770ff65dd4b97c5075112",
+  "events_sha256": "cb13bc6acac8cfe5df7776dbefb3c68d1b4d828591d6d874c4c460dca4a10d49",
+  "fields_sha256": "0913b9763a4019741b25f1ea7c2f3dd2a69ea24f80f98d98ae4a22140016579a",
+  "cpu_library_sha256": "8714b111da121c488e4ac7ed54ee31c329838b6f1a80e41320bd3dda6b318308",
+  "scope": "Five real compiled SHA graph calls and independent digest oracle; not full Session2/model-selected workflow replay. Native descriptor parity and observer capacity checked separately.",
+  "source_sha256": {
+    "scripts/stage1_sha_history_gold.py": "fe0368aa5d66e6fd59185dbe977741db06b3c977da4928f905939e0621b71da6",
+    "tfs/native_cpu_stream.py": "59de8f3a386b4e267024e956b78d5bbccd286954b5ab6618013c1da871b97b6b",
+    "space/web/tool_nets.c": "b4ba398b13a37e40f934f2528aa0af1fea6ca7a2801a83ed7103ab4ae66124d9",
+    "space/web/toolnets.py": "9b288eebb0a430db54070933885d4ecb44ee321b3c4748295bfea79fe695651e"
+  }
+}

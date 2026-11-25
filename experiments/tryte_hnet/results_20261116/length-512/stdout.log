@@ -1,0 +1,7 @@
+step=0 doc=0 old_start=62084 old_end=62203 symbols=510 chunks=257 supervised=510 byte_targets=506
+nll=6.591029599099596 byte_nll=3335.040676240438 control_nll=26.384419300356903 ratio=1.317331135285507 grad=1.189481366304104 seconds=0.243023
+step=1 doc=1 old_start=72967 old_end=73061 symbols=506 chunks=279 supervised=506 byte_targets=502
+nll=6.589875914032076 byte_nll=3308.0945526395276 control_nll=26.38265986070266 ratio=1.394330266605575 grad=1.2956330774277822 seconds=0.177444
+step=2 doc=2 old_start=236428 old_end=236574 symbols=511 chunks=224 supervised=511 byte_targets=507
+nll=6.589616774255765 byte_nll=3340.9098268891585 control_nll=26.384344755536677 ratio=1.2225123315133208 grad=1.0919508105120233 seconds=0.154363
+done updates_budget=3 observed_symbols=1527 supervised_bytes=1515 chunks=760 seconds=0.57686

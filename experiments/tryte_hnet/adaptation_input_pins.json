@@ -1,0 +1,166 @@
+{
+  "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/language-train-v3": {
+    "byte_flags.npy": {
+      "bytes": 1122604,
+      "sha256": "2779dce378b4fb313c693046c681559da979a7423d8d3099cc0ccdabb1272b22"
+    },
+    "controls.npy": {
+      "bytes": 179462,
+      "sha256": "69779710a76bcb5cf6a4a755167386626097e8ebea12b68c08cbdffa74935a72"
+    },
+    "documents.npy": {
+      "bytes": 19232,
+      "sha256": "3c1f8ce291a4754db10c44e5c129276e529921beef0e04dfeaffffcbb51a427e"
+    },
+    "labels.npy": {
+      "bytes": 2245080,
+      "sha256": "8e54dd6fb5c6a75f2745d7f3fca6b64ea5e41f1fa59a7dc72f8b0d8118e9311b"
+    },
+    "legacy_ids.npy": {
+      "bytes": 1043028,
+      "sha256": "7369ab28f3c260b876326e6eda3514e2a0a7f0fe6dc85bad3f4fc32cae7a14e4"
+    },
+    "legacy_mask.npy": {
+      "bytes": 260853,
+      "sha256": "c061f1457aa7b8b84f585ef037780df1075d1d485d23ac7797acc9e5d7b5777f"
+    },
+    "legacy_offsets.npy": {
+      "bytes": 2085936,
+      "sha256": "b59a5702b46b7bbbf5cc6958c9682855263eb3eb08bf65d35099c2e2087e08ee"
+    },
+    "symbols.npy": {
+      "bytes": 2245080,
+      "sha256": "68f19bd761c05e651ca80cabb7dd0c78a705a425a06bfe129fe76539733e2bcb"
+    },
+    "source.txt": {
+      "bytes": 211,
+      "sha256": "5636ecdf3ec02eac9ecef4d19e66a89998423c3844000f84542060669bd26d58"
+    }
+  },
+  "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/language-valid-v2": {
+    "byte_flags.npy": {
+      "bytes": 135316,
+      "sha256": "92be83f0af58a713e23b70eec601852519100df7774cef8473af6674f0bcb1ff"
+    },
+    "controls.npy": {
+      "bytes": 179462,
+      "sha256": "69779710a76bcb5cf6a4a755167386626097e8ebea12b68c08cbdffa74935a72"
+    },
+    "documents.npy": {
+      "bytes": 2912,
+      "sha256": "16ecd7e406bd8d672a955115c88c39c827518ba2b07e44ace4a893049951a38f"
+    },
+    "labels.npy": {
+      "bytes": 270504,
+      "sha256": "45e2d6efa2a3a885d9998cf9381a128c10112d3e5d8f3e6217c3a2fe052158e9"
+    },
+    "legacy_ids.npy": {
+      "bytes": 125008,
+      "sha256": "1f1b61ecebbf4e7c3375c3fb7609504aa61377404f7e91ec2ff967684490b3a0"
+    },
+    "legacy_mask.npy": {
+      "bytes": 31348,
+      "sha256": "940933fa96b3bfbbbd71ff93d3c44dfa7d612c5d49d3c022c8e1b6f8a5d82537"
+    },
+    "legacy_offsets.npy": {
+      "bytes": 249896,
+      "sha256": "05f3b443c7d95939ed6850f62ac3c44937edcbb564859399ce188948d35d33b9"
+    },
+    "symbols.npy": {
+      "bytes": 270504,
+      "sha256": "549c2a0d5ac6d58dbdf81ccde13e1151ccd651f8fd2c9fbafa831c9f23d01f19"
+    },
+    "source.txt": {
+      "bytes": 209,
+      "sha256": "53d9029be1a4b701630dc5970ecd376d0184c08c80c1f78e448fef60bb0bf8a6"
+    }
+  },
+  "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/graph-train-v2": {
+    "byte_flags.npy": {
+      "bytes": 161738,
+      "sha256": "d2721e432480e906fadf958b695b8f765ab4713cf594c8378ff9e958d63e731e"
+    },
+    "controls.npy": {
+      "bytes": 179462,
+      "sha256": "69779710a76bcb5cf6a4a755167386626097e8ebea12b68c08cbdffa74935a72"
+    },
+    "documents.npy": {
+      "bytes": 6560,
+      "sha256": "5068c47a76a7c1f042f620ea9a135124affae0ff6451708fb4fd4c872e4185c3"
+    },
+    "labels.npy": {
+      "bytes": 323348,
+      "sha256": "97487110fb162e6658b87b19318fabcc564d6becc3688bbf8e0852c408901c58"
+    },
+    "legacy_ids.npy": {
+      "bytes": 129416,
+      "sha256": "368c8e3489d4b7a017cc45e3176f10435d2934ea181d267052d9579e18055483"
+    },
+    "legacy_mask.npy": {
+      "bytes": 32450,
+      "sha256": "f75e190f5d251f8b4212bdf503cef154b1394af27de13335cac3eec9d90ecff9"
+    },
+    "legacy_offsets.npy": {
+      "bytes": 258712,
+      "sha256": "cd102ddaaa877074537d2a6a2b216f658abb418c5c47be52c2af5018cffe6aa4"
+    },
+    "symbols.npy": {
+      "bytes": 323348,
+      "sha256": "310fc0775bbaedff3b5ebc218a37e29e4d43c20e892f44ce6635c69b005bc2a0"
+    },
+    "source.txt": {
+      "bytes": 257,
+      "sha256": "f8efbd8570d61160b5bc983f167a2429a023236eb87ee17e4aab318a24cec8c6"
+    }
+  },
+  "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/graph-valid-v2": {
+    "byte_flags.npy": {
+      "bytes": 38068,
+      "sha256": "43082e6e3486deb681b482fd43b5f821cca168aaf2a1e9db7c6e4b88714818cc"
+    },
+    "controls.npy": {
+      "bytes": 179462,
+      "sha256": "69779710a76bcb5cf6a4a755167386626097e8ebea12b68c08cbdffa74935a72"
+    },
+    "documents.npy": {
+      "bytes": 1616,
+      "sha256": "4e9e1489c6ead682837ed77c9684e92f1d078249b807eafd6719c95a6c2c8540"
+    },
+    "labels.npy": {
+      "bytes": 76008,
+      "sha256": "94f1ae2f48208b92cc5c87c76e5af288ed2ca9a2aeb4a13d22993ecdb7f85073"
+    },
+    "legacy_ids.npy": {
+      "bytes": 30480,
+      "sha256": "86b89bbb4abb0ec466e90be597944ad0e17887e8a87062b353c98dca42d627c5"
+    },
+    "legacy_mask.npy": {
+      "bytes": 7716,
+      "sha256": "1ddca0666236b476856b5986d10001a155580b834f304ee40904462342d72f46"
+    },
+    "legacy_offsets.npy": {
+      "bytes": 60840,
+      "sha256": "3abfcb737e89cd7aa933d9efe45ff78d44ebd44e426e95b2f95bb394d6dd201c"
+    },
+    "symbols.npy": {
+      "bytes": 76008,
+      "sha256": "9d4ddb54adff727c9a2820d6dcb9f12a7b1ced259352ab31af91d184146a6d2b"
+    },
+    "source.txt": {
+      "bytes": 256,
+      "sha256": "570f6e737987a0d54ce07078e2ec6fb89a6814861b560f58e9bbf8c57087516d"
+    }
+  },
+  "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/build/tryte_hnet_adapt": {
+    "tryte_hnet_adapt": {
+      "bytes": 2950992,
+      "sha256": "feb6c91ce296e0a1c94884c1af96bd63e04f6d36b98fe72257dc158cb5ba6180"
+    }
+  },
+  "/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/build/tryte_hnet_baseline": {
+    "tryte_hnet_baseline": {
+      "bytes": 2896800,
+      "sha256": "5fa1c60870f8bbbddb7732b39474efa4107aaa6a4a54c23e190ad5280be48be3"
+    }
+  }
+}

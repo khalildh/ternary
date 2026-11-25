@@ -1,0 +1,247 @@
+{
+  "format": "matched-chat-corrected-development-v1",
+  "role": "development, not frozen TEST",
+  "plan_sha256": "ea9c63d9d3f41f62eda3bea65c0475c443bcd11db876f38f1587c4a828b1e4e1",
+  "binary_sha256": "675b342ecc32bf7ac15bf921c85d89e62a39f2825cdb24cde57e5474614b33eb",
+  "raw": {
+    "checkpoint_sha256": "4117719a63a6cec100e2967ec46f7aafc99f7bca5c39dfe8df6488225eb46bc0",
+    "descriptor_id": "fe3d995a009f7b63390c08f100735dd3fa19255c10bbc373b465a1251d789006",
+    "scores": {
+      "cases": 8,
+      "provider_calls": 0,
+      "task_passes": 0,
+      "answers_exact": 0
+    },
+    "original_scorer_sha256": "3b34dc6c4e2b534ed6e83870ed45b6df79a931f60d518f53fde1c40bffee2a6e",
+    "episodes": [
+      {
+        "id": "development-000",
+        "sampled": 28,
+        "termination": [
+          1,
+          4,
+          27,
+          0,
+          118
+        ],
+        "execution_sha256": "33259169a2be67b2ccc5e384f9121f4b4e5cb085af4d335920227b5ea34e68f7",
+        "guard_sha256": "5bfa3f3e9e6b567931172b4d8ef27672d07410ba94dd5af7df1b577401011985"
+      },
+      {
+        "id": "development-001",
+        "sampled": 32,
+        "termination": [
+          1,
+          4,
+          31,
+          0,
+          116
+        ],
+        "execution_sha256": "05b3f5883e4bc6968f9d766d58cf4d323e5152d8f2d89ffda87febc26443c69c",
+        "guard_sha256": "3575815972b7ae721142dbfe61d44401f6a8bccbe1afee0ef1453a2d433e2806"
+      },
+      {
+        "id": "development-002",
+        "sampled": 96,
+        "termination": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "execution_sha256": "70336dee39d9526affb72cc9380497f77362f7d750ae77f13a08ff91c2a16b86",
+        "guard_sha256": "54fb6a2427f98714e78bd68b7f40a3476bb1c01229b4b5d0cbe7da5b8da8f366"
+      },
+      {
+        "id": "development-003",
+        "sampled": 77,
+        "termination": [
+          1,
+          4,
+          76,
+          0,
+          165
+        ],
+        "execution_sha256": "36113a12ac83e778edcff557bbb7aec8ed235e730ff8075be6d8cf144bbc614e",
+        "guard_sha256": "ffaec7359c23784fc7612ad1f37452f8cc985bf51cd487aaf05073aba30538a5"
+      },
+      {
+        "id": "development-004",
+        "sampled": 25,
+        "termination": [
+          1,
+          4,
+          24,
+          0,
+          113
+        ],
+        "execution_sha256": "52a8f84acd08715dd83f1a0ba186adcf956f452d076396172ade3ca3bc6ba2c2",
+        "guard_sha256": "e1a085b1bb5495aff9e7072e9f58bb58784760f7591a5f77be7a765104b438aa"
+      },
+      {
+        "id": "development-005",
+        "sampled": 96,
+        "termination": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "execution_sha256": "d68f2a7a557c2a1460de8e904f8ab8d90cea1e0c061196f60a40028d97d99f27",
+        "guard_sha256": "a312bb63e2008286d27ec29f407e072033c35237d5ce208ee56f650852a91b2d"
+      },
+      {
+        "id": "development-006",
+        "sampled": 13,
+        "termination": [
+          1,
+          4,
+          12,
+          0,
+          96
+        ],
+        "execution_sha256": "89ec7ae9bdc0e8f79c147cafe4162ca6a039ee6337a6009df2a0dbdebc486c42",
+        "guard_sha256": "a067c1198a066e08544796ac41f174b4b4bd9b55d7268fafb4e513ba719e84ef"
+      },
+      {
+        "id": "development-007",
+        "sampled": 96,
+        "termination": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "execution_sha256": "d1d6dff1cacd105657aa004124820a006f95ae99814d786a3a1b2ce721195a3c",
+        "guard_sha256": "3c96b39f470135590f2db7f5d88fe044cc54784777ab9adfb24b692cb2723ea6"
+      }
+    ]
+  },
+  "seed2": {
+    "checkpoint_sha256": "a7ca63643a38432a47a5aa09a0aeb41b6c96fa682ed5f2104002170c66f2997f",
+    "descriptor_id": "245ae000107300d40e03feef98b5526196e96416c79cfbf1c13bbbe1ef16937f",
+    "scores": {
+      "cases": 8,
+      "provider_calls": 0,
+      "task_passes": 0,
+      "answers_exact": 0
+    },
+    "original_scorer_sha256": "34b83e351cf506a049722b25050db91e3492bb79725cb8c9c1cbc8cdcf4ed49e",
+    "episodes": [
+      {
+        "id": "development-000",
+        "sampled": 28,
+        "termination": [
+          1,
+          4,
+          27,
+          0,
+          118
+        ],
+        "execution_sha256": "f9152fd2557e56ab8620d613c47fc23a4271ee40be30a6694e0ee2c534c33dae",
+        "guard_sha256": "b0ae7d5ce35c71b0b0cb08ca0c46336922c7d0db491f4eb695102187fd874dac"
+      },
+      {
+        "id": "development-001",
+        "sampled": 32,
+        "termination": [
+          1,
+          4,
+          31,
+          0,
+          116
+        ],
+        "execution_sha256": "d14567760e7d9d63c8e0717c751a17684b89db058c8c01c7b65f9dc3fe61f11a",
+        "guard_sha256": "8fded451b18204d0854972faa01e02dc5d5b50e41eeb1c73e0881ac0a9e6be54"
+      },
+      {
+        "id": "development-002",
+        "sampled": 96,
+        "termination": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "execution_sha256": "740688212b70a54c126fc3edce9aea837837c0a595328d2fec7c5ccc58e5f4c0",
+        "guard_sha256": "7353cdf85e2cb3c20f65468eba69c3b13eddc4e2d6fde6473208405fbd3b3dc0"
+      },
+      {
+        "id": "development-003",
+        "sampled": 96,
+        "termination": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "execution_sha256": "3fadaa99fde577a73471ca7e6dfb21e322b322a4a168415018a69975362e01fd",
+        "guard_sha256": "f31ff57e3d38fcaae50b83392a40179387354bccd0e0a8724bb9e7ea2984f2ed"
+      },
+      {
+        "id": "development-004",
+        "sampled": 25,
+        "termination": [
+          1,
+          4,
+          24,
+          0,
+          113
+        ],
+        "execution_sha256": "d814953c2426945cf27a88839598ff670682d2fad50e81f5d94a8d954e935917",
+        "guard_sha256": "3f1d65bf2437ebdf54754f6f6e0eeeabaf71c74c84143e2b1ef6cbb6b323b8f7"
+      },
+      {
+        "id": "development-005",
+        "sampled": 25,
+        "termination": [
+          1,
+          4,
+          24,
+          0,
+          109
+        ],
+        "execution_sha256": "9dcdf4d6efe35b29d370b210f0c29bff559bf0036afc2b08cd1ad33a55b73908",
+        "guard_sha256": "56ae389bc135c0b20a0e4c1ab9b31af44314559c13f31935ba25771d2e80a5c7"
+      },
+      {
+        "id": "development-006",
+        "sampled": 5,
+        "termination": [
+          1,
+          4,
+          4,
+          0,
+          88
+        ],
+        "execution_sha256": "0e7f27a016b97c980f239ebbb4f48249caa4f272e79d3616dc8c30340bc5896e",
+        "guard_sha256": "0eb14a0613c5ce4d59c8af41925947733f578aaefbf3f34def836eee8eaf9b60"
+      },
+      {
+        "id": "development-007",
+        "sampled": 60,
+        "termination": [
+          1,
+          4,
+          59,
+          0,
+          149
+        ],
+        "execution_sha256": "d049c4781a161d5ee83302e560585bbd409ce068f2bf5c73a6832c5d23dac285",
+        "guard_sha256": "302aa63dfa5017954a63a866b2088ba966a46441a4a92287ea8bd6aca86dae49"
+      }
+    ]
+  },
+  "dataset_manifest_sha256": "7ca25e5f31ed54eb1544f3a110a56ee068a439c08737d77467a6e83587203da7",
+  "new_signed_records": 16,
+  "supervised_targets": 471,
+  "supervised_end_targets": 16,
+  "inputs_identical": true,
+  "all_guards_pass": true,
+  "promoted": false
+}

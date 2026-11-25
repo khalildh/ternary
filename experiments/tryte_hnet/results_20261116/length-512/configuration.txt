@@ -1,0 +1,8 @@
+/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860
+/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/length-scaling-data
+/Volumes/PRO-G40/Code/ternary/.claude/worktrees/codex-tryte-hnet/runs/length-512
+-
+3
+512
+0.001
+1

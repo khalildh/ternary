@@ -1,0 +1,20 @@
+{
+ "program_rprog_sha256": "see build export (tfs/reglu_block_eval.py export); program hash 00f623a10b8183bf",
+ "program_id": "00f623a10b8183bf",
+ "gates": 962341,
+ "state_values": 334,
+ "config": {"V": 5, "D": 4, "H": 2, "F": 4, "T": 3, "steps": 20, "warmup": 3, "seed": 1},
+ "calibration": {"ticks": 12, "seeds": 3, "steps_per_seed": 4, "slack": 4, "fails": 0, "gate_rows": 1145638,
+                 "range_rows": 856751, "g_checks": 570492, "l_checks": 14346, "out_checks": 271579, "segments": 6,
+                 "padded_rows": 2491392,
+                 "widths_sha256": "bdb8c043efcc05e302dcbcd3975367c5f86b4375918bd8947ebf8916aa1fe879",
+                 "note": "before restructuring the near-2^62 intermediates, 5,515 gates failed the prefix bound (C5) at any slack; after it, slack 4 passes (slack 20 was not retried)"},
+ "setup": {"seconds": 10.8, "peak_rss_bytes": 2138193920},
+ "prove": {"tick": "seed 0, step 4 (after warmup; 1 trit flip)", "threads": 2, "seconds": 89.0, "commitments_s": 12.0,
+           "segments_s": {"gate 2^20": 35.2, "gate 2^17": 4.3, "range 2^20": 31.1, "table 2^18": 6.2},
+           "peak_rss_bytes": 4217520128, "proof_bytes": 1824940},
+ "verify": {"seconds": 0.24, "peak_rss_bytes": 201998336,
+            "result": "ACCEPT: program 00f623a10b8183bf (1 ticks, 1824940 proof bytes) maps S_0 ec64569136f3ebbf to S_T 4d5c814d6f242677"},
+ "wrong_claims": ["final = seed 0 step 3 output: REJECT: the final state is not the last proved state",
+                  "initial = seed 1 step 4 input: REJECT: tick 0: its input state is not the previous state"]
+}

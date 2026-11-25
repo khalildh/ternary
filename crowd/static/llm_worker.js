@@ -1,0 +1,130 @@
+// The browser's LLM crowd worker (docs/crowd_training.md "Training the LLM"): a Web Worker that runs the coordinator's
+// jobs with crowd/static/llm_core.js's loop (the same as the Node worker's), holding the round's state in memory across
+// rounds (a new round downloads and applies only the delta). Each job runs in a fresh trainer instance,
+// crowd/static/llm_trainer.js (the trainer's web build, /web/hybrid_int_train.{js,wasm}), which gets the job's files
+// transferred in (no copy) and gives them back with the result.
+//
+// On WebGPU when the browser has a suitable GPU (32-lane subgroups: Apple, NVIDIA, Intel Xe, AMD in wave32): the
+// trainer's GPU path, its device copies kept across the step's batches (TERN_DEVICE=gpu, TERN_GPU_RESIDENT=1), with
+// the native integers, so the coordinator's native replay checks it unchanged (docs/wasm.md "Training on WebGPU").
+// Else the CPU (WebAssembly threads), which runs LoRA jobs; a full-weight job doesn't fit it, and the coordinator
+// gives such a worker no full-weight jobs.
+//
+// Messages to the page: {type: "status" | "device" | "job" | "result" | "progress" | "gpu" | "error" | "done", ...}.
+importScripts("/static/llm_core.js");    // CrowdLLM
+
+let stopped = false, wasmModule = null, wgsl = "", env = null, device = null;
+const say = (type, extra) => postMessage({type, ...extra});
+
+// a WebGPU adapter the trainer's kernels can use: subgroups of exactly 32 lanes (the kernels' simdgroups)
+async function probeAdapter() {
+  if (!self.navigator || !navigator.gpu) return {ok: false, reason: "no WebGPU in this browser"};
+  const ad = await navigator.gpu.requestAdapter({powerPreference: "high-performance"});
+  if (!ad) return {ok: false, reason: "no WebGPU adapter"};
+  const info = ad.info || {};
+  const name = `${info.vendor || ""} ${info.architecture || ""} ${info.description || ""}`.trim();
+  if (!ad.features.has("subgroups")) return {ok: false, reason: `${name}: no subgroups`};
+  if (info.subgroupMinSize !== 32 || info.subgroupMaxSize !== 32)
+    return {ok: false, reason: `${name}: subgroups of ${info.subgroupMinSize}..${info.subgroupMaxSize} lanes, not 32`};
+  return {ok: true, adapter: name};
+}
+
+// one run of the trainer in a fresh instance: {code, lines, files (back, transferred), gpu, stats, ms}
+function runTrainer(msg, transfer) {
+  return new Promise(resolve => {
+    const w = new Worker("/static/llm_trainer.js");
+    const lines = [];
+    w.onmessage = e => {
+      const m = e.data;
+      if (m.type === "line") { lines.push(m.text); progress(m.text); return; }
+      w.terminate();          // (its heap and its GPU device go at once)
+      resolve(m);
+    };
+    w.onerror = e => {
+      w.terminate();
+      resolve({code: 1, lines: lines.concat(`the trainer's worker failed: ${e.message || e}`), files: []});
+    };
+    w.postMessage(msg, transfer);
+  });
+}
+
+async function setup(threads, want) {
+  if (wasmModule) return;
+  say("status", {text: "loading the trainer (WebAssembly)"});
+  wasmModule = await WebAssembly.compileStreaming(fetch("/web/hybrid_int_train.wasm"));
+  try {     // (the coordinator's kernels' WGSL, when it serves one: else the build's own)
+    const r = await fetch("/web/kernels.wgsl");
+    if (r.ok) wgsl = await r.text();
+  } catch (e) { /* the build's */ }
+  let p = want === "cpu" ? {ok: false, reason: "the CPU was chosen"} : await probeAdapter();
+  if (p.ok) {
+    const genv = {TERN_DEVICE: "gpu", TERN_GPU_RESIDENT: "1", TERN_THREADS: String(threads)};
+    const r = await runTrainer({module: wasmModule, env: genv, wgsl, files: [], args: [], probe: true}, []);
+    if (r.code === 0 && r.gpu) {
+      env = genv;
+      device = {device: "webgpu", adapter: r.gpu.adapter || p.adapter};
+      say("device", {...device, text: `WebGPU: ${device.adapter} (subgroups ${r.gpu.subgroups})`});
+      return;
+    }
+    p = {ok: false, reason: r.lines.slice(-1)[0] || "the GPU didn't start"};
+  }
+  env = {TERN_DEVICE: "cpu", TERN_THREADS: String(threads)};
+  device = {device: "wasm-cpu", adapter: p.reason || ""};
+  say("device", {...device, text: `CPU, ${threads} threads (${p.reason})`});
+}
+
+function progress(t) {
+  const m = /^(step|val) (\d+) \| (?:train |tokens \d+ \| )?([\d.]+)/.exec(t);
+  if (m) say("progress", {kind: m[1], step: Number(m[2]), loss: Number(m[3]), text: t});
+}
+
+// the job's files in memory: path -> bytes (llm_core.js's io over it)
+const files = new Map();
+const under = (p, d) => p === d || p.startsWith(d + "/");
+
+async function start(name, threads, want, token, optedIn, expectedPackageId, requireProtectedAgent) {
+  if (!self.crossOriginIsolated) throw new Error("this page is not cross-origin isolated: WebAssembly threads need it");
+  if (requireProtectedAgent && !optedIn) throw new Error("protected jobs require explicit compute donation consent");
+  if (optedIn && !self.AgentPackage) importScripts("/static/agent_package.js");
+  if (!requireProtectedAgent) await setup(threads, want);
+  const deviceClaim = device || {device:"unknown", adapter:""};
+  const io = {
+    device: deviceClaim,
+    prepare: requireProtectedAgent ? async () => {
+      await setup(threads, want);
+      Object.assign(deviceClaim, device);
+    } : undefined,
+    writeFile: async (p, b) => { files.set(p, b); },
+    readFile: async p => { const b = files.get(p); if (!b) throw new Error(`no file ${p}`); return b; },
+    listDir: async d => [...files.keys()].filter(p => under(p, d) && !p.slice(d.length + 1).includes("/"))
+      .map(p => p.slice(d.length + 1)),
+    mkdir: async () => {},
+    rmrf: async d => { for (const p of [...files.keys()]) if (under(p, d)) files.delete(p); },
+    train: async (args, job = {}) => {
+      const give = [...files].filter(([p]) => !under(p, "/run"));
+      const seen = new Set(), transfer = [];
+      for (const [, b] of give) if (!seen.has(b.buffer)) { seen.add(b.buffer); transfer.push(b.buffer); }
+      for (const [p] of give) files.delete(p);
+      const r = await runTrainer({module: wasmModule, env, wgsl, files: give, args, probe: false, job}, transfer);
+      for (const [p, b] of r.files || []) files.set(p, b);
+      if (r.stats) say("gpu", r.stats);
+      return {code: r.code, lines: r.lines};
+    },
+    say,
+  };
+  const dirs = {base: "/base", state: "/state", data: "/data", run: "/run"};
+  await CrowdLLM.run("", name, io, dirs, {
+    stopped: () => stopped, token, optedIn, expectedPackageId, requireProtectedAgent});
+  say("status", {text: "stopped"});
+}
+
+onmessage = e => {
+  if (e.data.type === "stop") { stopped = true; return; }
+  if (e.data.type === "start") {
+    stopped = false;
+    const threads = Math.max(1, Math.min(8, Number(e.data.threads) || 2));
+    start(e.data.name, threads, e.data.device || "auto", e.data.token || "", e.data.optedIn === true,
+      e.data.expectedPackageId || "", e.data.requireProtectedAgent === true)
+      .catch(err => say("error", {text: String(err && err.message || err)}));
+  }
+};

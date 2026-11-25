@@ -1,0 +1,140 @@
+# TLS1.3 protected-record subset, TLS_CHACHA20_POLY1305_SHA256.
+# Traffic keys/IVs are explicit session inputs, not a handshake implementation.
+import wire
+import sha256_wire as S
+import protocol_tls as T
+import protocol_chacha as C
+import protocol_aead as A
+from protocol_tls import Crypto
+
+type Sequence = { next: list[list[int]], okay: int }
+
+fn advance(c: wire.Circuit, sequence: list[list[int]]) -> Sequence {
+    let next: list[list[int]] = []
+    for _ in 0..8 { push(next, T.byte(c, 0)) }
+    let carry = wire.w_const(c, 1)
+    for i in 0..8 {
+        let p = 7 - i
+        for j in 0..8 {
+            next[p][j] = C.xor(c, sequence[p][j], carry)
+            carry = wire.w_reglu(c, [(carry, 1)], 0, [(sequence[p][j], 1)], 0)
+        }
+    }
+    # Reject rather than wrap the last sequence number. No nonce may repeat.
+    let okay = wire.w_sub(c, wire.w_const(c, 1), carry)
+    return Sequence { next: next, okay: okay }
+}
+fn nonce(c: wire.Circuit, iv: list[list[int]], sequence: list[list[int]]) -> list[list[int]] {
+    let out: list[list[int]] = []
+    for i in 0..4 { push(out, iv[i]) }
+    for i in 0..8 {
+        let b: list[int] = []
+        for j in 0..8 { push(b, C.xor(c, iv[i + 4][j], sequence[i][j])) }
+        push(out, b)
+    }
+    return out
+}
+fn type_ok(c: wire.Circuit, t: int) -> int {
+    let checks: list[int] = []
+    for k in [21, 22, 23] { push(checks, wire.w_eq(c, t, wire.w_const(c, k))) }
+    return wire.w_sum(c, checks)
+}
+fn next_output(c: wire.Circuit, valid: int, original: list[list[int]], next: list[list[int]], out: list[int]) {
+    let a = A.packed_bytes(c, original)
+    let b = A.packed_bytes(c, next)
+    for i in 0..8 { push(out, wire.w_select(c, valid, b[i], a[i])) }
+}
+fn header(c: wire.Circuit, length: int) -> list[list[int]] {
+    return [T.byte(c, 23), T.byte(c, 3), T.byte(c, 3), T.byte(c, bit_shr(length, 8)), T.byte(c, bit_and(length, 255))]
+}
+
+# Inputs key32,IV12,sequence8(big-endian),inner_type1,plaintextN.
+# Output valid1,next_sequence8,raw_record(5+N+1+PADDING+16).
+# Public fixed lengths bound this profile to <=256 inner plaintext bytes.
+fn seal_net(n: int, padding: int) -> Crypto {
+    assert(n >= 0 && padding >= 0 && n + 1 + padding <= 256, "TLS record: plaintext bound")
+    let s = S.sha_new(16)
+    let key = T.inputs(s.c, 32)
+    let iv = T.inputs(s.c, 12)
+    let sequence = T.inputs(s.c, 8)
+    let content_type = T.inputs(s.c, 1)
+    let text = T.inputs(s.c, n)
+    let inner: list[list[int]] = []
+    for b in text { push(inner, b) }
+    push(inner, content_type[0])
+    for _ in 0..padding { push(inner, T.byte(s.c, 0)) }
+    let h = header(s.c, len(inner) + 16)
+    let seq = advance(s.c, sequence)
+    let inner_type = A.packed_bytes(s.c, content_type)[0]
+    let valid = wire.w_reglu(s.c, [(seq.okay, 1)], 0, [(type_ok(s.c, inner_type), 1)], 0)
+    let non = nonce(s.c, iv, sequence)
+    let ciphertext = A.crypt(s, key, non, inner)
+    let auth = A.tag(s, key, non, h, ciphertext)
+    let record = A.packed_bytes(s.c, h)
+    for b in A.packed_bytes(s.c, ciphertext) { push(record, b) }
+    for b in auth { push(record, b) }
+    let out = [valid]
+    next_output(s.c, valid, sequence, seq.next, out)
+    for b in record { push(out, wire.w_reglu(s.c, [(b, 1)], 0, [(valid, 1)], 0)) }
+    return Crypto { s: s, out: out, nbytes: 53 + n }
+}
+
+# Inputs key32,IV12,sequence8,actual_record_count2(big-endian),raw_header5,
+# ciphertextINNER_BYTES,tag16. Fixed slots plus actual count let the circuit
+# reject truncated records rather than trusting host header interpretation.
+# Output valid1,next_sequence8,inner_type1,content_length1,content slots(L-1).
+fn open_net(innerlen: int) -> Crypto {
+    assert(innerlen >= 1 && innerlen <= 256, "TLS record: inner bound1..256")
+    let s = S.sha_new(16)
+    let key = T.inputs(s.c, 32)
+    let iv = T.inputs(s.c, 12)
+    let sequence = T.inputs(s.c, 8)
+    let actual = T.inputs(s.c, 2)
+    let h = T.inputs(s.c, 5)
+    let ciphertext = T.inputs(s.c, innerlen)
+    let supplied = T.inputs(s.c, 16)
+    let seq = advance(s.c, sequence)
+    let non = nonce(s.c, iv, sequence)
+    let auth = A.tag(s, key, non, h, ciphertext)
+    let candidate = A.packed_bytes(s.c, supplied)
+    let valid = seq.okay
+    for i in 0..16 {
+        valid = wire.w_reglu(s.c, [(valid, 1)], 0, [(wire.w_eq(s.c, candidate[i], auth[i]), 1)], 0)
+    }
+    let hv = A.packed_bytes(s.c, h)
+    let want = [23, 3, 3, bit_shr(innerlen + 16, 8), bit_and(innerlen + 16, 255)]
+    for i in 0..5 {
+        valid = wire.w_reglu(s.c, [(valid, 1)], 0, [(wire.w_eq(s.c, hv[i], wire.w_const(s.c, want[i])), 1)], 0)
+    }
+    let av = A.packed_bytes(s.c, actual)
+    let count = wire.w_lin(s.c, [(av[0], 256), (av[1], 1)], 0)
+    valid = wire.w_reglu(s.c, [(valid, 1)], 0, [(wire.w_eq(s.c, count, wire.w_const(s.c, innerlen + 21)), 1)], 0)
+    let plain = A.packed_bytes(s.c, A.crypt(s, key, non, ciphertext))
+    # Last nonzero byte is the inner content type; following zeros are padding.
+    # Authentication and content-type validity gate every released content byte.
+    let searching = wire.w_const(s.c, 1)
+    let selected_type: list[int] = []
+    let selected_pos: list[(int, int)] = []
+    for j in 0..innerlen {
+        let p = innerlen - 1 - j
+        let nonzero = wire.w_ge(s.c, plain[p], wire.w_const(s.c, 1))
+        let hit = wire.w_reglu(s.c, [(searching, 1)], 0, [(nonzero, 1)], 0)
+        push(selected_type, wire.w_reglu(s.c, [(plain[p], 1)], 0, [(hit, 1)], 0))
+        push(selected_pos, (hit, p))
+        let zero = wire.w_sub(s.c, wire.w_const(s.c, 1), nonzero)
+        searching = wire.w_reglu(s.c, [(searching, 1)], 0, [(zero, 1)], 0)
+    }
+    let content_type = wire.w_sum(s.c, selected_type)
+    let length = wire.w_lin(s.c, selected_pos, 0)
+    valid = wire.w_reglu(s.c, [(valid, 1)], 0, [(type_ok(s.c, content_type), 1)], 0)
+    let out = [valid]
+    next_output(s.c, valid, sequence, seq.next, out)
+    push(out, wire.w_reglu(s.c, [(content_type, 1)], 0, [(valid, 1)], 0))
+    push(out, wire.w_reglu(s.c, [(length, 1)], 0, [(valid, 1)], 0))
+    for i in 0..innerlen - 1 {
+        let inside = wire.w_lt(s.c, wire.w_const(s.c, i), length)
+        let enable = wire.w_reglu(s.c, [(inside, 1)], 0, [(valid, 1)], 0)
+        push(out, wire.w_reglu(s.c, [(plain[i], 1)], 0, [(enable, 1)], 0))
+    }
+    return Crypto { s: s, out: out, nbytes: 75 + innerlen }
+}

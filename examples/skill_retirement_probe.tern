@@ -1,0 +1,227 @@
+# Component-only conformance fixture, never a production actor scheduler.
+# MODE0 replays the same supplied tape under old/new zero-retirement profiles.
+# MODE1 supplies cancel/retire after PREFIX, then replays CONTINUATION. Negative
+# token cells require an actual forced tool result; no transformer is loaded.
+import skill_session_v2 as Q
+import skill_calls as C
+import skill_fs_bytes as B
+import skill_retirement_runtime as Ret
+type Scope = { actor: tensor[int64,1],epoch: tensor[int64,1] }
+type Trace = { route_input: tensor[int64,2],route_output: tensor[int64,2],
+    binding_input: tensor[int64,2],binding_output: tensor[int64,2],
+    ledger_input: tensor[int64,2],ledger_output: tensor[int64,2] }
+gpu kernel copy_buffer(src: buf[int64],dst: buf[int64],n: uint32) group 256 {
+    let i=global_id()
+    if i < n { dst[i]=src[i] }
+}
+gpu kernel equal(a: buf[int64],b: buf[int64],n: uint32) group 256 {
+    let i=global_id()
+    if i < n { if a[i] != b[i] { gpu_fail(73) } }
+}
+fn clone(x: tensor[int64,1]) -> tensor[int64,1] {
+    let out=zeros("int64",[len(x)])
+    if len(x) > 0 { launch(copy_buffer,(len(x)+128)/256,x,out,len(x)) }
+    return out
+}
+fn same(a: list[tensor[int64,1]],b: list[tensor[int64,1]]) {
+    assert(len(a) == len(b),"retirement comparison map differs")
+    gpu_batch_begin()
+    for i in 0..len(a) {
+        assert(len(a[i]) == len(b[i]),"retirement comparison shape differs")
+        if len(a[i]) > 0 { launch(equal,(len(a[i])+128)/256,a[i],b[i],len(a[i])) }
+    }
+    gpu_batch_end()
+}
+fn make_trace(s: Q.Session,c: C.Calls,rows: int) -> Trace {
+    return Trace { route_input: zeros("int64",[2*rows,s.router.inputs]),route_output: zeros("int64",[2*rows,len(s.router.output)]),
+        binding_input: zeros("int64",[3*rows,c.binding.inputs]),binding_output: zeros("int64",[3*rows,len(c.binding.output)]),
+        ledger_input: zeros("int64",[3*rows,c.ledger.inputs]),ledger_output: zeros("int64",[3*rows,len(c.ledger.output)]) }
+}
+fn save_trace(t: Trace,path: str) {
+    save_tensor(path+".route-input.npy",t.route_input);save_tensor(path+".route-output.npy",t.route_output)
+    save_tensor(path+".binding-input.npy",t.binding_input);save_tensor(path+".binding-output.npy",t.binding_output)
+    save_tensor(path+".ledger-input.npy",t.ledger_input);save_tensor(path+".ledger-output.npy",t.ledger_output)
+}
+# Identical generic enqueue order to C.queue_ledger, with copies BEFORE feedback
+# overwrites its recurrent input. All authority is still computed by the same
+# serialized binder/ledger weights; this fixture adds no admission decisions.
+fn ledger(c: C.Calls,t: Trace,row: int,phase: int) {
+    let slot=3*row+phase
+    launch(copy_buffer,(c.binding.inputs+128)/256,c.input,t.binding_input[slot],c.binding.inputs)
+    B.queue_graph(c.binding,c.input)
+    launch(copy_buffer,(len(c.binding.output)+128)/256,c.binding.output,t.binding_output[slot],len(c.binding.output))
+    launch(C.copy_prefix,(len(c.ledger_input)+32)/64,c.binding.output,c.ledger_input,len(c.ledger_input))
+    launch(copy_buffer,(c.ledger.inputs+128)/256,c.ledger_input,t.ledger_input[slot],c.ledger.inputs)
+    B.queue_graph(c.ledger,c.ledger_input)
+    launch(copy_buffer,(len(c.ledger.output)+128)/256,c.ledger.output,t.ledger_output[slot],len(c.ledger.output))
+    launch(C.copy_prefix,(c.state_size+32)/64,c.ledger.output,c.input,c.state_size)
+}
+# Persistent FS state excludes stateless descriptors and quiet-output scratch.
+fn fs_history(s: Q.Session) -> list[tensor[int64,1]] {
+    return [s.fs.fs.cache,s.fs.fs.clock[0..1],s.fs.front.input[0..3],s.fs.front.input[9..10],
+            s.fs.utf_input[0..4],s.fs.field_bytes,s.fs.stable]
+}
+fn private(s: Q.Session,all: logic,copied: logic) -> list[tensor[int64,1]] {
+    let out: list[tensor[int64,1]]=[]
+    for e in s.engines { for x in [e.x,e.cache,e.output,e.clock,e.pages] { push(out,x) } }
+    for f in s.fronts {
+        for x in [f.input,f.tool_input,f.enabled,f.event,f.active,f.graph.x,f.graph.cache,f.graph.output,f.graph.clock,f.graph.pages] { push(out,x) }
+    }
+    let engines=[s.commit,s.fs.span,s.common_fs.span,s.fs.utf,s.fs.reset]
+    if all { push(engines,s.router);push(engines,s.composition) }
+    for e in engines { for x in [e.x,e.cache,e.output,e.clock,e.pages] { push(out,x) } }
+    for x in [s.commit_input,s.control,s.event,s.source_routes,s.current_owner,s.current_actor_enable,s.resolved_operation,
+              s.fs.span_input,s.common_fs.span_input,s.fs.utf_input,s.fs.reset_input,s.fs.field_bytes,s.fs.tool_input,s.fs.enabled,s.fs.stable] { push(out,x) }
+    if all { push(out,s.route_input);push(out,s.fields) }
+    for xs in [s.flags,s.aborts,s.inputs,s.results] { for x in xs { push(out,x) } }
+    if all { match s.retirement { Some(r)=>{
+        for x in [r.input,r.caps,r.safe_caps,r.front_active,r.reset.x,r.reset.cache,r.reset.output,r.reset.clock,r.reset.pages] { push(out,x) }
+    },None=>() } }
+    if copied {
+        gpu_batch_begin()
+        for i in 0..len(out) { out[i]=clone(out[i]) }
+        gpu_batch_end()
+    }
+    return out
+}
+gpu kernel prepare(tape: buf[int64],ctrl: buf[int64],token: buf[int64],role: buf[int64],outer: buf[int64],p: uint32) group 1 {
+    token[0]=tape[3*p]
+    role[0]=tape[3*p+1]
+    outer[0]=tape[3*p+2]
+    if token[0] < 0 {
+        if ctrl[0] != 1 { gpu_fail(75);return }
+        token[0]=ctrl[1]
+    }
+    if role[0] < 0 { role[0]=ctrl[0] }
+}
+gpu kernel record(rows: buf[int64],token: buf[int64],role: buf[int64],outer: buf[int64],ctrl: buf[int64],
+    event: buf[int64],owner: buf[int64],actor: buf[int64],ledger: buf[int64],admission: buf[int64],
+    fs: buf[int64],calc: buf[int64],state: buf[int64],resolved: buf[int64],p: uint32) group 1 {
+    let at=32*p
+    rows[at]=token[0];rows[at+1]=role[0];rows[at+2]=outer[0];rows[at+3]=-1
+    rows[at+4]=ctrl[0];rows[at+5]=ctrl[1]
+    for i in uint32(0)..12 { rows[at+6+i]=event[i] }
+    rows[at+18]=owner[0];rows[at+19]=actor[0]
+    rows[at+20]=ledger[1];rows[at+21]=ledger[2]
+    for i in uint32(0)..4 { rows[at+22+i]=admission[i] }
+    rows[at+26]=fs[0];rows[at+27]=calc[0];rows[at+28]=state[0]
+    rows[at+29]=resolved[0];rows[at+30]=0;rows[at+31]=state[1]
+}
+fn step(s: Q.Session,c: C.Calls,scope: Scope,tape: tensor[int64,2],row: int,out: tensor[int64,2],trace: Trace) {
+    let token=zeros("int64",[1]);let role=zeros("int64",[1]);let outer=zeros("int64",[1])
+    gpu_batch_begin()
+    launch(prepare,1,tape,s.control,token,role,outer,row)
+    Q.queue_preview(s,token,role,outer)
+    launch(copy_buffer,(s.router.inputs+128)/256,s.route_input,trace.route_input[2*row],s.router.inputs)
+    launch(copy_buffer,(len(s.router.output)+128)/256,s.router.output,trace.route_output[2*row],len(s.router.output))
+    launch(C.admission_input,1,c.input,s.router.output,role,outer,scope.actor,scope.epoch,c.state_size,c.caps)
+    if c.eligibility_offset >= 0 {
+        launch(C.eligibility_input,(c.caps+32)/64,c.input,s.router.output,c.eligibility_offset,c.state_size+2*c.caps+19,c.caps)
+    }
+    ledger(c,trace,row,0)
+    launch(C.grants_input,1,c.binding.output,c.ledger.output,c.grant_input,c.admission,c.state_size)
+    B.queue_graph(c.grant_graph,c.grant_input)
+    launch(C.grants_output,(c.caps+32)/64,c.grant_graph.output,c.grants,c.tickets,c.caps)
+    Q.queue_prepare(s,c.grants,c.tickets)
+    launch(copy_buffer,(s.router.inputs+128)/256,s.route_input,trace.route_input[2*row+1],s.router.inputs)
+    launch(copy_buffer,(len(s.router.output)+128)/256,s.router.output,trace.route_output[2*row+1],len(s.router.output))
+    gpu_batch_end()
+    Q.execute(s)
+    let calc=-1
+    for i in 0..s.components { if s.cap_ids[i] == 1 { calc=i } }
+    assert(calc >= 0,"retirement fixture needs calculator")
+    gpu_batch_begin()
+    launch(C.result_input,1,c.input,s.event,s.resolved_operation,s.route_input,c.state_size,c.caps,2)
+    ledger(c,trace,row,1)
+    launch(C.result_input,1,c.input,s.event,s.resolved_operation,s.route_input,c.state_size,c.caps,3)
+    ledger(c,trace,row,2)
+    launch(record,1,out,token,role,outer,s.control,s.event,s.current_owner,s.current_actor_enable,
+        c.ledger.output,c.admission,s.fs.fs.clock,s.engines[calc].clock,s.route_input,s.resolved_operation,row)
+    gpu_batch_end()
+}
+fn calls(path: str,scope: Scope,extension: str) -> C.Calls {
+    let c=C.load(path)
+    gpu_batch_begin()
+    C.queue_initialize(c,scope.actor,scope.epoch)
+    gpu_batch_end()
+    if extension == "" { return c }
+    return C.with_retirement(c,extension)
+}
+let a=args()
+assert(len(a) == 7 & env("TERN_DEVICE") == "gpu","SESSION2 CALLS EXTENSION MODE PREFIX.npy CONTINUATION.npy OUT_DIRECTORY")
+let old=Q.load(a[0])
+let s=Q.with_retirement(Q.new_context(old),a[2])
+assert(s.vocabulary == 179334 & s.components == 23,"real prepared Stage1 profile required")
+let scope=Scope { actor: tensor([0],"int64"),epoch: tensor([1],"int64") }
+let c=calls(a[1],scope,a[2])
+let oldc=calls(a[1],scope,"")
+let tape=load_tensor(a[4],"int64",2)
+let out=zeros("int64",[len(tape),32])
+let oldout=zeros("int64",[len(tape),32])
+let trace=make_trace(s,c,len(tape))
+let oldtrace=make_trace(old,oldc,len(tape))
+for row in 0..len(tape) {
+    step(old,oldc,scope,tape,row,oldout,oldtrace)
+    step(s,c,scope,tape,row,out,trace)
+    same(private(old,false,false),private(s,false,false))
+    same([old.route_input,old.fields],[s.route_input[0..len(old.route_input)],s.fields[0..len(old.fields)]])
+    same([oldc.ledger.output,oldc.admission],[c.ledger.output,c.admission])
+    save_tensor(a[6]+"/progress.npy",tensor([row+1],"int64"))
+}
+same([reshape(out,[-1])],[reshape(oldout,[-1])])
+save_tensor(a[6]+"/prefix.npy",out)
+save_trace(trace,a[6]+"/prefix-trace")
+save_trace(oldtrace,a[6]+"/old-prefix-trace")
+if parse_int(a[3]) == 1 {
+    assert(s.fs.utf_input[0] > 0,"fixture did not create genuine incomplete UTF8")
+    let history=fs_history(s)
+    gpu_batch_begin()
+    for i in 0..len(history) { history[i]=clone(history[i]) }
+    gpu_batch_end()
+    let other=private(old,true,true)
+    # Supplied cancellation is evaluated by the actual ledger before Q reset.
+    let cancel=tensor([4,0,1,0,0,4,1,1,-1,4],"int64")
+    let requested=zeros("int64",[s.caps]);requested[0]=1
+    gpu_batch_begin()
+    launch(C.copy_prefix,(c.state_size+32)/64,c.ledger.output,c.ledger_input,c.state_size)
+    launch(Ret.copy_to,1,cancel,c.ledger_input,10,c.state_size)
+    B.queue_graph(c.ledger,c.ledger_input)
+    launch(C.copy_prefix,(c.state_size+32)/64,c.ledger.output,c.input,c.state_size)
+    Q.queue_retire(s,requested)
+    gpu_batch_end()
+    let ret=unwrap(s.retirement)
+    save_tensor(a[6]+"/cancel-input.npy",c.ledger_input)
+    save_tensor(a[6]+"/cancel-output.npy",c.ledger.output)
+    save_tensor(a[6]+"/reset-input.npy",ret.input)
+    save_tensor(a[6]+"/reset-output.npy",ret.reset.output)
+    let continuation=load_tensor(a[5],"int64",2)
+    let tail=zeros("int64",[len(continuation),32])
+    let tailtrace=make_trace(s,c,len(continuation))
+    for row in 0..len(continuation) {
+        step(s,c,scope,continuation,row,tail,tailtrace)
+        same(history,fs_history(s))
+        same(other,private(old,true,false))
+    }
+    let stale_grant=zeros("int64",[s.caps]);stale_grant[0]=1
+    let stale_ticket=zeros("int64",[s.caps])-1;stale_ticket[0]=2
+    let bytes=tensor([169],"int64")
+    gpu_batch_begin()
+    Q.queue_common_span(s,bytes,tensor([4,0,1],"int64"),stale_grant,stale_ticket,tensor([1],"int64"))
+    gpu_batch_end()
+    Q.execute_common_span(s,bytes)
+    same(history,fs_history(s));same(other,private(old,true,false))
+    for i in 0..len(history) { save_tensor(a[6]+"/fs-history"+str(i)+".npy",history[i]) }
+    save_tensor(a[6]+"/tail.npy",tail)
+    save_trace(tailtrace,a[6]+"/tail-trace")
+    save_tensor(a[6]+"/retired.npy",ret.caps)
+    save_tensor(a[6]+"/safe.npy",ret.safe_caps)
+    save_tensor(a[6]+"/control.npy",s.control)
+}
+save_tensor(a[6]+"/ledger.npy",c.ledger.output)
+save_tensor(a[6]+"/other-ledger.npy",oldc.ledger.output)
+save_tensor(a[6]+"/owner.npy",s.route_input)
+let shared_private=private(old,false,false)
+let cells=0
+for x in shared_private { cells=cells+len(x) }
+save_tensor(a[6]+"/comparisons.npy",tensor([len(tape),len(shared_private),cells],"int64"))
+print(format("native component retirement mode{}: {} prefix rows, {} components; no LM",a[3],len(tape),s.components))

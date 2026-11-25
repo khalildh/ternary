@@ -1,0 +1,27 @@
+# Bounded ByteLevel token-piece admission. Immutable byte embedding lookup is
+# mechanical; bounds, framing enable and parser error injection are weights.
+import wire as W
+import actor_control as C
+type Piece = { c: W.Circuit, inputs: list[int], outputs: list[int] }
+# Inputs consumed_raw_bytes,raw_token,offset,length,lookup_valid,outer_enable.
+# Output next_raw_bytes,replay_count,byte_offset,error. A rejected enabled piece
+# emits one invalid byte at offset-1, making the strict parser sticky-invalid.
+fn build(vocabulary: int, table_bytes: int, max_piece: int, max_raw: int) -> Piece {
+    assert(vocabulary > 0 & table_bytes > 0 & max_piece > 0 & max_raw > 0, "common piece profile")
+    let c = W.w_new()
+    let x: list[int] = []
+    for i in 0..6 { push(x,W.w_input(c)) }
+    let zero = C.kon(c,0)
+    let one = C.kon(c,1)
+    let enabled = C.eqk(c,x[5],1)
+    let in_v = C.band(c,W.w_ge(c,x[1],zero),W.w_lt(c,x[1],C.kon(c,vocabulary)))
+    let length = C.band(c,W.w_ge(c,x[3],one),W.w_le(c,x[3],C.kon(c,max_piece)))
+    let span = C.band(c,W.w_ge(c,x[2],zero),W.w_le(c,W.w_add(c,x[2],x[3]),C.kon(c,table_bytes)))
+    let raw = C.band(c,W.w_ge(c,x[0],zero),W.w_le(c,W.w_add(c,x[0],x[3]),C.kon(c,max_raw)))
+    let valid = C.band(c,in_v,C.band(c,C.eqk(c,x[4],1),C.band(c,length,C.band(c,span,raw))))
+    let accept = C.band(c,enabled,valid)
+    let bad = C.band(c,enabled,C.inv(c,valid))
+    return Piece { c: c, inputs: x, outputs: [C.choose(c,accept,W.w_add(c,x[0],x[3]),x[0]),
+        C.choose(c,bad,one,C.choose(c,accept,x[3],zero)),C.choose(c,accept,x[2],C.kon(c,-1)),bad] }
+}
+fn export(net: Piece,directory: str) { C.export_graph(net.c,net.inputs,net.outputs,[],directory) }

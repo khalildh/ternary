@@ -1,0 +1,51 @@
+import vm
+import vm_native as N
+import vm_progs as V
+import vm_isa as I
+
+let kind = args()[0]
+let P = V.gcd_prog()
+let init = [462, 1071]
+let mem: list[int] = []
+let budget = 128
+let t0 = 0
+if kind == "fib" { P = V.fib_prog(); init = [80, 0, 0, 1] }
+if kind == "overflow" { P = V.fib_prog(); init = [100, 0, 0, 1] }
+if kind == "fuel" { init = [1, 100]; budget = 4 }
+if kind == "zero" { budget = 0 }
+if kind == "sum" { mem = [10000000000000001, -3, 17, -10000000000000000]; P = V.summax_prog(4); init = [4, 0, 0, V.NEG] }
+if kind == "read_error" { mem = [1, 2]; P = V.summax_prog(2); init = [3, 0, 0, V.NEG] }
+if kind == "sort" { mem = [5, -3, 17, 0, 9, 22, -8, 4, 0]; P = V.sort_prog(9); init = [8, 0, 0] }
+if kind == "hist" | kind == "late_history" {
+    mem = V.hist_mem([1, 2, 2, 0, 3, 2, 1], 4); P = V.hist_prog(len(mem)); init = [7, 0]
+    if kind == "late_history" { t0 = 100000000000000 }
+}
+if kind == "isa" {
+    let code = I.assemble(I.GCD)
+    P = I.isa_build(code, 2)
+    init = I.isa_init(code)
+    mem = [462, 1071]
+}
+let reference = vm.vm_run_opts(P, init, mem, vm.opts(budget, false, vm.READ_CHECK, t0))
+let actual = N.create(P, init, mem, budget, t0)
+N.run(actual)
+assert(actual.control[1] == reference.steps, "GPU wire VM step count")
+assert(actual.control[3] == reference.reads, "GPU wire VM read count")
+assert(actual.control[4] == len(reference.trace), "GPU wire VM trace count")
+for i in 0..len(reference.last) { assert(actual.state[i] == reference.last[i], "GPU wire VM final state") }
+for row in 0..len(reference.trace) {
+    for col in 0..P.nuser + 1 { assert(actual.trace[row][col] == reference.trace[row][col], "GPU wire VM trace") }
+}
+let memory = map_new()
+for row in 1..actual.control[2] { map_set(memory, actual.history[6 * row], actual.history[6 * row + 5]) }
+for address in 0..P.msize {
+    assert(map_get_or(memory, address, 0) == map_get_or(reference.mem, address, 0), "GPU wire VM memory")
+}
+let expected_status = 1
+if kind == "overflow" { expected_status = 3 }
+if kind == "fuel" | kind == "zero" { expected_status = 2 }
+assert(actual.control[0] == expected_status, "GPU wire VM termination status")
+let frozen = contiguous(actual.state)
+N.run(actual)
+assert(frozen == actual.state, "completed GPU wire VM restarted")
+print(format("{}: steps={} reads={} state/memory/trace exact status={}", kind, reference.steps, reference.reads, actual.control[0]))
