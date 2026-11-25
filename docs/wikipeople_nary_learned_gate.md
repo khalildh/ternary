@@ -87,3 +87,6 @@ The [raw Tern ranks](../examples/wikipeople_nary_contrastive_results.txt),
 [summary JSON](../examples/wikipeople_nary_gate_summary.json), and
 [plot](../examples/wikipeople_nary_gate_summary.png) are committed. Dataset
 files remain outside the repository.
+
+A [factorized cue–tail memory follow-up](wikipeople_nary_factorized_counts.md)
+tests sparse count factors and filtered all-entity tail ranking.
