@@ -79,7 +79,9 @@ Two main goals; prefer work that moves them, and connect side experiments to the
   `examples/trit_tree/` — a byte LM whose output is a grown tree of 3-way softmax choices (`docs/trit_tree.md`).
   patch representations as targets / tokenizer: `bytelevel/repr.py`).
   `htm/` — HTM (spatial pooler, temporal memory) with float / integer / ternary synapses (`docs/htm.md`).
-  `examples/wire/` — tern programs as exact ternary-weight nets, no training (`docs/wire.md`).
+  `examples/wire/` — tern programs as exact ternary-weight nets, no training (`docs/wire.md`); looped wire: tern step
+  rules compiled into one looped trit-weight transformer block, Maze-Hard (`lower.tern`, `looped.tern`, `maze_*.tern`,
+  `minsearch.tern`, `search_block.tern`; `docs/looped_wire.md`).
   `examples/tensor_logic/` — tensor logic: `equations { ... }` (tensor equations, Prolog facts/rules/queries,
   backward chaining, sparse relations, `grad`; `tern/equations.py`, lowered at parse time to tensor builtins),
   `tern/std/tlogic.tern` (Tucker, embeddings); `docs/tensor_logic.md`, LANGUAGE.md §33.

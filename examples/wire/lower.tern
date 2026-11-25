@@ -67,7 +67,21 @@ fn _die(msg: str) -> int {
     return 0
 }
 
+# Overrides (lw_set_overrides): replacement source for some functions, e.g. minimum circuits written with reglu
+# (minsearch.minimize). A call of an overridden name lowers the replacement's body instead of the program's.
+let OVERRIDE: list[Prog] = []
+
+fn lw_set_overrides(src: str) {
+    while len(OVERRIDE) > 0 { pop(OVERRIDE) }
+    if src != "" { push(OVERRIDE, lw_parse(src, "overrides")) }
+}
+
 fn _func(pr: Prog, name: str) -> SX {
+    for o in OVERRIDE {
+        for i in 0..len(o.names) {
+            if o.names[i] == name { return o.fns[i] }
+        }
+    }
     for i in 0..len(pr.names) {
         if pr.names[i] == name { return pr.fns[i] }
     }

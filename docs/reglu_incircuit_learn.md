@@ -29,6 +29,7 @@ Code: `tfs/reglu_tick_ref.py` (the tensor reference: the schedule of ticks over 
 | gate evaluations per step | 50.4 G running every unit every tick; **16.4 G** if the executor skips disabled units | measured gates × schedule |
 | one step | **3.5 min** measured (6,381 C-executor ticks of 32.7 ms); ≈ 1.1 min with skipping (estimate) | measured / estimate |
 | memory | 7.76 M cells (950 k parameters and rule state; the rest tape, sums, buffer) | exact (layout) |
+| the executor on threads | **bit-identical** to one thread at every tick of the d128 Z-fed step (and the ledger's hash); one step with skipping 65.9 s → 51.0 s at 4 threads (1.29×), answering 19.6 → 15.6 ms per token ([Threads](#threads)) | measured |
 | builder | the 7.9 M-gate tick builds with the current Python builder in 14 s at 2.8 GB peak | measured |
 | intervals at d128 | the first d128 build refused (a one-hot pick bounded at T × a row: 2^65.3); fixed with the other site an interval-only pass found (`size_tick.py --dry`, 10 s); the pass is now clean | measured |
 | F = 8 FFN backward | **fixed**: built and exact. The F ≤ 4 programs are byte-identical to main's | measured |
@@ -392,6 +393,93 @@ tick, and the memory is part of the state.
 | program | 7,936,431 gates. It grew by 31 k for the address registers, the one-hot picks and the mode |
 | **time per step** (C executor, one thread) | **188.7 s** evaluating every gate (the Python-gathered run took 208.5 s); **63.0 s** skipping disabled units (estimate was ≈ 66–70 s). A 200-step trajectory is ≈ 3.5 h with skipping |
 | memory | peak 3.3 GB for the build plus two executors and the reference |
+
+### Threads
+
+Status: **built and exact; modest speedups.** `MemExec(threads=N)` (at most 4; `threads=1` is the executor above,
+unchanged) runs the program's gates on N threads. Reads, writes, faults and `dom` stay on the calling thread, as do the
+ports. Only gate evaluation is split.
+
+**How.** At load the executor:
+
+1. cuts the program into segments: each skippable unit's range, and the S ranges between them;
+2. gives every gate a dependency level, 1 + the largest level among the gates it reads;
+3. sorts each segment's gates by level, keeping program order within a level;
+4. packs the gate arrays in that order, with wire indices as int32;
+5. renumbers the wires so that each level's outputs are contiguous. The renumbering is the threaded context's own
+   view; ports, exports and constants are remapped.
+
+Per tick, a level of at least `min_width` gates (default 1024) is split into chunks that threads take from an atomic
+ticket. A narrower level runs on the calling thread, so the long thin chains pay no barrier. Idle workers wait on the
+ticket with WFE for about 2 ms, then sleep. Skipping is unchanged: a skipped unit's segment is not run.
+
+**Why it is exact.**
+
+- Every gate is computed once, with the same checked arithmetic. A gate's inputs come from earlier levels, so values
+  do not depend on the schedule.
+- The reported overflow is the single-threaded one: the first overflowing gate in program order.
+  - When a level overflows, the rest of its segment evaluates only gates with a smaller index than the smallest
+    overflow found so far. Those gates cannot depend on it.
+  - The smallest index wins, and its code and index are reported (`err_op()`).
+  - After an error, wires past the failing gate are unspecified, as in any stopped tick.
+- `dom` and the fault counts are computed by the calling thread, so they are the same for any thread count.
+
+**A race, found and fixed.** In the first ticket version, a worker could read the next level's chunk count while the
+ticket was still exhausted, and take a phantom chunk. At d128 this showed up as spurious overflow errors, never as
+silently different state. The chunk count now lives in the ticket. The tiny test now splits every level into one-op
+chunks: with the bug reintroduced it failed in one of two runs.
+
+**Tests** (`tests/test_reglu_tick.py`):
+
+| test | what it covers |
+|---|---|
+| `test_threads_bit_identical` | 1, 2 and 4 threads; widths 8 and 1 (every level split); skipping on and off. Every tick of a tiny step is bit-identical across all of them: registers, the whole memory, the faults |
+| `test_executor_faults[4]` | the fault tests at 4 threads |
+| `test_threads_faults_and_overflow` | the fault counts and memory; an int64 overflow (weights set to 2⁴⁰) giving the same code and gate at 1 thread, 4 threads, and 4 threads with one-op chunks |
+
+**At the agent's shape** (the unified program with Z, 7,992,703 gates; `docs/results/reglu_incircuit/threads_*.jsonl`):
+
+- **Exactness.** In the Z-fed step from `step_06000` (`unified_run.py zstep --configs 4:0,4:1`), three executors ran
+  side by side: 1 thread without skipping, 4 threads without skipping, and 4 threads with skipping. They were
+  bit-identical at every tick of the fill and of all 6,381 training ticks. The state hash equals the ledger's step-1
+  hash `daa3d670…`. Every timed run below also ends on that hash.
+- **Per training step** (`ztime`, one executor; load average about 7–8 from other sessions' jobs on a 14-core M4 Pro;
+  `nice`). The first 1-thread skipping run overlapped my tests and was rerun:
+
+| threads | with skipping | without skipping |
+|---|---|---|
+| 1 | 65.9 s | 193.9 s |
+| 2 | 55.2 s (1.19×) | 156.3 s (1.24×) |
+| 4 | **51.0 s (1.29×)** | **153.3 s (1.26×)** |
+
+- **Per answered token**, with skipping (13 recorded conversations, both delivery modes, lockstep with the shipped agent
+  at every microtick): **19.6 ms at 1 thread, 15.6 ms at 4** (1.26×).
+- **Level widths per unit** (`level_profile.py --z`). A tick has 18,921 levels. Gates in levels at least 1,024 wide make
+  up 62% of the program, and 94% at 256:
+
+| unit | gates | levels | widest | levels ≥ 1024 (their share of gates) | levels ≥ 256 (share) |
+|---|---|---|---|---|---|
+| S | 116,873 | 1,296 | 8,566 | 14 (30%) | 32 (38%) |
+| F | 868,941 | 3,847 | 98,305 | 22 (35%) | 1,313 (90%) |
+| H | 566,226 | 3,193 | 21,761 | 8 (14%) | 1,023 (73%) |
+| B | 1,974,691 | 7,356 | 98,304 | 282 (34%) | 3,226 (90%) |
+| DW | 2,417,083 | 676 | 197,075 | 438 (93%) | 663 (100%) |
+| U | 2,037,976 | 2,495 | 71,000 | 970 (81%) | 1,461 (99%) |
+| Z | 10,897 | 42 | 4,090 | 3 (70%) | 5 (89%) |
+
+**Why the gain is small.**
+
+- **Gates are cheap.** A gate costs about 4 ns on one thread, so a 1,024-gate level is only about 4 µs of work. A
+  handoff between cores costs about as much.
+- **Overhead in the wide levels.** From the 2- and 4-thread timings (as wide time ≈ W / T + overhead), about 30 s of
+  the wide levels' time at width 512 is per-level overhead.
+- **Very wide thresholds are slower.** At widths 4,096 and 16,384 a step takes 85–92 s. The narrow levels then hold
+  most of the gates, and they ran slower than the same gates on one thread alone. A likely reason is that values just
+  written by other cores' caches miss on the calling thread; this is not measured.
+- **Level order itself is a win.** Level order on one thread (packed and renumbered) is *faster* than program order:
+  62 s against 66–74 s per step with skipping. Before the renumbering it was 1.6× slower.
+- **The machine was not quiet** (other sessions' jobs). Spinning or WFE-waiting workers are sensitive to that, so the
+  speedups may be larger on an idle machine; this was not measured.
 
 ## Answer mode: the unified program, built
 
@@ -762,4 +850,9 @@ uv run python scripts/research_reglu_incircuit/size_tick.py --micro
 uv run python scripts/research_reglu_incircuit/size_tick.py --fit docs/results/reglu_incircuit/sizing_tiny.jsonl
 uv run python scripts/research_reglu_incircuit/size_tick.py --plan --kw 4        # schedule and memory at the agent
 uv run python scripts/research_reglu_incircuit/decode_vs_train.py --out decode_vs_train.json   # the shared forward
+# threads (d128, one heavy job): per tick against one thread, timed steps, answering, the level profile
+nice uv run python scripts/research_reglu_incircuit/unified_run.py zstep --configs 4:0,4:1
+nice uv run python scripts/research_reglu_incircuit/unified_run.py ztime --threads 4 [--no-skip] [--min-width 1024]
+nice uv run python scripts/research_reglu_incircuit/unified_run.py replay --cases recorded --threads 4
+nice uv run python scripts/research_reglu_incircuit/level_profile.py --z
 ```

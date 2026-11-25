@@ -91,6 +91,8 @@ and a small whole model, bit for bit against the spec, with measured sizes and t
   one constant-size step net (gcd: 6 layers for any inputs, against 4 layers per unrolled step), memory is exact
   attention over the history of writes, and a subset of tern source (functions, recursion, nested loops, lists)
   compiles into it, printing what the interpreter prints.
+  [looped_wire.md](looped_wire.md) runs a data-parallel step instead: tern step rules compiled into one looped
+  trit-weight transformer block (attention heads read the neighbours), Maze-Hard 1,000 / 1,000.
 - Layers are dense over the whole wire vector (fine up to a few thousand wires); the operations
   are very sparse, so a sparse or gathered layout is the next step for large circuits.
 - Comparisons are step functions: their gradient is 0 almost everywhere, so a compiled net

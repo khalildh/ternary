@@ -31,3 +31,4 @@ examples/wire/maze_loop
 examples/wire/maze_variants
 examples/wire/minsearch
 examples/wire/search_block
+examples/wire/minsearch_cli
