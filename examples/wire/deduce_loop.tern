@@ -83,7 +83,8 @@ fn text(e: Ex) -> str {
 # ctx: the step model's extra input, one embedding table C (P[3 + 6 nb], (VOC + 1) x D; row VOC before the start)
 # added for the tokens 2 and 3 positions back: a fixed local-context feature, so a rule's object ("every X is a Y":
 # Y, 3 after X) carries its subject and the query's last word ("every C is a": a, 2 after C) its category
-type Model = { ps: list[tensor[float64, 2]], nb: int, tern: logic, ctx: logic }
+# nopos: no absolute position embeddings (the context feature gives each word its role)
+type Model = { ps: list[tensor[float64, 2]], nb: int, tern: logic, ctx: logic, nopos: logic }
 
 fn randm(r: int, c: int, s: float) -> tensor[float64, 2] {
     let rows: list[list[float]] = []
@@ -107,7 +108,7 @@ fn new_model_out(nblocks: int, tern: logic, seed: int, nout: int) -> Model {
             push(ps, x)
         }
     }
-    return Model { ps: ps, nb: nblocks, tern: tern, ctx: false }
+    return Model { ps: ps, nb: nblocks, tern: tern, ctx: false, nopos: false }
 }
 
 # the weight the forward uses: trits times the latent's mean magnitude (or the latent itself)
@@ -237,7 +238,8 @@ fn run_p(md: Model, ws: list[tensor[float64, 2]], exs: list[Ex], R: int, gs: lis
     let bi3 = tensor(back3, "int64")
     let bi2 = tensor(back2, "int64")
     let li = tensor(lasti, "int64")
-    let xe = take(md.ps[0], ti) + take(md.ps[1], pi)
+    let xe = take(md.ps[0], ti)
+    if md.nopos == false { xe = xe + take(md.ps[1], pi) }
     if md.ctx { xe = xe + take(md.ps[3 + 6 * md.nb], bi3) + take(md.ps[3 + 6 * md.nb], bi2) }
     let x0 = reshape(xe, [B, L, D])
     let h = zeros("float64", [B, L, D])
@@ -412,7 +414,7 @@ fn step_model(seed: int, tern: logic) -> Model {
     let m0 = new_model_out(2, tern, seed, VOC)
     let ps = m0.ps
     push(ps, randm(VOC + 1, D, 0.5))
-    return Model { ps: ps, nb: 2, tern: tern, ctx: true }
+    return Model { ps: ps, nb: 2, tern: tern, ctx: true, nopos: false }
 }
 
 fn step_train(nsteps: int, seed: int, tern: logic, nmax: int) {
@@ -456,7 +458,7 @@ fn step_train(nsteps: int, seed: int, tern: logic, nmax: int) {
 
 # ---- reasoning tokens: the model writes the chain itself ---------------------------------------------------------
 #
-#     [rules] sam is a lorpus . is sam a snipus ?
+#     [rules] is sam a snipus ? sam is a lorpus .
 #     every lorpus is a bompus . every bompus is a vumpus . every vumpus is a snipus . yes
 # and for a "no", until the chain runs out:  ... every glimpus is a none . no
 # Trained by next-token prediction at random points of the trace; answered by greedy decoding until "yes" or "no".
@@ -469,7 +471,9 @@ fn question(n: int, k: int, yes: logic) -> Q {
     let target = ch.cats[k]
     if yes == false { target = ch.cats[n + rand_int(0, n - 1)] }
     let p = ch.rules[0..len(ch.rules)]
-    for w in [5, 1, 2, CAT0 + ch.cats[0], 3, 1, 5, 2, CAT0 + target, 4] { push(p, w) }
+    # the question, then the fact last: the fact's category is 2 back from the trace's first "every", as each later
+    # step's subject is 2 back from its "every" (the previous object)
+    for w in [1, 5, 2, CAT0 + target, 4, 5, 1, 2, CAT0 + ch.cats[0], 3] { push(p, w) }
     let tr: list[int] = []
     let i = 0
     let done = false
@@ -493,11 +497,29 @@ fn question(n: int, k: int, yes: logic) -> Q {
 
 # a training batch: chains of n categories, every example cut after j trace tokens (the same j, so equal lengths)
 fn cot_batch(n: int, B: int) -> list[Ex] {
-    let j = rand_int(0, 6 * n)
+    # 80% of batches are cut where the next token carries information: a step's subject (6 s + 1), its object
+    # (6 s + 4), or the decision after a step (6 s: "every", "yes" or "no"); the rest anywhere
+    # batches cut where the next token carries information: half at a step's object (6 s + 4, the lookup), a quarter at
+    # the decision after a step (6 s: "every", or the answer; half of those at the answer), 15% at a step's subject
+    # (6 s + 1), the rest anywhere
+    let u = rand_int(0, 99)
+    let s = rand_int(0, n - 1)
+    if u < 50 { return cot_batch_j(n, B, 6 * s + 4, false) }
+    if u < 75 { return cot_batch_j(n, B, 6 * s, rand_int(0, 1) == 1) }
+    if u < 90 { return cot_batch_j(n, B, 6 * s + 1, false) }
+    return cot_batch_j(n, B, rand_int(0, 6 * n), false)
+}
+
+# answer: only examples whose token j is the answer (yes / no)
+fn cot_batch_j(n: int, B: int, j: int, answer: logic) -> list[Ex] {
     let exs: list[Ex] = []
+    let tries = 0
     while len(exs) < B {
         let q = question(n, rand_int(1, n - 1), rand_int(0, 1) == 1)
-        if len(q.trace) > j {
+        tries = tries + 1
+        let ok = len(q.trace) > j
+        if ok && answer && tries < 100000 { ok = q.trace[j] == 6 || q.trace[j] == 7 }
+        if ok {
             let t = q.prompt[0..len(q.prompt)]
             for x in q.trace[0..j] { push(t, x) }
             push(exs, Ex { toks: t, ans: q.trace[j], depth: 0 })
@@ -541,13 +563,17 @@ fn cot_eval(md: Model, k: int, m: int) -> (int, int) {
     }
     let right = 0
     let exact = 0
+    let bad_shown = [0]
     for i in 0..m {
         let o = out[i]
         if len(o) > 0 {
             let said_yes = o[len(o) - 1] == 6
             if fin[i] && said_yes == qs[i].yes { right = right + 1 }
         }
-        if list_eq(o, qs[i].trace) { exact = exact + 1 }
+        if list_eq(o, qs[i].trace) { exact = exact + 1 } else if bad_shown[0] < 2 {
+            bad_shown[0] = bad_shown[0] + 1
+            print(format("    depth {}: wanted  {}\n             decoded {}", k, cot_text(qs[i].trace), cot_text(o)))
+        }
     }
     return (right, exact)
 }
@@ -559,7 +585,8 @@ fn cot_text(t: list[int]) -> str {
 }
 
 fn cot_train(nsteps: int, seed: int, tern: logic, nmax: int) {
-    let md = step_model(seed, tern)
+    let m0 = step_model(seed, tern)
+    let md = Model { ps: m0.ps, nb: 2, tern: tern, ctx: true, nopos: false }
     let ad = adam_new(md)
     let B = 32
     let t0 = clock_ns()
@@ -574,10 +601,29 @@ fn cot_train(nsteps: int, seed: int, tern: logic, nmax: int) {
     }
     print(format("reasoning-token model (2 blocks, trits {}): {} steps in {} s, seed {}", tern, nsteps, (clock_ns() - t0) / 1000000000, seed))
     rand_seed(999000 + seed)
+    # teacher-forced next-token accuracy on fresh questions, by the position's role (j mod 6: 0 decision, 1 subject,
+    # 4 object, else filler)
+    let rr = [0, 0, 0, 0, 0, 0]
+    let nn = [0, 0, 0, 0, 0, 0]
+    for t in 0..60 {
+        let n = rand_int(2, nmax)
+        let j = 6 * rand_int(0, n - 1) + [0, 1, 4, 2][rand_int(0, 3)]
+        let exs = cot_batch_j(n, 32, j, false)
+        let preds: list[int] = []
+        run_p(md, eff_all(md), exs, 2, zero_grads(md), false, preds)
+        let jr = j - 6 * (j / 6)
+        if jr < 0 { jr = jr + 6 }
+        for i in 0..32 {
+            nn[jr] = nn[jr] + 1
+            if preds[i] == exs[i].ans { rr[jr] = rr[jr] + 1 }
+        }
+    }
+    print(format("teacher-forced, fresh: decision {}/{}  subject {}/{}  object {}/{}  filler {}/{}", rr[0], nn[0], rr[1], nn[1], rr[4], nn[4], rr[2] + rr[3] + rr[5], nn[2] + nn[3] + nn[5]))
     let q = question(5, 3, true)
     print(format("example: {}", cot_text(q.prompt)))
     let line = "decoded answers by depth (100 questions each, half yes):"
     for k in [1, 2, 3, 4, 6, 8, 10, 12] {
+        if k + 2 > nmax { break }
         let (r, e) = cot_eval(md, k, 100)
         line = line + format("  {}: {}% ({}% traces exact)", k, r, e)
     }
