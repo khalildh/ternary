@@ -34,6 +34,7 @@ let LMAX = 264
 let OBJ_ONLY = [false]
 let FIRST_ONLY = [false]
 let FACT_FIRST = [false]
+let PHASE1 = [false]
 
 # ---- data -------------------------------------------------------------------------------------------------------
 
@@ -480,9 +481,10 @@ fn step_train(nsteps: int, seed: int, tern: logic, nmax: int) {
 
 # ---- reasoning tokens: the model writes the chain itself ---------------------------------------------------------
 #
-#     [rules] is sam a snipus ? sam is a lorpus .
-#     every lorpus is a bompus . every bompus is a vumpus . every vumpus is a snipus . yes
+#     [rules, among them the question as a goal rule: every snipus is a yes .] sam is a lorpus .
+#     every lorpus is a bompus . every bompus is a vumpus . every vumpus is a snipus . every snipus is a yes . yes
 # and for a "no", until the chain runs out:  ... every glimpus is a none . no
+# ("is sam a snipus ?" is posed as the goal rule, so reaching the target is the same lookup as every other step)
 # Trained by next-token prediction at random points of the trace; answered by greedy decoding until "yes" or "no".
 # The stopping and the answer are the model's.
 
@@ -492,29 +494,33 @@ fn question(n: int, k: int, yes: logic) -> Q {
     let ch = chains(n)
     let target = ch.cats[k]
     if yes == false { target = ch.cats[n + rand_int(0, n - 1)] }
-    let p = ch.rules[0..len(ch.rules)]
-    # the question, then the fact last: the fact's category is 2 back from the trace's first "every", as each later
-    # step's subject is 2 back from its "every" (the previous object)
-    if FACT_FIRST[0] {
-        for w in [5, 1, 2, CAT0 + ch.cats[0], 3, 1, 5, 2, CAT0 + target, 4] { push(p, w) }
-    } else {
-        for w in [1, 5, 2, CAT0 + target, 4, 5, 1, 2, CAT0 + ch.cats[0], 3] { push(p, w) }
+    # the question as a goal rule among the rules, "every T is a yes .", at a random sentence slot; then the fact
+    let nr = len(ch.rules) / 6
+    let at = rand_int(0, nr)
+    let p: list[int] = []
+    for r in 0..nr + 1 {
+        if r == at {
+            for w in [0, CAT0 + target, 1, 2, 6, 3] { push(p, w) }
+        }
+        if r < nr {
+            for x in ch.rules[6 * r..6 * r + 6] { push(p, x) }
+        }
     }
+    for w in [5, 1, 2, CAT0 + ch.cats[0], 3] { push(p, w) }
+    # the trace: one rule per step, until the goal ("... is a yes . yes") or the chain's end ("... is a none . no")
     let tr: list[int] = []
     let i = 0
     let done = false
     while done == false {
         let c = ch.cats[i]
-        if i == n - 1 {
+        if c == target {
+            for w in [0, CAT0 + c, 1, 2, 6, 3, 6] { push(tr, w) }
+            done = true
+        } else if i == n - 1 {
             for w in [0, CAT0 + c, 1, 2, NONE, 3, 7] { push(tr, w) }
             done = true
         } else {
-            let nx = ch.cats[i + 1]
-            for w in [0, CAT0 + c, 1, 2, CAT0 + nx, 3] { push(tr, w) }
-            if nx == target {
-                push(tr, 6)
-                done = true
-            }
+            for w in [0, CAT0 + c, 1, 2, CAT0 + ch.cats[i + 1], 3] { push(tr, w) }
             i = i + 1
         }
     }
@@ -525,14 +531,14 @@ fn question(n: int, k: int, yes: logic) -> Q {
 fn cot_batch(n: int, B: int) -> list[Ex] {
     # 80% of batches are cut where the next token carries information: a step's subject (6 s + 1), its object
     # (6 s + 4), or the decision after a step (6 s: "every", "yes" or "no"); the rest anywhere
-    # batches cut where the next token carries information: half at a step's object (6 s + 4, the lookup), a quarter at
-    # the decision after a step (6 s: "every", or the answer; half of those at the answer), 15% at a step's subject
+    # batches cut where the next token carries information: 35% at a step's object (6 s + 4, the lookup), 40% at the
+    # decision after a step (6 s: "every", or the answer; half of those at the answer), 15% at a step's subject
     # (6 s + 1), the rest anywhere
     let u = rand_int(0, 99)
-    if OBJ_ONLY[0] { u = 0 }
+    if OBJ_ONLY[0] || PHASE1[0] { u = 0 }
     let s = rand_int(0, n - 1)
     if FIRST_ONLY[0] { s = 0 }
-    if u < 50 { return cot_batch_j(n, B, 6 * s + 4, false) }
+    if u < 35 { return cot_batch_j(n, B, 6 * s + 4, false) }
     if u < 75 { return cot_batch_j(n, B, 6 * s, rand_int(0, 1) == 1) }
     if u < 90 { return cot_batch_j(n, B, 6 * s + 1, false) }
     return cot_batch_j(n, B, rand_int(0, 6 * n), false)
@@ -620,8 +626,10 @@ fn cot_train(nsteps: int, seed: int, tern: logic, nmax: int) {
     for it in 0..nsteps {
         let ws = eff_all(md)
         let g = zero_grads(md)
-        let cur = min(nmax, 2 + (it * (nmax - 2)) / max((nsteps * 6) / 10, 1))
+        let cur = min(nmax, 2 + (it * (nmax - 2)) / max((nsteps * 4) / 10, 1))
         let nb_ = rand_int(2, cur)
+        # two phases: the lookups alone first (they do not form when mixed in from the start), then everything
+        PHASE1[0] = it < (nsteps * 4) / 10
         let exs = cot_batch(nb_, B)
         let (loss, right) = run(md, ws, exs, 2, g, true)
         if OBJ_ONLY[0] && it >= nsteps - 300 && it % 20 == 0 { print(format("    n {} len {}: {} / {}", nb_, len(exs[0].toks), right, B)) }
