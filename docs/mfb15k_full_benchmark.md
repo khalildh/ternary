@@ -32,6 +32,8 @@ The five-role perfect filtered score repeats the degeneracy found in the [relati
 
 The Tern build reports **503,370 one-cue entries**, **1,076,841 cue-pair entries**, **222,066 relation-walk edges**, and **235,939 undirected graph edges**. The full process peaked at **3.24 GB resident memory** and ran for **1,096.94 seconds** on this machine, including both validation and test. These are actual process measurements; the entry counts alone do not represent resident bytes. The [tie and raw summary](../examples/mfb15k_full_tie_ranks.json) and [timing record](../examples/mfb15k_full_dual_time.txt) contain the remaining measurements.
 
+An [integer bilinear entity-code pilot](mfb15k_integer_bilinear_probe.md) tested a shared representation on training and validation only. Its sign-perceptron objective failed badly, so it did not advance to test.
+
 ## Reproduce
 
 Check out HypE at commit `2fecf70ecc312ded4cc3f2539e34b41436a2a5a0`, then run from the Tern repository root, setting `SOURCE` to its `data/M-FB15K` directory:
