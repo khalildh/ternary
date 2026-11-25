@@ -513,7 +513,14 @@ WRAPPED = {  # the trainer's record-taking functions, through tfs/tbuild/trainer
     'w_dot16_into': [('a', T_('int32', [4, 8])), ('b', T_('int16', [4, 8]))],
     'w_unheads': [('y', T_('int64', [2, 2, 2, 4], -2**40, 2**40)), ('B', ('K', 2)), ('T', ('K', 2)), ('H', ('K', 2)),
                   ('D', ('K', 8)), ROPE],
+    # as written, through "a term <= its sum of terms >= 0": norm_bwd's |x_i >> s| <= sqrt(sum of squares) (r from
+    # x: the GPU norm's h, without s and r), attn_bwd's probabilities <= 2^15 (exp <= its row sum)
+    'w_norm_bwd': [('x', T_('int32', [2, 8])), ('g', T_('int64', [8], 0, 2**18)), ('dy', T_('int32', [2, 8])),
+                   ('q', T_('int8', [2, 8])), ('a', T_('int64', [2], 0, 2**31 - 1)), ('rms', T_('int64', [2], 1, 2**32))],
+    'w_attn_bwd': [('q', T_('int16', [4, 8])), ('k', T_('int16', [4, 8])), ('v', T_('int16', [4, 8])),
+                   ('dO', T_('int32', [4, 8])), ('B', ('K', 2)), ('T', ('K', 2)), ('H', ('K', 2)), ('D', ('K', 8)), ROPE],
 }
+SUM_RULE = {'w_norm_bwd', 'w_attn_bwd'}
 
 
 @pytest.mark.parametrize('name', sorted(WRAPPED))
@@ -524,7 +531,7 @@ def test_trainer_records(name, tmp_path):
     src.write_text((harness.ROOT / 'examples/int_tensor.tern').read_text() + '\n' +
                    (harness.ROOT / 'tfs/tbuild/trainer_wrap.tern').read_text())
     p = X.compile_tick(src, name, WRAPPED[name], tmp_path / 'out', fn=True)
-    X.fn_lockstep(p, _draws(WRAPPED[name], random.Random(name), n=12))
+    X.fn_lockstep(p, _draws(WRAPPED[name], random.Random(name), n=40 if name in SUM_RULE else 12))
 
 
 PWRAPPED = {  # int_params.tern's functions that take a PState, through tfs/tbuild/params_wrap.tern's entries

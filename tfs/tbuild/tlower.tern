@@ -102,6 +102,16 @@ let asg_stack: list[map[str, int]] = []   # per call: the tensor variables assig
 let call_updates: list[(int, Val)] = []  # the last call's parameters (index, new value) changed in place
 let in_case = false                      # lowering under a case of a split (its gates are only for intervals)
 let tquot: map[str, (str, str, L.IV)] = map_new()   # tensor q = floordiv(a, b): q's wires -> (a's, b's, remainder)
+let stmt_splits: list[(int, int, Split)] = []   # the splits that bounded a node of the statement being lowered
+let tdepth = 0                                  # the call depth (whose trace the split indexes)
+let LET_SPLIT = true                            # a let's value bounded by the splits that bounded its nodes
+let SPLIT_COL = true                           # a column col(bitlen(..) - c) is a split candidate
+let SPLIT_OFF = true                           # bitlen(X) + Y with Y one value is a split candidate
+let SPLIT_NEST = 1                             # splits within a case (its depth)
+let cnest = 0
+let TERM_QUOT = true                           # floordiv(c T + R, tsum(T)) in [0, c]
+let SPLIT_ALL = false                          # a bound from every split that gives one, intersected (off: the
+                                               # first one; on, the int128 rules get tighter, other constants)
 let MAX_CASES = 256                            # the entry loop's source line (for the harness's trace of the interpreter)
 
 fn _z() -> rational { return rational(0) }
@@ -1100,7 +1110,14 @@ fn _stmt(pr: Prog, fr: Frame, x: SX, st: St, depth: int) -> St {
     if k == "Let" | k == "Assign" {
         let name = sexpr.str_of(sexpr.field(x, 0))
         if k == "Assign" && map_has(st.env, name) == false { _die(format("{}: assignment to unknown {}", _at(x), name)) }
+        let ssaved = stmt_splits
+        let nsp: list[(int, int, Split)] = []
+        stmt_splits = nsp
         let v = _val(pr, sexpr.field(x, 1), st.env, depth)
+        if LET_SPLIT && in_case == false && len(stmt_splits) > 0 && _is_tensor(v) {
+            v = _let_hull(pr, sexpr.field(x, 1), st.env, depth, v)
+        }
+        stmt_splits = ssaved
         if _is_region(v) { _die(format("{}: a region can't be bound to another name", _at(x))) }
         map_set(st.env, name, v)
         push(trace, (name, sexpr.field(x, 1)))
@@ -1470,6 +1487,16 @@ fn _anydep(xs: list[Val]) -> logic {
 }
 
 fn _val1(pr: Prog, x: SX, env: map[str, Val], depth: int) -> Val {
+    let nf: list[(int, int, Val)] = []
+    push(vframes, nf)
+    let v = _val1b(pr, x, env, depth)
+    let fr = pop(vframes)
+    if _is_tensor(v) && len(fr) > 0 { _vdef_note(x, fr, v) }
+    if len(vframes) > 0 { push(vframes[len(vframes) - 1], (sexpr.line(x), sexpr.col(x), v)) }
+    return _fact_v(v)
+}
+
+fn _val1b(pr: Prog, x: SX, env: map[str, Val], depth: int) -> Val {
     let k = sexpr.kind(x)
     if CSE && (k == "Binary" || k == "Unary" || k == "Call") && _pure(x) {
         let key = _ckey(pr, x, env)
@@ -2131,6 +2158,7 @@ fn _call(pr: Prog, name: str, args: list[Val], depth: int) -> Val {
     let tsaved = trace
     let nt: list[(str, SX)] = []
     trace = nt
+    tdepth = tdepth + 1
     let af: map[str, int] = map_new()
     push(asg_stack, af)
     let st = _block(pr, fr, sexpr.field(f, 2), St { env: env, conj: noconj, dead: false, ex: noconj }, depth)
@@ -2141,6 +2169,7 @@ fn _call(pr: Prog, name: str, args: list[Val], depth: int) -> Val {
         if map_has(afin, pn) { push(ups, (i, map_get_or(st.env, pn, VR(0)))) }
     }
     trace = tsaved
+    tdepth = tdepth - 1
     pathstk = psaved
     cur_eff = esaved
     curmod = saved
@@ -2594,6 +2623,16 @@ fn _tcall(pr: Prog, name: str, argx: list[SX], env: map[str, Val], depth: int, a
         let dt = _dt_of(av, bv)
         let a = _operand(av, dt, false, at)
         let b = _operand(bv, dt, false, at)
+        if TERM_QUOT && a.lo >= _z() && b.hi >= rational(1) {
+            let c = _term_quot(a, b)
+            if c >= _z() {
+                # floor((c T + R) / S) with T a term of S: in [0, c], the division's quotient bits from that
+                let b1 = b
+                if b.lo < rational(1) { b1 = _tassume(b, rational(1), b.hi) }   # (the interpreter stops on S = 0)
+                let (q, _r) = L.udiv(a, b1, big.int_of(c))
+                return VT(_tsat(L.iv(q.w, _z(), big.bmin(q.hi, c)), dt))
+            }
+        }
         if B.is_const(b.w.d[0]) && len(b.w.s) == 0 {
             let d = B.value(b.w.d[0])
             if d == 0 { _die(format("{}: division by zero", _at(at))) }
@@ -2638,9 +2677,12 @@ fn _tcall(pr: Prog, name: str, argx: list[SX], env: map[str, Val], depth: int, a
     if name == "rshr" || name == "shl" {
         let sv = _val(pr, argx[1], env, depth)
         if _is_tensor(sv) {
-            let s = _as_t(sv, at).x
+            let s0 = _as_t(sv, at).x
+            # (the interpreter stops on a negative shift: assumed >= 0, the assumption's failures counted into dom)
+            let s = s0
+            if s0.lo < rational(0) && s0.hi >= rational(0) { s = _tassume(s0, _z(), s0.hi) }
             if s.lo < rational(0) || s.hi > rational(62) { _die(format("{}: {} by a tensor needs shifts in [0, 62]", _at(at), name)) }
-            if name == "rshr" { return VT(_tsat(L.rshr_v(t.x, s), t.dt)) }
+            if name == "rshr" { return VT(_tsat(_rshr_vb(t.x, s), t.dt)) }
             return VT(_tsat(_shl_v_g(pr, t.x, s, at, env, depth), t.dt))
         }
         let sf = _vi(sv, at).f
@@ -2648,7 +2690,7 @@ fn _tcall(pr: Prog, name: str, argx: list[SX], env: map[str, Val], depth: int, a
             # a shift by an int that is a wire: the variable-shift op, broadcast
             let siv = _mat(sf)
             if siv.lo < rational(0) || siv.hi > rational(62) { _die(format("{}: {} by an int needs a shift in [0, 62]", _at(at), name)) }
-            if name == "rshr" { return VT(_tsat(L.rshr_v(t.x, siv), t.dt)) }
+            if name == "rshr" { return VT(_tsat(_rshr_vb(t.x, siv), t.dt)) }
             let r = _tsat(_shl_v_g(pr, t.x, siv, at, env, depth), t.dt)
             if _all_ones(t.x) { map_set(pow2of, _wkey_iv(r.x), sf) }
             return VT(r)
@@ -2928,6 +2970,60 @@ fn _tcall_floordiv_t(a: L.IV, b: L.IV, dt: str) -> Val {
     return VT(_tsat(L.select(L.ge(L.neg(a), 1), qn, qp), dt))
 }
 
+# rshr(x, s) by a variable s: lo.tern's for |x| <= 2^60; past that, x halved m times first (exact: for s > m,
+# rshr(x, s) = rshr(floor(x / 2^m), s - m), the rounding bit 2^(s-1) a multiple of 2^m), and s <= m by constant shifts
+fn _rshr_vb(x: L.IV, s: L.IV) -> L.IV {
+    let lim = big.pow2(60)
+    let ax = big.bmax(big.babs(x.lo), big.babs(x.hi))
+    if ax <= lim || _lo_rshr_ok(x, s) { return L.rshr_v(x, s) }
+    let m = 1
+    while big.shr(ax, m) + rational(1) > lim { m = m + 1 }
+    let sh = big.int_of(s.hi)
+    if sh <= m { return _rshr_small(x, s, big.int_of(s.lo), sh) }
+    let big1 = L.rshr_v(L.shr_c(x, m), L.maxk(L.addk(s, 0 - m), 1))
+    if s.lo > rational(m) { return big1 }
+    let shp = nd.bshape(x.w.s, s.w.s)
+    let r = L.bc(big1, shp)
+    for j in big.int_of(s.lo)..m + 1 { r = L.select(L.eq(s, j), L.bc(L.rshr_c(x, j), shp), r) }
+    return r
+}
+
+# lo.tern rshr_v's intermediate values stay within 3 * 2^61 (its shr_v: the offset or |x| path, the divisors'
+# multiples of dens)
+fn _lo_rshr_ok(x: L.IV, s: L.IV) -> logic {
+    if s.lo == s.hi || s.hi - s.lo + rational(1) <= rational(3) { return true }
+    let slo = big.int_of(s.lo)
+    let shi = big.int_of(s.hi)
+    let hlo = _z()
+    if slo > 0 { hlo = big.pow2(slo - 1) }
+    let xl = x.lo + hlo
+    let xh = x.hi + big.pow2(max(shi - 1, 0))
+    if xh > big.LIM || xl < _z() - big.LIM { return false }
+    if xl < _z() {
+        let off = big.shl(big.shr(_z() - xl, shi) + rational(1), shi)
+        if xh + off <= big.LIM && _lo_fit(xh + off, slo, shi) { return true }
+        return _lo_fit(big.bmax(_z() - xl, xh), slo, shi)
+    }
+    return _lo_fit(xh, slo, shi)
+}
+
+fn _lo_fit(hi: rational, slo: int, shi: int) -> logic {
+    let qb = big.bitlen(big.shr(hi, slo))
+    let ph = big.bmin(big.pow2(shi), hi + rational(1))
+    for i in 0..qb {
+        let c = _z() - big.shr(_z() - (hi + rational(1)), i)
+        if big.shl(big.bmin(ph, c), i) > big.LIM { return false }
+    }
+    return true
+}
+
+fn _rshr_small(x: L.IV, s: L.IV, lo: int, hi: int) -> L.IV {
+    let shp = nd.bshape(x.w.s, s.w.s)
+    let r = L.bc(L.rshr_c(x, hi), shp)
+    for j in lo..hi { r = L.select(L.eq(s, j), L.bc(L.rshr_c(x, j), shp), r) }
+    return r
+}
+
 # r broadcast to the shape of a and b together (lo.tern's min / max / lin can return one operand as it is)
 fn _bcs(r: L.IV, a: L.IV, b: L.IV) -> L.IV { return L.bc(r, nd.bshape(nd.bshape(a.w.s, b.w.s), r.w.s)) }
 
@@ -3187,9 +3283,17 @@ fn _val_iv(v: Val, at: SX) -> (rational, rational) {
 # A candidate whose case runs fail (an op that mixes elements, an interval still past the bound) gives way to the
 # next.
 fn _case_hull(pr: Prog, node: SX, env: map[str, Val], depth: int, plo: rational, phi: rational) -> (rational, rational) {
+    if in_case && cnest < SPLIT_NEST && cfail == "" {
+        # a split within this case (its names: the case's replayed lets)
+        let r2 = _case_hull_in(pr, node, env, depth, plo, phi)
+        if r2.ok { return (r2.lo, r2.hi) }
+    }
     if in_case {
         _cfail(format("{}: an interval [{}, {}] past 3 * 2^61 within a case", _at(node), plo, phi))
-        return (big.bmax(plo, _z() - big.LIM), big.bmin(phi, big.LIM))
+        # (the case is given up; what it lowers on gets room below the bound)
+        let m = big.pow2(56)
+        let l = big.bmin(big.bmax(plo, _z() - m), m)
+        return (l, big.bmax(l, big.bmin(phi, m)))
     }
     let used: map[str, int] = map_new()
     _names_in(node, used)
@@ -3199,17 +3303,28 @@ fn _case_hull(pr: Prog, node: SX, env: map[str, Val], depth: int, plo: rational,
         i = i - 1
     }
     let reasons: list[str] = []
+    # every split that bounds it: their hulls intersected (each one holds)
+    let found = false
+    let flo = plo
+    let fhi = phi
     for pass in 0..2 {
         i = len(trace) - 1
         while i >= 0 {
             let nm = trace[i].0
             if map_has(used, nm) && _def_index(nm) == i && map_has(env, nm) {
-                let sp = _split_of(trace[i].1, pass == 1, env, nm)
+                let sp = _split_of(pr, trace[i].1, pass == 1, env, nm)
                 if sp.ok {
                     let r = _try_split(pr, node, env, depth, i, sp)
                     if r.ok {
-                        if _over(r.lo, r.hi) == false { return (big.bmax(r.lo, plo), big.bmin(r.hi, phi)) }
-                        push(reasons, format("split on {}: hull [{}, {}]", nm, r.lo, r.hi))
+                        if _over(r.lo, r.hi) == false {
+                            push(stmt_splits, (tdepth, i, sp))
+                            if SPLIT_ALL == false { return (big.bmax(r.lo, plo), big.bmin(r.hi, phi)) }
+                            found = true
+                            flo = big.bmax(flo, r.lo)
+                            fhi = big.bmin(fhi, r.hi)
+                        } else {
+                            push(reasons, format("split on {}: hull [{}, {}]", nm, r.lo, r.hi))
+                        }
                     } else {
                         push(reasons, format("split on {}: {}", nm, r.why))
                     }
@@ -3218,11 +3333,67 @@ fn _case_hull(pr: Prog, node: SX, env: map[str, Val], depth: int, plo: rational,
             i = i - 1
         }
     }
+    if found { return (flo, fhi) }
     if len(reasons) == 0 {
         _die(format("{}: the interval [{}, {}] passes 3 * 2^61, and there is no small-range variable (one defined as bitlen(x) +- c) to split it on", _at(node), plo, phi))
     }
     _die(format("{}: the interval [{}, {}] passes 3 * 2^61; {}", _at(node), plo, phi, join(reasons, "; ")))
     return (plo, phi)
+}
+
+# a let's value (a tensor) whose nodes were bounded by splits: its own interval by the same splits (the relation
+# the split gave the node can bound what is made of it, e.g. a product's shift), intersected
+fn _let_hull(pr: Prog, e: SX, env: map[str, Val], depth: int, v: Val) -> Val {
+    let (lo, hi) = _val_iv(v, SNil)
+    let seen: map[int, int] = map_new()
+    let sps = stmt_splits
+    for (td, si, sp) in sps {
+        if td == tdepth && map_has(seen, si) == false && si < len(trace) {
+            map_set(seen, si, 1)
+            let r = _try_split(pr, e, env, depth, si, sp)
+            if r.ok {
+                lo = big.bmax(lo, r.lo)
+                hi = big.bmin(hi, r.hi)
+            }
+        }
+    }
+    if lo > hi { return v }
+    return _narrowed_val(v, lo, hi)
+}
+
+# (in a case run) the node's hull by a split on a name of the case's trace; ok false when none bounds it
+fn _case_hull_in(pr: Prog, node: SX, env: map[str, Val], depth: int, plo: rational, phi: rational) -> SplitR {
+    let used: map[str, int] = map_new()
+    _names_in(node, used)
+    let i = len(trace) - 1
+    while i >= 0 {
+        if map_has(used, trace[i].0) { _names_in(trace[i].1, used) }
+        i = i - 1
+    }
+    let found = false
+    let flo = plo
+    let fhi = phi
+    cnest = cnest + 1
+    for pass in 0..2 {
+        i = len(trace) - 1
+        while i >= 0 {
+            let nm = trace[i].0
+            if map_has(used, nm) && _def_index(nm) == i && map_has(env, nm) {
+                let sp = _split_of(pr, trace[i].1, pass == 1, env, nm)
+                if sp.ok {
+                    let r = _try_split(pr, node, env, depth, i, sp)
+                    if r.ok && _over(r.lo, r.hi) == false {
+                        found = true
+                        flo = big.bmax(flo, r.lo)
+                        fhi = big.bmin(fhi, r.hi)
+                    }
+                }
+            }
+            i = i - 1
+        }
+    }
+    cnest = cnest - 1
+    return SplitR { ok: found && flo <= fhi, why: "", lo: flo, hi: fhi }
 }
 
 # a node's interval, tightened by a split on a bitlen-defined name its condition (cond, a part of node) depends on
@@ -3239,7 +3410,7 @@ fn _tighten(pr: Prog, node: SX, cond: SX, env: map[str, Val], depth: int, plo: r
     while i >= 0 {
         let nm = trace[i].0
         if map_has(used, nm) && _def_index(nm) == i && map_has(env, nm) {
-            let sp = _split_of(trace[i].1, false, env, nm)
+            let sp = _split_of(pr, trace[i].1, false, env, nm)
             if sp.ok {
                 let r = _try_split(pr, node, env, depth, i, sp)
                 if r.ok { return (big.bmax(r.lo, plo), big.bmin(r.hi, phi)) }
@@ -3255,7 +3426,7 @@ fn _tighten(pr: Prog, node: SX, cond: SX, env: map[str, Val], depth: int, plo: r
 # definition is max(bitlen(B) - c2, 0)
 type Split = { ok: logic, bits: logic, b: SX, c2: int, mx: logic, lo: int, hi: int }
 
-fn _split_of(d: SX, bits: logic, env: map[str, Val], nm: str) -> Split {
+fn _split_of(pr: Prog, d: SX, bits: logic, env: map[str, Val], nm: str) -> Split {
     let none = Split { ok: false, bits: false, b: SNil, c2: 0, mx: false, lo: 0, hi: 0 }
     let (slo, shi) = _val_iv(map_get_or(env, nm, VR(0)), SNil)
     if bits {
@@ -3265,6 +3436,9 @@ fn _split_of(d: SX, bits: logic, env: map[str, Val], nm: str) -> Split {
     }
     if shi - slo + rational(1) > rational(MAX_CASES) { return none }
     let e = d
+    if SPLIT_COL && (_is_call(e, "col") || _is_call(e, "IT.col")) && len(sexpr.items(sexpr.field(e, 1))) == 1 {
+        e = sexpr.items(sexpr.field(e, 1))[0]                                    # col(X): X's values, as a column
+    }
     let mx = false
     # max(X, 0) / max(0, X)
     if _is_call(e, "max") {
@@ -3285,6 +3459,24 @@ fn _split_of(d: SX, bits: logic, env: map[str, Val], nm: str) -> Split {
             c2 = _lit_int(r)
             if op == "-" { c2 = 0 - c2 }
             e = sexpr.field(e, 1)
+        }
+    }
+    # bitlen(X) + Y, Y + bitlen(X): Y one value here (e.g. bitlen of the value an outer split fixed)
+    if SPLIT_OFF && in_case && sexpr.kind(e) == "Binary" && sexpr.str_of(sexpr.field(e, 0)) == "+" {
+        let l = sexpr.field(e, 1)
+        let r = sexpr.field(e, 2)
+        let bl = _is_call(l, "bitlen") || _is_call(l, "ibitlen")
+        let br = _is_call(r, "bitlen") || _is_call(r, "ibitlen")
+        let other = r
+        if bl == false && br { other = l }
+        if bl || br {
+            if _pure(other) {
+                let (ylo, yhi) = _val_iv(_val(pr, other, env, 0), other)
+                if ylo == yhi && big.babs(ylo) < rational(1024) {
+                    c2 = c2 + big.int_of(ylo)
+                    if bl { e = l } else { e = r }
+                }
+            }
         }
     }
     if _is_call(e, "bitlen") == false && _is_call(e, "ibitlen") == false { return none }
@@ -3322,6 +3514,20 @@ fn _try_split(pr: Prog, node: SX, env: map[str, Val], depth: int, si: int, sp: S
     let s_trace = trace
     let s_vmemo = vmemo
     let s_gvals = gvals
+    # (a split within a case: the outer case's state is where each inner case starts, and comes back after)
+    let s_in_case = in_case
+    let s_cfail = cfail
+    let s_csigma = csigma_n
+    let s_cdep = cdep
+    let s_vfacts = vfacts
+    let s_vback = vback_any
+    let s_vnew = vback_new
+    let s_cframes = cframes
+    let ncf: list[list[Val]] = []
+    cframes = ncf
+    let s_vframes = vframes
+    let nvf: list[list[(int, int, Val)]] = []
+    vframes = nvf
     in_case = true
     cfail = ""
     let first = true
@@ -3332,9 +3538,16 @@ fn _try_split(pr: Prog, node: SX, env: map[str, Val], depth: int, si: int, sp: S
     match svv {
         VT(t) => {
             if len(t.x.w.s) == 1 && t.x.w.s[0] > 1 { csigma_n = t.x.w.s[0] }     # (one row: nothing to mix)
-            if len(t.x.w.s) > 1 { _cfail("a split variable of rank above 1") }
+            let colv = len(t.x.w.s) == 2 && t.x.w.s[1] == 1                       # a column: one value per row
+            if colv && t.x.w.s[0] > 1 { csigma_n = t.x.w.s[0] }
+            if len(t.x.w.s) > 1 && colv == false { _cfail("a split variable of rank above 1") }
         }
         _ => ()
+    }
+    if s_in_case && s_csigma >= 0 {
+        # both per row: the same rows
+        if csigma_n >= 0 && csigma_n != s_csigma { _cfail("a split within a case over other rows") }
+        csigma_n = s_csigma
     }
     for v in sp.lo..sp.hi + 1 {
         if cfail != "" { break }
@@ -3348,6 +3561,14 @@ fn _try_split(pr: Prog, node: SX, env: map[str, Val], depth: int, si: int, sp: S
         tquot = map_new()
         vmemo = _vmemo_copy(s_vmemo)
         cdep = map_new()
+        vfacts = map_new()
+        vback_any = false
+        vback_new = false
+        if s_in_case {
+            for (k3, x3) in map_items(s_cdep) { map_set(cdep, k3, x3) }
+            for (k4, x4) in map_items(s_vfacts) { map_set(vfacts, k4, x4) }
+            vback_any = s_vback
+        }
         trace = s_trace
         cempty = false
         let envv = _env_copy(env)
@@ -3380,6 +3601,11 @@ fn _try_split(pr: Prog, node: SX, env: map[str, Val], depth: int, si: int, sp: S
                 start = _back_bits(pr, sp.b, lo2, big.pow2(max(b1, 0)) - rational(1), envv, si)
             }
         }
+        if vback_new {
+            # facts about values made anywhere: every let is lowered again, the env's values get them
+            _env_facts(envv)
+            start = -1
+        }
         if cempty { ok = false }
         if ok && cfail == "" {
             let nt: list[(str, SX)] = []
@@ -3388,6 +3614,7 @@ fn _try_split(pr: Prog, node: SX, env: map[str, Val], depth: int, si: int, sp: S
                 if j != si && cfail == "" {
                     let (nm, ast) = s_trace[j]
                     map_set(envv, nm, _val(pr, ast, envv, depth))
+                    push(trace, (nm, ast))
                 }
             }
             if cfail == "" {
@@ -3404,10 +3631,15 @@ fn _try_split(pr: Prog, node: SX, env: map[str, Val], depth: int, si: int, sp: S
         }
     }
     let why = cfail
-    in_case = false
-    cfail = ""
-    csigma_n = -1
-    cdep = map_new()
+    cframes = s_cframes
+    vframes = s_vframes
+    vfacts = s_vfacts
+    vback_any = s_vback
+    vback_new = s_vnew
+    in_case = s_in_case
+    cfail = s_cfail
+    csigma_n = s_csigma
+    cdep = s_cdep
     memo = s_memo
     bmemo = s_bmemo
     viol = s_viol
@@ -3467,6 +3699,8 @@ fn _back(pr: Prog, e: SX, lo: rational, hi: rational, envv: map[str, Val], start
             let st2 = min(start, di)
             return _back(pr, trace[di].1, lo, hi, envv, st2)
         }
+        let nv0 = map_get_or(envv, nm, VR(0))
+        if map_has(vdefs, _vk(nv0)) { _vback(nv0, lo, hi, 0) }      # (a computed value: what it is made of)
         return start
     }
     # a pure subexpression: narrowed by its key (where it recurs it is this value)
@@ -3507,12 +3741,341 @@ fn _back(pr: Prog, e: SX, lo: rational, hi: rational, envv: map[str, Val], start
         return _back(pr, a[0], _z() - big.LIM, hi, envv, start)
     }
     if f == "isqrt" && len(a) == 1 { return _back(pr, a[0], lo * lo, (hi + rational(1)) * (hi + rational(1)) - rational(1), envv, start) }
+    if f == "floordiv" && len(a) == 2 {
+        let (oa, va) = _argval(pr, a[0], envv)
+        let (ob, vb) = _argval(pr, a[1], envv)
+        if oa && ob {
+            let (ca, kca) = _constval(va)
+            let (cb, kcb) = _constval(vb)
+            let (blo, _bhi) = _val_iv(vb, SNil)
+            let one = rational(1)
+            if cb && kcb > _z() { return _back(pr, a[0], lo * kcb, hi * kcb + kcb - one, envv, start) }
+            if ca && kca >= _z() && blo >= _z() {
+                let bhi = big.LIM
+                if lo >= one { bhi = big.fdiv(kca, lo) }
+                return _back(pr, a[1], big.fdiv(kca, hi + one) + one, bhi, envv, start)
+            }
+        }
+    }
     if (f == "bitlen" || f == "ibitlen") && len(a) == 1 {
         let l2 = _z()
         if lo >= rational(1) { l2 = big.pow2(big.int_of(lo) - 1) }
         return _back_bits(pr, a[0], l2, big.pow2(big.int_of(big.bmin(hi, rational(126)))) - rational(1), envv, start)
     }
     return start
+}
+
+# ---- value provenance (case runs: narrowing through what a value was computed from) -----------------
+#
+# A tensor value's definition, by its wires, for the ops a narrowing can be pushed back through: in a case run a
+# value known to lie in [lo, hi] narrows what it was made of, wherever that was computed (a callee's lets too: the
+# AST trace stops at a call). The narrowed intervals are facts by wires: a value with those wires is that value, so
+# wherever it recurs (the vmemo returns it, the env holds it) it gets the fact's interval.
+#   tsq a b    a = b * b (the product of one value with itself: one wires), the sum's terms: tsum(b * b) <= hi
+#              gives each b * b <= hi (a sum of terms >= 0 bounds each term), so |b| <= isqrt(hi)
+#   tsum a     the sum of a, whose interval is >= 0: each term <= hi
+#   isqrt a    a in [lo^2, (hi + 1)^2 - 1]
+#   fdivc a c  floor(a / c), c > 0 constant: a in [lo c, hi c + c - 1]
+#   cdiv b c   floor(c / b), c >= 0 constant, b >= 0: b in [floor(c / (hi + 1)) + 1, floor(c / lo)] (b = 0 is out of
+#              the domain: a tensor division checks its divisor >= 1)
+#   add a b, sub a b, mulc a c (c > 0 constant)
+type VDef = { op: str, a: Val, b: Val, c: rational }
+
+let vdefs: map[str, VDef] = map_new()
+let vsq: map[str, Val] = map_new()                        # wires of a product b * b -> b
+let vfacts: map[str, (rational, rational)] = map_new()   # (case runs) wires -> the case's interval
+let vback_any = false                                     # (case runs) a fact was added
+let vback_new = false                                     # (case runs) this case added one (not an outer case)
+
+fn _vk(v: Val) -> str {
+    return match v {
+        VT(t) => _wkey_iv(t.x)
+        _ => ""
+    }
+}
+
+# an argument's value without lowering anything again: a name's, a literal's, or a pure node the vmemo holds
+fn _argval(pr: Prog, a: SX, env: map[str, Val]) -> (logic, Val) {
+    let k = sexpr.kind(a)
+    if k == "Name" {
+        let nm = sexpr.str_of(sexpr.field(a, 0))
+        if map_has(env, nm) { return (true, map_get_or(env, nm, VR(0))) }
+        return (false, VR(0))
+    }
+    if k == "Literal" {
+        return match sexpr.field(a, 0) {
+            SInt(n) => (true, VI(_v(_k(n))))
+            _ => (false, VR(0))
+        }
+    }
+    if _pure(a) {
+        let key = _ckey(pr, a, env)
+        if key != "" {
+            match map_get(vmemo, key) {
+                Some(v) => { return (true, v) }
+                None => ()
+            }
+        }
+    }
+    return (false, VR(0))
+}
+
+fn _constval(v: Val) -> (logic, rational) {
+    return match v {
+        VI(a) => (_isc(a.f), a.f.lo)
+        _ => (false, _z())
+    }
+}
+
+fn _vdef_set(v: Val, op: str, a: Val, b: Val, c: rational) {
+    let key = _vk(v)
+    if key == "" || _vk(a) == key { return () }
+    map_set(vdefs, key, VDef { op: op, a: a, b: b, c: c })
+}
+
+let vframes: list[list[(int, int, Val)]] = []   # the values of the nodes lowered under each node being lowered
+
+# a direct child's value (the latest lowered at its source position)
+fn _kid(fr: list[(int, int, Val)], a: SX) -> (logic, Val) {
+    let ln = sexpr.line(a)
+    let cl = sexpr.col(a)
+    let i = len(fr) - 1
+    while i >= 0 {
+        if fr[i].0 == ln && fr[i].1 == cl { return (true, fr[i].2) }
+        i = i - 1
+    }
+    if sexpr.kind(a) == "Literal" {
+        return match sexpr.field(a, 0) {
+            SInt(n) => (true, VI(_v(_k(n))))
+            _ => (false, VR(0))
+        }
+    }
+    return (false, VR(0))
+}
+
+fn _vdef_note(x: SX, fr: list[(int, int, Val)], v: Val) {
+    let k = sexpr.kind(x)
+    if k == "Binary" {
+        let op = sexpr.str_of(sexpr.field(x, 0))
+        if op != "+" && op != "-" && op != "*" { return () }
+        let (oa, va) = _kid(fr, sexpr.field(x, 1))
+        let (ob, vb) = _kid(fr, sexpr.field(x, 2))
+        if oa == false || ob == false { return () }
+        let (alo, ahi) = _val_iv(va, SNil)
+        let (blo, bhi) = _val_iv(vb, SNil)
+        if op == "+" && _exact_in(v, alo + blo, ahi + bhi) { _vdef_set(v, "add", va, vb, _z()) }
+        if op == "-" && _exact_in(v, alo - bhi, ahi - blo) { _vdef_set(v, "sub", va, vb, _z()) }
+        if op == "*" && _exact_in(v, big.bmin(big.bmin(alo * blo, alo * bhi), big.bmin(ahi * blo, ahi * bhi)),
+                                  big.bmax(big.bmax(alo * blo, alo * bhi), big.bmax(ahi * blo, ahi * bhi))) {
+            let (ca, kca) = _constval(va)
+            let (cb, kcb) = _constval(vb)
+            if cb && kcb > _z() { _vdef_set(v, "mulc", va, va, kcb) }
+            if ca && kca > _z() { _vdef_set(v, "mulc", vb, vb, kca) }
+            if _is_tensor(va) && _vk(va) == _vk(vb) && _vk(v) != "" { map_set(vsq, _vk(v), va) }   # a square
+        }
+        return ()
+    }
+    if k != "Call" || sexpr.kind(sexpr.field(x, 0)) != "Name" { return () }
+    let f = sexpr.str_of(sexpr.field(sexpr.field(x, 0), 0))
+    let as = sexpr.items(sexpr.field(x, 1))
+    if f == "tsum" && len(as) == 1 {
+        let (ot, vt) = _kid(fr, as[0])
+        if ot == false { return () }
+        # the terms are b * b: the term's own definition (mulc / a product of one value with itself)
+        match map_get(vsq, _vk(vt)) {
+            Some(vb) => {
+                _vdef_set(v, "tsq", vt, vb, _z())
+                return ()
+            }
+            None => ()
+        }
+        let (tlo, _thi) = _val_iv(vt, SNil)
+        if tlo >= _z() { _vdef_set(v, "tsum", vt, vt, _z()) }
+        return ()
+    }
+    if f == "shl" && len(as) == 2 {
+        let (oa, va) = _kid(fr, as[0])
+        let (ob, vb) = _kid(fr, as[1])
+        if oa == false || ob == false { return () }
+        let (cb, kcb) = _constval(vb)
+        if cb && kcb >= _z() && kcb <= rational(62) {
+            let p2 = big.pow2(big.int_of(kcb))
+            let (alo, ahi) = _val_iv(va, SNil)
+            if _exact_in(v, alo * p2, ahi * p2) { _vdef_set(v, "mulc", va, va, p2) }
+        }
+        return ()
+    }
+    if f == "isqrt" && len(as) == 1 {
+        let (oa, va) = _kid(fr, as[0])
+        if oa { _vdef_set(v, "isqrt", va, va, _z()) }
+        return ()
+    }
+    if f == "floordiv" && len(as) == 2 {
+        let (oa, va) = _kid(fr, as[0])
+        let (ob, vb) = _kid(fr, as[1])
+        if oa == false || ob == false { return () }
+        let (ca, kca) = _constval(va)
+        let (cb, kcb) = _constval(vb)
+        let (blo, _bhi) = _val_iv(vb, SNil)
+        if cb && kcb > _z() {
+            _vdef_set(v, "fdivc", va, va, kcb)
+        } else if ca && kca >= _z() && blo >= _z() {
+            _vdef_set(v, "cdiv", vb, vb, kca)
+        }
+    }
+}
+
+# v is the op's exact result, not saturated to its dtype: int64 (tlower never saturates it: past 3 * 2^61 it
+# bounds or refuses), the op's interval [lo, hi] fits the dtype, or v's lies strictly inside it (a clip would reach
+# a bound)
+fn _exact_in(v: Val, lo: rational, hi: rational) -> logic {
+    return match v {
+        VT(t) => {
+            if t.dt == "int64" { return true }
+            let (dlo, dhi) = _drange(t.dt)
+            (lo >= rational(dlo) && hi <= rational(dhi)) || (t.x.lo > rational(dlo) && t.x.hi < rational(dhi))
+        }
+        _ => false
+    }
+}
+
+# floordiv(A, S): S = tsum(T) (terms T >= 0, over the last axis) as a column [.., 1] against T's rows, and
+# A = c T + R with 0 <= R < S (R = floordiv(S, k), k >= 2) or A = c T: each T <= S, so the quotient is in [0, c]
+# (a term is at most its sum of terms >= 0). Returns c, -1 when it is not that.
+fn _term_quot(a: L.IV, b: L.IV) -> rational {
+    let none = rational(-1)
+    let bk = _wkey_iv(b)
+    let db = map_get_or(vdefs, bk, VDef { op: "", a: VR(0), b: VR(0), c: _z() })
+    if db.op != "tsum" && db.op != "tsq" { return none }
+    let ts = _shape_of(db.a)
+    let bs = b.w.s
+    if len(ts) < 1 || len(bs) != len(ts) || bs[len(bs) - 1] != 1 { return none }
+    for i in 0..len(ts) - 1 {
+        if bs[i] != ts[i] { return none }
+    }
+    let tk = _vk(db.a)
+    let da = map_get_or(vdefs, _wkey_iv(a), VDef { op: "", a: VR(0), b: VR(0), c: _z() })
+    if da.op == "mulc" && _vk(da.a) == tk { return da.c }
+    if da.op != "add" { return none }
+    for side in 0..2 {
+        let p = da.a
+        let r = da.b
+        if side == 1 {
+            p = da.b
+            r = da.a
+        }
+        let dp = map_get_or(vdefs, _vk(p), VDef { op: "", a: VR(0), b: VR(0), c: _z() })
+        let dr = map_get_or(vdefs, _vk(r), VDef { op: "", a: VR(0), b: VR(0), c: _z() })
+        if dp.op == "mulc" && _vk(dp.a) == tk && dr.op == "fdivc" && _vk(dr.a) == bk && dr.c >= rational(2) {
+            return dp.c
+        }
+    }
+    return none
+}
+
+# in a split on a tensor (one case per row), only narrow what keeps the rows (shape [n, ...]) or has one element
+fn _vrows_ok(v: Val) -> logic {
+    if csigma_n < 0 { return true }
+    return match v {
+        VT(t) => len(t.x.w.s) == 0 || t.x.w.s[0] == csigma_n || len(t.x.w.d) == 1
+        _ => false
+    }
+}
+
+fn _vback(v: Val, lo: rational, hi: rational, d: int) {
+    if d > 48 || _vrows_ok(v) == false { return () }
+    let key = _vk(v)
+    if key == "" { return () }
+    let (vlo, vhi) = _val_iv(v, SNil)
+    let l = big.bmax(vlo, lo)
+    let h = big.bmin(vhi, hi)
+    match map_get(vfacts, key) {
+        Some(fc) => {
+            if fc.0 >= l && fc.1 <= h { return () }      # nothing new
+            l = big.bmax(l, fc.0)
+            h = big.bmin(h, fc.1)
+        }
+        None => ()
+    }
+    if l > h {
+        cempty = true
+        return ()
+    }
+    map_set(vfacts, key, (l, h))
+    vback_any = true
+    vback_new = true
+    let df = match map_get(vdefs, key) {
+        Some(x) => x
+        None => VDef { op: "", a: VR(0), b: VR(0), c: _z() }
+    }
+    let one = rational(1)
+    if df.op == "tsq" {
+        _vback(df.a, _z() - big.LIM, h, d + 1)
+        let r = big.isqrt(big.bmax(h, _z()))
+        _vback(df.b, _z() - r, r, d + 1)
+    } else if df.op == "tsum" {
+        _vback(df.a, _z() - big.LIM, h, d + 1)
+    } else if df.op == "isqrt" {
+        _vback(df.a, big.bmax(l, _z()) * big.bmax(l, _z()), (h + one) * (h + one) - one, d + 1)
+    } else if df.op == "fdivc" {
+        _vback(df.a, l * df.c, h * df.c + df.c - one, d + 1)
+    } else if df.op == "cdiv" {
+        let blo = big.fdiv(df.c, h + one) + one
+        let bhi = big.LIM
+        if l >= one { bhi = big.fdiv(df.c, l) }
+        _vback(df.a, blo, bhi, d + 1)
+    } else if df.op == "mulc" {
+        _vback(df.a, _z() - big.fdiv(_z() - l, df.c), big.fdiv(h, df.c), d + 1)
+    } else if df.op == "add" || df.op == "sub" {
+        let (alo, ahi) = _val_iv(_fact_v(df.a), SNil)
+        let (blo, bhi) = _val_iv(_fact_v(df.b), SNil)
+        if df.op == "add" {
+            _vback(df.a, l - bhi, h - blo, d + 1)
+            _vback(df.b, l - ahi, h - alo, d + 1)
+        } else {
+            _vback(df.a, l + blo, h + bhi, d + 1)
+            _vback(df.b, alo - h, ahi - l, d + 1)
+        }
+    }
+}
+
+# v with the case's facts about its wires
+fn _fact_v(v: Val) -> Val {
+    if in_case == false || vback_any == false { return v }
+    return match v {
+        VT(t) => {
+            match map_get(vfacts, _wkey_iv(t.x)) {
+                Some(fc) => {
+                    let l = big.bmax(t.x.lo, fc.0)
+                    let h = big.bmin(t.x.hi, fc.1)
+                    if l > h {
+                        cempty = true
+                        return v
+                    }
+                    if l == t.x.lo && h == t.x.hi { return v }
+                    let nv = _narrowed_val(v, l, h)
+                    _markdep(nv)
+                    nv
+                }
+                None => v
+            }
+        }
+        VP(xs) => {
+            let o: list[Val] = []
+            for y in xs { push(o, _fact_v(y)) }
+            VP(o)
+        }
+        VD(m) => {
+            let o = map_new()
+            for (k2, y) in map_items(m) { map_set(o, k2, _fact_v(y)) }
+            VD(o)
+        }
+        _ => v
+    }
+}
+
+fn _env_facts(envv: map[str, Val]) {
+    for (k2, y) in map_items(envv) { map_set(envv, k2, _fact_v(y)) }
 }
 
 # the split variable's value in case v: shaped like it (a fresh port fixed to v, so its wires are its own)

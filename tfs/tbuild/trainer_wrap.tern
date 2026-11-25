@@ -15,7 +15,8 @@ fn w_lin_bwd(w, scale, shift, dy, q, a, seed, ctr) {
     return lin_bwd(TLin { w: cast(w, "ptrit"), scale: scale, shift: shift, bits: 16 }, dy, w_norm(q, a, a, a, a), seed, ctr)
 }
 fn w_norm_sr(x, q, a, rms, s, r) { return norm_sr(x, w_norm(q, a, rms, s, r)) }
-fn w_norm_bwd(x, g, dy, q, a, rms, s, r) { return norm_bwd(x, g, dy, w_norm(q, a, rms, s, r)) }
+# h as the GPU's norm makes it (no s, r: norm_bwd recomputes them from x, so their relation to x is in the program)
+fn w_norm_bwd(x, g, dy, q, a, rms) { return norm_bwd(x, g, dy, w_norm(q, a, rms, zeros("int64", [0]), zeros("int64", [0]))) }
 fn w_ctx(B, T, H, D, rt, V) { return ctx_of(B, T, H, D, rt, V) }
 fn w_rope(x, B, T, H, D, rt) { return rope(x, ctx_of(B, T, H, D, rt, 4)) }
 fn w_rope_bwd(dy, B, T, H, D, rt) { return rope_bwd(dy, ctx_of(B, T, H, D, rt, 4)) }
