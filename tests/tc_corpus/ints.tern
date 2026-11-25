@@ -30,3 +30,6 @@ let t = 0
 for k in 0..50 { t = t + k + 1 }
 print(t)
 print(0t+-0+, 0t-, 0t0, 1 - 1, z)
+fn fdiv(x, y) { return floordiv(x, y) }
+fn halve(x) { return floordiv(x, 2) }
+print(floordiv(a, b), floordiv(-7, 2), floordiv(a, 0 - n), fdiv(n, -3), halve(-7), a - b * floordiv(a, b))

@@ -273,7 +273,8 @@ def builtins(out, argv=(), std=None):
 
 
 def _tensor_overloads(b):
-    """len / abs / sign / min / max also take tensors (elementwise; len is the first dimension)."""
+    """len / abs / sign / min / max also take tensors (elementwise; len is the first dimension); floordiv takes
+    two ints too."""
     def over(name, f):
         def g(*args):
             if any(isinstance(a, TT.Tensor) for a in args):
@@ -289,6 +290,17 @@ def _tensor_overloads(b):
     over("sign", TT.t_sign)
     over("min", lambda x, y: TT.t_minmax("min", x, y))
     over("max", lambda x, y: TT.t_minmax("max", x, y))
+
+    def floordiv(x, y):  # on two ints: the floor of x / y (Python's //); on tensors: tern/tensor.py
+        if isinstance(x, TT.Tensor) or isinstance(y, TT.Tensor):
+            return tensor_floordiv(x, y)
+        if not (type(x) is int and type(y) is int):
+            raise TernError(f"floordiv() needs two ints or an integer tensor, got {type_name(x)} and {type_name(y)}")
+        if y == 0:
+            raise TernError("division by zero")
+        return x // y  # |x // y| <= |x| (y != 0, rounding toward -inf adds at most 1 when |y| >= 2): no wrap
+    tensor_floordiv = b["floordiv"]
+    b["floordiv"] = floordiv
     return b
 
 
