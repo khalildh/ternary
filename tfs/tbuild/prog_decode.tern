@@ -1,0 +1,52 @@
+# The S unit's schedule decode (tfs/reglu_tick_ref.py decode, as tfs/tbuild/tick.tern's decode_gates emits it) in
+# tern: tick tau of a step -> each unit's enable and its (token, layer, ...) fields, 0 when the unit is off.
+# The shape is constant parameters (T tokens per window, NL layers, B windows, FB / DW: the first DW and U ticks,
+# Us: one U sweep's ticks).
+
+# floor(a / b) for a >= 0, b >= 1 constant: (2a - b + 1) / 2b lies within 1/2 of it, so tern's rounding gives it
+fn fdiv(a, b) { return (2 * a - b + 1) / (2 * b) }
+
+fn decode(tau, T, NL, B, FB, DW, Us) {
+    let TL = T * NL
+    let F = (0, 0, 0, 0)
+    if tau < B * TL {
+        let b = fdiv(tau, TL)
+        let r = tau - b * TL
+        assert(0 <= r & r < TL, "remainder")
+        let pos = fdiv(r, NL)
+        F = (1, b * T + pos, pos, r - pos * NL)
+    }
+    let H = (0, 0)
+    if tau >= 1 && tau <= B * TL {
+        let hb = fdiv(tau - 1, TL)
+        let hr = tau - 1 - hb * TL
+        assert(0 <= hr & hr < TL, "remainder")
+        let hp = fdiv(hr, NL)
+        if hr - hp * NL == NL - 1 {
+            H = (1, hb * T + hp)
+        }
+    }
+    let Bk = (0, 0, 0, 0)
+    if tau >= TL + 1 && tau < FB {
+        let bb = fdiv(tau - TL - 1, TL)
+        let br = tau - TL - 1 - bb * TL
+        assert(0 <= br & br < TL, "remainder")
+        let bp = fdiv(br, NL)
+        Bk = (1, bb * T + T - 1 - bp, T - 1 - bp, NL - 1 - (br - bp * NL))
+    }
+    let D = (0, 0, 0)
+    if tau >= FB && tau < FB + DW {
+        let di = fdiv(tau - FB, NL)
+        D = (1, di, tau - FB - di * NL)
+    }
+    let U = (0, 0, 0)
+    if tau >= FB + DW {
+        let tu = tau - FB - DW
+        let sw = 0
+        if tu >= Us {
+            sw = 1
+        }
+        U = (1, sw, tu - sw * Us)
+    }
+    return (F, H, Bk, D, U)
+}

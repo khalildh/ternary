@@ -301,6 +301,9 @@ def _tern_value(n, p, v):
 
 def _parse_value(text):
     """an int or a printed tensor: (dtype or None, shape, flat values)."""
+    if text.startswith('('):
+        flat = re.sub(r'<tensor \w+ \[[\d, ]*\]:', '', text)
+        return 'tuple', (), [int(x) for x in re.findall(r'-?\d+', flat)]
     m = re.match(r'^<tensor (\w+) \[([\d, ]*)\]: (.*)>$', text)
     if not m:
         return None, (), [int(text)]
@@ -335,7 +338,9 @@ def fn_lockstep(prog, cases):
     rt = prog['rtype']
     for args, g, line in zip(cases, got, lines):
         dt, shape, want = _parse_value(line)
-        if rt[0] == 'tensor':
+        if rt[0] == 'tuple':
+            assert dt == 'tuple', (dt, rt)
+        elif rt[0] == 'tensor':
             assert dt == rt[1], (dt, rt)
             assert shape == tuple(int(x) for x in rt[2].split(',') if x), (shape, rt)
         else:

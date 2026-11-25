@@ -1,0 +1,148 @@
+# Gate counts of tick units written in tern and compiled by tlower against the hand-built gates of
+# tfs/tbuild/tick.tern for the same outputs (docs/tern_to_reglu.md, phase 3), after builder.finish's dead-code
+# elimination. Usage: tlower_ucmp.tern OUTDIR T NL B FB DW Us N (N: the srm row's width)
+
+import nd
+import big
+import builder as B
+import lo as L
+import tlower as T
+import parts as PT
+import ops as O
+
+let a = args()
+let dir = a[0]
+let Tn = parse_int(a[1])
+let NL = parse_int(a[2])
+let Bn = parse_int(a[3])
+let FB = parse_int(a[4])
+let DWn = parse_int(a[5])
+let Us = parse_int(a[6])
+let ticks = FB + DWn + 2 * Us
+
+fn kspec(name: str, v: int) -> T.Spec {
+    let none: list[int] = []
+    return T.spec(name, 3, "", none, v, v)
+}
+
+fn tl_decode() -> (int, int, int) {
+    let pr = T.parse_prog(read_file("tfs/tbuild/prog_decode.tern"), "prog_decode.tern")
+    let none: list[int] = []
+    let specs = [T.spec("tau", 0, "", none, 0, ticks - 1), kspec("T", Tn), kspec("NL", NL), kspec("B", Bn),
+                 kspec("FB", FB), kspec("DW", DWn), kspec("Us", Us)]
+    return T.save(T.build_fn(pr, "decode", specs), dir)
+}
+
+# decode_gates (tick.tern) for the same fields: F (en, i, pos, l), H (en, i), B (en, i, pos, l), DW (en, i, l),
+# U (en, sweep, u)
+fn hand_decode() -> (int, int, int) {
+    L.reset()
+    let tau = L.ivi(L.port([]), 0, ticks - 1)
+    let TL = Tn * NL
+    let outs: list[L.IV] = []
+    let inF = L.bnot(L.ge(tau, Bn * TL))
+    let (b, r) = L.udiv_c(tau, TL)
+    let (pos, l) = L.udiv_c(r, NL)
+    push(outs, inF)
+    push(outs, L.mul(L.lin([(L.mulc(b, Tn), 1), (pos, 1)]), inF))
+    push(outs, L.mul(pos, inF))
+    push(outs, L.mul(l, inF))
+    let tm = L.relu(L.addk(tau, -1))
+    let (hb, hr) = L.udiv_c(tm, TL)
+    let (hp, hl) = L.udiv_c(hr, NL)
+    let inH = L.band([L.ge(tau, 1), L.bnot(L.ge(tau, Bn * TL + 1)), L.eq(hl, NL - 1)])
+    push(outs, inH)
+    push(outs, L.mul(L.lin([(L.mulc(hb, Tn), 1), (hp, 1)]), inH))
+    let tb_ = L.relu(L.addk(tau, 0 - (TL + 1)))
+    let (bb, br) = L.udiv_c(tb_, TL)
+    let (bp, bl) = L.udiv_c(br, NL)
+    let inB = L.band([L.ge(tau, TL + 1), L.bnot(L.ge(tau, FB))])
+    push(outs, inB)
+    push(outs, L.mul(L.lin([(L.mulc(bb, Tn), 1), (L.constk(Tn - 1), 1), (bp, -1)]), inB))
+    push(outs, L.mul(L.lin([(L.constk(Tn - 1), 1), (bp, -1)]), inB))
+    push(outs, L.mul(L.lin([(L.constk(NL - 1), 1), (bl, -1)]), inB))
+    let td = L.relu(L.addk(tau, 0 - FB))
+    let inD = L.band([L.ge(tau, FB), L.bnot(L.ge(tau, FB + DWn))])
+    let (di, dl) = L.udiv_c(td, NL)
+    push(outs, inD)
+    push(outs, L.mul(di, inD))
+    push(outs, L.mul(dl, inD))
+    let tu = L.relu(L.addk(tau, 0 - (FB + DWn)))
+    let inU = L.ge(tau, FB + DWn)
+    let sw = L.ge(tu, Us)
+    let u = L.facti(L.sub(tu, L.mulc(sw, Us)), 0, Us)
+    push(outs, inU)
+    push(outs, L.mul(sw, inU))
+    push(outs, L.mul(u, inU))
+    let ws: list[nd.W] = []
+    for o in outs { push(ws, nd.flat(o.w)) }
+    return B.finish(nd.flat(tau.w), nd.cat(ws, 0), dir)
+}
+
+# the U row rule after the normalizer, on a row of n: tlower's compilation of prog_srm.tern srm_row against
+# parts.tern srm_update's lines from z on (the hash a 32-bit port in both)
+let n = parse_int(a[7])
+let QM = 32512
+
+fn srm_ins() -> list[T.Spec] {
+    let none: list[int] = []
+    return [T.spec("P", 2, "int64", [n], 0 - QM, QM), T.spec("g", 2, "int64", [n], 1 - bit_shl(1, 31), bit_shl(1, 31) - 1),
+            T.spec("k", 0, "", none, 0, bit_shl(1, 31) - 1), T.spec("s", 0, "", none, 0, 62),
+            T.spec("L", 0, "", none, 0, bit_shl(1, 31) - 1), T.spec("lrwd", 0, "", none, 0, 65536),
+            T.spec("h", 2, "int64", [n], 0, bit_shl(1, 32) - 1), T.spec("m0", 2, "int64", [n], -32767, 32767),
+            T.spec("e", 0, "", none, 1, bit_shl(1, 40))]
+}
+
+fn tl_srm() -> (int, int, int) {
+    let pr = T.parse_prog(read_file("tfs/tbuild/prog_srm.tern"), "prog_srm.tern")
+    return T.save(T.build_fn(pr, "srm_row", srm_ins()), dir)
+}
+
+fn hand_srm() -> (int, int, int) {
+    L.reset()
+    let ps: list[L.IV] = []
+    for sp in srm_ins() { push(ps, L.ivi(L.port(sp.shape), sp.lo, sp.hi)) }
+    let Pm = ps[0]
+    let G = ps[1]
+    let Kv = ps[2]
+    let Sv = ps[3]
+    let Lr = ps[4]
+    let lrwd = ps[5]
+    let m = ps[7]
+    let e = ps[8]
+    let (bits, _m) = O.ubits(ps[6].w, 32)
+    let z = PT.clamp_shr(L.mul(G, Kv), Sv, 0 - bit_shl(1, 31), bit_shl(1, 31) - 1)
+    let zq = L.clip(L.shr_c(L.addk(z, 16), 5), -32767, 32767)
+    let h3 = L.ivi(O.lin([(bits[16], 1), (O.mulc(bits[17], 2), 1), (O.mulc(bits[18], 4), 1)]), 0, 7)
+    let mn = L.clip(L.add(m, L.shr_c(L.lin([(zq, 1), (m, -1), (h3, 1)]), 3)), -32767, 32767)
+    let d = L.shr_c(L.mul(mn, Lr), 11)
+    let v = L.lin([(L.mulc(Pm, bit_shl(1, 16)), 1), (d, -1), (L.shr_c(L.mul(Pm, lrwd), 16), -1)])
+    let t16 = []
+    for i in 0..16 { push(t16, (O.mulc(bits[i], bit_shl(1, i)), 1)) }
+    let h16 = L.ivi(O.lin(t16), 0, 65535)
+    let t17 = []
+    for i in 0..17 { push(t17, (O.mulc(bits[i], bit_shl(1, i)), 1)) }
+    let h17 = L.ivi(O.lin(t17), 0, 131071)
+    let vmax = L.maxax(L.absval(v), -1)
+    let up = L.ge(vmax, bit_shl(QM, 16) + 1)
+    let Pn = L.select(up, L.shr_c(L.add(v, h17), 17), L.shr_c(L.add(v, h16), 16))
+    let e1 = L.select(up, L.mulc(e, 2), e)
+    let pmax = L.maxax(L.absval(Pn), -1)
+    let down = L.band([L.bnot(up), L.ge(pmax, 1), L.bnot(L.ge(pmax, 8129)), L.ge(e1, 2)])
+    let Pn2 = L.select(down, L.mulc(Pn, 2), Pn)
+    let e2 = L.select(down, L.udiv_cq(e1, 2), e1)
+    let outs = [L.clip(Pn2, 0 - QM, QM), mn, e2]
+    let ws: list[nd.W] = []
+    for o in outs { push(ws, nd.flat(o.w)) }
+    let iw: list[nd.W] = []
+    for x in ps { push(iw, nd.flat(x.w)) }
+    return B.finish(nd.cat(iw, 0), nd.cat(ws, 0), dir)
+}
+
+print("unit gates_tlower edges_tlower gates_hand edges_hand")
+let x = tl_decode()
+let y = hand_decode()
+print("decode", x.0, x.2, y.0, y.2)
+let x2 = tl_srm()
+let y2 = hand_srm()
+print("srm_row", x2.0, x2.2, y2.0, y2.2)

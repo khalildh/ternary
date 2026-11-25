@@ -214,3 +214,81 @@ def test_rows_memory(tmp_path):
                'S': [rng.randint(0, 4 * 10**6) for _ in range(6)] + [0]}
         r = X.lockstep(p, {'damp': rng.randint(0, 50)}, mem)
         assert r['passes'] == 12
+
+
+SHAPES = [((5, 8, 2, 2, 2, 4, 2, 3), 1, 2, 1), ((6, 8, 3, 4, 2, 1, 2, 4), None, 3, 2)]
+
+
+@pytest.mark.parametrize('case', SHAPES, ids=lambda c: '-'.join(map(str, c[0])))
+def test_decode_all_ticks(case, tmp_path):
+    """the S unit's decode in tern (prog_decode.tern): every tick of a step equal to the interpreter and to
+    tfs/reglu_tick_ref.decode (each unit's enable and fields, 0 when off)"""
+    from tern import intref_hybrid as HY
+    from tfs import reglu_tick_ref as TR
+    shape, lat, kw, kc = case
+    sh = TR.Shape(HY.Cfg(*shape), latent=lat, kw=kw, kc=kc)
+    K = dict(T=sh.T, NL=sh.NL, B=sh.B, FB=sh.FB, DW=sh.DW, Us=sh.Us)
+    p = X.compile_tick('tfs/tbuild/prog_decode.tern', 'decode', [('tau', (0, sh.ticks - 1))] +
+                       [(k, ('K', v)) for k, v in K.items()], tmp_path, fn=True)
+    got = X.fn_lockstep(p, [dict(tau=t) for t in range(sh.ticks)])
+    for t, g in enumerate(got):
+        d = TR.decode(sh, t)
+        F, H, Bd, D, U = (d.get(u) for u in ('F', 'H', 'B', 'DW', 'U'))
+        want = ([1, F['i'], F['pos'], F['l']] if F else [0] * 4) + ([1, H['i']] if H else [0, 0]) + \
+               ([1, Bd['i'], Bd['pos'], Bd['l']] if Bd else [0] * 4) + ([1, D['i'], D['l']] if D else [0] * 3) + \
+               ([1, U['sweep'], U['u']] if U else [0] * 3)
+        assert g == want, (t, g, want)
+
+
+def _srm_tail_ref(P, g, K, S, L, lrwd, h, m, e):
+    """tfs/reglu_tick_ref.srm_row from z on (a matrix row: not a gain)"""
+    from tern import intref_hybrid as HY, intref_params as PR
+    P, g, h, m = (np.asarray(x, np.int64) for x in (P, g, h, m))
+    z = PR.sat32((g * K) >> S)
+    zq = np.clip((z + 16) >> 5, -32767, 32767)
+    m2 = np.clip(m + ((zq - m + ((h >> 16) & 7)) >> 3), -32767, 32767)
+    v = (P << 16) - ((m2 * L) >> 11) - ((P * lrwd) >> 16)
+    qmax = HY.QMAX16
+    up = np.abs(v).max() > (qmax << 16)
+    Pn = (v + (h & 0x1FFFF)) >> 17 if up else (v + (h & 0xFFFF)) >> 16
+    e = e << 1 if up else e
+    pmax = np.abs(Pn).max()
+    if not up and 0 < pmax < qmax // 4 + 1 and e > 1:
+        Pn, e = Pn << 1, e >> 1
+    return [int(x) for x in np.clip(Pn, -qmax, qmax)] + [int(x) for x in m2] + [int(e)]
+
+
+def test_srm_row(tmp_path):
+    """the U unit's row rule after the normalizer (prog_srm.tern, the tern trainer's formulas): the circuit equals
+    the interpreter, and the interpreter equals tfs/reglu_tick_ref.srm_row, on random rows incl. the halving and
+    doubling paths"""
+    n = 8
+    params = [('P', T_('int64', [n], -32512, 32512)), ('g', T_('int64', [n], -(2**31 - 1), 2**31 - 1)),
+              ('k', (0, 2**31 - 1)), ('s', (0, 62)), ('L', (0, 2**31 - 1)), ('lrwd', (0, 2**16)),
+              ('h', T_('int64', [n], 0, 2**32 - 1)), ('m0', T_('int64', [n], -32767, 32767)), ('e', (1, 2**40))]
+    p = X.compile_tick('tfs/tbuild/prog_srm.tern', 'srm_row', params, tmp_path, fn=True)
+    rng = random.Random(4)
+    cases = []
+    for _ in range(80):
+        S = rng.choice([0, rng.randint(1, 62), rng.randint(20, 40)])
+        gl = rng.choice([2**31 - 1, 2**10, 2**20, 2**28])
+        a = dict(P=[rng.randint(-32512, 32512) for _ in range(n)], g=[rng.randint(-gl, gl) for _ in range(n)],
+                 k=0 if S == 0 else rng.randint(0, 2**31 - 1), s=S,
+                 L=rng.choice([rng.randint(0, 2**31 - 1), rng.randint(0, 2**16)]), lrwd=rng.randint(0, 2**16),
+                 h=[rng.randint(0, 2**32 - 1) for _ in range(n)], m0=[rng.randint(-32767, 32767) for _ in range(n)],
+                 e=rng.choice([1, 2, rng.randint(1, 2**40)]))
+        if rng.random() < 0.3:
+            a['P'] = [rng.randint(-8000, 8000) for _ in range(n)]
+        cases.append(a)
+    got = X.fn_lockstep(p, cases)
+    for a, g in zip(cases, got):
+        assert g == _srm_tail_ref(a['P'], a['g'], a['k'], a['s'], a['L'], a['lrwd'], a['h'], a['m0'], a['e']), a
+
+
+def test_unit_sizes(tmp_path):
+    """decode and the srm row within 20% of tick.tern's hand-built gates (tfs/tbuild/tlower_ucmp.tern)"""
+    out = harness.run_tern('tfs/tbuild/tlower_ucmp.tern', [tmp_path, 3, 2, 2, 19, 12, 39, 8], compiled=True)
+    rows = [ln.split() for ln in out.strip().splitlines()[1:]]
+    assert [r[0] for r in rows] == ['decode', 'srm_row']
+    for name, g, _e, h, _f in rows:
+        assert int(g) <= 1.2 * int(h), (name, g, h)

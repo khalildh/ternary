@@ -1,0 +1,29 @@
+# The U unit's row rule after the normalizer (intref_params "srm", tfs/reglu_tick_ref.py srm_row from z on) in
+# tern, with the formulas of the tern trainer's own rule (examples/int_params.tern update_m and finish16) on one
+# row: the normalized gradient z = sat32(floor(g K / 2^S)), the momentum m' (7/8, 3 random bits), the step, the
+# int16 master row's rounding by the hash's low bits, and the row scale's doubling / halving.
+# g: the row's gradient (|g| < 2^31), k / s: the normalizer's (K, S), L: the row's rate, h: the row's hashes.
+
+fn srm_row(P, g, k, s, L, lrwd, h, m0, e) {
+    let sh = max(s, 1)
+    let half = shl(tensor([1], "int64"), sh - 1)                      # floor(x / 2^S) = rshr(x - 2^(S-1), S)
+    let z = clamp(rshr(g * k - half, sh), -2147483648, 2147483647)
+    let zq = clamp(rshr(z, 5), -32767, 32767)
+    let mn = clamp(m0 + floordiv(zq - m0 + floordiv(h, 65536) - floordiv(h, 524288) * 8, 8), -32767, 32767)
+    let v = shl(P, 16) - rshr(P * lrwd - 32768, 16) - floordiv(mn * L, 2048)
+    let up = 0
+    if tmax(abs(v)) > 2130706432 {                                    # 32512 2^16
+        up = 1
+    }
+    let sh2 = up + 16
+    let half2 = bit_shl(up + 1, 15)
+    let p16 = clamp(rshr(v + h - shl(rshr(h - half2, sh2), sh2) - half2, sh2), -32512, 32512)
+    let e1 = e + e * up
+    let pmax = tmax(abs(p16))
+    let e2 = e1
+    if pmax > 0 && pmax < 8129 && e1 > 1 && up == 0 {
+        p16 = p16 * 2
+        e2 = bit_shr(e1, 1)
+    }
+    return (p16, mn, e2)
+}

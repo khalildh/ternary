@@ -52,7 +52,7 @@ from sexpr import SX, SNode, SList, SInt, SBool, SStr, SNil
 type F = { t: list[(L.IV, int)], k: int, lo: rational, hi: rational }
 type V = { f: F, bits: list[F] }        # bits: LSB first, the value is sum bits_i 2^i (empty: not decomposed)
 type T = { x: L.IV, dt: str }           # a tensor: a wire array with one interval, and its tern dtype
-type Val = VI(V) | VR(int) | VT(T)      # an int, a memory region (its index), or a tensor
+type Val = VI(V) | VR(int) | VT(T) | VP(list[Val])   # an int, a memory region (its index), a tensor, a tuple
 type Prog = { names: list[str], fns: list[SX], glob: map[str, int], file: str }
 type Ret = { pc: list[F], v: Val }
 type Frame = { rets: list[Ret] }
@@ -578,8 +578,47 @@ fn _sel_val(c: F, a: Val, b: Val, at: str) -> Val {
         (VI(x), VI(y)) => VI(_selv(c, x, y))
         (VR(i), VR(j)) => _same_region(i, j, at)
         (VT(x), VT(y)) => VT(_tsel(c, x, y, at))
+        (VP(xs), VP(ys)) => VP(_sel_tuple(c, xs, ys, at))
         _ => VI(_v(_k(_die(format("{}: a variable of a different kind on each branch", at)))))
     }
+}
+
+fn _tuple_of(v: Val, at: SX) -> list[Val] {
+    let none: list[Val] = []
+    return match v {
+        VP(xs) => xs
+        _ => _die_vals(format("{}: a tuple pattern of a non-tuple", _at(at)))
+    }
+}
+
+fn _die_vals(msg: str) -> list[Val] {
+    panic("tlower: " + msg)
+    return []
+}
+
+# let (a, (b, _)) = v
+fn _bind(pat: SX, v: Val, env: map[str, Val], at: SX) {
+    let k = sexpr.kind(pat)
+    if k == "PVar" {
+        let nm = sexpr.str_of(sexpr.field(pat, 0))
+        if nm != "_" { map_set(env, nm, v) }
+        return ()
+    }
+    if k == "PTuple" {
+        let ps = sexpr.items(sexpr.field(pat, 0))
+        let xs = _tuple_of(v, at)
+        if len(xs) != len(ps) { _die(format("{}: a tuple of {} bound to {} names", _at(at), len(xs), len(ps))) }
+        for i in 0..len(ps) { _bind(ps[i], xs[i], env, at) }
+        return ()
+    }
+    _die(format("{}: pattern {} is not supported", _at(at), k))
+}
+
+fn _sel_tuple(c: F, xs: list[Val], ys: list[Val], at: str) -> list[Val] {
+    if len(xs) != len(ys) { _die(format("{}: tuples of different lengths on the two branches", at)) }
+    let out: list[Val] = []
+    for i in 0..len(xs) { push(out, _sel_val(c, xs[i], ys[i], at)) }
+    return out
 }
 
 fn _same_region(i: int, j: int, at: str) -> Val {
@@ -608,6 +647,10 @@ fn _stmt(pr: Prog, fr: Frame, x: SX, st: St, depth: int) -> St {
         let v = _val(pr, sexpr.field(x, 1), st.env, depth)
         if _is_region(v) { _die(format("{}: a region can't be bound to another name", _at(x))) }
         map_set(st.env, name, v)
+        return st
+    }
+    if k == "LetPat" {
+        _bind(sexpr.field(x, 0), _val(pr, sexpr.field(x, 1), st.env, depth), st.env, x)
         return st
     }
     if k == "Return" {
@@ -658,7 +701,7 @@ fn _stmt(pr: Prog, fr: Frame, x: SX, st: St, depth: int) -> St {
         let v = match vv {
             VT(tt) => tt.x
             VI(a) => _mat(a.f)
-            VR(_) => L.constk(_die(format("{}: a region as a value", _at(x))))
+            _ => L.constk(_die(format("{}: a region or a tuple as a value", _at(x))))
         }
         if len(v.w.s) > 1 || (len(v.w.s) == 1 && v.w.s[0] != n) { _die(format("{}: assign of shape {} into {} cells", _at(x), v.w.s, n)) }
         _write(pr, r, sexpr.field(dst, 1), n, v, st, depth, x)
@@ -667,9 +710,48 @@ fn _stmt(pr: Prog, fr: Frame, x: SX, st: St, depth: int) -> St {
     if k == "Call" {
         let callee = sexpr.field(x, 0)
         if sexpr.kind(callee) == "Name" && sexpr.str_of(sexpr.field(callee, 0)) == "assert" {
-            let cond = _expr(pr, sexpr.items(sexpr.field(x, 1))[0], st.env, depth).f
-            if _isc(cond) && cond.k == 0 { _die(format("{}: an assertion is always false", _at(x))) }
-            _check(cond, st.conj)
+            # a conjunct `lo <= v`, `v < hi` (v an int variable, the bounds constants) narrows v: v is clipped to the
+            # interval and its being outside counts into dom (an assume); the other conjuncts are checks into dom
+            let ce = sexpr.items(sexpr.field(x, 1))[0]
+            let xs: list[SX] = []
+            _operands(ce, true, xs)
+            let doms: map[str, (int, int)] = map_new()
+            let rest: list[F] = []
+            for c in xs {
+                let before = len(map_keys(doms))
+                let d0: map[str, (int, int)] = map_new()
+                _dom1e(pr, c, st.env, d0)
+                let nm = ""
+                for kk in map_keys(d0) { nm = kk }
+                if nm != "" && _is_int(map_get_or(st.env, nm, VR(0))) {
+                    let (lo, hi) = map_get_or(doms, nm, (0 - INT_MAX, INT_MAX))
+                    let (l2, h2) = map_get_or(d0, nm, (0 - INT_MAX, INT_MAX))
+                    map_set(doms, nm, (max(lo, l2), min(hi, h2)))
+                } else {
+                    push(rest, _expr(pr, c, st.env, depth).f)
+                }
+            }
+            for (nm, d) in map_items(doms) {
+                let v = _vi(map_get_or(st.env, nm, VR(0)), x).f
+                let n0 = len(viol)
+                let y = _assume(v, d.0, d.1)
+                # (the violations under the enable and the path)
+                let gated: list[F] = []
+                for i in n0..len(viol) {
+                    let cs: list[F] = [en, viol[i]]
+                    for c in st.conj { push(cs, c) }
+                    push(gated, _all(cs))
+                }
+                let keep: list[F] = []
+                for i in 0..n0 { push(keep, viol[i]) }
+                for g in gated { push(keep, g) }
+                viol = keep
+                map_set(st.env, nm, VI(_v(y)))
+            }
+            for cond in rest {
+                if _isc(cond) && cond.k == 0 { _die(format("{}: an assertion is always false", _at(x))) }
+                _check(cond, st.conj)
+            }
             return st
         }
     }
@@ -711,6 +793,7 @@ fn _expr(pr: Prog, x: SX, env: map[str, Val], depth: int) -> V {
         VI(a) => a
         VR(_) => _v(_k(_die(format("{}: a region where an int is needed", _at(x)))))
         VT(_) => _v(_k(_die(format("{}: a tensor where an int is needed", _at(x)))))
+        VP(_) => _v(_k(_die(format("{}: a tuple where an int is needed", _at(x)))))
     }
 }
 
@@ -728,6 +811,18 @@ fn _val(pr: Prog, x: SX, env: map[str, Val], depth: int) -> Val {
         return match map_get(env, name) {
             Some(v) => v
             None => VI(_v(_k(_glob(pr, name, x))))
+        }
+    }
+    if k == "TupleLit" {
+        let xs: list[Val] = []
+        for e in sexpr.items(sexpr.field(x, 0)) { push(xs, _val(pr, e, env, depth)) }
+        return VP(xs)
+    }
+    if k == "TupleIndex" {
+        let i = sexpr.int_of(sexpr.field(x, 1))
+        return match _val(pr, sexpr.field(x, 0), env, depth) {
+            VP(xs) => xs[i]
+            _ => VI(_v(_k(_die(format("{}: .{} of a non-tuple", _at(x), i)))))
         }
     }
     if k == "Index" {
@@ -837,6 +932,13 @@ fn _is_region(v: Val) -> logic {
     }
 }
 
+fn _is_int(v: Val) -> logic {
+    return match v {
+        VI(_) => true
+        _ => false
+    }
+}
+
 fn _is_tensor(v: Val) -> logic {
     return match v {
         VT(_) => true
@@ -849,6 +951,7 @@ fn _vi(v: Val, at: SX) -> V {
         VI(a) => a
         VR(_) => _v(_k(_die(format("{}: a region where an int is needed", _at(at)))))
         VT(_) => _v(_k(_die(format("{}: a tensor where an int is needed", _at(at)))))
+        VP(_) => _v(_k(_die(format("{}: a tuple where an int is needed", _at(at)))))
     }
 }
 
@@ -932,7 +1035,10 @@ fn _sdiv(a: F, c: int, at: SX) -> F {
     if c == 0 { _die(format("{}: division by zero", _at(at))) }
     let m = abs(c)
     let q = a
-    if m > 1 {
+    if m > 1 && rational(2) * a.lo + rational(m - 1) >= _z() {
+        # a in [-(m - 1) / 2, ..]: the negative part rounds to 0, and floor((2a + m - 1) / 2m) is 0 there too
+        q = _fiv(L.udiv_cq(_mat(_faddk(_fscale(a, 2), m - 1)), 2 * m))
+    } else if m > 1 {
         let ab = _fact(_fadd(_relu(a), _relu(_fscale(a, -1))), _z(), big.bmax(a.hi, _z() - a.lo))
         if a.lo >= _z() { ab = a }
         let qa = _fiv(L.udiv_cq(_mat(_faddk(_fscale(ab, 2), m - 1)), 2 * m))
@@ -1071,7 +1177,7 @@ fn _call(pr: Prog, name: str, args: list[Val], depth: int) -> Val {
 # tensors: selects from the last return back (the first return whose conditions hold wins)
 fn _rets(fr: Frame) -> Val {
     if len(fr.rets) == 1 && len(fr.rets[0].pc) == 0 { return fr.rets[0].v }
-    if _is_tensor(fr.rets[0].v) {
+    if _is_int(fr.rets[0].v) == false {
         let n = len(fr.rets)
         let out = fr.rets[n - 1].v
         let i = n - 2
@@ -1187,7 +1293,7 @@ fn _operand(v: Val, dt: str, exact: logic, at: SX) -> L.IV {
     return match v {
         VT(t) => _same_dt(t, dt, at)
         VI(a) => _scal_iv(a, dt, exact)
-        VR(_) => L.constk(_die(format("{}: a region where a tensor is needed", _at(at))))
+        _ => L.constk(_die(format("{}: a region or a tuple where a tensor is needed", _at(at))))
     }
 }
 
@@ -1438,7 +1544,15 @@ fn _tcall(pr: Prog, name: str, argx: list[SX], env: map[str, Val], depth: int, a
             if name == "rshr" { return VT(_tsat(L.rshr_v(t.x, s), t.dt)) }
             return VT(_tsat(L.shl_v(t.x, s), t.dt))
         }
-        let s = _const_int(pr, argx[1], env, depth, at)
+        let sf = _vi(sv, at).f
+        if _isc(sf) == false {
+            # a shift by an int that is a wire: the variable-shift op, broadcast
+            let siv = _mat(sf)
+            if siv.lo < rational(0) || siv.hi > rational(62) { _die(format("{}: {} by an int needs a shift in [0, 62]", _at(at), name)) }
+            if name == "rshr" { return VT(_tsat(L.rshr_v(t.x, siv), t.dt)) }
+            return VT(_tsat(L.shl_v(t.x, siv), t.dt))
+        }
+        let s = sf.k
         if s < 0 { _die(format("{}: negative shift", _at(at))) }
         if name == "rshr" {
             if s >= 64 { return VT(T { x: L.zeros(t.x.w.s), dt: t.dt }) }
@@ -1628,6 +1742,22 @@ fn _dom1(pr: Prog, c: SX, doms: map[str, (int, int)]) {
         _bound(doms, sexpr.str_of(sexpr.field(a, 0)), op, _expr(pr, b, none, 0).f.k)
     } else if sexpr.kind(b) == "Name" && _folds(pr, a) {
         _bound(doms, sexpr.str_of(sexpr.field(b, 0)), _flip(op), _expr(pr, a, none, 0).f.k)
+    }
+}
+
+# _dom1 with bounds that fold in env (constant parameters, lets of constants)
+fn _dom1e(pr: Prog, c: SX, env: map[str, Val], doms: map[str, (int, int)]) {
+    if sexpr.kind(c) != "Binary" { return () }
+    let op = sexpr.str_of(sexpr.field(c, 0))
+    if has(["<", "<=", ">", ">=", "=="], op) == false { return () }
+    let a = sexpr.field(c, 1)
+    let b = sexpr.field(c, 2)
+    if sexpr.kind(a) == "Name" && _is_int(map_get_or(env, sexpr.str_of(sexpr.field(a, 0)), VR(0))) {
+        let bv = _val(pr, b, env, 0)
+        if _is_int(bv) && _isc(_vi(bv, c).f) { _bound(doms, sexpr.str_of(sexpr.field(a, 0)), op, _vi(bv, c).f.k) }
+    } else if sexpr.kind(b) == "Name" && _is_int(map_get_or(env, sexpr.str_of(sexpr.field(b, 0)), VR(0))) {
+        let av = _val(pr, a, env, 0)
+        if _is_int(av) && _isc(_vi(av, c).f) { _bound(doms, sexpr.str_of(sexpr.field(b, 0)), _flip(op), _vi(av, c).f.k) }
     }
 }
 
@@ -1855,8 +1985,18 @@ fn _result(v: Val) -> (str, list[int]) {
     return match v {
         VI(a) => ("int", [_wid(_mat(a.f))])
         VT(t) => (format("tensor {} {}", t.dt, join(_strs(t.x.w.s), ",")), _wires(t.x))
+        VP(xs) => _tuple_result(xs)
         VR(_) => ("", [_die("a region as a result")])
     }
+}
+
+fn _tuple_result(xs: list[Val]) -> (str, list[int]) {
+    let ws: list[int] = []
+    for x in xs {
+        let (_t, w) = _result(x)
+        for v in w { push(ws, v) }
+    }
+    return ("tuple", ws)
 }
 
 fn _strs(xs: list[int]) -> list[str] {
