@@ -269,12 +269,12 @@ fn verify(bt: Built) {
     let bad2 = check_rows(bt, rows2, want2)
     print(format("path: {} inputs (kind x d x path x the 4 neighbours' p and path), {} differ", len(rows2), bad2))
     # the halt: its cone is (any, done); any over the values the halt head can write (p k for k = 0..T at the
-    # Maze-Hard size, and beyond) and small negatives, done 0 / 1. (The changed flag's cone is the whole state:
+    # Maze-Hard size, and beyond), done 0 / 1. (The changed flag's cone is the whole state:
     # it is the rule's `changed` on the three update wires, checked above on every input of those updates.)
     let rows3: list[list[int]] = []
     let want3: list[list[int]] = []
     let pm = looped.lb_mean_p(32 * 32)
-    let anys: list[int] = [-3, -2, -1, 1, 2, 3, 1099511627776]
+    let anys: list[int] = [1, 2, 3, 1099511627776]          # (the head's reads are p times a count: never negative)
     for k in 0..32 * 32 + 1 { push(anys, pm * k) }
     for a in anys {
         for done in 0..2 {

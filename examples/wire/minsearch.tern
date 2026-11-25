@@ -9,7 +9,9 @@
 # so the k = 2 search needs no vector arithmetic. Every hit is rebuilt as a wire circuit and compared with the
 # tern function on the whole domain (w_ref), and only then reported.
 #
-#     uv run python -m tern.compiler examples/wire/minsearch.tern && ./examples/wire/minsearch
+#     uv run python -m tern.compiler examples/wire/minsearch_cli.tern && ./examples/wire/minsearch_cli [search | free
+#         | deep | cegis | changed | link | ...]                      (the command line: main() below)
+#     import minsearch; minsearch.minimize(...)                      (the interface: minimum circuits, cached)
 import wire
 import lower
 import maze_rule
@@ -1074,6 +1076,18 @@ fn _counterexample(msg: str, ps: list[str]) -> list[int] {
 }
 
 fn cegis(t: CTarget, kmax: int) {
+    let t0 = clock_ns()
+    let (ok, k, src, cert) = _cegis_run(t, kmax)
+    if ok {
+        print(format("{}: {} units, {} [{} ms]", t.name, k, cert, (clock_ns() - t0) / 1000000))
+        print("    " + substr(src, 0, len(src) - 1))
+    } else {
+        print(format("{}: {}", t.name, cert))
+    }
+}
+
+# (found, units, the circuit as `fn NAME(params)` source with reglu, the certificate / the reason)
+fn _cegis_run(t: CTarget, kmax: int) -> (logic, int, str, str) {
     # the first sample: the given points, or the domain's first n + 3 (fewer points than that leave no room
     # beyond the linear functions, where the search works modulo linear functions)
     let pts: list[list[int]] = []
@@ -1082,7 +1096,7 @@ fn cegis(t: CTarget, kmax: int) {
         if len(pts) < len(t.params) + 3 && has_pt(pts, x) == false { push(pts, x) }
     }
     let rounds = 0
-    let t0 = clock_ns()
+    let ces: list[str] = []
     while rounds < 30 {
         rounds = rounds + 1
         let want: list[int] = []
@@ -1091,9 +1105,8 @@ fn cegis(t: CTarget, kmax: int) {
         let fr = free_space(sp)
         let f = free_search(sp, fr, kmax)
         if f.k < 0 {
-            print(format("{}: no class A' circuit with <= {} units even on {} sampled points ({} rounds)", t.name, kmax,
-                         len(pts), rounds))
-            return ()
+            return (false, -1, "", format("no class A' circuit with <= {} units even on {} sampled points ({} rounds)",
+                                          kmax, len(pts), rounds))
         }
         let src = cand_src(fr, f, t.params)
         let bad: list[int] = []
@@ -1113,22 +1126,19 @@ fn cegis(t: CTarget, kmax: int) {
             }
             if r != "" {
                 bad = _counterexample(r, t.params)
-                if len(bad) == 0 {
-                    print(format("{}: the prover could not decide the candidate ({}): {}", t.name, r, substr(src, 0, len(src) - 1)))
-                    return ()
-                }
+                if len(bad) == 0 { return (false, -1, src, "the prover could not decide the candidate: " + r) }
             }
         }
         if len(bad) == 0 {
-            print(format("{}: {} units, {} after {} rounds on {} sampled points [{} ms]", t.name, f.k, how, rounds,
-                         len(pts), (clock_ns() - t0) / 1000000))
-            print("    " + substr(src, 0, len(src) - 1))
-            return ()
+            let named = "fn " + t.fname + substr(src, len("fn cand"), len(src))
+            let note = ""
+            if len(ces) > 0 { note = format("; the prover's counterexamples {}", join(ces, ", ")) }
+            return (true, f.k, named, format("{} after {} rounds on {} sampled points{}", how, rounds, len(pts), note))
         }
-        if len(t.finite) == 0 { print(format("    round {}: the prover's counterexample {}", rounds, bad)) }
+        if len(t.finite) == 0 { push(ces, str(bad)) }
         push(pts, bad)
     }
-    print(format("{}: no verified circuit after {} rounds", t.name, rounds))
+    return (false, -1, "", format("no verified circuit after {} rounds", rounds))
 }
 
 fn has_pt(ps: list[list[int]], x: list[int]) -> logic {
@@ -1189,6 +1199,63 @@ fn cegis_demo() {
                     fsrc: fn_text(sr, "no_miss"), finite: none, requires: "n >= 0", start: seeds }, 3)
 }
 
+# ---- the interface: minimize(spec) -> the circuit as tern source, and its certificate --------------
+#
+# minimize runs CEGIS with the class A' search (units with trit weights and biases -4..4 or from the domain, any
+# integer linear output) for k = 0..kmax units, and returns the circuit as the source of a tern function with
+# reglu (lower.tern compiles it to exactly those units: lower.lw_set_overrides), with its certificate: the domain
+# it was checked on point by point, or the theorem the prover proved. Results are cached on disk, keyed by the
+# function's source, the domain and the class (build/minimize-*.txt): a rebuild does not search again.
+
+type MinSpec = { name: str, params: list[str], f: fn(list[int]) -> int, fsrc: str, finite: list[list[int]],
+                 requires: str, kmax: int }
+
+type MinResult = { ok: logic, units: int, source: str, certificate: str }
+
+let CACHE_DIR = "build"
+
+fn _hash_text(t: str) -> int {
+    let h = 7
+    for b in t { h = _fmod(h * 131 + b, P) }
+    return h
+}
+
+fn _key(m: MinSpec) -> str {
+    let pts: list[str] = []
+    for x in m.finite { push(pts, format("{}={}", x, m.f(x))) }       # the values too: a changed function misses
+    let d = format("{}|{}|{}|{}|{}|{}", m.name, join(m.params, ","), m.fsrc, join(pts, ";"), m.requires, m.kmax)
+    return format("{}-{}-{}", m.name, _hash_text(d), len(d))
+}
+
+fn min_line(r: MinResult) -> str {
+    if r.ok { return format("{} unit(s), {}", r.units, r.certificate) }
+    return "kept as lowered: " + r.certificate
+}
+
+fn minimize(m: MinSpec) -> MinResult {
+    let path = format("{}/minimize-{}.txt", CACHE_DIR, _key(m))
+    match try_read_file(path) {
+        Ok(text) => {
+            let lines = split(text, "\n")
+            if len(lines) >= 3 {
+                let body: list[str] = []
+                for i in 3..len(lines) { push(body, lines[i]) }
+                return MinResult { ok: lines[0] == "ok", units: parse_int(lines[1]), source: join(body, "\n"),
+                                   certificate: "(cached) " + lines[2] }
+            }
+        }
+        Err(_) => ()
+    }
+    let t = CTarget { name: m.name, fname: m.name, params: m.params, f: m.f, fsrc: m.fsrc, finite: m.finite,
+                      requires: m.requires, start: [] }
+    let r = _cegis_run(t, m.kmax)
+    let out = MinResult { ok: r.0, units: r.1, source: r.2, certificate: r.3 }
+    let st = "fail"
+    if out.ok { st = "ok" }
+    write_file(path, format("{}\n{}\n{}\n{}", st, out.units, out.certificate, out.source))   # (certificate: one line)
+    return out
+}
+
 fn main() {
     let a = args()
     if len(a) > 0 && a[len(a) - 1] == "domain" {
@@ -1232,4 +1299,3 @@ fn main() {
     }
 }
 
-main()
