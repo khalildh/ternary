@@ -1,0 +1,9 @@
+{
+  "platform": "macOS-26.1-arm64-arm-64bit",
+  "python": "3.12.11",
+  "torch": "2.15.0",
+  "mps_available": true,
+  "ram_commit": "fb4de01ef1a8d26ce372e9c73b932b9928b6876b",
+  "ram_source_main_sha256": "b9bedb1a38a22eb0aa3a7d7a47b430d54e02c00a7ce5d2a3a7c871e2b40e6486",
+  "device_only_runner_sha256": "1c90ba546ff1f9b586e46b2c1c00f2b6da40cdde6fd7d767120952fc92eb2dd4"
+}
