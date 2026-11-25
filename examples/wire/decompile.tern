@@ -59,6 +59,10 @@ from wire import Net, Layer
 
 let DC_BIG = 1000000000000000           # interval bound (10^15)
 let DC_EXACT = 40000                    # exact value vectors up to this many domain points
+# a relu whose argument has more terms than this (a learned unit over many inputs) keeps its own sign (relu(-g)
+# is not rewritten relu(g) - g, which would spread g's terms into every form that reads it) and is rendered
+# plainly, so the text shares it as one `let`
+let DC_WIDE = 16
 let DC_SUPBITS = 62                     # inputs tracked in an atom's support mask (more: the mask is -1, many)
 
 let P_ATOM = 0
@@ -567,7 +571,7 @@ fn mk_relu(D: DState, g: Aff) -> Aff {
     if lo >= 0 { return g }
     let c = a_content(g, true)
     let h = a_div(g, c)
-    if h.t[0].1 < 0 {
+    if h.t[0].1 < 0 & len(h.t) <= DC_WIDE {
         # relu(h) = relu(-h) + h
         let nh = a_scale(h, -1)
         let r = _atom_for(D, 1, a_const(0), nh, "R" + a_key(nh))
@@ -1078,6 +1082,8 @@ fn dc_names(D: DState, raw: Raw, lf: Lift) -> list[int] {
             if D.kind[tc.0] == 2 | D.kind[tc.0] == 3 { prods = prods + 1 }
         }
         if count[w] >= 2 & len(lf.val[w].t) >= 2 & (nonlin >= 2 | prods >= 1) { nm = 1 }
+        # a wide sum read twice or more (a learned unit's pre-activation, a total): named, not copied into each reader
+        if count[w] >= 2 & len(lf.val[w].t) > DC_WIDE { nm = 1 }
         push(named, nm)
     }
     for w in raw.inputs { named[w] = 0 }
@@ -1223,6 +1229,12 @@ fn _relu_piece(R: RState, res: Aff, a: int, c: int, items: list[Item]) -> Aff {
     let D = R.D
     let g = D.g[a]
     let rest = a_add(res, a_atom(a, c), -1)
+    if len(g.t) > DC_WIDE {
+        # a wide argument (a learned unit over many inputs): the relu as it is, one shared atom
+        _stat(R, "relu")
+        push(items, _atom_item(R, c, a))
+        return rest
+    }
     # max: y from the rest where it divides (the rest of g stays in x)
     let y = a_const(0)
     for tc in g.t {
