@@ -1,0 +1,16 @@
+# The maze block's variants side by side (docs/looped_wire.md): the block as lower.tern builds it from a rule file,
+# with or without hash-consing (lower.lw_set_cse), each checked against maze_rule.tern on every input of each
+# update's cone (maze_block.verify).
+#
+#     uv run python -m tern.compiler examples/wire/maze_variants.tern
+#     ./examples/wire/maze_variants [cse|plain] [RULE]     # e.g. cse examples/wire/maze_rule_min.tern
+import lower
+import maze_block
+
+let a = args()
+if len(a) > 0 && a[0] == "cse" { lower.lw_set_cse(true) }
+let rule = maze_block.RULE
+if len(a) > 1 { rule = a[1] }
+let bt = maze_block.build(read_file(rule))
+print(maze_block.stats_line(bt))
+maze_block.verify(bt)
