@@ -1,4 +1,5 @@
-# Learned three-edge relation-path rules for FB-AUTO binary links.
+# Historical probe with rounded packed-edge labels; see corrected variant.
+# Retained only to reproduce the original pre-test comparison and error audit.
 # Integer-only Tern training and filtered validation ranking.
 type Fact = { role: int, value: int, cues: list[int] }
 

@@ -1,5 +1,12 @@
 # Three-edge relation rule: pre-test plan
 
+**Erratum after test:** the original Tern source decoded packed relation
+labels with rounded integer division, so its path types were value-binned.
+The [result report](fbauto_three_edge_rule_results.md) gives the corrected
+typed-path outcome and preserves the original logs for audit. The table
+below is the original pre-test validation observation, not the corrected
+typed-path result.
+
 The two-edge typed-path probe had **zero** raw paths to the true answer
 among the first 256 binary FB-AUTO validation queries. The principal
 relation graph is effectively bipartite for this purpose, so the

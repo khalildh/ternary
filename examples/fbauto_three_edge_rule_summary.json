@@ -1,0 +1,190 @@
+{
+  "pre_test_commit": "eea423ff",
+  "corrected_relation_labels": false,
+  "criterion": "Fixed rule direct1 MRR > frozen w2 MRR on all three binary test splits",
+  "tie_policy": "average rank among tied scores; filtered all-entity ranking",
+  "bootstrap": "2000 paired resamples of whole binary statements",
+  "splits": {
+    "903101": {
+      "build": {
+        "facts": 27033,
+        "edges": 5610,
+        "nodes": 1703,
+        "paths": 835118,
+        "path_types": 118,
+        "supported_rules": 113
+      },
+      "valid": {
+        "subject": {
+          "queries": 781,
+          "rule_mrr": 0.46228007858514447,
+          "frozen_w2_mrr": 0.45686796247446954,
+          "raw_target_path_coverage": 505,
+          "positive_target_path_coverage": 505
+        },
+        "object": {
+          "queries": 781,
+          "rule_mrr": 0.6464739518353741,
+          "frozen_w2_mrr": 0.6281332975971862,
+          "raw_target_path_coverage": 505,
+          "positive_target_path_coverage": 505
+        },
+        "all": {
+          "queries": 1562,
+          "rule_mrr": 0.5543770152102593,
+          "frozen_w2_mrr": 0.5425006300358278,
+          "raw_target_path_coverage": 1010,
+          "positive_target_path_coverage": 1010
+        }
+      },
+      "test": {
+        "subject": {
+          "queries": 764,
+          "rule_mrr": 0.45626807927937135,
+          "frozen_w2_mrr": 0.45934003025209574,
+          "raw_target_path_coverage": 497,
+          "positive_target_path_coverage": 497
+        },
+        "object": {
+          "queries": 764,
+          "rule_mrr": 0.6394005332084118,
+          "frozen_w2_mrr": 0.6233258986207787,
+          "raw_target_path_coverage": 497,
+          "positive_target_path_coverage": 497
+        },
+        "all": {
+          "queries": 1528,
+          "rule_mrr": 0.5478343062438916,
+          "frozen_w2_mrr": 0.5413329644364372,
+          "raw_target_path_coverage": 994,
+          "positive_target_path_coverage": 994
+        }
+      },
+      "test_mrr_delta_95_percent_statement_bootstrap": [
+        -0.0018838674848964201,
+        0.015018518269991574
+      ]
+    },
+    "903102": {
+      "build": {
+        "facts": 27033,
+        "edges": 5600,
+        "nodes": 1700,
+        "paths": 842738,
+        "path_types": 139,
+        "supported_rules": 187
+      },
+      "valid": {
+        "subject": {
+          "queries": 781,
+          "rule_mrr": 0.4422267865679964,
+          "frozen_w2_mrr": 0.4339898298979694,
+          "raw_target_path_coverage": 512,
+          "positive_target_path_coverage": 512
+        },
+        "object": {
+          "queries": 781,
+          "rule_mrr": 0.6204817480892056,
+          "frozen_w2_mrr": 0.5993729893614155,
+          "raw_target_path_coverage": 512,
+          "positive_target_path_coverage": 512
+        },
+        "all": {
+          "queries": 1562,
+          "rule_mrr": 0.5313542673286009,
+          "frozen_w2_mrr": 0.5166814096296924,
+          "raw_target_path_coverage": 1024,
+          "positive_target_path_coverage": 1024
+        }
+      },
+      "test": {
+        "subject": {
+          "queries": 764,
+          "rule_mrr": 0.44707944397981453,
+          "frozen_w2_mrr": 0.42588267334547275,
+          "raw_target_path_coverage": 485,
+          "positive_target_path_coverage": 484
+        },
+        "object": {
+          "queries": 764,
+          "rule_mrr": 0.6230100166781855,
+          "frozen_w2_mrr": 0.6018686089028283,
+          "raw_target_path_coverage": 485,
+          "positive_target_path_coverage": 484
+        },
+        "all": {
+          "queries": 1528,
+          "rule_mrr": 0.535044730329,
+          "frozen_w2_mrr": 0.5138756411241505,
+          "raw_target_path_coverage": 970,
+          "positive_target_path_coverage": 968
+        }
+      },
+      "test_mrr_delta_95_percent_statement_bootstrap": [
+        0.011892493053305028,
+        0.030736307531214813
+      ]
+    },
+    "903103": {
+      "build": {
+        "facts": 27033,
+        "edges": 5602,
+        "nodes": 1714,
+        "paths": 796644,
+        "path_types": 161,
+        "supported_rules": 171
+      },
+      "valid": {
+        "subject": {
+          "queries": 781,
+          "rule_mrr": 0.44090990710071687,
+          "frozen_w2_mrr": 0.43505084391699694,
+          "raw_target_path_coverage": 499,
+          "positive_target_path_coverage": 496
+        },
+        "object": {
+          "queries": 781,
+          "rule_mrr": 0.6487298898635474,
+          "frozen_w2_mrr": 0.6461299390079249,
+          "raw_target_path_coverage": 499,
+          "positive_target_path_coverage": 496
+        },
+        "all": {
+          "queries": 1562,
+          "rule_mrr": 0.5448198984821322,
+          "frozen_w2_mrr": 0.540590391462461,
+          "raw_target_path_coverage": 998,
+          "positive_target_path_coverage": 992
+        }
+      },
+      "test": {
+        "subject": {
+          "queries": 764,
+          "rule_mrr": 0.45468479623139524,
+          "frozen_w2_mrr": 0.43608788298875256,
+          "raw_target_path_coverage": 502,
+          "positive_target_path_coverage": 500
+        },
+        "object": {
+          "queries": 764,
+          "rule_mrr": 0.6506804130732219,
+          "frozen_w2_mrr": 0.6360640527644704,
+          "raw_target_path_coverage": 502,
+          "positive_target_path_coverage": 500
+        },
+        "all": {
+          "queries": 1528,
+          "rule_mrr": 0.5526826046523086,
+          "frozen_w2_mrr": 0.5360759678766115,
+          "raw_target_path_coverage": 1004,
+          "positive_target_path_coverage": 1000
+        }
+      },
+      "test_mrr_delta_95_percent_statement_bootstrap": [
+        0.007991887902597998,
+        0.02542576237731816
+      ]
+    }
+  },
+  "criterion_passed": true
+}
