@@ -1,5 +1,7 @@
 # WD50K_100: sparse hyperedge paths for entity prediction
 
+Follow-up: [typed paths and a validation relation gate](wd50k100_typed_paths.md).
+
 The [all-role count model](wd50k100_all_roles.md) predicts qualifier values
 reasonably but is weak on held-out subjects and objects. This follow-up tests
 whether paths through **training statements** help it rank unseen main pairs.
