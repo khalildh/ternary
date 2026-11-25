@@ -103,6 +103,9 @@ accuracy, memory, and latency together. The current sparse index can supply
 candidates, but its recall ceiling must also be measured against the full
 entity domain.
 
+A [follow-up Tern experiment](wikipeople_nary_learned_gate.md) tests integer
+contrastive weights and a validation-selected arity gate on this same split.
+
 ## Reproduce
 
 ```sh
