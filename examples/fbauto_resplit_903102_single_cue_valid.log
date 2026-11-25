@@ -1,0 +1,13 @@
+TRAIN epoch=1 examples=4482 updates=901 weights=1382
+TRAIN epoch=2 examples=4482 updates=869 weights=2080
+TRAIN epoch=3 examples=4482 updates=872 weights=2528
+TRAIN epoch=4 examples=4482 updates=838 weights=2850
+TRAIN epoch=5 examples=4482 updates=881 weights=3032
+TRAIN epoch=6 examples=4482 updates=852 weights=3141
+TRAIN epoch=7 examples=4482 updates=829 weights=3237
+TRAIN epoch=8 examples=4482 updates=881 weights=3323
+TRAIN epoch=9 examples=4482 updates=828 weights=3386
+TRAIN epoch=10 examples=4482 updates=820 weights=3431
+VALID kind=h queries=781 base_mrr_micro=9190 learned_mrr_micro=9190
+VALID kind=t queries=781 base_mrr_micro=151543 learned_mrr_micro=151543
+COVERAGE h_positive_weighted=0 h_changed_rank=0 t_positive_weighted=0 t_changed_rank=0
