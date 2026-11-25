@@ -51,6 +51,10 @@ The combined model's test gain over pair-only is 0.0716 MRR on FB-AUTO,
 on FB-AUTO and 0.0064 on JF17K. Five-fold statement-grouped validation
 shows the same direction.
 
+A subsequent [WD50K_33 transfer test](wd50k33_pair_walk_transfer.md)
+kept the model fixed and found a smaller overall gain, concentrated in
+statements absent from the earlier WD variants.
+
 For FB-AUTO queries whose exact target-role, counterpart, and answer link
 was absent from training, the combined model reached 0.4342 subject MRR,
 0.6206 object MRR, and 0.6947 qualifier MRR. The pair-only model scored

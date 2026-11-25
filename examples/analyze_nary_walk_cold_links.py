@@ -54,6 +54,9 @@ def main():
                       **({"pair": int(pair[i]["selected"])} if pair else {})})
     result = {}
     for name, rows in groups.items():
+        if not rows:
+            result[name] = {"queries": 0}
+            continue
         result[name] = {"queries": len(rows), **{
             model + "_mrr": sum(2 / row[model] for row in rows) / len(rows)
             for model in rows[0]}}
