@@ -39,6 +39,31 @@ RAM's tie handling differs. This is an **exploratory benchmark comparison**,
 not an independent win claim. WikiPeople-n retains only statements of arity
 at least three and only entity-valued target roles, so its result is not
 directly comparable with RAM's full WikiPeople protocol.
+
+### FB-AUTO protocol and tie audit
+
+The [protocol audit](../examples/verify_ram_fbauto_protocol.py) loaded the
+pinned [RAM data loader](https://github.com/liuyuaa/RAM/blob/fb4de01ef1a8d26ce372e9c73b932b9928b6876b/load_data.py)
+and compared its entity IDs, every masked query, and every filtered answer
+set with the Tern adapter. All **8,895 validation** and **8,564 test**
+queries matched exactly. RAM's
+[evaluator](https://github.com/liuyuaa/RAM/blob/fb4de01ef1a8d26ce372e9c73b932b9928b6876b/main.py)
+sorts scores, so the order of equal scores can affect MRR.
+
+The Tern program now records each selected answer's best and worst possible
+rank within its tied score group. A rerun matched every one of the earlier
+15 mode ranks and selected modes. On FB-AUTO, selected-score MRR is
+**0.8743** under the best tie order, **0.8626** at average rank, and
+**0.8590** under the worst tie order. A 2,000-resample statement bootstrap
+puts worst-order MRR at **0.8485–0.8687**. Thus tie handling alone cannot
+explain its numerical advantage over RAM's reported 0.830. The test-set
+development history still prevents an independent benchmark claim.
+
+![FB-AUTO tie-order bounds](../examples/fbauto_pair_walk_tiebounds.png)
+
+The [protocol check output](../examples/fbauto_ram_protocol_audit.json),
+[tie-bound summary](../examples/fbauto_pair_walk_tiebounds.json), and
+[rerun ranks](../examples/fbauto_pair_walk_tiebounds_results.txt) are included.
 The JF17K result remains below
 [RAM's reported 0.539 MRR](https://github.com/liuyuaa/RAM/blob/fb4de01ef1a8d26ce372e9c73b932b9928b6876b/README.md)
 and is also
@@ -110,6 +135,10 @@ TERN_COMPILER=python uv run python -m tern.compiler examples/nary_pair_walk_ener
 uv run python examples/verify_nary_adaptive_path_ranks.py /tmp/tern_fbauto_nary examples/fbauto_pair_walk_energy_results.txt --pair-walk
 uv run python examples/summarize_nary_adaptive_paths.py /tmp/tern_fbauto_nary examples/fbauto_pair_walk_energy_results.txt --pair-walk --baseline-log examples/fbauto_pair_path_energy_results.txt --alternate-log examples/fbauto_bipartite_walk_energy_results.txt --output examples/fbauto_pair_walk_energy_summary.json
 uv run python examples/analyze_nary_walk_cold_links.py /tmp/tern_fbauto_nary examples/fbauto_pair_walk_energy_results.txt --pair-log examples/fbauto_pair_path_energy_results.txt --include-qualifier --model-name pair_walk --output examples/fbauto_pair_walk_cold_links.json
+TERN_COMPILER=python uv run python -m tern.compiler examples/nary_pair_walk_energy.tern --run -- /tmp/tern_fbauto_nary 3388 21 3388 > examples/fbauto_pair_walk_tiebounds_results.txt
+uv run python examples/analyze_nary_tie_bounds.py examples/fbauto_pair_walk_tiebounds_results.txt examples/fbauto_pair_walk_energy_results.txt --output examples/fbauto_pair_walk_tiebounds.json
+curl -L --fail https://raw.githubusercontent.com/liuyuaa/RAM/fb4de01ef1a8d26ce372e9c73b932b9928b6876b/load_data.py -o /tmp/tern_ram_load_data.py
+uv run python examples/verify_ram_fbauto_protocol.py /tmp/tern_ram_load_data.py /tmp/tern_fbauto_source /tmp/tern_fbauto_nary --output examples/fbauto_ram_protocol_audit.json
 TERN_COMPILER=python uv run python -m tern.compiler examples/nary_pair_walk_energy.tern --run -- /tmp/tern_wikipeople_graph_paths 32393 240 28043 > examples/wikipeople_pair_walk_energy_results.txt
 uv run python examples/verify_nary_adaptive_path_ranks.py /tmp/tern_wikipeople_graph_paths examples/wikipeople_pair_walk_energy_results.txt --pair-walk
 uv run python examples/summarize_nary_adaptive_paths.py /tmp/tern_wikipeople_graph_paths examples/wikipeople_pair_walk_energy_results.txt --pair-walk --baseline-log examples/wikipeople_pair_path_energy_results.txt --output examples/wikipeople_pair_walk_energy_summary.json

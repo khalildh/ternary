@@ -209,6 +209,8 @@ fn ranks(query: Fact, domain: list[int], memory: Memory,
         map_set(scores[14], candidate, base[1]+walk_path)
     }
     let out: list[int] = []
+    let best_ranks: list[int] = []
+    let worst_ranks: list[int] = []
     let total = len(set_items(active))
     for mode in 0..15 {
         let own = map_get_or(scores[mode], query.value, 0)
@@ -230,7 +232,11 @@ fn ranks(query: Fact, domain: list[int], memory: Memory,
             } else { tied = tied+outside-filtered_outside }
         }
         push(out, 2+2*greater+tied)
+        push(best_ranks, 1+greater)
+        push(worst_ranks, 1+greater+tied)
     }
+    for rank in best_ranks { push(out, rank) }
+    for rank in worst_ranks { push(out, rank) }
     return out
 }
 
@@ -351,12 +357,13 @@ for split_name in ["valid", "test"] {
                 gate_sum = gate_sum+(2000000/selected)
                 if selected == 2 { gate_h1 = gate_h1+1 }
                 if selected <= 20 { gate_h10 = gate_h10+1 }
-                print(format("QUERY index={} kind={} role={} arity={} f0={} f1={} f1tn={} q0={} q1={} q1tn={} p1={} p2={} p4={} up1={} up2={} up4={} w1={} w2={} qw1={} selected_mode={} selected={}",
+                print(format("QUERY index={} kind={} role={} arity={} f0={} f1={} f1tn={} q0={} q1={} q1tn={} p1={} p2={} p4={} up1={} up2={} up4={} w1={} w2={} qw1={} selected_mode={} selected={} selected_best={} selected_worst={}",
                              index, kind, query.role, len(query.cues)+1,
                              result[0], result[1], result[2], result[3], result[4], result[5],
                              result[6], result[7], result[8], result[9], result[10], result[11],
                              result[12], result[13], result[14],
-                             selected_mode, selected))
+                             selected_mode, selected, result[15+selected_mode],
+                             result[30+selected_mode]))
             }
         }
         index = index+1
