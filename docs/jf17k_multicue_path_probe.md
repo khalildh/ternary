@@ -27,6 +27,17 @@ the new energies scored much worse than the existing relation walk. This is a
 useful new signal for qualifier recovery, not a full JF17K benchmark win.
 The test split has not been evaluated with this feature.
 
+A second [role-aware Tern probe](../examples/nary_multicue_typed_probe.tern)
+uses paths whose endpoint has the missing role. It reached **0.5598** qualifier
+MRR on the same 7,378 held-out queries, compared with 0.5587 for the untyped
+version and 0.5463 for the original fixed energy. Its paired change from the
+original has a statement-bootstrap interval of **+0.0106 to +0.0160**.
+Role awareness only added about 0.0011 MRR beyond the untyped feature, and
+both versions remain weaker on subject and object recovery. The
+[role-aware summary](../examples/jf17k_multicue_typed_probe_summary.json)
+and [per-query ranks](../examples/jf17k_multicue_typed_probe_results.txt.gz)
+are included.
+
 The exact [summary](../examples/jf17k_multicue_path_probe_summary.json),
 [compressed per-query ranks](../examples/jf17k_multicue_path_probe_results.txt.gz),
 [Tern probe](../examples/nary_multicue_path_probe.tern), and
