@@ -1,0 +1,46 @@
+# The trainer's counter-based PRNG (tern/intref_bwd.py: lowbias32, prng_key) in plain tern, and a loop of
+# data-dependent length over it: the proof program of docs/tern_to_reglu.md. tlower compiles walk's loop into one
+# ReGLU tick; the interpreter runs this same file.
+
+let M32 = 4294967295
+
+# x * c mod 2^32 for x, c in [0, 2^32), without passing tern's 40-trit int (LANGUAGE.md's lowbias32)
+fn mul32(x, c) { return bit_and(bit_and(x, 65535) * c + bit_shl(bit_and(bit_shr(x, 16) * c, 65535), 16), M32) }
+
+fn lowbias32(x) {
+    let y = mul32(bit_xor(x, bit_shr(x, 16)), 2146121005)
+    y = mul32(bit_xor(y, bit_shr(y, 15)), 2221713035)
+    return bit_xor(y, bit_shr(y, 16))
+}
+
+# prng_key(seed, ctr) = lowbias32(seed_lo ^ lowbias32(ctr)) ^ seed_hi
+fn prng_key(seed, ctr) { return bit_xor(lowbias32(bit_xor(bit_and(seed, M32), lowbias32(ctr))), bit_shr(seed, 32)) }
+
+# Passes of 4 draws each from the step's key (a constant-bound loop, its iterations independent); a draw below thr
+# counts. Stops when `want` draws have counted or after n passes. tbl (memory) salts each pass's counter.
+fn walk(seed, thr, want, n, tbl) {
+    let i = 0
+    let got = 0
+    let acc = 0
+    while i < n && got < want {
+        invariant 0 <= i & i <= 40
+        invariant 0 <= got & got <= 200
+        invariant 0 <= acc & acc <= 4294967295
+        decreases n - i
+        let key = prng_key(seed, bit_and(i + tbl[bit_and(i, 7)], M32))
+        for j in 0..4 {
+            let r = lowbias32(bit_and(key + j, M32))
+            if bit_shr(r, 24) < thr {
+                got = got + 1
+            }
+            acc = bit_xor(acc, r)
+        }
+        i = i + 1
+    }
+    return acc + got * 0 + i * 4294967296
+}
+
+# Entries for the op-level comparison with the hand-built ops (tfs/tbuild/tlower_cmp.tern).
+fn key_c(ctr) { return prng_key(123456789012, ctr) }
+fn draw3(key) { return lowbias32(bit_and(key + 3, M32)) }
+fn mul_c1(x) { return mul32(x, 2146121005) }

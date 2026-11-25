@@ -1,0 +1,51 @@
+# Gate counts: tlower's compilation of the plain-tern PRNG (prog_prng_walk.tern) against the hand-built ops of
+# ops.tern / lo.tern on the same inputs, each program after builder.finish's dead-code elimination
+# (docs/tern_to_reglu.md). Usage: tlower_cmp.tern OUTDIR
+
+import nd
+import builder as B
+import lo as L
+import ops as O
+import tlower as T
+
+let M32 = 4294967295
+let dir = args()[0]
+let pr = T.parse_prog(read_file("tfs/tbuild/prog_prng_walk.tern"), "prog_prng_walk.tern")
+
+fn fin(ins, outs) {
+    let r = B.finish(ins, outs, dir)
+    return r
+}
+
+fn tl(name, lo, hi) {
+    let (ins, outs) = T.build_fn(pr, name, [(lo, hi)])
+    return fin(ins, outs)
+}
+
+fn hand(name) {
+    L.reset()
+    let x = L.ivi(L.port([]), 0, M32)
+    let out = x
+    if name == "lowbias32" {
+        let (cb, _m) = O.ubits(x.w, 32)
+        let (h, m32, m16) = O.lowbias32(cb)
+        out = L.ivi(O.value32(h, m32, m16), 0, M32)
+    }
+    if name == "key_c" { out = L.key(123456789012, x) }
+    if name == "draw3" { out = L.hval(L.hash(x, nd.scalar(3))) }
+    if name == "mul_c1" {
+        let (cb, _m) = O.ubits(x.w, 32)
+        let (mb, _n) = O.mulmod(cb, O.C1)
+        let terms = []
+        for i in 0..32 { push(terms, (O.mulc(mb[i], bit_shl(1, i)), 1)) }
+        out = L.ivi(O.lin(terms), 0, M32)
+    }
+    return fin(nd.of_list([x.w.d[0]]), nd.of_list([out.w.d[0]]))
+}
+
+print("op gates_tlower edges_tlower gates_hand edges_hand")
+for name in ["lowbias32", "key_c", "draw3", "mul_c1"] {
+    let a = tl(name, 0, M32)
+    let b = hand(name)
+    print(name, a.0, a.2, b.0, b.2)
+}

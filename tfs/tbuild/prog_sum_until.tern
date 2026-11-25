@@ -1,0 +1,37 @@
+# A second tlower test program (docs/tern_to_reglu.md): memory reads at the loop counter, an if / else in the body,
+# a state whose next value's interval passes its domain (so the tick clips it and counts into dom, which a correct
+# run never triggers), and an epilogue with two returns.
+
+fn step(s, x) {
+    if x > 50 {
+        return s + x - 50
+    }
+    return s + 1
+}
+
+fn sum_until(n, cap, xs) {
+    let i = 0
+    let s = 0
+    while i < n && s < cap {
+        invariant 0 <= i & i <= 16
+        invariant 0 <= s & s <= 100000
+        decreases n - i
+        s = step(s, xs[i])
+        i = i + 1
+    }
+    if s > cap {
+        return cap
+    }
+    return s * 100 + i
+}
+
+# the plain counting loop: the tick's own cost (pc, the condition, the selects, done)
+fn count(n) {
+    let i = 0
+    while i < n {
+        invariant 0 <= i & i <= 1000
+        decreases n - i
+        i = i + 1
+    }
+    return i
+}
