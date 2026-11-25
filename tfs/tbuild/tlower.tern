@@ -111,6 +111,7 @@ let SPLIT_NEST = 1                             # splits within a case (its depth
 let cnest = 0
 let REPLAY_NEED = true                         # (nested and tightening splits) replay only what the node needs
 let CASE_TRACE = true                          # a case's trace holds the lets before its replay too
+let WIDE_BITS = 31                             # (a record's tensor field past 2^WIDE_BITS is tightened)
 let WIDE_TIGHT = true                          # a record's wide tensor fields bounded by the function's splits
 let VBACK_DEF = true                           # a narrowed name with a definition: through its value's provenance
 let tight_mode = false                         # (a tightening split's case runs: their nodes tightened too)
@@ -461,6 +462,18 @@ fn _fadd(a: F, b: F) -> F {
 
 fn _fscale(a: F, c: int) -> F {
     if c == 0 { return _k(0) }
+    if WIDE_TERMS && (c > MAXREP || c < 0 - MAXREP) && len(a.t) > 1 {
+        # (a term times c past 3 * 2^61 could not be made: the form, one wire first, when it fits)
+        let big0 = false
+        for t in a.t {
+            let mt = big.bmax(big.babs(t.0.lo), big.babs(t.0.hi)) * rational(abs(t.1 * c))
+            if mt > big.LIM { big0 = true }
+        }
+        if big0 && _over(a.lo, a.hi) == false {
+            let w = _fiv(_mat(a))
+            return _fscale(w, c)
+        }
+    }
     let ts: list[(L.IV, int)] = []
     for t in a.t { push(ts, (t.0, t.1 * c)) }
     let r = rational(c)
@@ -598,6 +611,49 @@ fn _cmp(op: str, a: F, b: F) -> F {
     return _ge(_fsub(a, b), 0)
 }
 
+# min / max of ints. A side whose interval passes 3 * 2^61 (a difference of two large values, e.g. idot sums) is
+# P - Q, each part fitting: min(P - Q, c) = P - max(Q, P - c), max(P - Q, c) = P - min(Q, P - c), no wide value
+fn _iminmax(ismin: logic, a0: F, b0: F) -> F {
+    let a = a0
+    let b = b0
+    if WIDE_MINMAX && _over(a.lo, a.hi) == false && _over(b.lo, b.hi) {
+        a = b0
+        b = a0
+    }
+    if WIDE_MINMAX && _over(a.lo, a.hi) && _over(b.lo, b.hi) == false {
+        let (p, q) = _fparts(a)
+        if _over(p.lo, p.hi) == false && _over(q.lo, q.hi) == false && _over(p.lo - b.hi, p.hi - b.lo) == false {
+            let inner = _iminmax(ismin == false, q, _fsub(p, b))
+            let r = _fsub(p, inner)
+            let lo = big.bmin(a.lo, b.lo)
+            let hi = big.bmin(a.hi, b.hi)
+            if ismin == false {
+                lo = big.bmax(a.lo, b.lo)
+                hi = big.bmax(a.hi, b.hi)
+            }
+            # (one wire: the parts' terms are wide, so a multiple of this form could not be made)
+            return _fiv(_mat(_fact(r, big.bmax(lo, r.lo), big.bmin(hi, r.hi))))
+        }
+    }
+    if ismin { return _hull(a, b, _fact(_fsub(a, _relu(_fsub(a, b))), big.bmin(a.lo, b.lo), big.bmin(a.hi, b.hi))) }
+    return _fact(_fadd(b, _relu(_fsub(a, b))), big.bmax(a.lo, b.lo), big.bmax(a.hi, b.hi))
+}
+
+let WIDE_MINMAX = true
+let WIDE_TERMS = true
+
+# a form as P - Q: its positive terms (and constant) and its negative ones, with their own intervals
+fn _fparts(a: F) -> (F, F) {
+    let p = _k(a.k)
+    let q = _k(0)
+    for t in a.t {
+        let one: list[(L.IV, int)] = [(t.0, 1)]
+        let w = F { t: one, k: 0, lo: t.0.lo, hi: t.0.hi }
+        if t.1 > 0 { p = _fadd(p, _fscale(w, t.1)) } else { q = _fadd(q, _fscale(w, 0 - t.1)) }
+    }
+    return (p, q)
+}
+
 fn _mul(a: F, b: F) -> F {
     if _isc(a) { return _fscale(b, a.k) }
     if _isc(b) { return _fscale(a, b.k) }
@@ -617,7 +673,23 @@ fn _sel(c: F, a: F, b: F) -> F {
         if c.k != 0 { return a }
         return b
     }
-    return _hull(a, b, _fadd(b, _gate(_fsub(a, b), c)))
+    let d = _fsub(a, b)
+    if WIDE_TERMS && _terms_wide(d) {
+        # (a - b has a term past 3 * 2^61: c a + (1 - c) b, each side made alone)
+        let ma = _fiv(_mat(a))
+        let mb = _fiv(_mat(b))
+        return _hull(a, b, _fadd(_gate(ma, c), _gate(mb, _fsub(_k(1), c))))
+    }
+    return _hull(a, b, _fadd(b, _gate(d, c)))
+}
+
+# a form with a term (coefficient times its wire's bound) past 3 * 2^61: it can't be made as it is
+fn _terms_wide(a: F) -> logic {
+    for t in a.t {
+        let m = abs(t.1)
+        if m > MAXREP && big.bmax(big.babs(t.0.lo), big.babs(t.0.hi)) * rational(m) > big.LIM { return true }
+    }
+    return false
 }
 
 fn _all(cs: list[F]) -> F {
@@ -813,6 +885,10 @@ fn _shr(a: V, s: int) -> V {
 }
 
 fn _shl(a: V, s: int) -> V {
+    if s < 0 || s > 63 {
+        _die(format("bit_shl by {} (the interpreter stops)", s))
+        return _v(_k(0))
+    }
     if _isc(a.f) { return _v(_k(bit_shl(a.f.k, s))) }
     let f = _fscale(a.f, bit_shl(1, s))
     _chk(f.lo, f.hi, "bit_shl")
@@ -871,7 +947,13 @@ fn _box(v: Val) -> Val {
 # the current value of a reference (one level: the cell's lists and records hold references)
 fn _dr(v: Val) -> Val {
     return match v {
-        VH(id) => _hget(id)
+        VH(id) => {
+            let w = _hget(id)
+            match w {
+                VH(_) => _dr(w)
+                _ => w
+            }
+        }
         _ => v
     }
 }
@@ -959,7 +1041,11 @@ fn _hwrite(id: int, v: Val, cs: list[F], at: SX) {
     }
     let old = _hget(id)
     let nv = v
-    if len(cs) > 0 { nv = _sel_val(_all(cs), v, old, _at(at)) }
+    match map_get(hdom, id) {
+        Some(dm) => { nv = _keep_dom(_dr(v), dm.0, dm.1) }
+        None => ()
+    }
+    if len(cs) > 0 { nv = _sel_val(_all(cs), nv, old, _at(at)) }
     map_set(heap, id, nv)
     map_set(hver, id, map_get_or(hver, id, 0) + 1)
 }
@@ -1012,6 +1098,15 @@ fn _valr(pr: Prog, x: SX, env: map[str, Val], depth: int) -> Val {
         let nm = sexpr.str_of(sexpr.field(x, 0))
         match map_get(env, nm) {
             Some(v) => {
+                if _is_vcell(v) {
+                    let inner = _hget(_hid(v))
+                    if _boxable(inner) {
+                        let b = _box(inner)
+                        map_set(heap, _hid(v), b)
+                        return b
+                    }
+                    return inner
+                }
                 if _boxable(v) {
                     let b = _box(v)
                     map_set(env, nm, b)
@@ -1143,6 +1238,303 @@ fn _returns(b: SX, out: list[SX]) {
         }
         SList(xs) => { for y in xs { _returns(y, out) } }
         _ => ()
+    }
+}
+
+# ---- closures: a function with nested functions keeps its variables in cells (variable cells), so its closures
+# and it share them: a closure's assignment to one is a write to the cell (gated by the path), seen by all
+let vcells: map[int, int] = map_new()           # the heap ids that are variable cells (not objects)
+let dscopes: list[map[str, Val]] = []           # per call: its scope's cells by name ("%scope" marks a closure scope)
+let closures: list[(SX, map[str, Val])] = []    # nested functions: the Func node and the scope it closes over
+
+fn _is_vcell(v: Val) -> logic {
+    return match v {
+        VH(id) => map_has(vcells, id)
+        _ => false
+    }
+}
+
+# bind name to v (a reference or a value) in st: a variable cell in a closure scope (a new one, or a write to the
+# existing cell), else the env's binding
+fn _bindvar(st: St, name: str, v: Val, at: SX, asg: logic) {
+    let cur = map_get_or(st.env, name, VR(-2))
+    if asg && _is_vcell(cur) {
+        _hwrite(_hid(cur), v, _hconds(st), at)
+        return ()
+    }
+    if len(dscopes) > 0 && map_has(dscopes[len(dscopes) - 1], "%scope") {
+        let id = hnext
+        hnext = hnext + 1
+        map_set(heap, id, v)
+        map_set(hver, id, 0)
+        map_set(vcells, id, 1)
+        map_set(st.env, name, VH(id))
+        map_set(dscopes[len(dscopes) - 1], name, VH(id))
+        return ()
+    }
+    map_set(st.env, name, v)
+}
+
+fn _has_func(b: SX) -> logic {
+    return match b {
+        SNode(kd, _, _, fs, _) => {
+            if kd == "Func" { return true }
+            for f in fs {
+                if _has_func(f) { return true }
+            }
+            false
+        }
+        SList(xs) => {
+            for y in xs {
+                if _has_func(y) { return true }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+# a closure's call: its parameters, over the cells of the scope it closes over (as they are now)
+fn _call_closure(pr: Prog, ci: int, args: list[Val], depth: int) -> Val {
+    if depth > 64 { _die("calls nested too deep (recursion is not supported)") }
+    let (f, scope) = closures[ci]
+    let params = sexpr.items(sexpr.field(f, 1))
+    if len(params) != len(args) { _die(format("{} takes {} arguments, got {}", sexpr.str_of(sexpr.field(f, 0)), len(params), len(args))) }
+    let env: map[str, Val] = map_new()
+    for (k2, v2) in map_items(scope) {
+        if k2 != "%scope" { map_set(env, k2, v2) }
+    }
+    for i in 0..len(params) { map_set(env, sexpr.str_of(params[i]), _box(args[i])) }
+    let none: list[Ret] = []
+    let fr = Frame { rets: none }
+    let noconj: list[F] = []
+    let esaved = cur_eff
+    let psaved = pathstk
+    let np: list[F] = []
+    for c in pathstk { push(np, c) }
+    for c in cur_eff { push(np, c) }
+    pathstk = np
+    let tsaved = trace
+    let nt: list[(str, SX)] = []
+    trace = nt
+    tdepth = tdepth + 1
+    let ns: map[str, Val] = map_new()
+    push(dscopes, ns)                              # (its own lets: plain locals)
+    let af: map[str, int] = map_new()
+    push(asg_stack, af)
+    let st = _block(pr, fr, sexpr.field(f, 2), St { env: env, conj: noconj, dead: false, ex: noconj }, depth)
+    pop(asg_stack)
+    pop(dscopes)
+    trace = tsaved
+    tdepth = tdepth - 1
+    pathstk = psaved
+    cur_eff = esaved
+    let none2: list[(int, Val)] = []
+    call_updates = none2
+    if len(fr.rets) == 0 { return VP([]) }
+    return _rets(fr)
+}
+
+# a value written into a field with a declared domain: assumed in it (outside counts into dom)
+fn _keep_dom(v: Val, lo: int, hi: int) -> Val {
+    return match v {
+        VT(t) => VT(T { x: _tassume(t.x, rational(lo), rational(hi)), dt: t.dt })
+        VI(a) => VI(_v(_assume(a.f, lo, hi)))
+        _ => v
+    }
+}
+
+# ---- the trainer's runtime builtins on the model, its data and its outputs ------------------------
+let BUILTINS_M = ["u16_len", "load_u16", "iembed_get", "iembed_put", "iset_scale", "save_imodel", "save_ragged",
+                  "clock_ns", "isat_count", "print", "gpu_batch_begin", "gpu_batch_end"]
+let LAYER_NORMS = ["attn_norm", "attn_subln", "mlp_norm", "mlp_subln"]
+let LAYER_LINEARS = ["q", "k", "v", "o", "gate", "up", "down"]
+let fobs: list[(str, list[int])] = []           # the function's outputs besides its value: saves and prints
+let nsaves = 0
+let nprints = 0
+let SCALE_MAX = 16777215
+
+fn _mfield(M: Val, f: str, at: SX) -> Val {
+    let m = _rec_of(M, at)
+    if map_has(m, f) == false { _die(format("{}: the model has no {} (a builtin model parameter is needed)", _at(at), f)) }
+    return map_get_or(m, f, VR(0))
+}
+
+fn _obs_val(name: str, v: Val) {
+    let (_t, w) = _result(v)
+    push(fobs, (name, w))
+}
+
+fn _mbuiltin(pr: Prog, f: str, argx: list[SX], env: map[str, Val], depth: int, at: SX) -> Val {
+    if f == "clock_ns" || f == "isat_count" { return VI(_v(_k(0))) }       # (timing: no value here; no int kernels)
+    if f == "gpu_batch_begin" || f == "gpu_batch_end" { _die(format("{}: a GPU batch in the circuit", _at(at))) }
+    if f == "print" {
+        # its int arguments, an output (the strings are text)
+        let k = 0
+        for a in argx {
+            let v = _val(pr, a, env, depth)
+            if _is_int(v) || _is_tensor(v) {
+                _obs_val(format("print.{}.{}", nprints, k), v)
+                k = k + 1
+            }
+        }
+        nprints = nprints + 1
+        return VP([])
+    }
+    if f == "u16_len" { return VI(_v(_k(_as_t(_val(pr, argx[0], env, depth), at).x.w.s[0]))) }
+    if f == "load_u16" {
+        let t = _as_t(_val(pr, argx[0], env, depth), at)
+        let a = _const_int(pr, argx[1], env, depth, at)
+        let n = _const_int(pr, argx[2], env, depth, at)
+        if a < 0 || a + n > t.x.w.s[0] { _die(format("{}: load_u16 of {}..{} past {} tokens", _at(at), a, a + n, t.x.w.s[0])) }
+        return VT(T { x: L.sl(t.x, 0, a, a + n, 1), dt: "int64" })
+    }
+    let mi = 0
+    if f == "save_imodel" { mi = 1 }
+    let M = VP([])
+    if f != "save_ragged" { M = _val(pr, argx[mi], env, depth) }
+    if f == "iembed_get" {
+        let r: map[str, Val] = map_new()
+        map_set(r, "a", _box(_dr(_mfield(M, "%emb_a", at))))
+        map_set(r, "b", _box(_dr(_mfield(M, "%emb_b", at))))
+        map_set(r, "c", _box(VT(T { x: L.zeros([0]), dt: "int64" })))
+        return VD(r)
+    }
+    if f == "iembed_put" {
+        let q = _as_t(_val(pr, argx[1], env, depth), at)
+        let e = _as_t(_val(pr, argx[2], env, depth), at)
+        let qa = _hid(_mfield(M, "%emb_a", at))
+        let ea = _hid(_mfield(M, "%emb_b", at))
+        if nd.size(q.x.w.s) != nd.size(_as_t(_hget(qa), at).x.w.s) || nd.size(e.x.w.s) != nd.size(_as_t(_hget(ea), at).x.w.s) {
+            _die(format("{}: iembed_put: shapes do not match the embedding", _at(at)))
+        }
+        # (the builtin stops on values outside int8 / [1, 2^40): the cells' domains, into dom)
+        _hwrite(qa, VT(T { x: L.rs(q.x, _as_t(_hget(qa), at).x.w.s), dt: "int64" }), _ecur(), at)
+        _hwrite(ea, VT(T { x: L.rs(e.x, _as_t(_hget(ea), at).x.w.s), dt: "int64" }), _ecur(), at)
+        return VI(_v(_k(nd.size(q.x.w.s))))
+    }
+    if f == "iset_scale" {
+        let B = _val(pr, argx[0], env, depth)
+        let sc = _mfield(B, "scale", at)
+        if _is_vcell(sc) == false { _die(format("{}: iset_scale of a BitLinear that is not the model's", _at(at))) }
+        let v = _expr(pr, argx[1], env, depth).f
+        let cl = _fmin(_fmax(v, 1), SCALE_MAX)
+        _hwrite(_hid(sc), VI(_v(cl)), _ecur(), at)
+        return VI(_v(cl))
+    }
+    if f == "save_imodel" {
+        let n = nsaves
+        nsaves = nsaves + 1
+        let pre = format("save.{}.", n)
+        let ls = _list_items(_mfield(M, "layers", at), at)
+        _obs_val(pre + "n_layers", VI(_v(_k(len(ls)))))
+        _obs_val(pre + "n_heads", _mfield(M, "n_heads", at))
+        _obs_val(pre + "embed.q", _dr(_mfield(M, "%emb_a", at)))
+        _obs_val(pre + "embed.scale", _dr(_mfield(M, "%emb_b", at)))
+        for k2 in ["norm", "rope", "silu"] { _obs_val(pre + k2, _dr(_mfield(M, k2, at))) }
+        for i in 0..len(ls) {
+            let L0 = ls[i]
+            for k2 in LAYER_NORMS { _obs_val(format("{}layers.{}.{}", pre, i, k2), _dr(_mfield(L0, k2, at))) }
+            for k2 in LAYER_LINEARS {
+                let b = _mfield(L0, k2, at)
+                _obs_val(format("{}layers.{}.{}.codes", pre, i, k2), _dr(_mfield(b, "w", at)))
+                for s2 in ["scale", "shift", "bits"] { _obs_val(format("{}layers.{}.{}.{}", pre, i, k2, s2), _dr(_mfield(b, s2, at))) }
+            }
+        }
+        return VI(_v(_k(4 + 3 + len(ls) * (len(LAYER_NORMS) + 4 * len(LAYER_LINEARS)))))
+    }
+    if f == "save_ragged" {
+        let rows = _list_items(_val(pr, argx[1], env, depth), at)
+        let n = nsaves
+        nsaves = nsaves + 1
+        for i in 0..len(rows) { _obs_val(format("save.{}.{}", n, i), _dr(rows[i])) }
+        return VP([])
+    }
+    _die(format("{}: {} is not supported", _at(at), f))
+    return VR(0)
+}
+
+fn _fmin(a: F, c: int) -> F {
+    let b = _k(c)
+    if a.hi <= rational(c) { return a }
+    return _hull(a, b, _fact(_fsub(a, _relu(_fsub(a, b))), big.bmin(a.lo, b.lo), big.bmin(a.hi, b.hi)))
+}
+
+fn _fmax(a: F, c: int) -> F {
+    let b = _k(c)
+    if a.lo >= rational(c) { return a }
+    return _fact(_fadd(b, _relu(_fsub(a, b))), big.bmax(a.lo, b.lo), big.bmax(a.hi, b.hi))
+}
+
+# the conditions of the statement being lowered (an effect inside an expression: its call's)
+fn _ecur() -> list[F] {
+    let out: list[F] = []
+    if _isc(en) == false || en.k != 1 { push(out, en) }
+    for c in pathstk {
+        if _isc(c) == false || c.k != 1 { push(out, c) }
+    }
+    for c in cur_eff {
+        if _isc(c) == false || c.k != 1 { push(out, c) }
+    }
+    return out
+}
+
+# a user function whose body is one `return e`, e pure over its parameters (col(v) = reshape(v, [-1, 1])): its call
+# is pure too (the same arguments, the same value)
+let PURE_FN = true
+let pure_fns: map[str, int] = map_new()
+fn _pure_fn(nm: str) -> logic {
+    if PURE_FN == false { return false }
+    match map_get(pure_fns, nm) {
+        Some(r) => { return r == 1 }
+        None => ()
+    }
+    map_set(pure_fns, nm, 0)                    # (while deciding: not pure, so recursion is not)
+    let fi = _func_i_or(hpr, nm)
+    if fi < 0 { return false }
+    let f = hpr.fns[fi]
+    let body = sexpr.items(sexpr.field(sexpr.field(f, 2), 0))
+    if len(body) != 1 || sexpr.kind(body[0]) != "Return" { return false }
+    let e = sexpr.field(body[0], 0)
+    let ps: map[str, int] = map_new()
+    for p in sexpr.items(sexpr.field(f, 1)) { map_set(ps, sexpr.str_of(p), 1) }
+    let used: map[str, int] = map_new()
+    _names_in(e, used)
+    for (u, _o) in map_items(used) {
+        if map_has(ps, u) == false && _is_tfn(u) == false && has(["cast"], u) == false { return false }
+    }
+    if _pure(e) == false { return false }
+    map_set(pure_fns, nm, 1)
+    return true
+}
+
+fn _vkind(v: Val) -> str {
+    return match _dr(v) {
+        VI(_) => "int"
+        VT(_) => "tensor"
+        VP(_) => "list"
+        VD(_) => "record"
+        VW(_) => "int128"
+        VR(_) => "region"
+        _ => "?"
+    }
+}
+
+# q = a / b (an int quotient by an int wire, rounded to nearest) times the same b: a - sign(a) (R - b + 1) / 2
+let qrel: map[str, (F, F, L.IV)] = map_new()
+fn _qprod(q: F, b: F) -> Option[F] {
+    return match map_get(qrel, _key(q)) {
+        Some(e) => {
+            let (a, b0, r) = e
+            if _key(b0) != _key(b) && _key(_assume(b, 1, INT_MAX)) != _key(b0) { return None }
+            # (R - b + 1 is even: |a| - qa b, exactly)
+            let h = L.fdiv_c(L.add(L.sub(r, _mat(b0)), L.constk(1)), 2)
+            let am = _mat(a)
+            let p = L.sub(L.absval(am), h)
+            if a.lo < _z() { p = L.select(L.ge(L.neg(am), 1), L.neg(p), p) }
+            Some(_fiv(p))
+        }
+        None => None
     }
 }
 
@@ -1338,6 +1730,7 @@ fn _clip_doms(doms: map[str, (int, int)], env: map[str, Val]) -> map[str, F] {
     let out: map[str, F] = map_new()
     for (nm, d) in map_items(doms) {
         let v = _vi(map_get_or(env, nm, VR(0)), SNil).f
+        if LINKED && _isc(v) == false && (v.lo < rational(d.0) || v.hi > rational(d.1)) { _narrow_linked(env, nm, v, d.0, d.1) }
         if _isc(v) == false && (v.lo < rational(d.0) || v.hi > rational(d.1)) {
             let y = v
             if y.hi > rational(d.1) { y = _fact(_fsub(y, _relu(_faddk(y, 0 - d.1))), y.lo, rational(d.1)) }
@@ -1376,6 +1769,47 @@ fn _merge_iv(mv: Val, av: Val, bv: Val) -> Val {
         _ => ()
     }
     return mv
+}
+
+# a branch narrows v (an int's form) to [lo, hi]: the env's other ints that are c v + k (the same terms, scaled), e.g.
+# a = d * sh before `if d < 0`, get the interval that follows (where the branch runs: their form is unchanged)
+let LINKED = true
+fn _narrow_linked(env: map[str, Val], nm: str, v: F, lo: int, hi: int) {
+    if len(v.t) == 0 { return () }
+    let l0 = big.bmax(v.lo, rational(lo))
+    let h0 = big.bmin(v.hi, rational(hi))
+    for (n2, x2) in map_items(env) {
+        if n2 != nm {
+            match x2 {
+                VI(a) => {
+                    let c = _fprop(a.f, v)
+                    if c != 0 {
+                        # a = c v + (a.k - c v.k)
+                        let off = rational(a.f.k - c * v.k)
+                        let p1 = l0 * rational(c) + off
+                        let p2 = h0 * rational(c) + off
+                        let nl = big.bmax(a.f.lo, big.bmin(p1, p2))
+                        let nh = big.bmin(a.f.hi, big.bmax(p1, p2))
+                        if nl <= nh && (nl > a.f.lo || nh < a.f.hi) { map_set(env, n2, VI(_v(_fact(a.f, nl, nh)))) }
+                    }
+                }
+                _ => ()
+            }
+        }
+    }
+}
+
+# c when a's terms are c times v's (one c for all), else 0
+fn _fprop(a: F, v: F) -> int {
+    if len(a.t) != len(v.t) || len(a.t) == 0 { return 0 }
+    let c = 0
+    for i in 0..len(a.t) {
+        if _wid(a.t[i].0) != _wid(v.t[i].0) { return 0 }
+        if v.t[i].1 == 0 || a.t[i].1 % v.t[i].1 != 0 { return 0 }
+        let ci = a.t[i].1 / v.t[i].1
+        if i == 0 { c = ci } else { if ci != c { return 0 } }
+    }
+    return c
 }
 
 fn _unnarrow(nr: map[str, F], env: map[str, Val], outer: map[str, Val]) {
@@ -1500,13 +1934,26 @@ fn _stmt(pr: Prog, fr: Frame, x: SX, st: St, depth: int) -> St {
         }
         stmt_splits = ssaved
         if _is_region(v) { _die(format("{}: a region can't be bound to another name", _at(x))) }
-        map_set(st.env, name, v)
+        _bindvar(st, name, v, x, k == "Assign")
         if _is_logic(pr, sexpr.field(x, 1), st.env, 0) { map_set(st.env, "%lg." + name, VI(_v(_k(1)))) }
         push(trace, (name, sexpr.field(x, 1)))
         return st
     }
     if k == "LetPat" {
-        _bind(sexpr.field(x, 0), _valr(pr, sexpr.field(x, 1), st.env, depth), st.env, x)
+        let env0 = map_new()
+        _bind(sexpr.field(x, 0), _valr(pr, sexpr.field(x, 1), st.env, depth), env0, x)
+        for (nm2, v2) in map_items(env0) { _bindvar(st, nm2, v2, x, false) }
+        return st
+    }
+    if k == "Func" {
+        # a nested function: a closure over this function's variables (its scope's cells, shared)
+        if len(dscopes) == 0 || map_has(dscopes[len(dscopes) - 1], "%scope") == false {
+            _die(format("{}: a nested function outside a function that has them", _at(x)))
+        }
+        push(closures, (x, dscopes[len(dscopes) - 1]))
+        let cv = VI(_v(_k(len(closures) - 1)))
+        map_set(st.env, "%fn." + sexpr.str_of(sexpr.field(x, 0)), cv)
+        map_set(dscopes[len(dscopes) - 1], "%fn." + sexpr.str_of(sexpr.field(x, 0)), cv)
         return st
     }
     if k == "Return" {
@@ -1804,7 +2251,22 @@ let while_nest = 0
 fn _for(pr: Prog, fr: Frame, x: SX, st: St, depth: int) -> St {
     let var = sexpr.str_of(sexpr.field(x, 0))
     let hi = sexpr.field(x, 2)
-    if sexpr.kind(hi) == "" { _die(format("{}: only `for i in lo..hi` with constant bounds", _at(x))) }
+    if sexpr.kind(hi) == "" {
+        # for x in a list: its elements in order (a list's length is known here)
+        let lv = _val(pr, sexpr.field(x, 1), st.env, depth)
+        if _is_list(lv) == false { _die(format("{}: only `for i in lo..hi` with constant bounds, or over a list", _at(x))) }
+        let items = _list_items(lv, x)
+        let names0 = map_keys(st.env)
+        let s0 = st
+        for it in items {
+            if s0.dead { return s0 }
+            let inner = St { env: _env_copy(s0.env), conj: s0.conj, dead: false, ex: s0.ex }
+            map_set(inner.env, var, _box(it))
+            let r = _block(pr, fr, sexpr.field(x, 3), inner, depth)
+            s0 = St { env: _outer(names0, r.env), conj: r.conj, dead: r.dead, ex: r.ex }
+        }
+        return s0
+    }
     let a = _expr(pr, sexpr.field(x, 1), st.env, depth).f
     let b = _expr(pr, hi, st.env, depth).f
     if _isc(a) == false || _isc(b) == false {
@@ -2107,7 +2569,7 @@ fn _ckey(pr: Prog, x: SX, env: map[str, Val]) -> str {
             None => {
                 if map_has(pr.glob, curmod + nm) || map_has(pr.glob, nm) {
                     push(parts, nm + "=g" + str(_glob(pr, nm, x)))
-                } else if _is_tfn(nm) || has(["cast", "rshr", "shl", "floordiv"], nm) {
+                } else if _is_tfn(nm) || has(["cast", "rshr", "shl", "floordiv"], nm) || _pure_fn(nm) {
                     ()
                 } else {
                     return ""
@@ -2150,7 +2612,7 @@ fn _pure(x: SX) -> logic {
         let c = sexpr.field(x, 0)
         if sexpr.kind(c) != "Name" { return false }
         let nm = sexpr.str_of(sexpr.field(c, 0))
-        if _is_tfn(nm) == false && has(["cast"], nm) == false { return false }
+        if _is_tfn(nm) == false && has(["cast"], nm) == false && _pure_fn(nm) == false { return false }
         for a in sexpr.items(sexpr.field(x, 1)) {
             if _pure(a) == false { return false }
         }
@@ -2236,6 +2698,11 @@ fn _valc(pr: Prog, x: SX, env: map[str, Val], depth: int) -> Val {
         }
         let tv = _val(pr, t, env, depth)
         if _is_tensor(tv) { return _tindex(_as_t(tv, x), _const_int(pr, sexpr.field(x, 1), env, depth, x), x) }
+        if _is_wide(tv) {
+            # an element of an int128 tensor whose value fits an int: as an int64 tensor first
+            let w = _wval(tv, x)
+            return _tindex(T { x: _wx(w, x), dt: "int64" }, _const_int(pr, sexpr.field(x, 1), env, depth, x), x)
+        }
         match tv {
             VP(items) => {
                 # a list value's element by a constant index
@@ -2287,6 +2754,16 @@ fn _valc(pr: Prog, x: SX, env: map[str, Val], depth: int) -> Val {
             }
         }
         if op == "&&" | op == "&" | op == "||" | op == "|" { return VI(_v(_logic(pr, x, op, env, depth))) }
+        if op == "==" || op == "!=" {
+            # strings known when compiling (literals, env("NAME")): a constant
+            let (k1, s1) = _ct_str(sexpr.field(x, 1))
+            let (k2, s2) = _ct_str(sexpr.field(x, 2))
+            if k1 && k2 {
+                let eqv = s1 == s2
+                if op == "!=" { eqv = eqv == false }
+                return VI(_v(_k(_b01(eqv))))
+            }
+        }
         if (op == "==" || op == "!=") && (sexpr.kind(sexpr.field(x, 1)) == "Index" || sexpr.kind(sexpr.field(x, 2)) == "Index") {
             # t[i] == '+' of a trit tensor: the trits as ints -1 / 0 / 1 compare the same
             let ix = sexpr.field(x, 1)
@@ -2341,10 +2818,38 @@ fn _valc(pr: Prog, x: SX, env: map[str, Val], depth: int) -> Val {
         }
         if op == "+" { return VI(_v(_fadd(a.f, b.f))) }
         if op == "-" { return VI(_v(_fsub(a.f, b.f))) }
-        if op == "*" { return VI(_v(_mul(a.f, b.f))) }
+        if op == "*" {
+            match _qprod(a.f, b.f) {
+                Some(qp) => { return VI(_v(qp)) }
+                None => ()
+            }
+            match _qprod(b.f, a.f) {
+                Some(qp) => { return VI(_v(qp)) }
+                None => ()
+            }
+            return VI(_v(_mul(a.f, b.f)))
+        }
         if op == "==" | op == "!=" | op == "<" | op == "<=" | op == ">" | op == ">=" { return VI(_v(_cmp(op, a.f, b.f))) }
         if op == "/" | op == "%" {
-            if _isc(b.f) == false { _die(format("{}: {} by a constant only", _at(x), op)) }
+            if _isc(b.f) == false {
+                # by an int wire b >= 1: a / b rounds to nearest, ties toward zero: sign(a) floor((2|a| + b - 1) / 2b)
+                let bf = b.f
+                if bf.lo < rational(1) {
+                    if bf.hi < rational(1) { _die(format("{}: {} by a value that is never >= 1", _at(x), op)) }
+                    bf = _assume(bf, 1, big.int_of(big.bmin(bf.hi, rational(INT_MAX))))   # (b <= 0: not supported, into dom)
+                }
+                let am = _mat(a.f)
+                let aa = L.absval(am)
+                let num = L.add(L.mulc(aa, 2), L.addk(_mat(bf), -1))
+                let (qa, rr) = L.udiv(num, L.mulc(_mat(bf), 2), -1)
+                let q = qa
+                if a.f.lo < _z() { q = L.select(L.ge(L.neg(am), 1), L.neg(qa), qa) }
+                let qf = _fiv(q)
+                # (q b = a - sign(a) (R - b + 1) / 2, R the remainder: a product of q by b needs no big gate)
+                map_set(qrel, _key(qf), (a.f, bf, rr))
+                if op == "/" { return VI(_v(qf)) }
+                return VI(_v(_fsub(a.f, _mul(qf, bf))))
+            }
             if _isc(a.f) {
                 if op == "/" { return VI(_v(_k(a.f.k / b.f.k))) }
                 return VI(_v(_k(a.f.k % b.f.k)))
@@ -2390,6 +2895,57 @@ fn _valc(pr: Prog, x: SX, env: map[str, Val], depth: int) -> Val {
             if map_has(m2, f) == false { map_set(m2, f, v) }
         }
         return VD(m2)
+    }
+    if k == "Match" {
+        # match on an int (or trit / logic): literal arms and a catch-all; a constant subject picks its arm, else the
+        # arms' values selected by the subject's equalities (the first that holds)
+        let sv = _expr(pr, sexpr.field(x, 0), env, depth).f
+        let arms = sexpr.items(sexpr.field(x, 1))
+        let conds: list[F] = []
+        let bodies: list[SX] = []
+        let catchall = -1
+        for ai in 0..len(arms) {
+            let arm = arms[ai]
+            let pat = sexpr.field(arm, 0)
+            if sexpr.kind(sexpr.field(arm, 2)) != "" { _die(format("{}: a match arm with a guard is not supported", _at(x))) }
+            let pk = sexpr.kind(pat)
+            # (literal patterns: ("int", n), ("trit", n), ("logic", v), ("wild"))
+            let tk = ""
+            let tv = 0
+            match pat {
+                STuple(xs) => {
+                    tk = sexpr.str_of(xs[0])
+                    if len(xs) > 1 { tv = sexpr.int_of(xs[1]) }
+                }
+                _ => ()
+            }
+            if tk == "wild" || (pk == "PVar" && sexpr.str_of(sexpr.field(pat, 0)) == "_") || pk == "PWild" {
+                catchall = ai
+                break
+            }
+            if tk == "" { _die(format("{}: a match pattern other than an int / trit / logic literal or _", _at(x))) }
+            if tk == "logic" {
+                if tv == 0 { _die(format("{}: a match on unknown", _at(x))) }
+                if tv < 0 { tv = 0 }
+            }
+            push(conds, _cmp("==", sv, _k(tv)))
+            push(bodies, sexpr.field(arm, 1))
+        }
+        if _isc(sv) {
+            for i in 0..len(conds) {
+                if _isc(conds[i]) && conds[i].k != 0 { return _valr(pr, bodies[i], env, depth) }
+            }
+            if catchall >= 0 { return _valr(pr, sexpr.field(arms[catchall], 1), env, depth) }
+            _die(format("{}: no match arm for the value {}", _at(x), sv.k))
+        }
+        if catchall < 0 { _die(format("{}: a match on a value without a catch-all arm", _at(x))) }
+        let out = _valr(pr, sexpr.field(arms[catchall], 1), env, depth)
+        let i = len(conds) - 1
+        while i >= 0 {
+            out = _sel_val(conds[i], _valr(pr, bodies[i], env, depth), out, _at(x))
+            i = i - 1
+        }
+        return out
     }
     if k == "Block" {
         let stmts = sexpr.items(sexpr.field(x, 0))
@@ -2460,6 +3016,7 @@ fn _valc(pr: Prog, x: SX, env: map[str, Val], depth: int) -> Val {
             if in_case && has(ELEMWISE, fname) { return _elem_shape(r) }
             return r
         }
+        if has(BUILTINS_M, fname) { return _mbuiltin(pr, fname, argx, env, depth, x) }
         if fname == "ints_zeros" && len(argx) == 1 {
             # a local ints array: a list of n int cells (shared, as tern's ints are)
             let n = _const_int(pr, argx[0], env, depth, x)
@@ -2473,6 +3030,10 @@ fn _valc(pr: Prog, x: SX, env: map[str, Val], depth: int) -> Val {
         }
         let args: list[Val] = []
         for a in argx { push(args, _valr(pr, a, env, depth)) }
+        match map_get(env, "%fn." + fname) {
+            Some(cv) => { return _call_closure(pr, _vi(cv, x).f.k, args, depth + 1) }
+            None => ()
+        }
         let r = _call(pr, fname, args, depth + 1)
         _apply_updates(argx, env)
         return r
@@ -2800,7 +3361,23 @@ fn _call(pr: Prog, name: str, args: list[Val], depth: int) -> Val {
     tdepth = tdepth + 1
     let af: map[str, int] = map_new()
     push(asg_stack, af)
+    let sc: map[str, Val] = map_new()
+    if _has_func(sexpr.field(f, 2)) {
+        # (a function with closures: its parameters and lets are variable cells)
+        map_set(sc, "%scope", VI(_v(_k(1))))
+        push(dscopes, sc)
+        let pst = St { env: env, conj: noconj, dead: false, ex: noconj }
+        for i in 0..len(params) {
+            let pn = sexpr.str_of(params[i])
+            let pv = map_get_or(env, pn, VR(0))
+            map_remove(env, pn)
+            _bindvar(pst, pn, pv, f, false)
+        }
+    } else {
+        push(dscopes, sc)
+    }
     let st = _block(pr, fr, sexpr.field(f, 2), St { env: env, conj: noconj, dead: false, ex: noconj }, depth)
+    pop(dscopes)
     let afin = pop(asg_stack)
     let ups: list[(int, Val)] = []
     for i in 0..len(params) {
@@ -2866,7 +3443,7 @@ fn _rv(r: Ret) -> V {
 # interval within 3 * 2^61 never does. A scalar operand is first cast to the dtype (saturated), except in the
 # comparisons, which compare exactly (tern/tensor.py).
 
-let TFNS = ["abs", "sign", "min", "max", "clamp", "floordiv", "rshr", "shl", "isqrt", "bitlen", "iexp", "lt", "le",
+let TFNS = ["scatter_add", "abs", "sign", "min", "max", "clamp", "floordiv", "rshr", "shl", "isqrt", "bitlen", "iexp", "lt", "le",
             "gt", "ge", "eq", "ne", "where", "cast", "tsum", "tmax", "tmin", "take", "rand32", "reshape", "transpose",
             "tensor", "zeros", "len", "contiguous", "tensor_of", "to_ints", "to_trits", "packed"]
 
@@ -3200,7 +3777,7 @@ fn _tcall(pr: Prog, name: str, argx: list[SX], env: map[str, Val], depth: int, a
             _ => ()
         }
         if _is_tensor(av) == false || len(_as_t(av, at).x.w.s) == 0 {
-            _die(format("{}: len of a non-tensor", _at(at)))
+            _die(format("{}: len of a non-tensor ({}, shape {})", _at(at), _vkind(av), _shape_of(av)))
             return VI(_v(_k(0)))
         }
         return VI(_v(_k(_as_t(av, at).x.w.s[0])))
@@ -3210,8 +3787,7 @@ fn _tcall(pr: Prog, name: str, argx: list[SX], env: map[str, Val], depth: int, a
         if _is_tensor(av) == false && _is_tensor(bv) == false {
             let a = _vi(av, at).f
             let b = _vi(bv, at).f
-            if name == "min" { return VI(_v(_hull(a, b, _fact(_fsub(a, _relu(_fsub(a, b))), big.bmin(a.lo, b.lo), big.bmin(a.hi, b.hi))))) }
-            return VI(_v(_fact(_fadd(b, _relu(_fsub(a, b))), big.bmax(a.lo, b.lo), big.bmax(a.hi, b.hi))))
+            return VI(_v(_iminmax(name == "min", a, b)))
         }
         let dt = _dt_of(av, bv)
         let a = _operand(av, dt, false, at)
@@ -3420,6 +3996,33 @@ fn _tcall(pr: Prog, name: str, argx: list[SX], env: map[str, Val], depth: int, a
         return VT(T { x: L.tp(t.x, perm), dt: t.dt })
     }
     if name == "take" { return VT(_ttake(t, _tval(pr, argx[1], env, depth, at), at)) }
+    if name == "scatter_add" {
+        # t with src's rows added at the rows idx (repeats add up): per row v, the sum of the src rows whose index
+        # is v (one-hot masks of the indices), exact in int64; the dtype's saturation once at the end
+        let idx = _tval(pr, argx[1], env, depth, at)
+        let src = _operand(_val(pr, argx[2], env, depth), t.dt, false, at)
+        let n = t.x.w.s[0]
+        let m = nd.size(idx.x.w.s)
+        if idx.x.lo < _z() || idx.x.hi > rational(n - 1) {
+            _die(format("{}: scatter_add's index interval [{}, {}] is not inside [0, {}]", _at(at), idx.x.lo, idx.x.hi, n - 1))
+        }
+        let rest: list[int] = []
+        for d in 1..len(t.x.w.s) { push(rest, t.x.w.s[d]) }
+        let ii = L.rs(idx.x, [m])
+        let sr2: list[int] = [m]
+        for d in rest { push(sr2, d) }
+        let srcm = L.rs(src, sr2)
+        let msh: list[int] = [m]
+        for _d in rest { push(msh, 1) }
+        let rows: list[L.IV] = []
+        for v in 0..n {
+            let row = L.rs(L.sl(t.x, 0, v, v + 1, 1), _cons1(rest))
+            let mk = L.rs(L.eq(ii, v), msh)
+            let contrib = L.sumax(L.mul(mk, srcm), 0)
+            push(rows, L.add(row, L.rs(contrib, _cons1(rest))))
+        }
+        return VT(_tsat(L.cat(rows, 0), t.dt))
+    }
     _die(format("{}: {} is not supported on tensors", _at(at), name))
     return av
 }
@@ -3676,6 +4279,18 @@ fn _udiv63(a: L.IV, b: L.IV) -> (L.IV, L.IV) {
 
 # floordiv(a, b) of tensors with b >= 1 and a of any sign: floor(a / b) = -ceil(|a| / b) for a < 0
 fn _tcall_floordiv_t(a: L.IV, b: L.IV, dt: str) -> Val {
+    let r0 = _tcall_floordiv_t1(a, b, dt)
+    let sh = nd.bshape(a.w.s, b.w.s)
+    match r0 {
+        VT(t) => {
+            if len(t.x.w.s) != len(sh) { return VT(T { x: L.bc(t.x, sh), dt: t.dt }) }  # (a divisor of one value)
+        }
+        _ => ()
+    }
+    return r0
+}
+
+fn _tcall_floordiv_t1(a: L.IV, b: L.IV, dt: str) -> Val {
     if a.lo >= _z() {
         let (q, r) = _udiv63(a, b)
         map_set(tquot, _wkey_iv(q), (_wkey_iv(a), _wkey_iv(b), r))
@@ -4059,12 +4674,12 @@ fn _case_hull(pr: Prog, node: SX, env: map[str, Val], depth: int, plo: rational,
     return (plo, phi)
 }
 
-# a wide tensor (|v| past 2^40) that leaves its function in a record: bounded by every split of the trace it
+# a wide tensor (|v| past 2^31) that leaves its function in a record: bounded by every split of the trace it
 # depends on (a split within each case too), intersected: a relation the function knows (e.g. the norm's
 # a = m 2^31 / (127 rms), m and rms both made from x) is lost once the value has left it
 fn _wide_hull(pr: Prog, e: SX, env: map[str, Val], depth: int, v: Val) -> Val {
     let (lo, hi) = _val_iv(v, SNil)
-    let w = big.pow2(40)
+    let w = big.pow2(WIDE_BITS)
     if hi <= w && lo >= _z() - w { return v }
     let r = _tight_splits(pr, e, env, depth, lo, hi)
     if r.ok == false || r.lo > r.hi || (r.lo == lo && r.hi == hi) { return v }
@@ -4328,8 +4943,10 @@ fn _try_split(pr: Prog, node: SX, env: map[str, Val], depth: int, si: int, sp: S
             jn = jn - 1
         }
     }
+    let vj0 = len(vjournal)
     for v in sp.lo..sp.hi + 1 {
         if cfail != "" { break }
+        _vundo(vj0)
         memo = map_new()
         bmemo = map_new()
         let nv: list[F] = []
@@ -4434,6 +5051,7 @@ fn _try_split(pr: Prog, node: SX, env: map[str, Val], depth: int, si: int, sp: S
         }
     }
     let why = cfail
+    _vundo(vj0)
     cframes = s_cframes
     vframes = s_vframes
     vfacts = s_vfacts
@@ -4593,6 +5211,15 @@ fn _back(pr: Prog, e: SX, lo: rational, hi: rational, envv: map[str, Val], start
 type VDef = { op: str, a: Val, b: Val, c: rational }
 
 let vdefs: map[str, VDef] = map_new()
+# (a case run's definitions hold only in that case, its values narrowed: undone after it, from this journal)
+let vjournal: list[(str, VDef)] = []
+
+fn _vundo(n: int) {
+    while len(vjournal) > n {
+        let (k2, d2) = pop(vjournal)
+        if d2.op == "%none" { map_remove(vdefs, k2) } else { map_set(vdefs, k2, d2) }
+    }
+}
 let vsq: map[str, Val] = map_new()                        # wires of a product b * b -> b
 let vfacts: map[str, (rational, rational)] = map_new()   # (case runs) wires -> the case's interval
 let vback_any = false                                     # (case runs) a fact was added
@@ -4648,7 +5275,8 @@ fn _constval(v: Val) -> (logic, rational) {
 
 fn _vdef_set(v: Val, op: str, a: Val, b: Val, c: rational) {
     let key = _vk(v)
-    if key == "" || _vk(a) == key { return () }
+    if key == "" || _vk(a) == key || _vk(b) == key { return () }       # (a value its own part: lo.tern dropped a 0)
+    if in_case { push(vjournal, (key, map_get_or(vdefs, key, VDef { op: "%none", a: VR(0), b: VR(0), c: _z() }))) }
     map_set(vdefs, key, VDef { op: op, a: a, b: b, c: c })
 }
 
@@ -4691,7 +5319,7 @@ fn _vdef_note(x: SX, fr: list[(int, int, Val)], v: Val) {
             let (cb, kcb) = _constval(vb)
             if cb && kcb > _z() { _vdef_set(v, "mulc", va, va, kcb) }
             if ca && kca > _z() { _vdef_set(v, "mulc", vb, vb, kca) }
-            if _is_tensor(va) && _vk(va) == _vk(vb) && _vk(v) != "" { map_set(vsq, _vk(v), va) }   # a square
+            if _is_tensor(va) && _vk(va) == _vk(vb) && _vk(v) != "" { _vdef_set(v, "sq", va, VR(0), _z()) }   # a square
         }
         return ()
     }
@@ -4701,13 +5329,11 @@ fn _vdef_note(x: SX, fr: list[(int, int, Val)], v: Val) {
     if f == "tsum" && len(as) == 1 {
         let (ot, vt) = _kid(fr, as[0])
         if ot == false { return () }
-        # the terms are b * b: the term's own definition (mulc / a product of one value with itself)
-        match map_get(vsq, _vk(vt)) {
-            Some(vb) => {
-                _vdef_set(v, "tsq", vt, vb, _z())
-                return ()
-            }
-            None => ()
+        # the terms are b * b: the term's own definition (a product of one value with itself)
+        let dq = map_get_or(vdefs, _vk(vt), VDef { op: "", a: VR(0), b: VR(0), c: _z() })
+        if dq.op == "sq" {
+            _vdef_set(v, "tsq", vt, dq.a, _z())
+            return ()
         }
         if _is_num(vt) == false { return () }
         let (tlo, _thi) = _val_iv(vt, SNil)
@@ -4842,6 +5468,9 @@ fn _vback(v: Val, lo: rational, hi: rational, d: int) {
         _vback(df.a, _z() - big.LIM, h, d + 1)
         let r = big.isqrt(big.bmax(h, _z()))
         _vback(df.b, _z() - r, r, d + 1)
+    } else if df.op == "sq" {
+        let r = big.isqrt(big.bmax(h, _z()))
+        _vback(df.a, _z() - r, r, d + 1)
     } else if df.op == "tsum" {
         _vback(df.a, _z() - big.LIM, h, d + 1)
     } else if df.op == "isqrt" {
@@ -5297,6 +5926,16 @@ type Tick = { regs: list[Reg], obs: list[(str, list[int])], ports: list[(list[in
               budget: int, rtype: str, wports: list[(int, str, str, str)] }
 
 fn _reset() {
+    qrel = map_new()
+    pure_fns = map_new()
+    fobs = []
+    nsaves = 0
+    nprints = 0
+    hdom = map_new()
+    mregs = []
+    vcells = map_new()
+    dscopes = []
+    closures = []
     heap = map_new()
     hver = map_new()
     hview = map_new()
@@ -5377,6 +6016,88 @@ fn _greg_out(regs: list[Reg]) {
 
 fn _reg_in(lo: int, hi: int) -> L.IV { return L.ivi(L.port([]), lo, hi) }
 
+# ---- the builtin model (load_imodel) as a record of heap cells -----------------------------------
+#
+# Its fields as the interpreter's imodel has them: n_heads, norm / rope / silu (ints), embed (the int8 rows and their
+# Q32 scales), layers (records of ints gains and BitLinears {w: trits, scale, shift, bits}). The trainer writes them
+# in place (packed views of the trits, put into the gains, iset_scale, iembed_put): each is a cell, and a write keeps
+# the field's declared domain (a value outside it counts into dom). Described by a file, a line per field:
+#   n_heads H | ints NAME N LO HI | cints NAME N PATH | embed V D ELO EHI | layer | lints NAME N LO HI |
+#   lin NAME OUT IN SLO SHI SHIFT BITS
+let hdom: map[int, (int, int)] = map_new()      # cells with a declared domain (writes assume it)
+let mregs: list[(str, int)] = []                 # (the field's register name, its heap cell)
+
+fn _mport(nm: str, s: list[int], lo: int, hi: int, dt: str, regs: list[Reg]) -> Val {
+    let x = L.ivi(L.port(s), lo, hi)
+    push(regs, Reg { name: nm, lo: lo, hi: hi, chk: 1, ins: _wires(x), outs: _none() })
+    let c = _hnew(VT(T { x: x, dt: dt }))
+    map_set(hdom, _hid(c), (lo, hi))
+    push(mregs, (nm, _hid(c)))
+    return c
+}
+
+fn _imodel(path: str, pn: str, regs: list[Reg]) -> Val {
+    let m: map[str, Val] = map_new()
+    let layers: list[Val] = []
+    let cur: map[str, Val] = map_new()
+    let inl = false
+    let li = -1
+    for line in split(read_file(path), "\n") {
+        let w = split(line, " ")
+        if len(w) == 0 || w[0] == "" { continue }
+        let k = w[0]
+        if k == "n_heads" {
+            map_set(m, "n_heads", VI(_v(_k(parse_int(w[1])))))
+        } else if k == "ints" {
+            map_set(m, w[1], _mport(format("{}.{}", pn, w[1]), [parse_int(w[2])], parse_int(w[3]), parse_int(w[4]), "int64", regs))
+        } else if k == "cints" {
+            let vals: list[int] = []
+            for t in split(replace(read_file(w[3]), "\n", " "), " ") {
+                if t != "" { push(vals, parse_int(t)) }
+            }
+            let d = ints_zeros(len(vals))
+            for j in 0..len(vals) { d[j] = vals[j] }
+            map_set(m, w[1], VT(T { x: L.const(nd.mk(d, [len(vals)])), dt: "int64" }))
+        } else if k == "embed" {
+            let V = parse_int(w[1])
+            let D = parse_int(w[2])
+            map_set(m, "%emb_a", _mport(pn + ".embed.q", [V * D], -127, 127, "int64", regs))
+            map_set(m, "%emb_b", _mport(pn + ".embed.scale", [V], parse_int(w[3]), parse_int(w[4]), "int64", regs))
+            map_set(m, "%emb_v", VI(_v(_k(V))))
+        } else if k == "layer" {
+            if li >= 0 { push(layers, VD(cur)) }
+            li = li + 1
+            cur = map_new()
+        } else if k == "lints" {
+            map_set(cur, w[1], _mport(format("{}.layers.{}.{}", pn, li, w[1]), [parse_int(w[2])], parse_int(w[3]),
+                                      parse_int(w[4]), "int64", regs))
+        } else if k == "lin" {
+            let b: map[str, Val] = map_new()
+            let o = parse_int(w[2])
+            let i = parse_int(w[3])
+            map_set(b, "w", _mport(format("{}.layers.{}.{}.codes", pn, li, w[1]), [o, i], -1, 1, "trit", regs))
+            let sl = parse_int(w[4])
+            let sh = parse_int(w[5])
+            let x = L.ivi(L.port([]), sl, sh)
+            let rn = format("{}.layers.{}.{}.scale", pn, li, w[1])
+            push(regs, Reg { name: rn, lo: sl, hi: sh, chk: 1, ins: _wires(x), outs: _none() })
+            let sc = _hnew(VI(_v(_fiv(x))))
+            map_set(vcells, _hid(sc), 1)                  # (a field the builtin's iset_scale writes: a cell)
+            map_set(hdom, _hid(sc), (sl, sh))
+            push(mregs, (rn, _hid(sc)))
+            map_set(b, "scale", sc)
+            map_set(b, "shift", VI(_v(_k(parse_int(w[6])))))
+            map_set(b, "bits", VI(_v(_k(parse_int(w[7])))))
+            map_set(cur, w[1], VD(b))
+        } else {
+            _die(format("{}: an unknown model description line: {}", path, line))
+        }
+    }
+    if li >= 0 { push(layers, VD(cur)) }
+    map_set(m, "layers", _hnew(VP(layers)))
+    return VD(m)
+}
+
 fn _wires(x: L.IV) -> list[int] {
     let out: list[int] = []
     for w in x.w.d { push(out, w) }
@@ -5402,6 +6123,14 @@ fn _params(f: SX, specs: list[Spec], regs: list[Reg], env: map[str, Val]) {
             map_set(env, nm, VI(_v(_fiv(x))))
         } else if sp.kind == 3 {
             map_set(env, nm, VI(_v(_k(sp.lo))))           # a compile-time constant
+        } else if sp.kind == 6 {
+            map_set(env, nm, _imodel(sp.dt, nm, regs))    # the builtin model as a record of cells
+        } else if sp.kind == 7 {
+            let xs: list[Val] = []                         # a constant list of ints
+            for v in sp.vals { push(xs, VI(_v(_k(v)))) }
+            map_set(env, nm, VP(xs))
+        } else if sp.kind == 8 {
+            map_set(env, nm, VP([]))                       # a string (a path or a message: no value here)
         } else if sp.kind == 5 {
             if len(sp.vals) != nd.size(sp.shape) { _die(format("parameter {}: {} values for shape {}", nm, len(sp.vals), sp.shape)) }
             let (dlo, dhi) = _drange(sp.dt)
@@ -5752,6 +6481,7 @@ fn build_fn(pr: Prog, name: str, specs: list[Spec]) -> Tick {
         _ => ()
     }
     let obs: list[(str, list[int])] = [("result", rw)]
+    for o in fobs { push(obs, o) }
     let none: list[(list[int], int, str)] = []
     let st: list[str] = []
     let nw: list[(int, str, str, str)] = []
@@ -5811,6 +6541,12 @@ fn _whi(sp: Spec) -> rational {
 fn spec(name: str, kind: int, dt: str, shape: list[int], lo: int, hi: int) -> Spec {
     let none: list[int] = []
     return Spec { name: name, kind: kind, dt: dt, shape: shape, lo: lo, hi: hi, vals: none }
+}
+
+# a constant list of ints parameter (e.g. a configuration)
+fn spec_l(name: str, vals: list[int]) -> Spec {
+    let none: list[int] = []
+    return Spec { name: name, kind: 7, dt: "", shape: none, lo: 0, hi: 0, vals: vals }
 }
 
 # a constant tensor parameter (its values known when compiling: a table, e.g. the SiLU table)

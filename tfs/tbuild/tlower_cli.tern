@@ -34,6 +34,20 @@ for i in 3..len(a) {
         let none: list[int] = []
         let k = parse_int(substr(v, 2, len(v)))
         push(spec, T.spec(kv[0], 3, "", none, k, k))
+    } else if starts_with(v, "IM:") {
+        # the builtin model, described by a file (tlower.tern _imodel)
+        let none: list[int] = []
+        push(spec, T.spec(kv[0], 6, substr(v, 3, len(v)), none, 0, 0))
+    } else if starts_with(v, "L:") {
+        # a constant list of ints
+        let vals: list[int] = []
+        for w in split(substr(v, 2, len(v)), ",") {
+            if w != "" { push(vals, parse_int(w)) }
+        }
+        push(spec, T.spec_l(kv[0], vals))
+    } else if v == "S" {
+        let none: list[int] = []
+        push(spec, T.spec(kv[0], 8, "", none, 0, 0))
     } else if starts_with(v, "C:") {
         # C:DTYPE:D0xD1..:PATH, the values (whitespace-separated ints) in PATH
         let p = split(v, ":")

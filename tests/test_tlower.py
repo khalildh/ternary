@@ -588,3 +588,21 @@ def test_params_records(name, tmp_path):
                    (harness.ROOT / 'tfs/tbuild/params_wrap.tern').read_text())
     p = X.compile_tick(src, name, PWRAPPED[name], tmp_path / 'out', fn=True)
     X.fn_lockstep(p, _draws(PWRAPPED[name], random.Random(name), n=12))
+
+
+HEAP = harness.ROOT / 'tfs' / 'tbuild' / 'prog_heap.tern'
+HEAP_CASES = {
+    'alias': [('x', T_('int64', [3], -1000, 1000)), ('k', (-50, 50))],
+    'branch': [('x', T_('int64', [3], -1000, 1000)), ('y', T_('int64', [3], -1000, 1000)), ('c', (-5, 5))],
+    'loops': [('n', (0, 1000))],
+    'closures': [('x', T_('int64', [3], -1000, 1000)), ('n', ('K', 4))],
+}
+
+
+@pytest.mark.parametrize('name', sorted(HEAP_CASES))
+def test_heap(name, tmp_path):
+    """tern's shared objects as heap cells (a write through any name, element or field is seen through all),
+    closures sharing their function's variables, while loops inside functions, match: equal to the interpreter"""
+    p = X.compile_tick(HEAP, name, HEAP_CASES[name], tmp_path, fn=True)
+    X.fn_lockstep(p, _draws(HEAP_CASES[name], random.Random(name)))
+

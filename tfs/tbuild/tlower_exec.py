@@ -30,6 +30,12 @@ def _param_arg(n, p):
         return f'{n}={p[0]}:{p[1]}:{p[2]}:{p[3]}'.replace('@:', '@')
     if p[0] == 'K':
         return f'{n}=K:{p[1]}'
+    if p[0] == 'IM':                                    # the builtin model: ('IM', description file)
+        return f'{n}=IM:{p[1]}'
+    if p[0] == 'L':                                     # a constant list of ints
+        return f'{n}=L:' + ','.join(str(int(x)) for x in p[1])
+    if p[0] == 'S':                                     # a string (a path)
+        return f'{n}=S'
     if p[0] == 'C':                                     # a constant tensor: ('C', dtype, shape, values)
         import hashlib
         vals = ' '.join(str(int(x)) for x in np.asarray(p[3]).reshape(-1))

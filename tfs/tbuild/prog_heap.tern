@@ -1,0 +1,57 @@
+# Small programs for tlower's heap (shared tensors, lists, int arrays), closures, while loops inside functions,
+# match and block expressions: each compiled in fn mode and run against the interpreter (tests/test_tlower.py).
+
+type Box = { t: list[tensor[int64, 1]], s: ints }
+
+# a write through one name is seen through every other: a list's element, a record's field, a parameter
+fn alias(x: tensor[int64, 1], k) {
+    let b = Box { t: [x * 2], s: ints_zeros(3) }
+    let a = b.t[0]
+    assign(a, a + k)
+    let s = b.s
+    s[1] = k + 5
+    bump(b, 3)
+    return (b.t[0], tensor_of(b.s), a)
+}
+
+fn bump(b: Box, d) {
+    let t = b.t[0]
+    assign(t, t * d)
+    b.s[2] = b.s[1] * d
+}
+
+# a name bound to different tensors on an if's two branches, then written through
+fn branch(x: tensor[int64, 1], y: tensor[int64, 1], c) {
+    let z = x
+    if c > 0 { z = y }
+    assign(z, z + 1)
+    return (x, y, z)
+}
+
+# a while inside a function (unrolled until the intervals end it), a match, a block expression
+fn loops(n) {
+    let v = n
+    let k = 0
+    while v > 0 {
+        v = bit_shr(v, 1)
+        k = k + 1
+    }
+    let m = match k % 4 { 0 => 10, 1 => 11, 2 => 12, _ => 13 }
+    return (k, m)
+}
+
+# closures over a function's variables: an assignment in one is seen by the others and the function
+fn closures(x: tensor[int64, 1], n) {
+    let total = 0
+    let acc = x * 0
+    fn add(v) {
+        total = total + v
+        assign(acc, acc + v)
+    }
+    fn twice(v) {
+        add(v)
+        add(v)
+    }
+    for i in 0..n { twice(i) }
+    return (total, acc)
+}
