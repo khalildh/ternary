@@ -360,12 +360,12 @@ fn main() {
             let ws = eff_all(md)
             let g = zero_grads(md)
             # the looped arm draws the number of passes per batch (at least the depth curriculum needs: k + 1)
-            let kmax = min(ktrain, 1 + (it * ktrain) / max(nsteps / 2, 1))
+            let kmax = min(ktrain, (it * (ktrain + 1)) / max(nsteps / 2, 1))
             let R = rtrain
             if arm == "loop" { R = rand_int(kmax + 1, rtrain + 2) }
             let n = kmax + 1 + rand_int(0, 2)
             let exs: list[Ex] = []
-            for bi in 0..B { push(exs, example_n(rand_int(1, kmax), n)) }
+            for bi in 0..B { push(exs, example_n(rand_int(min(1, kmax), kmax), n)) }
             let (loss, right) = run(md, ws, exs, R, g, true)
             adam_step(md, ad, g, 0.002, 1.0 / float(B))
             if (it + 1) % 250 == 0 {
@@ -376,7 +376,7 @@ fn main() {
                      (clock_ns() - t0) / 1000000000, seed))
         rand_seed(777000 + seed)
         let line = "accuracy by depth k (500 each):"
-        for k in [1, 2, 3, 4, 6, 8, 10] {
+        for k in [0, 1, 2, 3, 4, 6, 8] {
             if arm == "untied" {
                 line = line + format("  {}: {}", k, accuracy(md, k, rtrain, 500) / 5)
             } else {
