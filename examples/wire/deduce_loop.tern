@@ -539,7 +539,9 @@ fn cot_batch(n: int, B: int) -> list[Ex] {
     let s = rand_int(0, n - 1)
     if FIRST_ONLY[0] { s = 0 }
     if u < 35 { return cot_batch_j(n, B, 6 * s + 4, false) }
-    if u < 75 { return cot_batch_j(n, B, 6 * s, rand_int(0, 1) == 1) }
+    if u < 55 { return cot_batch_j(n, B, 6 * s, false) }
+    # the answer: a "yes" after step k + 1 (6 (k + 1), k >= 1) or a "no" after the chain's n steps (6 n)
+    if u < 75 { return cot_batch_j(n, B, 6 * rand_int(2, n), true) }
     if u < 90 { return cot_batch_j(n, B, 6 * s + 1, false) }
     return cot_batch_j(n, B, rand_int(0, 6 * n), false)
 }
@@ -646,8 +648,10 @@ fn cot_train(nsteps: int, seed: int, tern: logic, nmax: int) {
     let nn = [0, 0, 0, 0, 0, 0]
     for t in 0..60 {
         let n = rand_int(2, nmax)
-        let j = 6 * rand_int(0, n - 1) + [0, 1, 4, 2][rand_int(0, 3)]
-        let exs = cot_batch_j(n, 32, j, false)
+        let r4 = rand_int(0, 4)
+        let j = 6 * rand_int(0, n - 1) + [0, 1, 4, 2, 0][r4]
+        if r4 == 4 { j = 6 * rand_int(2, n) }
+        let exs = cot_batch_j(n, 32, j, r4 == 4)
         let preds: list[int] = []
         run_p(md, eff_all(md), exs, 2, zero_grads(md), false, preds)
         let jr = j - 6 * (j / 6)
