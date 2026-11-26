@@ -674,3 +674,13 @@ def test_hybrid_step(tmp_path):
     assert got == HL.interpreter(prog, [c[2] for c in cases], tmp_path.resolve())
     for (cfg, par, args), g in zip(cases, got):
         assert [HL.flat(w) for w in HL.reference(cfg, par, args)] == g
+
+
+@pytest.mark.skipif(not __import__('os').environ.get('TLOWER_SLOW'), reason='~5 min: TLOWER_SLOW=1')
+def test_hybrid_tick(tmp_path):
+    """the hybrid's training loop in the tick form (tfs/tbuild/hyb_wrap.tern htrain: the first step in the prologue,
+    one step per tick after it), 3 steps: every tick's model and rule states equal tern/intref_hybrid.py's Trainer
+    stepped as many times, the end state the interpreter's and the reference's"""
+    from tfs.tbuild import hyb_lockstep as HL
+    p = HL.compile_train(tmp_path, 3)
+    assert HL.tick_lockstep(p, 0, 3, tmp_path) == (3, [])

@@ -397,7 +397,16 @@ fn _reach_writes(pr: Prog, entry: str) {
 fn _reach_scan(pr: Prog, x: SX, todo: list[(str, str)]) {
     if sexpr.kind(x) == "SetIndex" && sexpr.kind(sexpr.field(x, 0)) == "Name" {
         let q = _garr_name(pr, sexpr.str_of(sexpr.field(sexpr.field(x, 0), 0)))
-        if q != "" { map_set(gwr, q, 1) }
+        if q != "" {
+            # (the elements written: by a constant index, or every one)
+            map_set(gwr, q, 1)
+            if _folds(pr, sexpr.field(x, 1)) {
+                let none: map[str, Val] = map_new()
+                map_set(gwr, format("{}#{}", q, _expr(pr, sexpr.field(x, 1), none, 0).f.k), 1)
+            } else {
+                map_set(gwr, q + "#*", 1)
+            }
+        }
     }
     if sexpr.kind(x) == "Call" {
         let c = sexpr.field(x, 0)
@@ -1142,6 +1151,7 @@ fn _hwrite(id: int, v: Val, cs: list[F], at: SX) {
 }
 
 # a reference bound in two branches' envs: one cell, or the select view of the two
+let hsel_at: map[int, str] = map_new()          # (where each select of two references was made: for messages)
 fn _hsel(c: F, a: int, b: int) -> Val {
     if a == b { return VH(a) }
     let va = _hget(a)
@@ -1151,6 +1161,7 @@ fn _hsel(c: F, a: int, b: int) -> Val {
     hnext = hnext + 1
     map_set(hview, id, HView { kind: "sel", base: a, b2: b, c: c, node: SNil, envs: map_new(), v1: _hver_of(a),
                                v2: _hver_of(b), cache: nv, kk: 0 })
+    map_set(hsel_at, id, stmt_at)
     return VH(id)
 }
 
@@ -3053,7 +3064,26 @@ fn _valc(pr: Prog, x: SX, env: map[str, Val], depth: int) -> Val {
             return VI(_v(cells[i]))
         }
         let tv = _val(pr, t, env, depth)
-        if _is_tensor(tv) { return _tindex(_as_t(tv, x), _const_int(pr, sexpr.field(x, 1), env, depth, x), x) }
+        if _is_tensor(tv) {
+            let ie = _expr(pr, sexpr.field(x, 1), env, depth).f
+            let tt = _as_t(tv, x)
+            if _isc(ie) == false && len(tt.x.w.s) >= 1 {
+                # a row by an index that is a wire: the one-hot sum of the rows it can be (one gate per element
+                # each); an index past the rows counts into dom (the interpreter stops there)
+                let n = tt.x.w.s[0]
+                let iv = _tassume(_mat(ie), _z(), rational(n - 1))
+                let terms: list[(L.IV, int)] = []
+                for e in L.onehot(iv) {
+                    let row = L.take(tt.x, 0, e.0)
+                    push(terms, (L.mul(row, L.bc(e.1, row.w.s)), 1))
+                }
+                let sm = L.lin(terms)
+                let r = L.iv(sm.w, big.bmin(tt.x.lo, _z()), big.bmax(tt.x.hi, _z()))
+                if len(tt.x.w.s) == 1 { return VI(_v(_fiv(r))) }
+                return VT(T { x: r, dt: tt.dt })
+            }
+            return _tindex(tt, _const_int(pr, sexpr.field(x, 1), env, depth, x), x)
+        }
         if _is_wide(tv) {
             # an element of an int128 tensor whose value fits an int: as an int64 tensor first
             let w = _wval(tv, x)
@@ -6965,6 +6995,10 @@ fn _gcells(pr: Prog, q: str) -> list[F] {
     }
     if in_case { _die(format("a case split over the global array {} is not supported", q)) }
     for i in 0..len(init) {
+        if map_has(gwr, q + "#*") == false && map_has(gwr, format("{}#{}", q, i)) == false {
+            push(cells, _k(init[i]))                   # (an element nothing writes: its initial value)
+            continue
+        }
         let x = _reg_in(0 - GDOM, GDOM)
         push(gregs, Reg { name: format("g.{}.{}", q, i), lo: 0 - GDOM, hi: GDOM, chk: 1, ins: _wires(x), outs: _none() })
         push(cells, _fiv(x))
@@ -7421,6 +7455,12 @@ fn _tuple_result(xs: list[Val]) -> (str, list[int]) {
     return ("tuple(" + join(ts, ",") + ")", ws)
 }
 
+fn _ints_list(d: ints) -> list[int] {
+    let o: list[int] = []
+    for x in d { push(o, x) }
+    return o
+}
+
 fn _strs(xs: list[int]) -> list[str] {
     let out: list[str] = []
     for x in xs { push(out, str(x)) }
@@ -7644,9 +7684,16 @@ fn _swalk(v: Val, path: str, out: list[StNode], seen: map[int, int]) {
                     _swalk(VH(hv.base), path, out, seen)
                     return ()
                 }
+                if hv.kind == "ix" {
+                    # (a view: its index map, then the cell it is of, the state)
+                    let idx = map_get_or(hidx, id, nd.arange(0, 0))
+                    push(out, StNode { path: path, kind: format("view {} {}", join(_strs(idx.s), "x"), join(_strs(_ints_list(idx.d)), ",")), cell: -1, val: VR(0), lo: _z(), hi: _z(), alias: -1 })
+                    _swalk(VH(hv.base), path + "%v", out, seen)
+                    return ()
+                }
                 if hv.kind == "sel" {
                     # (a reference chosen by a condition: at a pass's end, its value is the state)
-                    if swalk_start { _die(format("the loop's state {} is a select of two cells at the loop's entry", path)) }
+                    if swalk_start { _die(format("the loop's state {} is a select of two cells at the loop's entry (made at {}, its condition in [{}, {}])", path, map_get_or(hsel_at, id, "?"), hv.c.lo, hv.c.hi)) }
                     if map_has(seen, id) {
                         push(out, StNode { path: path, kind: "alias", cell: id, val: VR(0), lo: _z(), hi: _z(), alias: map_get_or(seen, id, 0) })
                         return ()
@@ -7682,6 +7729,57 @@ fn _swalk(v: Val, path: str, out: list[StNode], seen: map[int, int]) {
         VR(_) => { push(out, StNode { path: path, kind: "region", cell: -1, val: v, lo: _z(), hi: _z(), alias: -1 }) }
         VS(t) => { push(out, StNode { path: path, kind: "str " + t, cell: -1, val: v, lo: _z(), hi: _z(), alias: -1 }) }
         VC(c) => { push(out, StNode { path: path, kind: "wconst " + join(_strs(c.s), "x") + " " + _cw_text(c), cell: -1, val: v, lo: _z(), hi: _z(), alias: -1 }) }
+    }
+}
+
+fn _collapse_sel(v: Val, seen: map[int, int], bases: map[int, int]) -> Val {
+    return match v {
+        VH(id) => {
+            if map_has(hview, id) {
+                let hv = map_get_or(hview, id, HView { kind: "", base: 0, b2: 0, c: _k(0), node: SNil, envs: map_new(), v1: 0, v2: 0, cache: VR(0), kk: 0 })
+                if hv.kind == "sel" {
+                    map_set(bases, hv.base, 1)
+                    map_set(bases, hv.b2, 1)
+                    let nv = _collapse_sel(_hget(id), seen, bases)
+                    return _hnew(nv)
+                }
+                return v
+            }
+            if map_has(seen, id) { return v }
+            map_set(seen, id, 1)
+            map_set(heap, id, _collapse_sel(_hget(id), seen, bases))
+            v
+        }
+        VP(xs) => {
+            let o: list[Val] = []
+            for y in xs { push(o, _collapse_sel(y, seen, bases)) }
+            VP(o)
+        }
+        VD(m) => {
+            let o: map[str, Val] = map_new()
+            for (k2, y) in map_items(m) { map_set(o, k2, _collapse_sel(y, seen, bases)) }
+            VD(o)
+        }
+        _ => v
+    }
+}
+
+fn _reach_cells(v: Val, out: map[int, int]) {
+    match v {
+        VH(id) => {
+            if map_has(out, id) { return () }
+            map_set(out, id, 1)
+            if map_has(hview, id) {
+                let hv = map_get_or(hview, id, HView { kind: "", base: 0, b2: 0, c: _k(0), node: SNil, envs: map_new(), v1: 0, v2: 0, cache: VR(0), kk: 0 })
+                _reach_cells(VH(hv.base), out)
+                if hv.kind == "sel" { _reach_cells(VH(hv.b2), out) }
+                return ()
+            }
+            _reach_cells(_hget(id), out)
+        }
+        VP(xs) => { for y in xs { _reach_cells(y, out) } }
+        VD(m) => { for (_k2, y) in map_items(m) { _reach_cells(y, out) } }
+        _ => ()
     }
 }
 
@@ -7723,6 +7821,7 @@ fn _srebuild(v: Val, path: str, nl: map[str, Val], seen: map[int, int]) -> Val {
             if map_has(hview, id) {
                 let hv = map_get_or(hview, id, HView { kind: "", base: 0, b2: 0, c: _k(0), node: SNil, envs: map_new(), v1: 0, v2: 0, cache: VR(0), kk: 0 })
                 if hv.kind == "mink" || hv.kind == "maxk" { _srebuild(VH(hv.base), path, nl, seen) }
+                if hv.kind == "ix" { _srebuild(VH(hv.base), path + "%v", nl, seen) }
                 return v
             }
             if map_has(seen, id) { return v }
@@ -7832,6 +7931,16 @@ fn build_heap(pr: Prog, entry: str, specs: list[Spec], budget0: int) -> Tick {
     if st.dead { _die("the entry function returns before its while") }
     # the state: the walk of the loop-entry variables
     let roots = _sroots(st.env)
+    # (a select of two references at the entry, as a write after a check that panics leaves it: the selected value
+    # in a cell of its own, when neither reference is reached otherwise)
+    let cseen: map[int, int] = map_new()
+    let cbases: map[int, int] = map_new()
+    for r in roots { map_set(st.env, r, _collapse_sel(map_get_or(st.env, r, VR(-1)), cseen, cbases)) }
+    let reach: map[int, int] = map_new()
+    for r in roots { _reach_cells(map_get_or(st.env, r, VR(-1)), reach) }
+    for (b, _o) in map_items(cbases) {
+        if map_has(reach, b) { _die(format("the loop's state holds a select of two references one of which is also reached as itself (cell {})", b)) }
+    }
     swalk_start = true
     let nodes = _swalk_env(st.env, roots)
     swalk_start = false

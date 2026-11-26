@@ -24,6 +24,11 @@ fn hsetup(cv, E, Ee, ga, qkv, qkve, o, oe, gm, xy, xye, C, Ce, gf) {
     let gains = [HM.gain_of(ga, HM.rseed(0, HM.rule_k(c, "ga", 0))), HM.gain_of(gm, HM.rseed(0, HM.rule_k(c, "gm", 0))),
                  HM.gain_of(gf, HM.rseed(0, HM.rule_k(c, "gf", 0)))]
     let P = HM.params(mats, gains)
+    return (c, P, hctx(c))
+}
+
+# a step's context (its activations), the norms' units declared
+fn hctx(c: HM.Cfg) -> HM.Ctx {
     let X = HM.ctx(c, false)
     # the norms' units a (Q24): 2^31 m / (127 rms), m <= sqrt(D) rms g: under 2^31 for gains below 2^17 (D <= 2^12)
     for l in 0..c.NL {
@@ -31,7 +36,7 @@ fn hsetup(cv, E, Ee, ga, qkv, qkve, o, oe, gm, xy, xye, C, Ce, gf) {
         tl_domain(X.MA[l], 0, 2147483647)
     }
     tl_domain(X.FA, 0, 2147483647)
-    return (c, P, X)
+    return X
 }
 
 # the forward and loss only, and with the backward (the gradients): for the sizes per part
@@ -72,6 +77,51 @@ fn hstep(cv, E, Ee, ga, qkv, qkve, o, oe, gm, xy, xye, C, Ce, gf, tok, tgt, lr) 
     # (the loss, gmul, clips, then per matrix E, qkv, o, xy, C: P, e, momentum, the rule's r2 (hi, lo at 2^62), c, t; per gain ga, gm,
     # gf: g, momentum, r2, c, t)
     return (tsum(X.LOSS), r[0], r[1],
+            m0.P, m0.e, m0.M, hi62(m0.st.r2), lo62(m0.st.r2), m0.st.c, m0.st.t, m1.P, m1.e, m1.M, hi62(m1.st.r2), lo62(m1.st.r2), m1.st.c, m1.st.t,
+            m2.P, m2.e, m2.M, hi62(m2.st.r2), lo62(m2.st.r2), m2.st.c, m2.st.t, m3.P, m3.e, m3.M, hi62(m3.st.r2), lo62(m3.st.r2), m3.st.c, m3.st.t,
+            m4.P, m4.e, m4.M, hi62(m4.st.r2), lo62(m4.st.r2), m4.st.c, m4.st.t,
+            g0.g, g0.M, hi62(g0.st.r2), lo62(g0.st.r2), g0.st.c, g0.st.t, g1.g, g1.M, hi62(g1.st.r2), lo62(g1.st.r2), g1.st.c, g1.st.t,
+            g2.g, g2.M, hi62(g2.st.r2), lo62(g2.st.r2), g2.st.c, g2.st.t)
+}
+
+# steps training steps on the batches toks[t], tgts[t], the lr scheduled as the trainer's (warmup warm of total):
+# the loop is the tick form's pass, one step per tick (lr_at a closure: the function's variables are cells)
+fn htrain(cv, E, Ee, ga, qkv, qkve, o, oe, gm, xy, xye, C, Ce, gf, toks, tgts, steps, total, warm) {
+    let su = hsetup(cv, E, Ee, ga, qkv, qkve, o, oe, gm, xy, xye, C, Ce, gf)
+    let c = su.0
+    let P = su.1
+    let last = [0, 0, 0]
+    fn lr_at(s) { return HM.fdiv(HM.LR * HM.sched(s, total, warm), 65536) }
+    fn step(t) {
+        let tok = contiguous(toks[t])
+        let tgt = contiguous(tgts[t])
+        # (a fresh context per step: its buffers are written before they are read, so they are not state)
+        let X = hctx(c)
+        let Bw = HM.bwd_bufs(X)
+        HM.cpu_forward(X, P, tok, tgt)
+        HM.cpu_backward(X, P, Bw, tok, t + 1, 0)
+        let r = HM.cpu_update(X, P, lr_at(t), 1)
+        last[0] = tsum(X.LOSS)
+        last[1] = r[0]
+        last[2] = r[1]
+    }
+    # (the first step before the loop: the rule's first fold, c = 0 at t = 0 only, which the tick's intervals would
+    # not relate; the loop's steps one per tick)
+    step(0)
+    let t = 1
+    while t < steps {
+        step(t)
+        t = t + 1
+    }
+    let m0 = P.mats[0]
+    let m1 = P.mats[1]
+    let m2 = P.mats[2]
+    let m3 = P.mats[3]
+    let m4 = P.mats[4]
+    let g0 = P.gains[0]
+    let g1 = P.gains[1]
+    let g2 = P.gains[2]
+    return (last[0], last[1], last[2],
             m0.P, m0.e, m0.M, hi62(m0.st.r2), lo62(m0.st.r2), m0.st.c, m0.st.t, m1.P, m1.e, m1.M, hi62(m1.st.r2), lo62(m1.st.r2), m1.st.c, m1.st.t,
             m2.P, m2.e, m2.M, hi62(m2.st.r2), lo62(m2.st.r2), m2.st.c, m2.st.t, m3.P, m3.e, m3.M, hi62(m3.st.r2), lo62(m3.st.r2), m3.st.c, m3.st.t,
             m4.P, m4.e, m4.M, hi62(m4.st.r2), lo62(m4.st.r2), m4.st.c, m4.st.t,

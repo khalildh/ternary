@@ -912,6 +912,40 @@ for row scales up to 2^29.
 left, and such a form reads as 0 in the gates. A cancelled form is now its constant. No earlier result depended on
 it, since the digests and the earlier locksteps are unchanged by the fix.
 
+### The hybrid's training loop in the tick form
+
+`hyb_wrap.tern htrain` runs the steps over batches `toks[t]`, `tgts[t]`. The lr is scheduled as the trainer's.
+Each step is the same `cpu_forward`, `cpu_backward` and `cpu_update`, in a closure (`test_hybrid_tick`,
+`TLOWER_SLOW=1`).
+
+**3,539,660 gates per tick** at the tiny shape. Over 3 steps (seeds 0, 5, 9), after every tick, the model and
+rule state equal `Trainer` stepped as many times: every matrix's P, e, momentum, c and t; every gain's g,
+momentum, c and t. At the end, the returned state (with r2) equals the interpreter's htrain and the reference's.
+dom stays 0.
+
+How the step got into one tick:
+
+- **The first step runs in the prologue, the rest one per tick.** The rule's first step folds from c = 0, its
+  only step with t = 0. The tick's intervals don't relate c to t, so a uniform pass would see c ∈ [0, 2^32] and t
+  unknown together, and refuse the normalizer's division. The prologue's step runs with both as constants, and
+  every later pass has c ≥ 2^25 and t ≥ 1 by its domains.
+- **A fresh context per step.** `X` (the activations) and `Bw` are made inside the step, so they aren't state.
+  The trainer keeps one `X` across steps, but every buffer in it is written before it is read on the CPU path.
+  The lockstep against `Trainer` checks that this changes nothing.
+- **Declared state domains.** The row scales are in [1, 2^29) (the trainer stops at 2^29) and the gains in
+  [0, 2^17]. A value past either counts into dom. The row scales otherwise widen by a doubling step, which the
+  widening never closes.
+- **A reference chosen at the entry is collapsed.** `P.gains[i] = Gain { st: st, ..g }` after a check that
+  panics leaves a select of two references, valid where the check passed. It becomes the selected value in a cell
+  of its own. This is refused if either reference is also reached by itself.
+- **Views are state through their cell.** A view's index map is part of the walked structure; its cell carries
+  the values.
+- **A global array's elements are state only where written.** An element no reachable code writes keeps its
+  initial value, so `ETR[0] == 1` (trit E: off) stays a constant. Elements that are written are tracked by
+  constant index; an array written at a computed index is state whole.
+- **A row by an index that is a wire** (`toks[t]`) is the one-hot sum of the rows it can be. An index past the
+  rows counts into dom.
+
 ### The plan, updated
 
 | step | what | check |

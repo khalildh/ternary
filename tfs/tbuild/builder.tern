@@ -126,6 +126,7 @@ fn reset() {
 
 let CTX = [""]
 fn set_ctx(s) { CTX[0] = s }
+fn ctx() { return CTX[0] }
 fn _check64(r, what) {
     if r >= big.I64 || r < big.ZERO - big.I64 { panic(format("OverflowError: Constant {} overflow ({}; {})", what, r, CTX[0])) }
     return big.int_of(r)

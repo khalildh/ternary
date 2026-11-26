@@ -50,6 +50,135 @@ def compile_step(out, entry='hstep', cfg=None):
                           env=dict(os.environ, TERN_PATH='examples'))
 
 
+def train_params(steps, cfg=None):
+    """htrain's: hstep's model, then the batches (steps rows), the step count and the schedule"""
+    cfg = cfg or CFG
+    V, N = cfg[0], cfg[6] * cfg[7]
+    ps = [p for p in params(cfg) if p[0] not in ('tok', 'tgt', 'lr')]
+    return ps + [('toks', ('T', 'int64', [steps, N], 0, V - 1)), ('tgts', ('T', 'int64', [steps, N], 0, V - 1)),
+                 ('steps', ('K', steps)), ('total', ('K', STEPS)), ('warm', ('K', WARM))]
+
+
+def compile_train(out, steps, state_file=None):
+    """htrain in the tick form: one step per tick, budget steps + 1. The state's declared domains (a value past one
+    counts into dom): the row scales [1, 2^29) (the trainer stops at 2^29), the gains [0, 2^17] (the norms' units'
+    declaration rests on it)"""
+    if state_file is None:
+        state_file = Path(out) / 'state.doms'
+        Path(out).mkdir(parents=True, exist_ok=True)
+        # (the leaves under both names: the entry's parameters are the model's cells, the walk's first path)
+        lines = [f'P.mats[{i}].e 1 {E_MAX}' for i in range(len(MATS))]
+        lines += [f'{n}e 1 {E_MAX}' for n in ('E', 'qkv', 'o', 'xy', 'C')]
+        lines += [f'P.gains[{i}].g {GAIN[0]} {GAIN[1]}' for i in range(len(GAINS))]
+        lines += [f'{n} {GAIN[0]} {GAIN[1]}' for n in ('ga', 'gm', 'gf')]
+        state_file.write_text('\n'.join(lines) + '\n')
+    extra = [f'budget={steps + 1}', f'state={state_file}']
+    return X.compile_tick(WRAP, 'htrain', train_params(steps), Path(out) / 'htrain', fn=False, timeout=7200,
+                          env=dict(os.environ, TERN_PATH='examples'), extra=extra)
+
+
+# (the state registers of each tensor: the entry's parameters are the model's cells, reached first by their names)
+MREG = {'E': ('s.E', 's.Ee'), '0.qkv': ('s.P.mats[1].P', 's.P.mats[1].e'), '0.o': ('s.P.mats[2].P', 's.P.mats[2].e'),
+        '0.xy': ('s.P.mats[3].P', 's.P.mats[3].e'), '0.C': ('s.C', 's.Ce')}
+GREG = {'0.ga': 's.P.gains[0].g', '0.gm': 's.P.gains[1].g', 'gf': 's.P.gains[2].g'}   # (gain_of copies its vector)
+
+
+def train_case(seed, steps):
+    """case's model with steps random batches"""
+    cfg, par, args = case(seed)
+    V, N = CFG[0], CFG[6] * CFG[7]
+    rng = np.random.default_rng(seed + 1000)
+    w = rng.integers(0, V, size=(steps, N + 1))
+    targs = {k: v for k, v in args.items() if k not in ('tok', 'tgt', 'lr')}
+    targs['toks'], targs['tgts'] = w[:, :-1].astype(np.int64), w[:, 1:].astype(np.int64)
+    return cfg, par, targs
+
+
+def tick_lockstep(prog, seed, steps, out):
+    """htrain in the tick form: after every tick the model and the rule's states (P, e, momentum, c, t of every
+    matrix and gain) against Trainer stepped as many times (the first step is the prologue's, on the first tick),
+    and at the end the returned state against the interpreter's htrain"""
+    cfg, par, targs = train_case(seed, steps)
+    ex = X.TickExec(prog)
+    for k, v in targs.items():
+        if k not in ('steps', 'total', 'warm'):
+            ex.set_reg(k, v)
+    tr = IH.Trainer(cfg, {k: v.copy() for k, v in par.items()}, seed=0, steps=STEPS, warmup=WARM)
+    tr.step(targs['toks'][0], targs['tgts'][0])
+    done = 1
+    bad = []
+
+    def reg(n):
+        return np.asarray(ex.regs[ex.ri[n]:ex.ri[n] + ex.rsize[n]], np.int64)
+    for _tick in range(steps + 2):
+        o = ex.tick()
+        assert not ex.faults.any(), dict(zip(X.FAULTS, ex.faults.tolist()))
+        if o['go'] == 1:
+            tr.step(targs['toks'][done], targs['tgts'][done])
+            done += 1
+            st = tr.state()
+            for i, n in enumerate(MATS):
+                pr, er = MREG[n]
+                for nm, got, want in [('P', reg(pr), st[n]), ('e', reg(er), st[n + '.e']),
+                                      ('M', reg(f's.P.mats[{i}].M'), st[n + '.m']),
+                                      ('c t', np.concatenate([reg(f's.P.mats[{i}].st.c'), reg(f's.P.mats[{i}].st.t')]),
+                                       st[n + '.ct'])]:
+                    if not np.array_equal(got.reshape(-1), np.asarray(want, np.int64).reshape(-1)):
+                        bad.append(f'step {done}: {n} {nm}')
+            for i, n in enumerate(GAINS):
+                for nm, got, want in [('g', reg(GREG[n]), st[n]), ('M', reg(f's.P.gains[{i}].M'), st[n + '.m']),
+                                      ('c t', np.concatenate([reg(f's.P.gains[{i}].st.c'), reg(f's.P.gains[{i}].st.t')]),
+                                       st[n + '.ct'])]:
+                    if not np.array_equal(got.reshape(-1), np.asarray(want, np.int64).reshape(-1)):
+                        bad.append(f'step {done}: {n} {nm}')
+        if o['done'] == 1:
+            if int(ex.regs[ex.ri['dom']]) != 0:
+                bad.append(f'dom {int(ex.regs[ex.ri["dom"]])}')
+            cells = np.asarray(o['result'], np.int64).reshape(-1).tolist()
+            got, at = [], 0
+            for e in X._split_top(prog['rtype'][0]):
+                n = X._cells(e)
+                got.append(cells[at:at + n])
+                at += n
+            want = interpreter_train(prog, targs, Path(out).resolve())
+            if got != want:
+                bad.append('end: the returned state differs from the interpreter\'s')
+            ref = reference_state(tr)
+            if [flat(w) for w in ref] != got[3:]:
+                bad.append('end: the returned state differs from the reference')
+            return done, bad
+    bad.append('no done tick')
+    return done, bad
+
+
+def reference_state(tr):
+    s = tr.state()
+    out = []
+    for n in MATS + GAINS:
+        c, t = (int(x) for x in s[n + '.ct'])
+        out += [s[n]] + ([s[n + '.e']] if n in MATS else []) + [s[n + '.m'], s[n + '.r2hi'], s[n + '.r2lo'], c, t]
+    return out
+
+
+def interpreter_train(prog, targs, d):
+    """htrain in the interpreter: its tuple's elements, flat"""
+    kinds = [e.split(';')[0] for e in X._split_top(prog['rtype'][0])]
+    call = ', '.join(X._tern_value(n, p, targs.get(n)) for n, p in prog['params'])
+    src = f'import hyb_wrap as W\nlet r = W.htrain({call})\n'
+    for i, kd in enumerate(kinds):
+        src += f'print("=I {i}", r.{i})\n' if kd == 'int' else f'save_tensor("{d}/t_{i}.npy", r.{i})\n'
+    f = Path(d) / 'drive_train.tern'
+    f.write_text(src)
+    env = dict(os.environ, TERN_PATH=os.pathsep.join([str(WRAP.parent), str(ROOT / 'examples')]))
+    r = subprocess.run([sys.executable, '-m', 'tern', str(f)], cwd=ROOT, capture_output=True, text=True, timeout=7200,
+                       env=env)
+    if r.returncode:
+        raise RuntimeError(f'interpreter failed:\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}')
+    ints = {int(ln.split()[1]): int(ln.split()[2]) for ln in r.stdout.splitlines() if ln.startswith('=I ')}
+    return [[ints[i]] if kd == 'int' else np.load(f'{d}/t_{i}.npy').astype(np.int64).reshape(-1).tolist()
+            for i, kd in enumerate(kinds)]
+
+
 def case(seed):
     """Random float parameters (tests/test_hybrid_int.py make_dir's), their integers (IH.from_float), a batch."""
     V, D, NL, H, F, KVQ, B, T = CFG

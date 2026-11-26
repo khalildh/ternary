@@ -21,7 +21,7 @@ fn R(n) {
 
 fn iv(w, lo, hi) {
     if lo > hi { panic(format("ValueError: empty interval {} > {}", lo, hi)) }
-    if lo < Z - big.LIM || hi > big.LIM { panic(format("OverflowError: interval [{}, {}] beyond 2^62", lo, hi)) }
+    if lo < Z - big.LIM || hi > big.LIM { panic(format("OverflowError: interval [{}, {}] beyond 2^62 ({})", lo, hi, B.ctx())) }
     return IV { w: w, lo: lo, hi: hi }
 }
 
