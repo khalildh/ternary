@@ -2838,6 +2838,23 @@ fn head_dw(X: Ctx, E: Mat, st: H2Step, seed, ctr) {
     let q0 = floordiv(abs(u2) * 127, Mr)
     let r = rand32_at(col(range_t(X.N)) * c.V + st.idx, seed, ctr)
     let q = sign(u2) * where(lt(r * Mr, shl(abs(u2) * 127 - q0 * Mr, 32)), q0 + 1, q0)
+    if env("TERN_H2_LOW_MEMORY") == "1" {
+        # Each vocabulary row belongs to one group. Compute its integer sum
+        # from that group's examples, then store the same converted gradient.
+        # No V-by-D int64 scatter or conversion temporaries are needed.
+        assign(E.G, 0)
+        for k in 0..P {
+            let ord = st.order[st.cuts[k]..st.cuts[k + 1]]
+            let G = transpose(take(q, ord)) @ cast(take(X.FQ, ord), "int64")
+            let s = col(KS[k] + (20 - 24 - 24))
+            let z = G * col(MS[k])
+            let zs = where(ge(s, 0), shl(clamp(z, -1125899906842624, 1125899906842624), max(s, 0)), rshr(z, max(-s, 0)))
+            let out = cast(clampc(rdiv127(zs), HI32, 2), "int32")
+            let ids = members()[st.gs[k]]
+            for j in 0..S { assign(E.G[ids[j]], out[j]) }
+        }
+        return ()
+    }
     let G = scatter_wadd(zeros("int64", [c.V, c.D]), st.idx, q, cast(X.FQ, "int64"))
     let KV = zeros("int64", [c.V])
     let MV = zeros("int64", [c.V]) + 1
@@ -3274,6 +3291,20 @@ fn lin_dw(dY: tensor[int32, 2], a: tensor[int64, 1], X8, A, M: Mat, seed, ctr, s
     let G = transpose(q) @ X8
     let Mc = Mx
     if sqd > 0 { Mc = floordiv(Mx * sqd + 8192, 16384) }
+    if env("TERN_H2_LOW_MEMORY") == "1" {
+        # Convert a few output rows at a time. The full exact product stays G;
+        # its rescaling does not need several equally large int64 copies.
+        let start = 0
+        while start < shape(G)[0] {
+            let end = min(start + 32, shape(G)[0])
+            let s = col(k[start..end] + (20 - A - 24))
+            let z = G[start..end] * col(Mc[start..end])
+            let zs = where(ge(s, 0), shl(clamp(z, -1125899906842624, 1125899906842624), max(s, 0)), rshr(z, max(-s, 0)))
+            assign(M.G[start..end], cast(clampc(rdiv127(zs), HI32, 2), "int32"))
+            start = end
+        }
+        return ()
+    }
     let s = col(k + (20 - A - 24))
     let z = G * col(Mc)
     let zs = where(ge(s, 0), shl(clamp(z, -1125899906842624, 1125899906842624), max(s, 0)), rshr(z, max(-s, 0)))
@@ -3512,7 +3543,22 @@ fn cpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
         l = l - 1
     }
     for g in P.gains { assign(g.G, cast(satc(g.G), "int64")) }
-    if fr {
+    if fr & env("TERN_H2_LOW_MEMORY") == "1" {
+        # Preserve scatter_add's order and single rounding after summing every
+        # occurrence. Only input-token rows need an embedding contribution.
+        let seen = ints_zeros(c.V)
+        for i in 0..X.N {
+            let id = tok[i]
+            if seen[id] == 0 {
+                seen[id] = 1
+                let sum = zeros("int64", [c.D])
+                for j in 0..X.N {
+                    if tok[j] == id { sum = sum + cast(Bw.DX[j], "int64") }
+                }
+                assign(E.G[id], satc(cast(E.G[id], "int64") + rshr(sum, 4)))
+            }
+        }
+    } else if fr {
         assign(E.G, satc(cast(E.G, "int64") + rshr(scatter_add(zeros("int64", [c.V, c.D]), tok, cast(Bw.DX, "int64")), 4)))
     }
     # the projector: dx0 through x0 = embed + lin(F8, FA, proj) (the PRNG site after the head's)
@@ -3758,20 +3804,33 @@ fn efrac(v, lr) {
 # e -= sign(sum_c G t) rshr(e es, 24) (the trits before the step), at least 1
 fn etrit_step(X: Ctx, P: Params, lr, gmul) {
     let m = P.mats[0]
-    let g = cast(m.G, "int64")
-    if gmul != 65536 { g = rshr(g * gmul, 16) }
     let es = efrac(ETR[4], lr)
     let gr = zeros("int64", [0])
-    if es > 0 { gr = tsum(g * cast(m.W, "int64")) }
+    if es > 0 { gr = tsum(rshr(cast(m.G, "int64") * gmul, 16) * cast(m.W, "int64")) }
     if ETR[7] == 1 {                                  # (the GPU stepped E: its trits from the int8 copy)
         EPT[0] = cast(m.W, "ptrit")
         ETR[7] = 0
     }
     let W = EPT[0]
     if len(X.H2B) > 0 { X.H2B[0].cur[0] = 0 }         # (E's members-order copies: eperm again)
-    let fl = U.update(W, ETS[0], g, efrac(ETR[1], lr), efrac(ETR[2], lr))
-    assign(m.W, cast(W, "int8"))
-    assign(m.P, cast(shl(cast(m.W, "int64"), 8), "int16"))
+    if env("TERN_H2_LOW_MEMORY") == "1" {
+        let fl = U.update_scaled32(W, ETS[0], m.G, efrac(ETR[1], lr), efrac(ETR[2], lr), gmul)
+    } else {
+        let g = cast(m.G, "int64")
+        if gmul != 65536 { g = rshr(g * gmul, 16) }
+        let fl = U.update(W, ETS[0], g, efrac(ETR[1], lr), efrac(ETR[2], lr))
+    }
+    if env("TERN_H2_LOW_MEMORY") == "1" {
+        let written = fused {
+            let w = cast(W, "int8")
+            assign(m.W, w)
+            assign(m.P, cast(shl(cast(w, "int64"), 8), "int16"))
+            ()
+        }
+    } else {
+        assign(m.W, cast(W, "int8"))
+        assign(m.P, cast(shl(cast(m.W, "int64"), 8), "int16"))
+    }
     if es > 0 {
         assign(m.e, max(m.e - sign(gr) * rshr(m.e * es, 24), 1))
         if tmax(m.e) >= E_MAX { panic("E: a row scale reached 2^29") }

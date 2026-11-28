@@ -19,6 +19,7 @@ import hashlib
 import json
 import sys
 import threading
+import uuid
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -66,11 +67,15 @@ def main():
     ap.add_argument("--gpu-batch-mb", type=int, default=0)
     ap.add_argument("--gpu-pool-mb", type=int, default=0)
     ap.add_argument("--low-memory", action="store_true", help="Reuse gathered-head halves and gradient storage")
+    ap.add_argument("--portable", action="store_true", help="Tensor trainer with WebGPU integer matmuls, no subgroup kernels")
+    ap.add_argument("--no-subgroups", action="store_true", help="Do not request WebGPU subgroups (device qualification)")
+    ap.add_argument("--max-buffer-mb", type=int, default=0, help="Cap requested WebGPU buffer limits")
+    ap.add_argument("--reports", type=Path, help="Accept explicitly started phone qualification receipts")
     a = ap.parse_args()
     build, state, job = Path(a.build), Path(a.state), Path(a.job)
     js = next(build.glob("*.js"))   # (the build's script, and its .wasm under the name the script asks for)
-    routes = {"/": Path(__file__).parent / "index.html", "/hit.js": js, "/" + js.stem + ".wasm": js.with_suffix(".wasm")}
-    for name in ("opfs_check.html", "opfs_worker.js", "opfs.js"):
+    routes = {"/": Path(__file__).parent / ("mobile_training_check.html" if a.portable else "index.html"), "/hit.js": js, "/" + js.stem + ".wasm": js.with_suffix(".wasm")}
+    for name in ("opfs_check.html", "opfs_worker.js", "opfs.js", "mobile_training_check.html"):
         routes["/" + name] = Path(__file__).parent / name
     files = []
     for p in sorted(state.iterdir()):
@@ -95,6 +100,9 @@ def main():
     if a.ref:
         ref = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(Path(a.ref).iterdir()) if p.is_file()}
     env = {"TERN_DEVICE": "gpu", "TERN_THREADS": "2"}
+    if a.portable: env["TERN_DEVICE"] = "cpu"  # WASM tensor matmuls independently route to initialized WebGPU.
+    if a.no_subgroups: env["TERN_WEBGPU_SUBGROUPS"] = "0"
+    if a.max_buffer_mb: env["TERN_WEBGPU_MAX_BUFFER_MB"] = str(a.max_buffer_mb)
     if a.low_memory: env["TERN_H2_LOW_MEMORY"] = "1"
     if a.gc_max_mb:
         env.update(TERN_GC_MAX_MB=str(a.gc_max_mb), TERN_GC_GROWTH="2", TERN_GC_STATS="1")
@@ -102,12 +110,38 @@ def main():
     if a.gpu_pool_mb: env["TERN_GPU_POOL_MB"] = str(a.gpu_pool_mb)
     if a.resident:
         env["TERN_GPU_RESIDENT"] = "1"
-    manifest = json.dumps({"files": files, "args": args, "env": env, "out": f"/run/step_{s:05d}", "ref": ref,
+    input_bytes = sum(routes['/' + url].stat().st_size for _, url in files)
+    manifest = json.dumps({"files": files, "inputBytes": input_bytes, "args": args, "env": env, "out": f"/run/step_{s:05d}", "ref": ref,
                            "steps": s, "seq": a.seq}).encode()
     print("generating the kernels' WGSL ...", flush=True)
     kernels = wgsl().encode()
 
     class H(SimpleHTTPRequestHandler):
+        def do_POST(self):
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                n = 0
+            if self.path != "/report" or not a.reports or not 0 < n <= 262144 or self.headers.get("Transfer-Encoding"):
+                self.send_error(400)
+                return
+            self.connection.settimeout(15)
+            try:
+                result = json.loads(self.rfile.read(n))
+                if not isinstance(result, dict): raise ValueError("object required")
+            except (ValueError, OSError):
+                self.send_error(400)
+                return
+            a.reports.mkdir(parents=True, exist_ok=True)
+            receipt = uuid.uuid4().hex
+            (a.reports / (receipt + ".json")).write_text(json.dumps(result, indent=2))
+            body = json.dumps({"receipt": receipt}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         def do_GET(self):
             path = self.path.split("?")[0]
             if path == "/manifest.json":
@@ -124,6 +158,7 @@ def main():
             self.send_response(200)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
             self.send_header("Cross-Origin-Opener-Policy", "same-origin")  # (cross-origin isolated: the threads)
             self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
             self.end_headers()

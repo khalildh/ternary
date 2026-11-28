@@ -102,7 +102,58 @@ reports the browser version, cross-origin isolation, GPU limits/subgroups, exact
 GPU self-test and repeated Asyncify returns. It downloads no model. Receipts from
 a desktop are not evidence about an iPhone.
 
-The iPhone OS/browser version and full-model memory behavior remain unverified.
+The real iPhone basic probe passed (receipt `a5f422b00a8049cdb3ee0af45cf2404d`):
+GPU self-test and memory32/Asyncify work, JSPI and subgroups are absent, and
+the storage-buffer limit is 1 GiB. Full-model phone memory behavior remains unverified.
 The current public campaign has not been repinned to this build. Mobile launch
 still needs device evidence, a fitting memory profile, production storage/cleanup,
 and a complete protected-donation/replay/promotion cycle with the new artifact pins.
+
+
+## Portable path for the observed phone capabilities
+
+`--portable --no-subgroups --max-buffer-mb 1024 --low-memory` selects the
+Tern tensor trainer (`TERN_DEVICE=cpu`) while its large integer matrix products
+still execute through the initialized WebGPU tensor bridge. It does not use the
+explicit subgroup-dependent training kernels. Other calculations run in WASM on
+CPU. The feature restriction is applied at `requestDevice`, not just hidden in
+reporting.
+
+The full M5c one-step run on the Mac passed with these restrictions:
+
+| Measurement | Portable result |
+|---|---:|
+| Saved files matching raw native reference | 435 / 435 |
+| Training / validation loss | 3.250449209502249 / 2.0461861746651784 |
+| Actual GPU matrix products after initialization | 298 |
+| Explicit subgroup training kernel dispatches | 0 |
+| Trainer call including load, validation and save | 13.78 s |
+| Matrix-product GPU buffer peak (including readback) | 82,930,720 bytes |
+| WebAssembly buffer length | 4,189,454,336 bytes |
+| Tern heap | 3584 MiB |
+
+The [portable receipt](verification/m5c_webgpu_portable_20261128.json) includes build
+hashes, the phone probe, and reference provenance. This is not phone emulation:
+the Mac still has its own CPU, GPU and RAM. The guard's minimum system free-memory
+reading was 43%; its process-group RSS misses browser subprocesses, so it is not
+a total memory measurement.
+
+The opt-in low-memory CPU path computes gathered-head gradients group by group,
+sums input-embedding gradients only for encountered token rows, rescales linear
+weight gradients in 32-row groups, scales int32 gradients inside the fused trit
+update, and refreshes embedding copies directly in their destination buffers.
+Momentum temporaries also use 32-row groups while retaining the original whole
+matrix hash stream. Tests compare rounding, state, random streams, lazy rows,
+both momentum rules and row-boundary behavior against the original path.
+A 3072 MiB heap still exhausted during optimization; this is recorded as a failure,
+not qualified as a smaller-memory build.
+
+Build as above with a 3584 MiB Tern heap and add the portable flags to the server
+command. Optionally add `--reports build/phone-receipts` to accept diagnostic
+receipts. `/mobile_training_check.html` (also `/` in portable mode) requires an
+explicit click before downloading roughly 1.1 GB. It needs roughly 2.4 GB of free
+browser storage, has stop/cleanup controls and a ten-minute timeout, and reports
+all-file parity plus actual GPU work. Receipt contents are diagnostic client
+reports, not trusted campaign donations. It does not change the live campaign.
+The public volunteer launch still requires a successful full phone test followed
+by the protected donation/replay/promotion qualification.
