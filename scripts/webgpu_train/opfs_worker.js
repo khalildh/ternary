@@ -80,7 +80,7 @@ onmessage=async event=>{
    const mm=mod.ternGPU.mm;
    mod.ternGPU.mm=async(...args)=>{
     const value=await mm(...args),done=mod.ternGPU.calls-beforeMM;
-    if(done%64===0)await phase('trainer','Completed '+done+' GPU matrix multiplications.');
+    if(value===1&&done%16===0)await phase('trainer','Completed '+done+' GPU matrix multiplications.');
     return value;
    };
   }

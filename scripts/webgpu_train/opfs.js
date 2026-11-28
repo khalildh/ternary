@@ -16,8 +16,15 @@ self.TernStorageFile = (() => {
       const n=Math.min(staging.length,length-done);
       const view=writable?staging.subarray(0,n):new Uint8Array(reader.readAsArrayBuffer(source.slice(position+done,position+done+n)));
       const got=writable?source.read(view,{at:position+done}):view.length;
-      if(!got)break;
-      buffer.set(view.subarray(0,got),offset+done);done+=got;
+      try {
+        if(!got)break;
+        buffer.set(view.subarray(0,got),offset+done);done+=got;
+      } finally {
+        // FileReaderSync owns a fresh buffer per chunk. Release its backing
+        // store now, rather than waiting for JS GC during synchronous WASM.
+        // Never detach the reusable staging buffer or the WASM destination.
+        if(!writable&&typeof view.buffer.transfer==='function')view.buffer.transfer(0);
+      }
     }
     return done;
   };
