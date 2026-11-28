@@ -4,6 +4,20 @@ from tern import wasm
 from test_wasm import memory_index_bits
 
 
+def test_optional_unthreaded_flags(monkeypatch):
+    monkeypatch.setenv("TERN_WASM_PTHREADS", "0")
+    monkeypatch.setattr(wasm, "simd_lowers", lambda: True)
+    for bits in (32, 64):
+        assert "-pthread" not in wasm.compile_flags(bits)
+        assert not any("PTHREAD" in f or f == "-pthread" for f in wasm.link_flags(bits))
+    monkeypatch.setenv("TERN_WASM_PTHREADS", "1")
+    assert "-pthread" in wasm.compile_flags(32)
+    assert "-sPTHREAD_POOL_SIZE=8" in wasm.link_flags(32)
+    monkeypatch.setenv("TERN_WASM_PTHREADS", "invalid")
+    with pytest.raises(ValueError, match="TERN_WASM_PTHREADS"):
+        wasm.compile_flags(32)
+
+
 def test_asyncify_memory32_flags(monkeypatch):
     monkeypatch.setenv("TERN_WASM_ASYNC", "asyncify")
     monkeypatch.setenv("TERN_WASM_MAX_MB", "4096")
@@ -29,7 +43,9 @@ def test_legacy_defaults_and_invalid_mode(monkeypatch):
 
 
 @pytest.mark.skipif(wasm.available() is not None, reason="requires Emscripten/SIMDe/Node")
-def test_memory32_repeated_async_returns(monkeypatch, tmp_path):
+@pytest.mark.parametrize("pthreads", ["0", "1"])
+def test_memory32_repeated_async_returns(monkeypatch, tmp_path, pthreads):
+    monkeypatch.setenv("TERN_WASM_PTHREADS", pthreads)
     monkeypatch.setenv("TERN_WASM_ASYNC", "asyncify")
     monkeypatch.setenv("TERN_WASM_HEAP_MB", "256")
     js = wasm.link(["tests/wasm_async_smoke.c"], tmp_path / "probe.js", bits=32)

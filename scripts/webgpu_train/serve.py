@@ -59,6 +59,7 @@ def main():
     ap.add_argument("--steps", type=int, default=16)
     ap.add_argument("--seq", type=int, default=256)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--threads", type=int, default=2, help="TERN_THREADS; use 1 for a build without pthreads")
     ap.add_argument("--opts", default="etrit=1 mixed=4 dlen=128 dblock=16 mask_id=8 lr=26843",
                     help="Explicit trainer options; use mixed=0 for autoregressive skill tapes")
     ap.add_argument("--ref", default="")
@@ -95,13 +96,15 @@ def main():
     s = a.steps
     sys.path.insert(0, str(ROOT))
     from crowd.llm_jobs import job_args
-    if min(s, a.seq, a.seed) < 1:
-        ap.error("steps, seq and seed must be positive")
+    if min(s, a.seq, a.seed, a.threads) < 1:
+        ap.error("steps, seq, seed and threads must be positive")
     args = ["train", "/run"] + job_args("/state", "/job", s, a.seq, a.seed, a.opts)
     ref = {}
+    ref_sizes = {}
     if a.ref:
         ref = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(Path(a.ref).iterdir()) if p.is_file()}
-    env = {"TERN_DEVICE": "gpu", "TERN_THREADS": "2"}
+        ref_sizes = {p.name: p.stat().st_size for p in sorted(Path(a.ref).iterdir()) if p.is_file()}
+    env = {"TERN_DEVICE": "gpu", "TERN_THREADS": str(a.threads)}
     if a.portable: env["TERN_DEVICE"] = "cpu"  # WASM tensor matmuls independently route to initialized WebGPU.
     if a.no_subgroups: env["TERN_WEBGPU_SUBGROUPS"] = "0"
     if a.max_buffer_mb: env["TERN_WEBGPU_MAX_BUFFER_MB"] = str(a.max_buffer_mb)
@@ -114,7 +117,7 @@ def main():
         env["TERN_GPU_RESIDENT"] = "1"
     input_bytes = sum(routes['/' + url].stat().st_size for _, url in files)
     file_info = {path: describe_file(routes['/' + url]) for path, url in files}
-    manifest = json.dumps({"fileInfo": file_info, "files": files, "inputBytes": input_bytes, "args": args, "env": env, "out": f"/run/step_{s:05d}", "ref": ref,
+    manifest = json.dumps({"fileInfo": file_info, "files": files, "inputBytes": input_bytes, "args": args, "env": env, "out": f"/run/step_{s:05d}", "ref": ref, "refSizes": ref_sizes,
                            "steps": s, "seq": a.seq}).encode()
     print("generating the kernels' WGSL ...", flush=True)
     kernels = wgsl().encode()

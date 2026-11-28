@@ -1,0 +1,13 @@
+const vm=require('node:vm'),fs=require('node:fs'),assert=require('node:assert/strict');
+const c={self:{},FileReaderSync:class{},Uint8Array,Number,Math,RangeError,Error};vm.createContext(c);
+vm.runInContext(fs.readFileSync(__dirname+'/opfs.js','utf8'),c);
+const bytes=new Uint8Array(20);
+const handle={write:(src,{at})=>{bytes.set(src,at);return src.length},read:(dst,{at})=>{dst.set(bytes.slice(at,at+dst.length));return dst.length},flush(){}};
+const a=c.self.TernStorageSlice(handle,0,10),b=c.self.TernStorageSlice(handle,10,10);
+a.write(Uint8Array.from([1,2,3]),{at:0});b.write(Uint8Array.from([4,5,6]),{at:0});
+a.truncate(1);a.truncate(3);assert.deepEqual([...bytes.slice(0,3)],[1,0,0]);assert.deepEqual([...bytes.slice(10,13)],[4,5,6]);
+a.write(Uint8Array.from([9]),{at:5});assert.equal(a.getSize(),6);assert.deepEqual([...bytes.slice(0,6)],[1,0,0,0,0,9]);
+const out=new Uint8Array(10);assert.equal(a.read(out,{at:0}),6);assert.equal(a.read(out,{at:6}),0);
+assert.throws(()=>a.write(new Uint8Array(11),{at:0}),/reference size/);
+assert.throws(()=>a.truncate(11),/truncate size/);
+console.log('PASS: shared output slices isolate writes, enforce capacity, preserve size and zero-fill gaps.');

@@ -58,12 +58,16 @@ onmessage=async event=>{
   if(event.data.trace)mod.ternStorageTrace=(path,length,memory)=>say('Read '+path+' ('+length+' bytes; WASM '+memory+' bytes).');
   await phase('storage-mapping','GPU ready. Mapping model and checkpoint files.');
   for(const [path,file] of stored)TernStorageFile(mod,path,file);
-  const outputs=new Map();
+  const outputs=new Map(),outputName='output-store.bin';outputNames.push(outputName);
+  const outputFile=await dir.getFileHandle(outputName,{create:true});
+  const outputHandle=await outputFile.createSyncAccessHandle();opened.push(outputHandle);outputHandle.truncate(0);
+  let outputOffset=0;
   for(const path of Object.keys(manifest.ref)){
-   const outputName='output-'+outputs.size;outputNames.push(outputName);
-   const f=await dir.getFileHandle(outputName,{create:true});
-   const h=await f.createSyncAccessHandle();opened.push(h);outputs.set(path,f);
-   TernStorageFile(mod,manifest.out+'/'+path,h,true);
+   const capacity=manifest.refSizes?.[path];
+   if(!Number.isSafeInteger(capacity)||capacity<0)throw Error('Missing reference output size: '+path);
+   const slice=TernStorageSlice(outputHandle,outputOffset,capacity);
+   outputs.set(path,{offset:outputOffset,slice});outputOffset+=capacity;
+   TernStorageFile(mod,manifest.out+'/'+path,slice,true);
   }
   say('Starting full trainer on '+mod.ternGPU.adapterInfo+'.');
   await phase('trainer','Loading model tensors, then running training and validation.');
@@ -73,8 +77,9 @@ onmessage=async event=>{
   for(const h of opened){h.flush();h.close();}opened.length=0;
   await phase('verifying','Trainer returned. Comparing saved checkpoint files.');
   let same=0;const different=[];
-  for(const [path,f] of outputs){
-   const bytes=await(await f.getFile()).arrayBuffer();
+  const saved=await outputFile.getFile();
+  for(const [path,{offset,slice}] of outputs){
+   const bytes=await saved.slice(offset,offset+slice.getSize()).arrayBuffer();
    const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(x=>x.toString(16).padStart(2,'0')).join('');
    if(hash===manifest.ref[path])same++;else different.push(path);
   }

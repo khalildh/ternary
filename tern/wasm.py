@@ -62,9 +62,17 @@ def async_mode(bits=64):
     return mode
 
 
+def pthreads_enabled():
+    mode = os.environ.get("TERN_WASM_PTHREADS", "1")
+    if mode not in ("0", "1"):
+        raise ValueError("TERN_WASM_PTHREADS must be 0 or 1")
+    return mode == "1"
+
+
 def compile_flags(bits=64):
     flags = (list(CFLAGS) if bits == 64 else
              [f.replace("-sMEMORY64=1", "-sMEMORY64=2") for f in CFLAGS if f != "-msimd128" or simd_lowers()])
+    if not pthreads_enabled(): flags = [f for f in flags if f != "-pthread"]
     if async_mode(bits) == "none": flags.append("-DTERN_WASM_NO_JSPI")
     return flags
 
@@ -72,6 +80,9 @@ def compile_flags(bits=64):
 def link_flags(bits=64):
     mode = async_mode(bits)
     flags = [f for f in LINK_FLAGS if f != "-sJSPI=1"]
+    if not pthreads_enabled():
+        flags = [f for f in flags if f != "-pthread" and
+                 not f.startswith(("-sPTHREAD_", "-sDEFAULT_PTHREAD_"))]
     if bits == 32:
         limit = int(os.environ.get("TERN_WASM_MAX_MB", MAX_MB32))
         if not 64 <= limit <= 4096: raise ValueError("32-bit memory limit must be 64..4096 MiB")
