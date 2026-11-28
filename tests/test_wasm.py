@@ -218,13 +218,17 @@ def test_gc_stress(bits, tmp_path):
 
 
 def memory_index_bits(path):
-    """32 or 64: the address width of a linked program's memory (its imported memory's limits flags)."""
+    """32 or 64: address width of imported or module-defined memory."""
     from tern.wasm import _uleb
     b = path.read_bytes()
     i = 8
     while i < len(b):
         sid, n = b[i], None
         n, j = _uleb(b, i + 1)
+        if sid == 5:  # single-threaded builds define their memory in-module
+            cnt, k = _uleb(b, j)
+            if cnt:
+                return 64 if b[k] & 4 else 32
         if sid == 2:  # imports: module, name, kind, then the type
             cnt, k = _uleb(b, j)
             for _ in range(cnt):
@@ -244,7 +248,7 @@ def memory_index_bits(path):
                 else:
                     raise ValueError(f"import kind {kind}")
         i = j + n
-    raise ValueError("no imported memory")
+    raise ValueError("no memory")
 
 
 @needs_wasm

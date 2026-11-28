@@ -49,3 +49,22 @@ self.TernStorageFile = (() => {
   };
  };
 })();
+
+// Many simultaneous OPFS SyncAccessHandles fail on some WebKit versions.
+// Bound each output to its reference size, using one shared backing handle.
+self.TernStorageSlice=(handle,start,capacity)=>{
+ let length=0;
+ const valid=n=>Number.isSafeInteger(n)&&n>=0&&n<=capacity;
+ if(!Number.isSafeInteger(start)||start<0||!valid(capacity))throw RangeError('Invalid output storage slice');
+ const fill=(from,to)=>{
+  const zeros=new Uint8Array(Math.min(1048576,to-from));
+  while(from<to){const n=handle.write(zeros.subarray(0,Math.min(zeros.length,to-from)),{at:start+from});if(n<=0)throw Error('Output storage write failed');from+=n}
+ };
+ return {
+  getSize:()=>length,
+  read(bytes,{at=0}={}){if(!valid(at))throw RangeError('Output read offset');return handle.read(bytes.subarray(0,Math.max(0,Math.min(bytes.length,length-at))),{at:start+at})},
+  write(bytes,{at=0}={}){if(!valid(at)||!valid(at+bytes.length))throw RangeError('Checkpoint output exceeds its reference size');if(at>length)fill(length,at);const n=handle.write(bytes,{at:start+at});length=Math.max(length,at+n);return n},
+  truncate(size){if(!valid(size))throw RangeError('Output truncate size');if(size>length)fill(length,size);length=size},
+  flush:()=>handle.flush()
+ };
+};

@@ -219,3 +219,48 @@ node scripts/webgpu_train/test_download_resume.js
 node scripts/webgpu_train/test_download_browser.js http://127.0.0.1:8782
 node scripts/webgpu_train/test_mobile_recovery.js http://127.0.0.1:8782
 ```
+
+## Safari output handles and physical memory
+
+Physical-phone progress receipts now reach `trainer`; the user reports an
+automatic page reload there. No matching phone crash report was retrieved.
+Memory pressure is the leading explanation, not a confirmed crash diagnosis.
+Do not ask the user to repeatedly download and retry this build as if it were
+qualified for mobile training.
+
+Mac Safari 26.1 first exposed a separate failure: opening 435 simultaneous OPFS
+output handles returned `UnknownError: Invalid platform file handle` during
+`storage-mapping`. Outputs now use bounded slices of one backing file and one
+handle. Each slice has its own logical length, checks its reference capacity,
+and zero-fills growth and write gaps. All 435 output hashes still match the
+native checkpoint. This host-storage change does not alter model arithmetic.
+
+The full update's 82,930,720-byte GPU matrix-buffer peak badly understates its
+browser footprint. On this 24 GB M4 Pro Mac, sampled process physical memory
+(including compressed/swapped memory) was:
+
+| Experimental build | Training peak | Verification peak | Native parity |
+| --- | ---: | ---: | ---: |
+| One prestarted pthread worker | 10.64 GiB | 11.87 GiB | 435/435 |
+| No WASM pthreads, `TERN_THREADS=1` | 6.46 GiB | 7.92 GiB | 435/435 |
+
+Both ran 298 GPU matrix products; the trainer call took 25.63 and 26.07 seconds
+respectively. Peaks are 250 ms samples aligned with progress receipts, not
+repeated-run statistics or exact maxima. These runs reused a Safari process,
+so its lifetime high-water counter is not used for this comparison. A separate
+function-padding compiler experiment also preserved parity but did not remove
+the memory spike. Neither padding nor pool-size modification is promoted.
+See the [sanitized evidence](verification/m5c_safari_memory_20261128.json).
+
+An opt-in unthreaded build is now reproducible with `TERN_WASM_PTHREADS=0` in
+addition to the existing memory32/Asyncify build settings. Serve it with
+`--threads 1`. This removes WASM pthreads and shared linear memory; the dedicated
+JavaScript worker and WebGPU remain. It is for programs that do not spawn native
+tasks, with CPU parallel work configured to one thread. The default threaded
+build is unchanged. This experiment does not execute compiled actors/tools in
+the training forward pass or establish their browser qualification.
+
+**Physical-iPhone training is still unqualified.** Even the reduced footprint
+remains several GiB; further reduction must address the trainer's working set
+and verification overlap. Downloads remain resumable. The successful desktop
+update is not evidence that a phone can sustain that working set.
