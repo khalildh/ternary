@@ -1,0 +1,21 @@
+# Dense ternary bytes, nonzero-offset views, strided fallback, and saturation.
+for sh in [[1, 1], [1, 5], [65, 4], [67, 130]] {
+    let a = cast(floordiv(rand32([sh[0], sh[1]], 7, 1), 1431655766) - 1, "int8")
+    let p = cast(a, "ptrit")
+    assert(cast(p, "int8") == a, "dense ternary int8 pack")
+    let view = a[0..sh[0]]
+    assert(cast(cast(view, "ptrit"), "int8") == view, "row view")
+    let tr = transpose(a)
+    assert(cast(cast(tr, "ptrit"), "int8") == tr, "strided pack")
+    if sh[0] > 1 {
+        let offset = a[1..sh[0]]
+        assert(cast(cast(offset, "ptrit"), "int8") == offset, "offset view")
+    }
+    let before = cast(p, "int8")
+    a[0][0] = 127
+    assert(cast(p, "int8") == before, "packed result owns its data")
+    assert(cast(cast(a, "ptrit"), "int8") == cast(cast(a, "trit"), "int8"), "saturation fallback")
+}
+let edge = tensor([-128, -2, -1, 0, 1, 2, 127], "int8")
+assert(cast(cast(edge, "ptrit"), "int8") == tensor([-1, -1, -1, 0, 1, 1, 1], "int8"), "byte extremes")
+print("int8 packing exact")

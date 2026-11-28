@@ -1,0 +1,108 @@
+# M5c memory32 WebGPU qualification
+
+**Desktop compatibility build passed; iPhone training is not qualified or deployed.**
+The original phone error, `Memory64 is not enabled`, occurs before model execution.
+The new opt-in memory32/Asyncify build removes that requirement and native JSPI's
+requirement. It does not remove the model's RAM or GPU-buffer requirements.
+
+## Full-model result, 2026-11-28
+
+On an M4 Pro with Chrome 158 / Metal, the full D768, 12-layer, V179334 M5c trainer
+completed one 313-token update, validation and checkpoint save. All **435 mutable
+weight and optimizer files** match a fresh native update by SHA-256. The
+[receipt](verification/m5c_webgpu_memory32_20261128.json) records the source package,
+dataset, build hashes and each reference file hash.
+
+| Measurement | Result |
+|---|---:|
+| Training loss | 3.250449209502249 |
+| Validation loss | 2.0461861746651784 |
+| GPU dispatches after initialization | 2,976 |
+| Trainer call including load, validation and save | 11.03 s |
+| WebAssembly buffer length | 4,189,454,336 bytes |
+| GPU working-buffer high-water mark | 3,326,169,488 bytes |
+| GPU readback staging peak | 67,108,864 bytes |
+| Exact saved files | 435 / 435 |
+
+WASM length is virtual linear-memory capacity, not process RSS. The GPU figure
+counts runtime device buffers, not all browser allocations. Neither is a phone
+RAM qualification. The machine guard's minimum free-memory reading was 27%, above
+its 25% stop threshold. No other heavy experiment ran concurrently.
+
+The first comparison incorrectly used the coordinator's merged candidate: all
+weights matched, but 74 momentum files differed because the merge resets momentum.
+The final comparison uses a fresh, unmerged native update from the pinned original
+trainer, with the same state, data, seed and arguments. No comparison exception
+was added and no mismatching optimizer files were excluded.
+
+This is numerical training qualification. It does not execute compiled actors or
+skills during the training step, demonstrate skill learning, or establish sustained
+mobile training. The existing protected actor/skill assets remain coordinator-owned.
+
+## Memory changes
+
+`TERN_H2_LOW_MEMORY=1` opts the gathered GPU head into two changes:
+
+* Reuse generic embedding half buffers for the gathered head's halves. Raw-order
+  writers invalidate the gathered copy; the next use restores member order.
+  Borrowed inference-context storage is not replaced.
+* Scatter raw head gradients directly into the final token-order gradient buffer,
+  then convert each element in place. This avoids a second V-by-D int32 gradient.
+  The old path remains the default.
+
+Additionally, ternary-weight validation fuses its membership predicate into a
+reduction; optimizer construction can take dimensions without packing the weight
+matrix; and packing already-ternary contiguous int8 data avoids a saturation copy.
+The packed result still owns its bytes, and non-ternary/strided inputs use the
+existing conversion path. Native multi-step tests check both integer and trit
+update rules, clipping, lazy rows, CPU trit steps and GPU trit steps against the
+reference. The simulator checks the in-place kernels too.
+
+The qualification worker stages inputs in browser-private OPFS storage and maps
+them through a bounded libc adapter rather than retaining MEMFS copies. Outputs
+also go to OPFS. `opfs.js` contains only host file I/O; Tern still performs the
+numerical operations. Normal completion and caught errors close handles and remove
+the run's UUID directory. Browser crashes can leave that directory behind; this
+diagnostic is not a production campaign storage manager.
+
+## Reproduction
+
+Use the normal Emscripten/SIMDe/Node configuration from [wasm.md](wasm.md).
+
+```sh
+TERN_WASM_ASYNC=asyncify TERN_WASM_HEAP_MB=3584 TERN_WASM_MAX_MB=4096 \
+  python -m tern.wasm examples/hybrid_int_train.tern --wasm32 --web \
+  -o build/mobile/hybrid_int_train.js
+
+python scripts/webgpu_train/serve.py --build build/mobile \
+  --state CHECKPOINT --job JOB_DATA --ref RAW_NATIVE_MUTABLE_FILES \
+  --steps 1 --seq 313 --seed 1 \
+  --opts 'etrit=1 mixed=0 lr=67109 attn=recompute attn_chunk=32 layer_recompute=1' \
+  --port 8782 --resident 0 --gc-max-mb 128 --gpu-batch-mb 256 \
+  --gpu-pool-mb 32 --low-memory
+```
+
+Open `/opfs_check.html`, or use `scripts/webgpu_train/headless.js` with that URL.
+For an automated run, `PERSISTENT_PROFILE` may name a dedicated test-owned Chrome
+profile; private/incognito profiles have lower storage quotas. A private-profile
+run completed the numerical step but failed while saving its checkpoint with
+`QuotaExceededError`. `EVIDENCE` names the output JSON receipt. Use the process
+guard as in the other M5c qualifications; do not run beside another heavy job.
+
+`tests/test_wasm_mobile.py` covers repeated async returns, real GPU batches with
+native JSPI disabled, high-address threading, the full trainer's error path, packed
+bytes and the OPFS libc round trip. The full-trainer error regression is necessary:
+without link-time Asyncify optimization, V8 exhausted its compiler arena even on
+that path, while tiny programs still passed.
+
+## Phone gate
+
+`mobile_probe.py` serves an explicitly started, small compatibility check. It
+reports the browser version, cross-origin isolation, GPU limits/subgroups, exact
+GPU self-test and repeated Asyncify returns. It downloads no model. Receipts from
+a desktop are not evidence about an iPhone.
+
+The iPhone OS/browser version and full-model memory behavior remain unverified.
+The current public campaign has not been repinned to this build. Mobile launch
+still needs device evidence, a fitting memory profile, production storage/cleanup,
+and a complete protected-donation/replay/promotion cycle with the new artifact pins.

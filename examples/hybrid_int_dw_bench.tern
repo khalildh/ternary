@@ -134,8 +134,8 @@ fn run1(v) {
     match v {
         0 => launch(K.dw_conv, cdiv(QO * D, 256), PQ, KQ, GQ, QO, D, D, QS, 0, 20, SAT)
         1 => launch(K.dw_conv, cdiv(D * KP, 256), PC, KC, GC, D, KP, KP, CS, 0, 40, SAT)
-        2 => launch(K.dw_convg, cdiv(V * D, 256), PG, KG, POS, GRP, GP, GF, V, D, GS, SAT)
-        3 => launch(K.egrow, cdiv(V * 32, 256), PG, KG, POS, GRP, GP, ESL, DE, GF, SQ, RF, V, D, GS, 0, SAT)
+        2 => launch(K.dw_convg, cdiv(V * D, 256), PG, KG, POS, GRP, GP, GF, V, D, GS, SAT, 0)
+        3 => launch(K.egrow, cdiv(V * 32, 256), PG, KG, POS, GRP, GP, ESL, DE, GF, SQ, RF, V, D, GS, 0, SAT, 0)
         4 => launch(K.etrit_row, ER, EG, GM, EW, EP, EA, Ee, EWH, EWT, ES, FL, D, 1311, 20, 12345, 65503, 5, 0, D, ER,
                     z32, z64, 0, z32, 0)
         5 => launch(K.norm_fwd, cdiv(N * 32, 256), NX, Ng, NQ, NA, D, D, N, D)

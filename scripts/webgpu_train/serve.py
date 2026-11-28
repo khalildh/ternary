@@ -62,10 +62,16 @@ def main():
     ap.add_argument("--port", type=int, default=8790)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--resident", type=int, default=1, help="TERN_GPU_RESIDENT (1: device copies kept across steps)")
+    ap.add_argument("--gc-max-mb", type=int, default=0)
+    ap.add_argument("--gpu-batch-mb", type=int, default=0)
+    ap.add_argument("--gpu-pool-mb", type=int, default=0)
+    ap.add_argument("--low-memory", action="store_true", help="Reuse gathered-head halves and gradient storage")
     a = ap.parse_args()
     build, state, job = Path(a.build), Path(a.state), Path(a.job)
     js = next(build.glob("*.js"))   # (the build's script, and its .wasm under the name the script asks for)
     routes = {"/": Path(__file__).parent / "index.html", "/hit.js": js, "/" + js.stem + ".wasm": js.with_suffix(".wasm")}
+    for name in ("opfs_check.html", "opfs_worker.js", "opfs.js"):
+        routes["/" + name] = Path(__file__).parent / name
     files = []
     for p in sorted(state.iterdir()):
         if p.is_file():
@@ -89,6 +95,11 @@ def main():
     if a.ref:
         ref = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(Path(a.ref).iterdir()) if p.is_file()}
     env = {"TERN_DEVICE": "gpu", "TERN_THREADS": "2"}
+    if a.low_memory: env["TERN_H2_LOW_MEMORY"] = "1"
+    if a.gc_max_mb:
+        env.update(TERN_GC_MAX_MB=str(a.gc_max_mb), TERN_GC_GROWTH="2", TERN_GC_STATS="1")
+    if a.gpu_batch_mb: env["TERN_GPU_BATCH_MB"] = str(a.gpu_batch_mb)
+    if a.gpu_pool_mb: env["TERN_GPU_POOL_MB"] = str(a.gpu_pool_mb)
     if a.resident:
         env["TERN_GPU_RESIDENT"] = "1"
     manifest = json.dumps({"files": files, "args": args, "env": env, "out": f"/run/step_{s:05d}", "ref": ref,
