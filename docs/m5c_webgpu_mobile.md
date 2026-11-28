@@ -264,3 +264,35 @@ the training forward pass or establish their browser qualification.
 remains several GiB; further reduction must address the trainer's working set
 and verification overlap. Downloads remain resumable. The successful desktop
 update is not evidence that a phone can sustain that working set.
+
+## Bounded output verification and renewed phone qualification
+
+Output verification now reads at most 4 MiB into one reusable buffer instead of
+reading each complete output file while the WASM model is still resident. The
+server derives reference chunk hashes from the same native checkpoint. Both
+file length and every chunk hash must match; missing, extra, truncated, or
+corrupted output bytes fail the comparison. The GPU device is destroyed after
+the trainer returns, before verification. The trainer's WASM memory still
+exists during verification; this is not a claim to have eliminated that working
+set or qualified the phone.
+
+Explicit diagnostic runs send a progress receipt after each 64 completed GPU
+matrix products, in addition to the allocation-stage receipts. This allows a
+phone interruption during execution to be distinguished from one before the
+first recorded group of operations. Failed attempts still retain verified
+downloads and remove partial output files.
+
+The unthreaded full model passed a fresh Chrome run with 298 matrix products,
+all 435 outputs matching the original reference, and progress receipts at
+64/128/192/256. See [the evidence](verification/m5c_chunk_verification_20261128.json).
+Focused tests cover corruption, truncation, extra bytes, short reads, malformed
+chunk metadata, empty output, storage isolation, and the existing download and
+page-recovery behavior. Native Safari sessions during this follow-up were
+interrupted or suspended; they are not counted as successful new runs. PR460
+contains the successful native Safari check of this numerical unthreaded build.
+
+The next phone candidate uses `portable32-nothreads` with `--threads 1` and this
+bounded verification, retaining the original per-file input loader and its
+2.4 GB storage estimate. It is a qualification candidate, not a public campaign
+update or a declaration that iPhone training works. Existing verified input
+chunks remain reusable at the same HTTPS origin.
