@@ -146,6 +146,10 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
       gpu.timestamps = gpu.device.features.has("timestamp-query");
       // (tests: TERN_WEBGPU_PACK=1 runs every kernel that has a packed module on it)
       gpu.forcePack = !!(Module["tern_env"] && Module["tern_env"]["TERN_WEBGPU_PACK"] === "1");
+      const batchMB = Number(Module["tern_env"]?.["TERN_GPU_BATCH_MB"] || 0);
+      if (Number.isFinite(batchMB) && batchMB > 0) gpu.batchBytes = batchMB * 1048576;
+      const poolMB = Number(Module["tern_env"]?.["TERN_GPU_POOL_MB"] || 0);
+      if (Number.isFinite(poolMB) && poolMB > 0) gpu.poolMB = poolMB;
       // tern's simdgroups have 32 lanes: kernels using subgroup operations run where subgroups have exactly 32
       const info = adapter.info || {};
       gpu.subgroups32 = sg && info.subgroupMinSize === 32 && info.subgroupMaxSize === 32;
@@ -390,7 +394,7 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
 
   // Queue one launch (sync: no wait). 0: queued; 2: an error (err: the message); 3: a buffer partly overlaps device
   // copies (the caller ends the batch's copies, gpu.flushAll, and retries); 4: the kernel's module isn't compiled
-  // yet (the caller awaits gpu.prepare and retries).
+  // yet (the caller awaits gpu.prepare and retries); 5: release device copies at the working-set budget.
   // bufs: per buffer parameter 4 int64s (host address, bytes, written by the kernel, element size)
   gpu.queue = function (src, mname, tname, nb, bufs, words, nwords, g, err, errlen) {
     const say = (code, msg) => (stringToUTF8(String(msg), Number(err), Number(errlen)), code);
@@ -418,6 +422,20 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     for (let i = 0; i < nb; i++) {
       const a = Number(BF[4 * i]);
       lo.push(a), hi.push(a + Number(BF[4 * i + 1])), wr.push(BF[4 * i + 2] !== 0n), es.push(Number(BF[4 * i + 3]));
+    }
+    // Native Metal already flushes bounded batches. Without this on WebGPU,
+    // device copies keep otherwise-dead activations rooted for the entire step,
+    // including activations intentionally discarded by layer recomputation.
+    // A single dispatch may need more than the budget: never split its math.
+    const liveBytes = () => B.res.reduce((n, e) => n + e.buf.size, 0) + B.later.reduce((n, b) => n + b.size, 0);
+    if (gpu.batchBytes > 0 && B.res.length) {
+      let additional = 0;
+      for (let i = 0; i < nb; i++)
+        if (hi[i] > lo[i] && !find(lo[i], hi[i])) additional += round(hi[i] - lo[i], 16);
+      if (liveBytes() + additional > gpu.batchBytes) {
+        stats.memoryFlushes = (stats.memoryFlushes || 0) + 1;
+        return 5;
+      }
     }
     // every buffer's device copy first (a partial overlap: the caller flushes and retries)
     const ents = [];
@@ -552,6 +570,7 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     }
     for (let i = 0; i < nb; i++) if (wr[i] && ents[i]) ents[i].dirty = true;
     stats.launches++;
+    stats.deviceWorkingPeakBytes = Math.max(stats.deviceWorkingPeakBytes || 0, liveBytes());
     gpu.launches = (gpu.launches || 0) + 1;
     if (++B.nq >= SUBMIT_EVERY) submit();
     stats.encodeMs += performance.now() - t0;

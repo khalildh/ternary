@@ -38,7 +38,7 @@ def main():
         tool=campaign / "native/crowd_llm_tool", evaluator=evaluate, evaluator_path=inspect.getsourcefile(evaluate),
         evaluation_files={"judge_dependencies_sha256": campaign / "judge-dependencies.json",
                           "judge_config_sha256": campaign / "judge-config.json", "heldout_sha256": campaign / "heldout"},
-        steps=1, seq=config["seq"], seed=1, opts="etrit=1 mixed=0 lr=67109", web=args.web,
+        steps=1, seq=config["seq"], seed=1, opts=config.get("opts", "etrit=1 mixed=0 lr=67109"), web=args.web,
         max_package_bytes=4096 << 20, verification_schedule="staged", replay_device="gpu",
         upload_chunk_bytes=args.chunk_mb << 20)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), L.make_handler(co))

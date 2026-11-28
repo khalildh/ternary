@@ -1,0 +1,24 @@
+{
+  "source_sha256": "fd0ceb719495995c1a65a0229e971587402c983014667d8825be9d17778994f0",
+  "record_sha256": "baa81acc98dc888ad3b20bbc3b2872437d8a28f2b305a23eddc0f14b6b4fa871",
+  "seq": 4625,
+  "supervised_tokens": 226,
+  "family": "sha_retention",
+  "scope": "complete longest heldout SHA teacher evaluated by full M5c on native Metal, not WebGPU training or model-generated tool success",
+  "execution": {
+    "returncode": 0,
+    "seconds": 4.390401666983962,
+    "min_free_percent": 60,
+    "peak_group_rss_kib": 725552,
+    "stop_reason": null,
+    "leftover_owned_pids": [],
+    "observed_processes": {
+      "48565": {
+        "rss_kib": 725552,
+        "identity": "Fri Nov 27 22:03:53 2026"
+      }
+    }
+  },
+  "stdout": "eval-tables: rope=yarn:8192/1024 rope_tables=int rope_hash=1585127129\neval /Volumes/PRO-G40/Code/ternary/build/webgpu-launch/release/m5c-workflow-package /Volumes/PRO-G40/Code/ternary/build/webgpu-launch/long-sha-evaluation 5.509327373673431 masked 226 of 4625\n",
+  "trainer_sha256": "9c6c198d65d9378228ab56afacfd60be04457ae90fa58d99a51a62bcffdfc421"
+}

@@ -260,12 +260,16 @@
   }
   function trainingArgs(job, dirs) {
     // Serialization of crowd.llm_jobs.job_args, covered by cross-language parity.
-    const allowed = new Set(["etrit", "mixed", "dlen", "dblock", "mask_id", "lr", "egamma", "gamma"]);
+    const allowed = new Set(["etrit", "mixed", "dlen", "dblock", "mask_id", "lr", "egamma", "gamma",
+      "attn", "attn_chunk", "layer_recompute"]);
     const seen = new Set(), opts = job.opts.split(" ").filter(Boolean);
     for (const option of opts) {
       const [key, value, extra] = option.split("=");
-      need(allowed.has(key) && /^\d+$/.test(value) && extra === undefined && !seen.has(key), "unsafe trainer option");
+      const valid = key === "attn" ? ["stored", "recompute"].includes(value) : /^\d+$/.test(value);
+      need(allowed.has(key) && valid && extra === undefined && !seen.has(key), "unsafe trainer option");
       if (key === "etrit") need(value === "0" || value === "1", "unsupported embedding optimizer mode");
+      if (key === "layer_recompute") need(value === "0" || value === "1", "unsupported layer recomputation mode");
+      if (key === "attn_chunk") need(Number(value) <= 32768, "attention chunk exceeds trainer bound");
       seen.add(key);
     }
     return ["train", dirs.run, `from=${dirs.state}`, "from_opt=1", `data=${dirs.data}`,

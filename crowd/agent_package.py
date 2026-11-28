@@ -419,15 +419,21 @@ def make_job(package_dir, dataset_dir, *, job_id, steps, seq, seed, expires_at, 
     _check_dataset(dataset_dir, steps, seq, m["vocab_size"])
     # This allowlist is intentionally narrow. Options that alter paths, architecture,
     # masks, trainable state, or optimizer resume semantics belong in a new contract.
-    allowed = {"etrit", "mixed", "dlen", "dblock", "mask_id", "lr", "egamma", "gamma"}
+    allowed = {"etrit", "mixed", "dlen", "dblock", "mask_id", "lr", "egamma", "gamma",
+               "attn", "attn_chunk", "layer_recompute"}
     seen_options = set()
     for option in opts.split():
         key, sep, value = option.partition("=")
-        _require(sep and key in allowed and re.fullmatch(r"[0-9]+", value), "unsafe/unpinned trainer option")
+        valid_value = value in ("stored", "recompute") if key == "attn" else bool(re.fullmatch(r"[0-9]+", value))
+        _require(sep and key in allowed and valid_value, "unsafe/unpinned trainer option")
         _require(key not in seen_options, "duplicate trainer option")
         seen_options.add(key)
         if key == "etrit":
             _require(value in ("0", "1"), "unsupported embedding optimizer mode")
+        if key == "layer_recompute":
+            _require(value in ("0", "1"), "unsupported layer recomputation mode")
+        if key == "attn_chunk":
+            _require(int(value) <= 32768, "attention chunk exceeds trainer bound")
     etrit = "etrit=1" in opts.split()
     _require(etrit == ("E.tacc.npy" in m["files"]), "trit embedding optimizer ABI/options mismatch")
     from crowd import agent_session2 as S

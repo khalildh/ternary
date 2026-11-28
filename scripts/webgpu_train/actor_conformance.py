@@ -8,34 +8,17 @@ import json
 from pathlib import Path
 
 import numpy as np
-from tokenizers import Tokenizer
 
-from crowd import agent_package as P, agent_session2 as S
-from tfs.actor_ref import Config
-from tfs.actor_stage1_fixture import fixture
+from crowd import agent_package as P
 from tfs.actor_artifact import WireGraph
-from tfs.calc import Layout
 
 
-def stage(package, out):
-    manifest = P.check_package(package)
-    P._require(manifest["format"] == S.FORMAT, "current bound package required")
+def stage(package, out, a=2, b=3, op="add", depth=1):
+    from scripts.webgpu_train.actor_data import ActorFixtures
+    f = ActorFixtures(package)
+    manifest = f.manifest
     out.mkdir(exist_ok=False, parents=True)
-    profile = json.loads((package / "actor_runtime/actor_stage1.json").read_text())
-    cfg = Config(**profile["config"])
-    tok = Tokenizer.from_file(str(package / "tokenizer.json"))
-    enc = lambda text: tok.encode(text, add_special_tokens=False).ids
-    aid = lambda name: tok.token_to_id("<|act_" + name + "|>")
-    metadata = json.loads((package / "tools.json").read_text())
-    entry = next(x for x in metadata["tools"] if x["kind"] == "calc")
-    calc = Layout(entry["lo"], entry.get("digits"), entry.get("minus"))
-    prompt = np.array(enc("Delegate 2+3 to a child and return its answer."), np.int64)
-    programs = [[] for _ in range(cfg.actors)]
-    programs[0] = [aid("spawn"), *enc("2+3? Use the calculator."), aid("end"),
-                   aid("wait"), aid("answer"), *enc("5"), aid("end")]
-    programs[1] = [*calc.call(2, "add", 3), aid("answer"), *enc("5"), aid("end")]
-    case = fixture(package / "actor_runtime", cfg, profile["actor_lo"], prompt, programs,
-                   calc, package / "native_fs_profile", max_calls=cfg.calls)
+    prompt, case = f.make(a, b, op, depth)
     np.save(out / "prompt.npy", prompt)
     for name in ("tape", "expected", "state", "arena", "authority", "call_records", "positions"):
         np.save(out / (name + ".npy"), case[name])
@@ -46,7 +29,7 @@ def stage(package, out):
                str(package / "native_session"), str(package / "native_calls"), str(out / "prompt.npy"),
                str(out / "tape.npy"), str(out / "actual")]
     record = dict(package_id=manifest["package_id"], command=command,
-                  files=P._files(out), expected_actions=len(case["tape"]), learned_decisions=False,
+                  files=P._files(out), expected_actions=len(case["tape"]), fixture_spec=dict(a=a, b=b, op=op, depth=depth), learned_decisions=False,
                   latent_module=False, providers=False,
                   scope="supplied spawn/wait/answer and calculator call; compiled selection and forced outputs")
     (out / "staging.json").write_text(json.dumps(record, indent=2) + "\n")
@@ -91,5 +74,12 @@ if __name__ == "__main__":
     parser.add_argument("mode", choices=("stage", "verify"))
     parser.add_argument("package", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--a", type=int, default=2)
+    parser.add_argument("--b", type=int, default=3)
+    parser.add_argument("--op", choices=("add", "sub", "mul", "div"), default="add")
+    parser.add_argument("--depth", type=int, choices=(1, 2), default=1)
     args = parser.parse_args()
-    (stage if args.mode == "stage" else verify)(args.package.resolve(), args.output.resolve())
+    if args.mode == "stage":
+        stage(args.package.resolve(), args.output.resolve(), args.a, args.b, args.op, args.depth)
+    else:
+        verify(args.package.resolve(), args.output.resolve())

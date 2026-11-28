@@ -37,6 +37,7 @@ function runTrainer(msg, transfer) {
     w.onmessage = e => {
       const m = e.data;
       if (m.type === "line") { lines.push(m.text); progress(m.text); return; }
+      if (m.type === "memory") { say("memory", m); return; }
       w.terminate();          // (its heap and its GPU device go at once)
       resolve(m);
     };
@@ -63,7 +64,8 @@ async function setup(threads, want, profile = null) {
     // Release GPU copies between train/eval batches and collect temporaries
     // sooner. Arithmetic and the donor's signed optimizer arguments are unchanged.
     const genv = {TERN_DEVICE: "gpu", TERN_GPU_RESIDENT: bounded ? "0" : "1", TERN_THREADS: String(threads)};
-    if (bounded) Object.assign(genv, {TERN_GC_MAX_MB:"256", TERN_GC_GROWTH:"2"});
+    if (bounded) Object.assign(genv, {TERN_GC_MAX_MB:"256", TERN_GC_GROWTH:"2",
+      TERN_GPU_BATCH_MB:"1024", TERN_GPU_POOL_MB:"128"});
     const r = await runTrainer({module: wasmModule, env: genv, wgsl, files: [], args: [], probe: true}, []);
     if (r.code === 0 && r.gpu) {
       env = genv;

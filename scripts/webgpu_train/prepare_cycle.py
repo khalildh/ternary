@@ -15,6 +15,7 @@ import numpy as np
 from crowd import agent_package as P
 from crowd.agent_donor import evaluation_file_pin
 from scripts.webgpu_train.cycle_judge import evaluate
+from scripts.webgpu_train.dependencies import manifest as dependency_manifest
 from tfs.data import write_tokens
 from tfs.native_trace_verify import Verifier
 from tfs.workflow_curriculum import context
@@ -42,6 +43,13 @@ def prepare(args):
         for graph in verifier.loaded.values():
             graph._values_work = graph._left_work = graph._gate_work = graph._causal = None
         print(split, "compiled artifact verification passed", flush=True)
+    materialize(args, source, records, verifier_pin=P.J.file_sha(inspect.getsourcefile(Verifier)),
+                evidence_class="native-replay", scope="supplied teacher verified against compiled artifacts; not sampled model behavior")
+
+
+def materialize(args, source, records, *, verifier_pin, evidence_class, scope):
+    """Serialize already verified records into the existing guarded cycle format."""
+    out = args.output.resolve()
     (out / "records.json").write_text(json.dumps(records, indent=2) + "\n")
     (out / "native").mkdir()
     for name, path in (("hybrid_int_train", args.trainer), ("crowd_llm_tool", args.tool)):
@@ -49,15 +57,15 @@ def prepare(args):
     seq = max(len(r["token_ids"]) for r in records) - 1
     held = records[-1]
     (out / "heldout").mkdir()
-    write_tokens(out / "heldout/valid.bin", held["token_ids"], vocabulary=source["vocab_size"])
-    np.asarray(held["loss_mask"], np.uint8).tofile(out / "heldout/valid.mask.bin")
+    pad = seq + 1 - len(held["token_ids"])
+    write_tokens(out / "heldout/valid.bin", held["token_ids"] + [0] * pad, vocabulary=source["vocab_size"])
+    np.asarray(held["loss_mask"] + [0] * pad, np.uint8).tofile(out / "heldout/valid.mask.bin")
     (out / "heldout/evidence.json").write_text(json.dumps(held, indent=2) + "\n")
     config = dict(trainer="native/hybrid_int_train", heldout="heldout", dependencies="judge-dependencies.json",
                   seq=seq, device="gpu")
+    config["opts"] = getattr(args, "opts", "etrit=1 mixed=0 lr=67109")
     (out / "judge-config.json").write_text(json.dumps(config, indent=2) + "\n")
-    deps = {n: P.J.file_sha(out / n) for n in ("native/hybrid_int_train", "native/crowd_llm_tool")}
-    for path in sorted(Path(P.__file__).parent.glob("*.py")):
-        deps[str(path.resolve())] = P.J.file_sha(path)
+    deps = dependency_manifest(out, Path(__file__).resolve().parents[2])
     (out / "judge-dependencies.json").write_text(json.dumps(deps, indent=2) + "\n")
     shutil.copytree(args.package, out / "package")
     if args.web:
@@ -78,7 +86,7 @@ def prepare(args):
             ("judge_config_sha256", "judge-config.json"), ("heldout_sha256", "heldout"))})
     manifest = P._write_manifest(out / "package", source)
     P.check_package(out / "package", manifest["package_id"])
-    pin = P.J.file_sha(inspect.getsourcefile(Verifier))
+    pin = verifier_pin
     rows, receipts = [], {}
     for r in records[:-1]:
         identity = P.digest(r)
@@ -88,8 +96,8 @@ def prepare(args):
             **{key: r[key] for key in ("token_ids", "origins", "loss_mask")})
         rows.append(row)
         receipts[P.digest(row)] = dict(record_sha256=P.digest(row), package_id=manifest["package_id"],
-            verifier_sha256=pin, evidence_class="native-replay", evidence_sha256=P.digest(r["evidence"]),
-            scope="supplied teacher verified against compiled artifacts; not sampled model behavior")
+            verifier_sha256=pin, evidence_class=evidence_class, evidence_sha256=P.digest(r["evidence"]),
+            scope=scope)
     curriculum = P.select_curriculum(rows, receipts, manifest, verifier_pins={"compiled_artifact_verifier": pin},
         receipt_verifier=lambda r, receipt, _: receipt == receipts[P.digest(r)], required_languages=["en"])
     P.prepare_job_data(out / "native/crowd_llm_tool", curriculum, out / "data", steps=1, seq=seq, seed=1,

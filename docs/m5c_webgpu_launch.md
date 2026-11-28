@@ -3,7 +3,9 @@
 The public volunteer launch requested on 2026-11-27 is **not running**. The
 rebuilt full M5c package completed a real browser donation, native replay,
 merge and pinned heldout evaluation, including a complete cycle through public
-HTTPS. Broader actor/skill curriculum and campaign operation remain unfinished.
+HTTPS. A longer 314-token whole-example cycle also passed, and a mixed
+workflow/actor/language curriculum is materialized. Repeatable campaign operation,
+the campaign promotion gate and public launch remain unfinished.
 The initial numerical probe below is separate from
 [the complete local cycle](verification/m5c_webgpu_donor_cycle_20261127.json) and
 [the public HTTPS cycle](verification/m5c_webgpu_public_cycle_20261127.json).
@@ -315,7 +317,113 @@ stress cases in each evaluation split have contexts above 512 tokens, up to
 4,636; those need their own evaluation path and must not force ordinary short
 jobs to use that window or be silently truncated.
 
-This is still a partial campaign curriculum: actor records and language replay
-remain to add, along with job preparation and memory qualification at the
-actual context lengths. See
+At that point actor records and language replay remained to add. The following
+section records their addition and longer-context qualification. See
 [the import receipt](verification/m5c_webgpu_workflow_import_20261127.json).
+
+## Mixed curriculum and whole-example GPU qualification
+
+The combined corpus now contains 2,624 training examples: 1,792 workflow
+examples, 320 private actor histories, and 512 language windows. It has 144
+validation and 144 separate heldout records. Training totals 306,122 tokens,
+143,283 supervised; the longest training context is 314 tokens. These counts
+describe materialized data, not examples already trained by a public campaign.
+
+Actors use two- and three-actor delegation, with each actor's private history
+kept separate. Policy actions receive loss; copied mailbox text and forced
+calculator outputs do not. All histories from one scenario stay in the same
+split. Eight representative full-M5c Metal supplied-action cases (four calculator
+operations at two delegation depths) passed native trace, arena, ledger, mask and
+compiled-controller checks. The 192 generated scenarios use the graph/reference
+fixture; the eight native checks do not certify model-selected coordination.
+
+Language windows come from the existing next-pile corpus through native Tern
+`jobdata`. Used token IDs retain identical meanings in the M5c tokenizer, original
+loss masks are retained, and validation/heldout windows use disjoint halves of
+the corpus validation stream. All imported examples remain fixture evidence.
+See [the mixed-curriculum receipt](verification/m5c_webgpu_mixed_curriculum_20261127.json).
+
+The first 314-token browser attempt hit the 25%-free memory floor. Adding a
+mid-batch WebGPU working-set flush alone still hit it. The passing run also used
+the existing exact `attn=recompute attn_chunk=32 layer_recompute=1` trainer modes.
+The Python and JavaScript job validators now admit these typed, pinned options.
+The GPU batch budget triggers readback/release between launches; it is not a hard
+cap on a single kernel's required buffers. Actual peak device working set was
+3,326,169,488 bytes with a 1 GiB flush trigger, plus separate bounded readback/pool
+storage. No tokens were truncated to fit the test.
+
+The successful local Chrome Metal cycle completed 2,976 training GPU launches,
+nine memory-triggered flushes, and 84 readback waves (64 MiB maximum staging).
+The trainer reported 37 tokens/s for its single training step; this is not
+end-to-end campaign throughput. The complete guarded cycle took 137.26 seconds,
+with at least 27% system memory free and no surviving owned processes. All 435
+mutable output files matched native Metal replay exactly. Training loss was
+3.2504492095, validation loss 2.0461861747; the separate diagnostic heldout loss
+changed from 3.0801816073 to 3.0768033114. The pinned diagnostic judge deliberately
+rolled back. This is numerical/memory evidence, not broad learning or approval
+to promote a checkpoint. See [the cycle receipt](verification/m5c_webgpu_long_context_cycle_20261127.json).
+
+The longest heldout SHA record (4,626 tokens; 226 supervised targets) subsequently
+passed complete native Metal evaluation with the same recomputation options:
+loss 5.5093273737, 4.39 seconds, at least 60% system memory free. This is native
+evaluation, not WebGPU training at that length or model-generated SHA success.
+See [the SHA evaluation receipt](verification/m5c_webgpu_long_sha_eval_20261127.json).
+
+Repeatable campaign rounds, lease recovery and installation/qualification of the
+real campaign promotion gate remain unfinished. This package does not contain the latent `reason_more` module;
+the curriculum is not a claim of training every compiled component.
+
+## Relocatable transfer payload
+
+`scripts/webgpu_train/transfer.py` builds an immutable, externally pinned payload
+with the bound package, native tools, browser JS/WASM, mixed curriculum, heldout
+records, diagnostic job/evaluator and its transitive source dependencies.
+Dependencies use logical `source/` and `campaign/` roots; they no longer depend
+on an absolute Mac checkout path. The verifier rejects content changes and
+symlinks escaping dependency roots.
+
+The prepared `build/webgpu-launch/website-transfer-m5c` payload contains 1,958
+files totaling 3,648,461,880 bytes. It passed verification after relocation with
+ambient `PYTHONPATH` and `TERNARY_MAIN` removed, using the copied source; a modified
+file was rejected, and the restored payload passed again. Its external manifest
+SHA-256 is `91a79d47548dcd62d72bba3a203fe7cabc136e9bb9d771c7e64c5a869051f014`.
+See [the transfer receipt](verification/m5c_webgpu_transfer_20261127.json).
+
+This artifact is a diagnostic deployment assembly, explicitly `campaign_ready=false`:
+it does not yet contain the continuing campaign controller or a promotion-enabled
+campaign configuration. It must be regenerated with those once qualified. Native
+tools target Darwin arm64. The README records dependencies, the verification
+command, HTTPS isolation headers, chunked-upload proxy needs and persistent-state
+requirements; another server architecture requires new native replay qualification.
+
+## Frozen campaign loss gate
+
+`scripts/webgpu_train/campaign_judge.py` now packs complete heldout contexts by
+family, preserving masks and private actor histories. Every document begins at
+its own evaluation-window boundary. Padding and cross-document first-token
+targets have zero loss. Long SHA contexts get their own window length; they do
+not increase the actor/language windows. Native evaluation must report exactly
+the expected supervised and total token counts before a score is accepted.
+
+The initial frozen rule permits no increase in any family's mean masked loss
+and requires at least 0.01% improvement in the equal-family mean. Comparisons
+use integer Q16 sums and rational arithmetic. This is a conservative policy-loss
+gate, not a generated actor/tool benchmark. Its entry point can supply the
+existing protected coordinator's promotion receipt, but it has not yet been
+installed in a continuing public campaign.
+
+The full diagnostic comparison evaluated all 144 heldout records in 11 families
+(7,505 supervised targets) for both the original and browser-trained candidate.
+It completed in 31.61 seconds, with at least 60% system memory free. The candidate
+passed the macro-average improvement threshold but was rejected because
+`actor.delegate.depth2`, `big_text_filesystem`, `filesystem_varied` and
+`json_varied` regressed. The single-example heldout improvement above therefore
+does not justify promoting this checkpoint. Language replay loss was
+3.7851019739 → 3.7846657615; this is teacher-forced likelihood on these windows,
+not an evaluation of generated language quality. See
+[the complete gate receipt](verification/m5c_webgpu_campaign_gate_20261127.json).
+
+The gate's window-boundary and per-family rejection tests passed. An initial
+native attempt caught a missing uint32 corpus metadata file before scoring;
+the corrected writer emits it explicitly, and the complete native run checked
+the actual target counts for every family.

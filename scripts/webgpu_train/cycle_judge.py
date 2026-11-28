@@ -11,6 +11,7 @@ from pathlib import Path
 
 from crowd import agent_package as P
 from crowd.agent_donor import evaluation_file_pin
+from scripts.webgpu_train.dependencies import verify as verify_dependencies
 
 
 def evaluate(base, candidate, pins):
@@ -21,8 +22,8 @@ def evaluate(base, candidate, pins):
     dependencies = config_path.parent / cfg["dependencies"]
     P._require(evaluation_file_pin(heldout) == pins["heldout_sha256"], "heldout changed")
     P._require(P.J.file_sha(dependencies) == pins["judge_dependencies_sha256"], "dependencies changed")
-    for name, digest in json.loads(dependencies.read_text()).items():
-        P._require(P.J.file_sha(config_path.parent / name) == digest, "judge dependency changed: " + name)
+    verify_dependencies(json.loads(dependencies.read_text()), config_path.parent,
+                        Path(__file__).resolve().parents[2])
     trainer = config_path.parent / cfg["trainer"]
     scores = {}
     for name, state in (("base", base), ("candidate", candidate)):

@@ -63,7 +63,7 @@ def import_verified(source, proof_path, proof_sha256, package, split):
     return output
 
 
-def assemble(groups, package, importer_pin):
+def assemble(groups, package, importer_pin, *, scope="operator-pinned offline exact compiled-graph teacher; not model-selected behavior"):
     items = [x for group in groups for x in group]
     splits, traces = {}, set()
     for item in items:
@@ -80,7 +80,7 @@ def assemble(groups, package, importer_pin):
         receipts[rid] = dict(record_sha256=rid, package_id=package["package_id"], verifier_sha256=importer_pin,
                              evidence_class="fixture", source_proof_sha256=item["source_proof_sha256"],
                              case_proof_sha256=item["case_proof_sha256"],
-                             scope="operator-pinned offline exact compiled-graph teacher; not model-selected behavior")
+                             scope=scope)
     curriculum = P.select_curriculum([x["record"] for x in accepted], receipts, package,
         verifier_pins={"pinned_workflow_import": importer_pin},
         receipt_verifier=lambda r, receipt, _: receipt == receipts.get(P.digest(r)))

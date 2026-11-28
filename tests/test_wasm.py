@@ -340,12 +340,13 @@ def in_chromium(tmp_path, js, calls):
     if node is None:
         pytest.skip("needs Node.js with playwright (and its Chromium)")
     (tmp_path / "page.html").write_text(f"""<!doctype html><script src="{js}"></script><script>
-window.runIt = async (useGpu, env, readbackBytes) => {{
+window.runIt = async (useGpu, env, readbackBytes, batchBytes) => {{
   const lines = [], errs = [];
   const mod = await TernProgram({{noInitialRun: true, print: t => lines.push(t), printErr: t => errs.push(t),
                                  tern_env: env || {{}}}});
   const gpu = useGpu ? await mod.ternGPU.init() : false;
   if (readbackBytes !== undefined) mod.ternGPU.readbackBytes = readbackBytes;
+  if (batchBytes !== undefined) mod.ternGPU.batchBytes = batchBytes;
   let code;
   try {{ code = await mod.callMain([]); }} catch (e) {{ code = String(e); }}
   return {{code, gpu, reason: mod.ternGPU.reason, calls: mod.ternGPU.calls, launches: mod.ternGPU.launches || 0,
@@ -507,7 +508,9 @@ def test_webgpu_batches(tmp_path):
                                            "runIt(true, {TERN_WEBGPU_PACK: '1'})",
                                            "runIt(true, {TERN_GPU_RESIDENT: '1', TERN_WEBGPU_PACK: '1'})",
                                            "runIt(true, {}, 32)",
-                                           "runIt(true, {TERN_GPU_RESIDENT: '1'}, 32)"])
+                                           "runIt(true, {TERN_GPU_RESIDENT: '1'}, 32)",
+                                           "runIt(true, {}, 32, 4096)",
+                                           "runIt(true, {TERN_GPU_RESIDENT: '1'}, 32, 4096)"])
     if not runs[0]["gpu"]:
         pytest.skip(f"no WebGPU device in this Chromium: {runs[0]['reason']}")
     want = interpret(src)[0]
@@ -518,6 +521,9 @@ def test_webgpu_batches(tmp_path):
 
     # Both many small tensors and a single tensor larger than the staging budget
     # must survive multiple map/unmap waves with exactly the interpreter's bytes.
-    for r in runs[-2:]:
+    for r in runs[4:]:
         assert r["readback"]["readbackPeakBytes"] <= 32
         assert r["readback"]["readbackWaves"] > 1
+
+    for r in runs[-2:]:
+        assert r["readback"]["memoryFlushes"] > 0
