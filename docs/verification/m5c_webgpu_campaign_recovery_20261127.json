@@ -1,0 +1,17 @@
+{
+  "controller_sha256": "0e98e2b27d432ee5a58393141fcb0cd9f4ab298c0bf571fbe22ab08d25aff7ef",
+  "expired_job_requeued": true,
+  "expired_partial_upload_removed": true,
+  "old_job": "protected-4783793ca7bcc0d49703720c",
+  "package_id": "1e7e987225514a60810506edacd03d4cf295f16e21ee20168b683d8542181dbf",
+  "partial_upload_bytes": 8388608,
+  "passed": true,
+  "replacement_job": "protected-30d9ad826cd4115f137d5eff",
+  "restart_preserved_live_assigned_job": true,
+  "resumed_job": "protected-4783793ca7bcc0d49703720c",
+  "round_worker_sha256": "c33070ebf068bf84de00ab045b3eabe9d005331a7c9ec34fb2739caf5344e506",
+  "shortened_ttl": 60,
+  "source_campaign_id": "f18749d0ca7ab3a49d7ff2ef1478f71718fb50d232f2372e8ba7473a37ad00e7",
+  "test_campaign_id": "adb963ee798699553320b6190a035922480ca4724f2489f54bfb6cec95f5d6a3",
+  "unverified_checkpoint_not_promoted": true
+}

@@ -1,0 +1,68 @@
+"""Host campaign admission and whole-context scheduling; no learned-policy claim."""
+import copy
+import json
+
+import numpy as np
+import pytest
+
+from crowd import agent_package as P
+from scripts.webgpu_train.campaign_round import bound_curriculum, dataset, live
+from test_agent_package import package, record, select, native_tools  # noqa: F401
+
+
+def curriculum(manifest):
+    records = []
+    for family in ("language.replay", "actor.delegate.depth1", "actor.delegate.depth2", "numeric"):
+        for index in range(2):
+            key = family + str(index)
+            r = record(manifest, "train", key, key)
+            r["family"] = family
+            r["token_ids"][1] = 1 + index
+            if index:
+                for k in ("token_ids", "loss_mask", "origins"): r[k] = r[k][:-2]
+            records.append(r)
+    for index in range(2):
+        r = record(manifest, "valid", "valid" + str(index), "valid" + str(index))
+        r["family"] = "language.replay"; records.append(r)
+    return select(manifest, records)
+
+
+def test_curriculum_rebind_preserves_proofs_and_balances_actual_native_windows(package, native_tools, tmp_path):
+    _, source = package
+    current = copy.deepcopy(source)
+    current["package_id"] = "b" * 64
+    current["files"]["learned.npy"]["sha256"] = "c" * 64
+    data = curriculum(source)
+    first = bound_curriculum(source, current, data, 0)
+    second = bound_curriculum(source, current, data, 1)
+    rows = [x["record"] for x in first["examples"] if x["record"]["split"] == "train"]
+    assert len(rows) == 6 and sum(r["family"] == "language.replay" for r in rows) == 3
+    assert all(rows[i]["family"] == "language.replay" for i in range(1, len(rows), 2))
+    assert rows[0]["teacher_record_sha256"] != second["examples"][0]["record"]["teacher_record_sha256"]
+    assert all(r["teacher_source_package_id"] == source["package_id"] for r in rows)
+    target = tmp_path / "balanced"
+    steps, seq = dataset(native_tools["tool"], first, target, 1)
+    tokens = np.fromfile(target / "train.bin", "<u4").reshape(steps, seq + 1)
+    masks = np.fromfile(target / "train.mask.bin", np.uint8).reshape(steps, seq + 1)
+    for i, row in enumerate(rows):
+        n = len(row["token_ids"])
+        assert tokens[i, :n].tolist() == row["token_ids"]
+        assert masks[i, :n].tolist() == row["loss_mask"]
+        assert not masks[i, n:].any() and not tokens[i, n:].any()
+    assert np.load(target / "starts.npy").tolist() == [i * (seq + 1) for i in range(steps)]
+
+
+@pytest.mark.parametrize("change", ["protected", "capabilities", "source"])
+def test_rebinding_cannot_change_tool_authority(package, change):
+    _, source = package
+    current = copy.deepcopy(source); data = curriculum(source)
+    if change == "protected": current["files"]["tokenizer.json"]["sha256"] = "b" * 64
+    elif change == "capabilities": current["capabilities"]["skills"] = ["different"]
+    else: data["package_id"] = "b" * 64
+    with pytest.raises(ValueError): bound_curriculum(source, current, data, 0)
+
+
+def test_missing_process_identity_is_not_a_live_process(tmp_path):
+    path = tmp_path / "pid.json"
+    path.write_text(json.dumps(dict(pid=9999999, identity=None)))
+    assert not live(path)

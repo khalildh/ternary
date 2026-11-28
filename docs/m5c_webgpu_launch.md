@@ -1,11 +1,15 @@
 # M5c browser training qualification
 
-The public volunteer launch requested on 2026-11-27 is **not running**. The
+The public volunteer launch requested on 2026-11-27 is **qualified and live at the recorded launch check**. The
 rebuilt full M5c package completed a real browser donation, native replay,
 merge and pinned heldout evaluation, including a complete cycle through public
 HTTPS. A longer 314-token whole-example cycle also passed, and a mixed
-workflow/actor/language curriculum is materialized. Repeatable campaign operation,
-the campaign promotion gate and public launch remain unfinished.
+workflow/actor/language curriculum is materialized. A continuing public round
+has passed native replay and the frozen promotion gate correctly rejected its
+language regression. Restart and partial-upload lease recovery also passed.
+The revised candidate passed all 11 heldout families and was promoted. The
+continuing service runs from a relocated deployment copy; the complete transfer
+archive and startup checks are recorded below.
 The initial numerical probe below is separate from
 [the complete local cycle](verification/m5c_webgpu_donor_cycle_20261127.json) and
 [the public HTTPS cycle](verification/m5c_webgpu_public_cycle_20261127.json).
@@ -64,18 +68,19 @@ The run-level and step-level tokenizer maps also differ at 72 IDs. Qualification
 uses the checkpoint tokenizer. Historical corpora require explicit used-ID and
 runtime-semantic validation before inclusion; vocabulary size alone is inadequate.
 
-## Remaining launch work
+## Launch qualification coverage
 
 1. **Done:** materialize a separately identified M5c training package with the
    current Session2 and actor bindings and exact protected-asset inventory.
 2. **Done for local and public HTTPS qualification cycles:** admit its ordinary training state
    through the browser donor contract, serializer and native replay, preserving
    the binding after an update.
-3. Generate compatible actor/skill conversations with forced outputs masked,
-   whole-context sampling, language replay and separate behavioral evaluations.
-4. **Public transport passed; campaign launch pending:** the actual volunteer
-   page, chunk upload, native replay and candidate evaluation ran through HTTPS.
-   Add campaign lifecycle and lease recovery before opening the volunteer campaign.
+3. **Done for transcript training:** 2,624 compatible examples with forced outputs
+   masked, whole-context sampling and language replay. Generated behavioral
+   evaluation remains separate from the frozen heldout loss gate.
+4. **Done:** the actual volunteer page, chunk upload, exact native replay and
+   candidate evaluation ran through HTTPS. Continuing rounds, checkpoint
+   promotion, service restart and partial-upload lease recovery passed.
 
 Original M5c has no attached latent module. This probe does not add or train
 `reason_more`; that feature requires its own compatible profile and data.
@@ -369,8 +374,7 @@ loss 5.5093273737, 4.39 seconds, at least 60% system memory free. This is native
 evaluation, not WebGPU training at that length or model-generated SHA success.
 See [the SHA evaluation receipt](verification/m5c_webgpu_long_sha_eval_20261127.json).
 
-Repeatable campaign rounds, lease recovery and installation/qualification of the
-real campaign promotion gate remain unfinished. This package does not contain the latent `reason_more` module;
+The subsequent continuing-campaign work is recorded below. This package does not contain the latent `reason_more` module;
 the curriculum is not a claim of training every compiled component.
 
 ## Relocatable transfer payload
@@ -409,8 +413,8 @@ The initial frozen rule permits no increase in any family's mean masked loss
 and requires at least 0.01% improvement in the equal-family mean. Comparisons
 use integer Q16 sums and rational arithmetic. This is a conservative policy-loss
 gate, not a generated actor/tool benchmark. Its entry point can supply the
-existing protected coordinator's promotion receipt, but it has not yet been
-installed in a continuing public campaign.
+existing protected coordinator's promotion receipt. The continuing campaign
+below installs this same rule without loosening its thresholds.
 
 The full diagnostic comparison evaluated all 144 heldout records in 11 families
 (7,505 supervised targets) for both the original and browser-trained candidate.
@@ -427,3 +431,120 @@ The gate's window-boundary and per-family rejection tests passed. An initial
 native attempt caught a missing uint32 corpus metadata file before scoring;
 the corrected writer emits it explicitly, and the complete native run checked
 the actual target counts for every family.
+
+
+## Continuing campaign and recovery
+
+`campaign_round.py` prepares a content-addressed campaign and serializes whole
+contexts selected by the native Tern window tool. `campaign_server.py` keeps a
+stable loopback front end while guarded child processes prepare and verify
+successive donations. A round that passes exact replay advances the curriculum;
+only a candidate accepted by the frozen family gate changes the checkpoint.
+The current campaign admits one donor round at a time. Other visitors wait;
+this is not a benchmark of simultaneous crowd aggregation.
+
+The first public continuing round contained 11 updates. All 435 mutable files
+matched native replay. It improved the actor and skill families, but language
+loss rose from 3.7851019739 to 3.7860497830. The unchanged gate rejected it, kept
+the original checkpoint and automatically prepared the next round. See
+[the first-round receipt](verification/m5c_webgpu_campaign_first_round_20261127.json).
+The revised schedule pairs each of nine skill/actor examples with a distinct
+language window: 18 updates, alternating work and language. It uses the same
+heldout examples and promotion thresholds.
+
+The recovery qualification claimed a real HTTP job and uploaded its first
+8 MiB chunk, restarted the front end, and confirmed the same assigned job
+remained attached to its live guard. With the test lease shortened to 60 seconds,
+the abandoned upload expired, its attempt directory was removed, and a fresh
+job reused the original checkpoint and curriculum position. No unverified
+checkpoint was promoted. This exercised actual processes, HTTP and filesystem
+state; see [the recovery receipt](verification/m5c_webgpu_campaign_recovery_20261127.json).
+
+The parent journals approved checkpoints and round receipts before advancing.
+PID records include process birth time; stop/restart operations target only the
+campaign's owned processes. Browser and native model computation run serially
+on this Mac. The native guard retains the 25% free-memory floor and 16 GiB
+process-tree RSS limit. Each donor lease is 30 minutes; a lost lease requeues
+without advancing the curriculum. A memory-floor failure cannot promote a
+checkpoint even if a child wrote an apparent success result.
+
+### Operating and moving the campaign
+
+Use `python -m scripts.webgpu_train.campaign_control status STATE` to inspect
+owned processes and durable counters; `stop STATE` stops the front end,
+guarded round and recorded tunnel. Restart `campaign_server` with the same
+campaign ID and runtime directory to preserve approved state. Keep the Mac
+online and the tunnel running for a temporary public link.
+
+The final transfer builder accepts an externally pinned qualification receipt
+and a runtime directory. It copies only the approved checkpoint/curriculum
+cursor into `runtime-seed`, never a partial donor upload. Its payload includes
+source, native tools, fixed circuits, browser trainer, curriculum and frozen
+evaluator. Verify the external manifest SHA before launch. The generated
+README includes exact commands, Python/NumPy dependencies, COOP/COEP headers,
+8 MiB upload-chunk requirements and persistent-storage instructions.
+
+For a website/domain move, proxy the website's HTTPS origin to this guarded
+Mac backend. A different server architecture needs new native binaries and
+fresh exact-replay qualification; these binaries target Darwin arm64. Stop the
+old campaign before starting a copied runtime so two hosts cannot independently
+advance the same campaign. Serve only the coordinator's routes, never the
+payload directory itself.
+
+
+## Qualified public campaign result
+
+The revised 18-update round completed through the public HTTPS consent page on
+Chrome/Metal. It performed 30,438 training GPU launches, 145 working-set flushes
+and 1,103 readback waves, with a 64 MiB maximum readback staging buffer. The
+trainer interval was 90.73 seconds; the guarded browser process including
+setup, download and submission took 381.20 seconds. The last step reported
+31 tokens/s, not end-to-end throughput. The submitted update was 212,826,359
+bytes. System memory remained at least 26% free.
+
+All 435 mutable files matched native Metal replay exactly. The unchanged gate
+evaluated all 144 heldout records across 11 families and approved the candidate:
+all family losses improved, including language (3.785102 → 3.775953), actor
+depth 1 (5.164107 → 4.968280), and actor depth 2 (4.470790 → 4.200775).
+The service durably promoted package
+`4bf383167248d990b5c9ce1a7a1c963d936e3b5a0e8c66394a76e1cadbbd31ac`
+and advanced to the next round. This is one teacher-forced loss result, not a
+claim of improved generated conversations or learned autonomous coordination.
+See [the public campaign receipt](verification/m5c_webgpu_campaign_launch_20261127.json).
+
+The frozen campaign ID is
+`f18749d0ca7ab3a49d7ff2ef1478f71718fb50d232f2372e8ba7473a37ad00e7`.
+The 18 focused campaign, gate and dependency tests passed. The donor worker
+also rejects unsupported CPU fallback before claiming the single campaign job;
+its admission check passed a Node harness. The complete pre-merge check was
+omitted at the user's instruction; the actual GPU/replay/recovery runs above
+are the relevant integration evidence.
+
+
+## Complete campaign transfer and live deployment
+
+The final `build/webgpu-launch/website-campaign-m5c-v2` payload supersedes the
+earlier diagnostic bundle. It is `campaign_ready=true`, contains 3,517 files
+(7,286,086,686 bytes), and includes the original bound package plus the approved
+checkpoint and round-1 runtime seed. Its external manifest SHA-256 is
+`c116dcde2859d84504f0669c57ccd5694fc7cb368cc6f61fe11aa7e3193d3a3b`.
+
+The directory passed full verification after relocation, using only its copied
+source with ambient source-path overrides removed. A modified README was
+rejected; restoration passed. The public service then started from that copied
+source and prepared its next native-selected dataset while preserving the
+approved checkpoint. The unused job from before cutover was requeued. A real
+Chrome visit through HTTPS confirmed the ready page and rejected an explicitly
+selected CPU device before it could claim a job.
+
+The transferable archive is `build/webgpu-launch/website-campaign-m5c-v2.tar.gz`,
+1,012,653,393 bytes, SHA-256
+`1df54b1b6f751f85690d0fd08d99320974599412ee578aee40d344c2c14c78fd`.
+The adjacent `.sha256` file and `payload/README.txt` contain integrity and
+installation details. See [the final transfer receipt](verification/m5c_webgpu_campaign_transfer_20261127.json).
+
+At verification, the temporary public link was
+<https://further-derek-leadership-conservative.trycloudflare.com>.
+It depends on this Mac and its tunnel remaining online. The campaign is an
+experimental, serial volunteer-training pilot; browser qualification used
+Chrome/Metal on the 24 GB M4 Pro, not a broad device compatibility survey.

@@ -121,7 +121,10 @@ $("start").onclick = () => {
     }
     if (m.type === "error") { $("state").textContent = "error: " + m.text; log(m.text, "bad"); stop(); }
     if (m.type === "done") {
-      const t = m.text ? `the coordinator has no job for this worker: ${m.text}` : "training is finished";
+      const submitted = new URLSearchParams(location.search).get("campaign") === "1" &&
+        window.events.some(e => e.type === "result" && e.reply.trim() === "staged (unverified)");
+      const t = submitted ? "Your update was submitted. Return to the campaign for verification status and the next round." :
+        m.text ? `the coordinator has no job for this worker: ${m.text}` : "training is finished";
       $("state").textContent = t; log(t, m.text ? "bad" : "good"); stop();
     }
   };
@@ -134,6 +137,7 @@ $("start").onclick = () => {
   worker.postMessage({type: "start", name, threads: $("threads").value, device: $("device").value,
                       optedIn: $("agent-consent").checked,
                       requireProtectedAgent: location.pathname === "/train-agent",
+                      requireWebGPU: new URLSearchParams(location.search).get("campaign") === "1",
                       expectedPackageId: new URLSearchParams(location.search).get("package_id") || "",
                       token: new URLSearchParams(location.search).get("token") || ""});
   $("start").disabled = true;
@@ -149,6 +153,14 @@ $("stop").onclick = stop;
 window.events = [];
 // ?name=NAME&auto=1 starts at once (&device=cpu: the CPU; &token=T: the coordinator's new-name check)
 const qp = new URLSearchParams(location.search);
+if (qp.get("campaign") === "1") {
+  document.querySelector("h1").textContent = "Train M5c in your browser";
+  document.querySelector("main > p.sub").textContent = "Donate a GPU training round using skills, actor coordination and language examples. Each round downloads about 470 MB and uploads roughly 150–250 MB. The host replays your update and checks held-out skills, actors and language before keeping it. Keep this tab open until submission finishes, then return to the campaign for verification status. Chrome with supported WebGPU hardware is required; the full model has been tested on a Mac with 24 GB of unified memory.";
+  const link = document.createElement("a");
+  link.href = "/"; link.textContent = "← Campaign status and next round";
+  link.style.display = "block"; link.style.marginBottom = "20px";
+  document.querySelector("main").prepend(link);
+}
 $("agent-consent-label").hidden = location.pathname !== "/train-agent";
 if (qp.get("device")) $("device").value = qp.get("device");
 if (qp.get("threads")) $("threads").value = qp.get("threads");

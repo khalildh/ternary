@@ -89,16 +89,25 @@ function progress(t) {
 const files = new Map();
 const under = (p, d) => p === d || p.startsWith(d + "/");
 
-async function start(name, threads, want, token, optedIn, expectedPackageId, requireProtectedAgent) {
+async function start(name, threads, want, token, optedIn, expectedPackageId, requireProtectedAgent, requireWebGPU) {
   if (!self.crossOriginIsolated) throw new Error("this page is not cross-origin isolated: WebAssembly threads need it");
   if (requireProtectedAgent && !optedIn) throw new Error("protected jobs require explicit compute donation consent");
   if (optedIn && !self.AgentPackage) importScripts("/static/agent_package.js");
+  // Probe before claiming the campaign's single job, so unsupported visitors
+  // cannot reserve its lease while falling back to CPU.
+  if (requireProtectedAgent && requireWebGPU) {
+    await setup(threads, want, {format:"tern-agent-session2-package-v1"});
+    if (device.device !== "webgpu")
+      throw new Error("This M5c campaign requires supported WebGPU hardware. Return to the campaign page on a compatible device.");
+  }
   if (!requireProtectedAgent) await setup(threads, want);
   const deviceClaim = device || {device:"unknown", adapter:""};
   const io = {
     device: deviceClaim,
     prepare: requireProtectedAgent ? async profile => {
       await setup(threads, want, profile);
+      if (requireWebGPU && device.device !== "webgpu")
+        throw new Error("This M5c campaign requires supported WebGPU hardware. Return to the campaign page on a compatible device.");
       Object.assign(deviceClaim, device);
     } : undefined,
     writeFile: async (p, b) => { files.set(p, b); },
@@ -131,7 +140,7 @@ onmessage = e => {
     stopped = false;
     const threads = Math.max(1, Math.min(8, Number(e.data.threads) || 2));
     start(e.data.name, threads, e.data.device || "auto", e.data.token || "", e.data.optedIn === true,
-      e.data.expectedPackageId || "", e.data.requireProtectedAgent === true)
+      e.data.expectedPackageId || "", e.data.requireProtectedAgent === true, e.data.requireWebGPU === true)
       .catch(err => say("error", {text: String(err && err.message || err)}));
   }
 };

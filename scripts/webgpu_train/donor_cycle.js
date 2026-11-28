@@ -23,6 +23,10 @@ let browser;
   for (;;) {
     try {
       const response = await page.goto(process.argv[2], {timeout:10000});
+      if (new URL(process.argv[2]).pathname === "/" && await page.locator("a.button").count()) {
+        await page.screenshot({path:process.argv[3] + ".landing.png", fullPage:true});
+        await page.locator("a.button").click();
+      }
       if (!response || !response.ok() || !await page.locator("#agent-consent").count())
         throw new Error("volunteer page is not ready");
       break;
@@ -34,9 +38,10 @@ let browser;
   await page.locator("#name").fill("m5c-local-qualification");
   await page.locator("#threads").selectOption("1");
   await page.locator("#agent-consent").check();
+  await page.screenshot({path:process.argv[3] + ".consent.png", fullPage:true});
   await page.locator("#start").click();
   await page.waitForFunction(() => window.events.some(e => e.type === "result" || e.type === "error"),
-    null, {timeout:300000, polling:1000});
+    null, {timeout:540000, polling:1000});
   const events = await page.evaluate(() => window.events);
   fs.writeFileSync(process.argv[3], JSON.stringify(events, null, 2) + "\n");
   await browser.close(); browser = null;
