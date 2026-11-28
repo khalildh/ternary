@@ -1,0 +1,52 @@
+// NODE_PATH=... node scripts/webgpu_train/test_mobile_recovery.js [local test server URL]
+// UI/worker failure regression only: no checkpoint download or training.
+const {chromium}=require('playwright');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const vm=require('node:vm');
+(async()=>{
+ const receipts=[],messages=[];
+ const context={
+  importScripts(){},crypto:{randomUUID:()=> 'test'},postMessage:m=>messages.push(m),
+  navigator:{userAgent:'mock worker',storage:{getDirectory:async()=>({getDirectoryHandle:async()=>({}),removeEntry:async()=>{}}),estimate:async()=>({quota:1e9,usage:0})}},
+  fetch:async(url,options)=>url==='/manifest.json'?{json:async()=>({ref:{'output.npy':'reference'},files:[],env:{}})}:
+   (receipts.push(JSON.parse(options.body)),{ok:true}),
+  TernProgram:async()=>{assert.equal(receipts.at(-1).stage,'wasm-init');throw Error('simulated allocation failure')},
+  AbortController,setTimeout,clearTimeout,Date,Map,JSON,Error,String,
+ };
+ vm.createContext(context);
+ vm.runInContext(fs.readFileSync(__dirname+'/opfs_worker.js','utf8'),context);
+ await context.onmessage({data:{type:'start',diagnostics:true}});
+ assert.deepEqual(receipts.map(r=>r.stage),['downloading','wasm-init']);
+ assert.equal(messages.at(-1).result.ok,false);
+ assert.match(messages.at(-1).result.error,/simulated allocation failure/);
+ assert.equal(messages.at(-1).result.lastPhase.stage,'wasm-init');
+ const b=await chromium.launch({channel:'chrome'});
+ try{
+  const p=await b.newPage({viewport:{width:390,height:844}});
+  await p.route('**/report',r=>r.fulfill({json:{receipt:'mock-ui'}}));
+  await p.addInitScript(()=>{window.workers=[];window.Worker=class{constructor(){workers.push(this)}postMessage(m){this.sent=m}terminate(){this.stopped=true}}});
+  await p.goto((process.argv[2]||'http://127.0.0.1:8782')+'/mobile_training_check.html');
+  assert.equal(await p.evaluate(()=>workers.length),0);
+  await p.locator('#run').click();
+  await p.evaluate(()=>{
+   workers[0].onmessage({data:{type:'directory',name:'tern-mobile-qualification-ui-test'}});
+   workers[0].onmessage({data:{type:'phase',stage:'wasm-init',text:'Download complete. Initializing the WebAssembly trainer.'}});
+  });
+  await p.reload();
+  assert.match(await p.locator('#status').textContent(),/interrupted.*Initializing the WebAssembly trainer/);
+  assert.equal(await p.locator('#run').isEnabled(),false);
+  assert.equal(await p.evaluate(()=>workers.length),0);
+  await p.locator('#stop').click();
+  await p.waitForFunction(()=>document.getElementById('status').textContent==='Stopped and cleared.');
+  assert.equal(await p.evaluate(()=>sessionStorage.getItem('m5c-test-progress')),null);
+  await p.evaluate(()=>sessionStorage.setItem('m5c-test-directory','tern-mobile-qualification-old-test'));
+  await p.reload();
+  assert.match(await p.locator('#status').textContent(),/unknown \(the earlier page did not save progress\)/);
+  await p.locator('#stop').click();
+  await p.waitForFunction(()=>document.getElementById('status').textContent==='Stopped and cleared.');
+  assert.equal(await p.locator('#run').isEnabled(),true);
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  console.log('PASS: pre-allocation receipt, caught allocation failure, reload recovery, legacy marker, cleanup, no automatic restart. Mocked execution; no training claim.');
+ }finally{await b.close()}
+})().catch(e=>{console.error(e);process.exit(1)});
