@@ -883,6 +883,7 @@ fn load_params(c: HM.Cfg, dir, seed, opt: logic) -> HM.Params {
     }
     for i in 0..HM.n_mats(c) {
         let p = dir + "/" + mat_name(c, i)
+        if env("TERN_H2_LOW_MEMORY") == "1" { print(format("loading parameters {}", mat_name(c, i))) }
         if c.DI > 0 & i == HM.pi(c) & -file_exists(p + ".npy") {   # a model without images: a new projector
             print(format("{}: no image projector, initialized (seed {})", dir, seed))
             push(mats, HM.init_proj(c, mats[0], seed))
@@ -905,6 +906,12 @@ fn load_params(c: HM.Cfg, dir, seed, opt: logic) -> HM.Params {
             FSRC[i] = p
             if opt { FSRM[i] = 1 }
             push(mats, mf)
+            continue
+        }
+        if opt & env("TERN_H2_LOW_MEMORY") == "1" {
+            let m = HM.mat_loaded(load_tensor(p + ".npy", "int16", 2), load_tensor(p + ".e.npy", "int64", 1),
+                                  load_tensor(p + ".m.npy", "int16", 2), HM.rseed(seed, mat_k(c, i)))
+            push(mats, HM.mat_with(m, load_rule(p, HM.rseed(seed, mat_k(c, i)))))
             continue
         }
         let m = HM.mat_of(load_tensor(p + ".npy", "int16", 2), load_tensor(p + ".e.npy", "int64", 1),
@@ -2890,8 +2897,10 @@ fn train(run) {
     if starts_file != "" { starts = load_tensor(starts_file, "int64", 1) }
 
     mixed_rows(c)
+    if env("TERN_H2_LOW_MEMORY") == "1" { print("allocating training context") }
     let X = HM.with_gain_wd(HM.ctx(c, GPU), gwd)
     HM.setup_selbp(X)
+    if env("TERN_H2_LOW_MEMORY") == "1" { print("allocating backward buffers") }
     let Bw = HM.bwd_bufs(X)
     # adapters (lora=): a resume's / branch's (with their optimizer state), a from= state's (from_opt=1: theirs too), or
     # new; the run keeps [rank, sites] in RUN/lora.npy (lora=0 drops them: the base alone). With adapters the base's

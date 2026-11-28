@@ -3699,10 +3699,66 @@ static tensor_t *t5_load(const unsigned char *b, size_t size, const char *file, 
     return NULL;
 }
 
+// Standalone exact-dtype .npy files can be read straight into their final tensor.
+// mmap under WASM is another malloc'd file-sized copy. Keep only a small header
+// here; conversions and archive formats retain the existing validated path.
+static tensor_t *load_npy_stream(const char *path, int64_t d, int64_t rank) {
+    const char *enabled = getenv("TERN_TENSOR_STREAM_LOAD");
+    size_t plen = strlen(path);
+    if (!enabled || strcmp(enabled, "1") || plen < 4 || strcmp(path + plen - 4, ".npy")) return NULL;
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    unsigned char header[2060];
+    struct stat st;
+    if (fstat(fileno(f), &st) || fread(header, 1, 12, f) != 12 || memcmp(header, "\x93NUMPY", 6)) {
+        fclose(f); return NULL;
+    }
+    size_t off = header[6] == 1 ? 10 : 12;
+    uint32_t hl = (uint32_t)header[8] | (uint32_t)header[9] << 8;
+    if (off == 12) hl |= (uint32_t)header[10] << 16 | (uint32_t)header[11] << 24;
+    if (hl > 2047 || st.st_size < 0 || off + hl > (uint64_t)st.st_size) {
+        fclose(f); return NULL;
+    }
+    if (fseek(f, 0, SEEK_SET) || fread(header, 1, off + hl, f) != off + hl) {
+        fclose(f); FAIL("cannot read %s", path);
+    }
+    arr_t a;
+    parse_npy(header, off + hl, path, &a);
+    if (a.rank == 0) a.rank = 1, a.shape[0] = 1;
+    if (a.rank != rank) { fclose(f); FAIL("load_tensor: %s has rank %lld, expected %lld", path, (long long)a.rank, (long long)rank); }
+    int64_t sd = -1;
+    if (a.kind == 'i') sd = a.itemsize == 1 ? D_I8 : a.itemsize == 2 ? D_I16 : a.itemsize == 4 ? D_I32 : a.itemsize == 8 ? D_I64 : -1;
+    if (a.kind == 'f') sd = a.itemsize == 4 ? D_F32 : a.itemsize == 8 ? D_F64 : -1;
+    if (sd != d) { fclose(f); return NULL; }
+    size_t count = 1;
+    for (int64_t i = 0; i < a.rank; i++) {
+        if (a.shape[i] < 0 || (a.shape[i] && count > SIZE_MAX / (uint64_t)a.shape[i])) {
+            fclose(f); FAIL("load_tensor: %s has an invalid shape", path);
+        }
+        count *= (size_t)a.shape[i];
+    }
+    if (count > SIZE_MAX / (size_t)a.itemsize || count * (size_t)a.itemsize > (uint64_t)st.st_size - off - hl) {
+        fclose(f); FAIL("load_tensor: %s is truncated", path);
+    }
+    tensor_t *raw = t_new(sd, a.rank, a.shape, 0);
+    size_t size = count * (size_t)a.itemsize;
+    for (size_t pos = 0; pos < size;) {
+        size_t n = size - pos;
+        if (n > 1048576) n = 1048576;
+        size_t got = fread(raw->data + pos, 1, n, f);
+        if (!got) { fclose(f); FAIL("cannot read %s", path); }
+        pos += got;
+    }
+    fclose(f);
+    return raw;
+}
+
 // load_tensor(path, dtype, rank): integer data must fit the dtype (floats convert by the cast rules)
 tensor_t *rt_t_load(const char *path, int64_t d, int64_t rank) {
     if (d == D_PTRIT) return pk_pack(rt_t_load(path, D_TRIT, rank), "load_tensor()");
     if (d == D_I128) FAIL("load_tensor() is not defined on int128 tensors");
+    tensor_t *streamed = load_npy_stream(path, d, rank);
+    if (streamed) return streamed;
     char file[1024];
     const char *name = NULL, *hash = strrchr(path, '#');
     snprintf(file, sizeof file, "%s", path);

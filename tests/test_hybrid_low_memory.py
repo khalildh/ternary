@@ -66,3 +66,14 @@ def test_chunked_momentum_boundaries(monkeypatch, tmp_path):
     monkeypatch.setenv("TERN_H2_LOW_MEMORY", "1")
     assert interpret(source) == expected
     assert compiled(source, tmp_path) == expected
+
+
+@needs_metal
+def test_loaded_momentum(monkeypatch, tmp_path):
+    from test_ptrit import compiled, interpret, ROOT
+    monkeypatch.setenv("TERN_PATH", str(ROOT / "examples"))
+    monkeypatch.setenv("TERN_GC_STRESS", "1")
+    source = (ROOT / "tests/hybrid_loaded_momentum.tern").read_text()
+    expected = ("loaded momentum matches resumed state\n", 0)
+    assert interpret(source) == expected
+    assert compiled(source, tmp_path) == expected
