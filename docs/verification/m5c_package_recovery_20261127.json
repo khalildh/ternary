@@ -1,0 +1,45 @@
+{
+  "format": "tern-m5c-package-recovery-search-v1",
+  "date": "2026-11-27",
+  "checkpoint_archive_verification": {
+    "repository": "loveofdoing/ternary-runs-archive",
+    "repo_type": "dataset",
+    "revision": "db74f874699db2e7175e69c85a3b9599dac853e0",
+    "prefix": "runs-2026-11/tools-unified-m5c/step_05860",
+    "local": "runs/tools-unified-m5c/step_05860",
+    "matched_files": 466,
+    "missing_files": [],
+    "different_files": [],
+    "matched_numpy_arrays": 454
+  },
+  "current24_asset_verification": {
+    "session": "0025d7ebe55ba4bf0c6fe25d3571120ca81ab07024ec5e68411fa24e48055bea",
+    "calls": "54381e3460d783b4f6ae63d2d199b0abd1e9926d2af9b9ff7c0ee09303a62917",
+    "binding": "9c4d009d71608aa1e9e96e381b895039dc978c99c5ba85332a3ad35f09c47921",
+    "filesystem": "090913e9685b2c5261004768472122a1c294744899cad7d14115f5cc93df78fb",
+    "dependencies": {
+      "session": 58,
+      "calls": 5,
+      "binding": 4,
+      "filesystem": 10
+    },
+    "tokenizer": "0166d81792777697d0e1301d4b985e6300ac1c88936c751bdc11a7c26cfe4303",
+    "tools": "56ceec1c758e2f92367999fe521fbf9f1aa6e86a3ffbe3ef6e5a664b8899eb28",
+    "scope": "asset integrity only; not actor/provider or browser training admission"
+  },
+  "archive_binding_search": {
+    "repository": "loveofdoing/ternary-runs-archive",
+    "revision": "db74f874699db2e7175e69c85a3b9599dac853e0",
+    "stage1_runs": 35,
+    "entries": 5753,
+    "binding_matches": 0
+  },
+  "local_search": {
+    "directories": 553168,
+    "matches": 0,
+    "scope": "Home and PRO-G40, following directory symlinks with inode deduplication; excluded application bundles, dependency trees and OS-private directories",
+    "permission_errors_sample_capped_at": 50
+  },
+  "conclusion": "M5c checkpoint is intact. The old build/stage1 bound package was documented as deleted; no surviving copy was found. Current24 runtime assets exist and match M5c identities. Rebuild a new binding rather than requesting a nonexistent complete package from another machine.",
+  "launch_ready": false
+}

@@ -97,3 +97,36 @@ Focused checks: `pytest -q -n0 tests/test_agent_package.py tests/test_agent_dono
 passed 70 tests. The new negative cases reject both missing-dependency schemas
 and native binding markers even after the archive's hashes are recomputed.
 The complete pre-merge suite was not run.
+
+## Recovery search
+
+A follow-up search on 2026-11-27 found the checkpoint in the private Hugging Face
+**dataset** `loveofdoing/ternary-runs-archive`, at
+`runs-2026-11/tools-unified-m5c/step_05860`, revision
+`db74f874699db2e7175e69c85a3b9599dac853e0`. All 466 archived files, including 454 NPY
+files, match the local checkpoint by LFS SHA-256 or Git blob identity. Nothing
+needs restoring in the model itself. These source-file counts differ from the
+437 output tensors of the numerical training probe.
+
+[The archive record](archive.md) documents deletion of 59 GB of rebuildable
+`build/stage1` outputs. A search of 35 archived stage-1 runs (5,753 entries) found
+no bound package markers, operator profile or native_session/native_calls
+contents. The wider local filesystem search found no complete bound package.
+SSH to the configured Framework host was unavailable because key authentication
+failed; that host's contents were not inspected.
+
+The newer **local** runtime at `build/stage1/session2_current24_20261116` survives.
+Its tokenizer and tool-schema hashes exactly match M5c. Verification passed for
+58 Session2 dependencies, five Calls dependencies, four binding dependencies
+and ten filesystem dependencies. Session identity was checked against the
+previously committed provider-readiness receipt. Calls/binding manifests were
+checked for consistency with that session and all their declared dependency
+hashes. This establishes current asset integrity, not actor/provider readiness.
+
+The old inherited binding expects tokenizer `01010860…`; M5c's actual tokenizer
+is `0166d817…`. Recovering that older package alone would not make its binding
+current for M5c. The recovery path is a newly identified binding of the intact
+M5c checkpoint to the verified local assets, followed by actor and browser
+qualification. There is no need to ask the user to locate another M5c checkpoint.
+The [search receipt](verification/m5c_package_recovery_20261127.json) records the
+archive revision, full-checkpoint verification and runtime hashes.
