@@ -70,11 +70,15 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
 
   const gpu = {device: null, pipeline: null, reason: "not initialized", calls: 0};
 
-  // a fresh (non-shared) copy of n bytes of WebAssembly memory at ptr (WebGPU may refuse SharedArrayBuffer views)
-  const bytes = (ptr, n) => new Uint8Array(wasmMemory.buffer, Number(ptr), Number(n)).slice();
+  // writeBuffer snapshots its input synchronously. Unthreaded WASM can upload
+  // a view directly; shared memory retains the compatible copied-input path.
+  const bytes = (ptr, n) => {
+    const view = new Uint8Array(wasmMemory.buffer, Number(ptr), Number(n));
+    return typeof SharedArrayBuffer !== "undefined" && view.buffer instanceof SharedArrayBuffer ? view.slice() : view;
+  };
 
   // a, bt: Uint8Array of la (lb) planes; returns Uint32Array of (lo, hi) words, (batches, M, N)
-  async function run(a, bt, batches, M, N, K4, la, lb) {
+  async function run(a, bt, batches, M, N, K4, la, lb, destination = null) {
     const d = gpu.device;
     const mk = (size, usage) => d.createBuffer({size: Math.max(16, Math.ceil(size / 16) * 16), usage});
     const S = GPUBufferUsage;
@@ -100,9 +104,12 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
       enc.copyBufferToBuffer(bufC, 0, bufR, 0, Math.ceil(outBytes / 16) * 16);
       d.queue.submit([enc.finish()]);
       await bufR.mapAsync(GPUMapMode.READ);
-      const out = new Uint32Array(bufR.getMappedRange().slice(0, outBytes));
-      bufR.unmap();
-      return out;
+      try {
+        const out = new Uint32Array(bufR.getMappedRange(), 0, outBytes / 4);
+        if (destination === null) return out.slice(); // self-test keeps its result
+        // Resolve memory after the await: a growth may have replaced its buffer.
+        new Uint32Array(wasmMemory.buffer, Number(destination), out.length).set(out);
+      } finally { bufR.unmap(); }
     } finally {
       for (const b of [bufA, bufB, bufC, bufR, bufP]) b.destroy();
     }
@@ -214,8 +221,7 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     const na = la * batches * M * K4 * 4, nb = lb * batches * N * K4 * 4, nc = batches * M * N * 8;
     if (Math.max(na, nb, nc) > gpu.maxBinding || batches > 65535 || Math.ceil(M / 8) > 65535 || Math.ceil(N / 8) > 65535)
       return 0;
-    const out = await run(bytes(A, na), bytes(Bt, nb), batches, M, N, K4, la, lb);
-    new Uint32Array(wasmMemory.buffer, Number(C), batches * M * N * 2).set(out);
+    await run(bytes(A, na), bytes(Bt, nb), batches, M, N, K4, la, lb, C);
     gpu.calls++;
     return 1;
   };

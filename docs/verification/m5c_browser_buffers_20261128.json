@@ -1,0 +1,57 @@
+{
+  "date": "2026-11-28",
+  "configuration": {
+    "model": "full M5c",
+    "steps": 1,
+    "sequence": 313,
+    "heapMiB": 3072,
+    "threads": 1,
+    "wasm": "memory32 Asyncify",
+    "inputFiles": 459,
+    "referenceFiles": 435,
+    "reference": "unchanged original native step_00001"
+  },
+  "chrome": {
+    "ok": true,
+    "code": 0,
+    "secs": 18.38347000002861,
+    "trainingMatmuls": 298,
+    "parity": {
+      "same": 435,
+      "total": 435,
+      "different": [],
+      "method": "size-and-chunk-sha256"
+    },
+    "wasmMemoryBytes": 3366387712
+  },
+  "safari26_1": {
+    "ok": true,
+    "code": 0,
+    "secs": 38.84508,
+    "trainingMatmuls": 298,
+    "parity": {
+      "same": 435,
+      "total": 435,
+      "different": []
+    },
+    "wasmMemoryBytes": 3366387712,
+    "observedVia": "native Safari AX result, with GPU progress receipts through 288 and verification-start receipt",
+    "sampledWebContentPeakBytes": 4773547248,
+    "sampleIntervalMs": 250,
+    "measurement": "macOS proc_pid_rusage RUSAGE_INFO_V2 ri_phys_footprint; WebContent process only, not whole browser or separate GPU process"
+  },
+  "phoneBeforeChange": {
+    "lastReceipt": "Completed 64 GPU matrix multiplications.",
+    "time": "2026-11-28T23:14:06.165Z",
+    "result": "interrupted; no final result; no matching new crash report available"
+  },
+  "limitations": [
+    "Physical iPhone still needs qualification.",
+    "No controlled before/after Safari physical-memory benchmark of these changes alone.",
+    "Compiled actor/skill circuits are not executed by this numerical training forward pass."
+  ],
+  "artifacts": {
+    "hybrid_int_train.js": "deef1d5cc2b0f6cce74ede5a532e5416cb55f8de85cc8a5ca6466212e6e295e6",
+    "hybrid_int_train.wasm": "3c718085824d7111330a9eb4910d865e0f1a6fc49b5a5ee104eb54761dc4aac5"
+  }
+}

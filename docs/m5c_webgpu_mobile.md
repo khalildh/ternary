@@ -322,3 +322,33 @@ parameter update; it is not the published candidate. The selected 3072 MiB
 build still needs a successful physical-iPhone run. Checkpoint input hashes,
 numerical settings and the original reference remain unchanged, so existing
 verified downloads are reusable. See [sanitized evidence](verification/m5c_stream_load_20261128.json).
+
+## Bounded JavaScript buffer lifetime during training
+
+A subsequent physical-phone run finished checkpoint loading and recorded 64 GPU
+products before interruption. No final result or matching new crash report was
+available; this does not establish memory pressure as the cause.
+
+The unthreaded portable matmul path now uploads views of WASM memory directly
+through `writeBuffer` (which snapshots input synchronously), and copies mapped
+GPU results straight into the current WASM buffer before unmapping. Shared WASM
+retains its compatible input-copy path. The GPU self-test still owns a copied
+result for its CPU comparison. Input storage detaches each temporary
+FileReaderSync chunk with `transfer(0)` after copying it into WASM, when the API
+is available. Neither WASM memory nor reusable writable staging is detached.
+
+The same full M5c update passed all 435 native-reference comparisons with 298
+GPU products in both Chrome (18.38 s) and native Mac Safari 26.1 (38.85 s). These
+are individual runs, not a speed benchmark. WASM capacity remains 3.14 GiB.
+Safari's WebContent process reached a sampled physical footprint of 4.45 GiB;
+this excludes its separate GPU process and is not a controlled before/after
+comparison. The phone remains unqualified. See [evidence](verification/m5c_browser_buffers_20261128.json).
+
+Diagnostic GPU receipts now occur every 16 successful portable products, so an
+interrupted phone run can be localized more closely. Model/data/reference and
+optimizer settings are unchanged; verified downloads remain reusable.
+
+Focused ownership tests run with `node scripts/webgpu_train/test_buffer_lifetimes.js`.
+They cover shared/unshared upload handling, WASM growth while awaiting readback,
+mapping/copy failures, storage EOF, chunk detachment, the missing-transfer
+fallback, and reusable writable staging. Existing output-slice tests also pass.
