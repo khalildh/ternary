@@ -3,6 +3,7 @@ const {chromium} = require("playwright");
 const fs = require("fs");
 let browser;
 (async () => {
+  fs.writeFileSync(process.argv[3], "[]\n");
   browser = await chromium.launch({channel:"chrome", args:["--enable-unsafe-webgpu", "--headless=new"]});
   const page = await browser.newPage();
   await page.exposeFunction("saveQualificationEvents", events => {
@@ -18,7 +19,18 @@ let browser;
     }, 500);
   });
   page.on("pageerror", e => process.stderr.write(String(e) + "\n"));
-  await page.goto(process.argv[2]);
+  const readyDeadline = Date.now() + 60000;
+  for (;;) {
+    try {
+      const response = await page.goto(process.argv[2], {timeout:10000});
+      if (!response || !response.ok() || !await page.locator("#agent-consent").count())
+        throw new Error("volunteer page is not ready");
+      break;
+    } catch (error) {
+      if (Date.now() >= readyDeadline) throw error;
+      await page.waitForTimeout(2000);
+    }
+  }
   await page.locator("#name").fill("m5c-local-qualification");
   await page.locator("#threads").selectOption("1");
   await page.locator("#agent-consent").check();

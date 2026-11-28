@@ -397,7 +397,7 @@ def _check_dataset(directory, steps, seq, vocab):
 
 
 def make_job(package_dir, dataset_dir, *, job_id, steps, seq, seed, expires_at, curriculum_sha256,
-             opts=J.DEFAULT_OPTS, verification_schedule="inline", replay_device="cpu"):
+             opts=J.DEFAULT_OPTS, verification_schedule="inline", replay_device="cpu", upload_chunk_bytes=0):
     """A bounded full-weight native crowd job; no worker-supplied trainer arguments."""
     m = check_package(package_dir)
     _check_native_roles(package_dir, m)
@@ -406,6 +406,7 @@ def make_job(package_dir, dataset_dir, *, job_id, steps, seq, seed, expires_at, 
     _require(type(seed) is int and isinstance(job_id, str) and job_id, "invalid job identity/seed")
     _require(verification_schedule in ("inline", "staged"), "unsupported verification schedule")
     _require(replay_device in ("cpu", "gpu"), "unsupported native replay device")
+    _require(type(upload_chunk_bytes) is int and 0 <= upload_chunk_bytes <= 16 << 20, "invalid upload chunk budget")
     _require(type(expires_at) is int and expires_at > 0, "integer expiry required")
     _require(SHA.fullmatch(curriculum_sha256), "missing curriculum hash")
     files = _files(dataset_dir)
@@ -442,6 +443,8 @@ def make_job(package_dir, dataset_dir, *, job_id, steps, seq, seed, expires_at, 
         body["verification_schedule"] = "staged"
     if replay_device != "cpu":
         body["replay_device"] = replay_device
+    if upload_chunk_bytes:
+        body["upload_chunk_bytes"] = upload_chunk_bytes
     body["job_sha256"] = digest(body)
     return body
 
@@ -456,6 +459,8 @@ def validate_job(job, package_dir, dataset_dir, *, opted_in, expected_job_sha256
     _require(job.get("training_state_abi") == m["training_state_abi"], "training-state ABI mismatch")
     _require(job.get("verification_schedule", "inline") in ("inline", "staged"), "unsupported verification schedule")
     _require(job.get("replay_device", "cpu") in ("cpu", "gpu"), "unsupported native replay device")
+    chunk = job.get("upload_chunk_bytes", 0)
+    _require(type(chunk) is int and 0 <= chunk <= 16 << 20, "invalid upload chunk budget")
     _check_native_roles(package_dir, m)
     _require(job["package_id"] == current_package_id, "stale package/base")
     _require((time.time() if now is None else now) < job["expires_at"], "expired job")

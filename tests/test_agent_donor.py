@@ -41,7 +41,7 @@ def stale_fixture(base, candidate, pins):
     return fixture_evaluation(base, candidate, pins, True, stale=True)
 
 
-def coordinator(tmp_path, native_tools, evaluator, web=None, verification_schedule="inline"):
+def coordinator(tmp_path, native_tools, evaluator, web=None, verification_schedule="inline", upload_chunk_bytes=0):
     if (tmp_path / "round").exists():
         raise ValueError("choose a fresh fixture round directory")
     p = tmp_path / "package"
@@ -64,7 +64,23 @@ def coordinator(tmp_path, native_tools, evaluator, web=None, verification_schedu
     P.prepare_job_data(native_tools["tool"], c, data, steps=1, seq=4, seed=3)
     return AgentCoordinator(p, data, tmp_path / "round", expected_package_id=m["package_id"],
                              **native_tools, evaluator=evaluator, evaluator_path=inspect.getsourcefile(evaluator),
-                             evaluation_files=inputs, web=str(web or ""), verification_schedule=verification_schedule)
+                             evaluation_files=inputs, web=str(web or ""), verification_schedule=verification_schedule,
+                             upload_chunk_bytes=upload_chunk_bytes)
+
+
+def test_chunked_real_worker_upload_then_native_replay(tmp_path, native_tools):
+    co = coordinator(tmp_path, native_tools, reject_fixture, verification_schedule="staged", upload_chunk_bytes=1024)
+    output = run_worker(co, tmp_path)
+    assert "staged (unverified)" in output and co.pending
+    assert "uploaded " in output
+    assert co.chunk_upload.received > 1024
+    assert not co.chunk_upload.path.exists()
+    owner, digest, reply = co.chunk_receipt
+    query = {"job": [co.job_id], "ticket": [co.chunk_upload.ticket], "sha256": [digest]}
+    assert co.chunk_submit("/api/llm/agent/finish", query, owner, b"finish") == reply
+    assert "rejected" in co.chunk_submit("/api/llm/agent/finish", query, "another-worker", b"finish")
+    assert co.verify_staged() == "accepted (verified; rolled back)"
+    assert co.outcome["native_replay_verified"] and not co.outcome["promoted"]
 
 
 def run_worker(co, tmp_path):
@@ -395,3 +411,18 @@ const cases=[[gpu,result],[{...gpu,phase:'initialization'},result],[result],
     assert got[11]["verified"] == []
     assert got[11]["submitted"] == got[0]["verified"]
     assert got[11]["pending"] is True and got[11]["end"] == "staged"
+
+
+def test_upload_expansion_budget_excludes_fixed_assets(tmp_path, native_tools):
+    co = coordinator(tmp_path, native_tools, reject_fixture, verification_schedule="staged")
+    mutable = sum(e["size"] for e in co.manifest["files"].values() if e["role"] in ("learned", "optimizer"))
+    assert co.max_expanded_upload == mutable + (8 << 20)
+    assert co.a.max_upload <= 512 << 20
+    co.next_job("bounded", opted_in=True)
+    # Small compressed requests must not expand up to the multi-GB fixed-runtime
+    # package budget, nor reach the delta parser or native executor.
+    bomb = gzip.compress(bytes(co.max_expanded_upload + 1))
+    reply = co.submit("bounded", co.job_id, bomb)
+    assert reply.startswith("rejected:") and "budget" in reply
+    assert not co.pending and not co.done
+    assert not any(e["kind"] == "received" for e in co.events)

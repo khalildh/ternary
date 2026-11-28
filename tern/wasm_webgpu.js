@@ -596,12 +596,6 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     const d = gpu.device;
     const t0 = performance.now();
     endPass();
-    const stg = [];
-    for (const e of list) {
-      const n = round(e.hi - e.lo, 4), r = d.createBuffer({size: Math.max(16, n), usage: S().MAP_READ | S().COPY_DST});
-      encoder().copyBufferToBuffer(e.buf, 0, r, 0, n);
-      stg.push([e, r]);
-    }
     const fl = B.fails.splice(0);
     const fstg = [];
     for (const [fb, fo, name] of fl) {
@@ -615,17 +609,8 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     let verr = null;
     if (B.errScope) { verr = await d.popErrorScope(); B.errScope = false; }
     const t1 = performance.now();
-    await Promise.all([...stg.map(([, r]) => r.mapAsync(GPUMapMode.READ)), ...fstg.map(([r]) => r.mapAsync(GPUMapMode.READ)),
-                       d.queue.onSubmittedWorkDone()]);
+    await Promise.all([...fstg.map(([r]) => r.mapAsync(GPUMapMode.READ)), d.queue.onSubmittedWorkDone()]);
     stats.waitMs += performance.now() - t1;
-    for (const [e, r] of stg) {
-      const n = e.hi - e.lo;
-      new Uint8Array(mem(), e.lo, n).set(new Uint8Array(r.getMappedRange(), 0, n));
-      if (gpu.debug) console.log("download", e.lo, n, new Int8Array(mem(), e.lo, Math.min(n, 8)).join(","));
-      r.destroy();
-      e.dirty = false;
-      stats.down += n;
-    }
     let fail = null;
     for (const [r, name] of fstg) {
       const w = new Uint32Array(r.getMappedRange(), 0, 4);
@@ -639,6 +624,55 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     for (const b of B.failBufs.slice(0, -1)) b.destroy();
     B.failBufs = B.fail ? [B.fail] : [];
     for (const b of B.later.splice(0)) toPool(b);
+    // One reusable staging buffer, including when a single tensor exceeds the budget.
+    // Mapping every dirty tensor together doubled the full-model device footprint.
+    // Pack small tensors into each wave so the bound does not require one wait per tensor.
+    const requested = Number(gpu.readbackBytes ?? (64 * 1048576));
+    const cap = Math.max(16, Math.floor((Number.isFinite(requested) && requested > 0 ? requested : 64 * 1048576) / 16) * 16);
+    const size = Math.min(cap, round(list.reduce((n, e) => n + round(e.hi - e.lo, 4), 0), 16));
+    let staging = null;
+    try {
+      if (!verr && size) {
+        staging = d.createBuffer({size, usage: S().MAP_READ | S().COPY_DST});
+        stats.readbackPeakBytes = Math.max(stats.readbackPeakBytes || 0, size);
+        let index = 0, offset = 0;
+        while (index < list.length) {
+          const pieces = [];
+          let used = 0;
+          d.pushErrorScope("validation");
+          const copy = d.createCommandEncoder();
+          while (index < list.length && used < size) {
+            const e = list[index], remaining = e.hi - e.lo - offset;
+            const n = Math.min(remaining, size - used), aligned = round(n, 4);
+            if (n) {
+              copy.copyBufferToBuffer(e.buf, offset, staging, used, aligned);
+              pieces.push({e, offset, at: used, n});
+            }
+            used += aligned;
+            offset += n;
+            if (offset === e.hi - e.lo) { index++; offset = 0; }
+          }
+          d.queue.submit([copy.finish()]);
+          const copyError = await d.popErrorScope();
+          if (copyError) throw new Error(copyError.message);
+          const wait = performance.now();
+          await staging.mapAsync(GPUMapMode.READ);
+          stats.waitMs += performance.now() - wait;
+          const mapped = new Uint8Array(staging.getMappedRange());
+          for (const {e, offset: off, at, n} of pieces) {
+            new Uint8Array(mem(), e.lo + off, n).set(mapped.subarray(at, at + n));
+            if (off + n === e.hi - e.lo) e.dirty = false;
+            stats.down += n;
+          }
+          staging.unmap();
+          stats.readbackWaves = (stats.readbackWaves || 0) + 1;
+        }
+      }
+    } catch (error) {
+      verr = error;
+    } finally {
+      if (staging) staging.destroy();
+    }
     stats.flushMs += performance.now() - t0;
     if (verr) return say(2, "the GPU command failed: " + verr.message);
     if (fail !== null) return say(1, fail);

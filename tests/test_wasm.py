@@ -340,15 +340,16 @@ def in_chromium(tmp_path, js, calls):
     if node is None:
         pytest.skip("needs Node.js with playwright (and its Chromium)")
     (tmp_path / "page.html").write_text(f"""<!doctype html><script src="{js}"></script><script>
-window.runIt = async (useGpu, env) => {{
+window.runIt = async (useGpu, env, readbackBytes) => {{
   const lines = [], errs = [];
   const mod = await TernProgram({{noInitialRun: true, print: t => lines.push(t), printErr: t => errs.push(t),
                                  tern_env: env || {{}}}});
   const gpu = useGpu ? await mod.ternGPU.init() : false;
+  if (readbackBytes !== undefined) mod.ternGPU.readbackBytes = readbackBytes;
   let code;
   try {{ code = await mod.callMain([]); }} catch (e) {{ code = String(e); }}
   return {{code, gpu, reason: mod.ternGPU.reason, calls: mod.ternGPU.calls, launches: mod.ternGPU.launches || 0,
-          subgroups: mod.ternGPU.subgroupSizes, out: lines.join('\\n') + '\\n', err: errs.join('\\n')}};
+          readback: mod.ternGPU.stats, subgroups: mod.ternGPU.subgroupSizes, out: lines.join('\\n') + '\\n', err: errs.join('\\n')}};
 }};
 </script>""")
 
@@ -504,7 +505,9 @@ def test_webgpu_batches(tmp_path):
     wasm.build(src, tmp_path / "b.js", path=path, env="web")
     runs = in_chromium(tmp_path, "b.js", ["runIt(true)", "runIt(true, {TERN_GPU_RESIDENT: '1'})",
                                            "runIt(true, {TERN_WEBGPU_PACK: '1'})",
-                                           "runIt(true, {TERN_GPU_RESIDENT: '1', TERN_WEBGPU_PACK: '1'})"])
+                                           "runIt(true, {TERN_GPU_RESIDENT: '1', TERN_WEBGPU_PACK: '1'})",
+                                           "runIt(true, {}, 32)",
+                                           "runIt(true, {TERN_GPU_RESIDENT: '1'}, 32)"])
     if not runs[0]["gpu"]:
         pytest.skip(f"no WebGPU device in this Chromium: {runs[0]['reason']}")
     want = interpret(src)[0]
@@ -512,3 +515,9 @@ def test_webgpu_batches(tmp_path):
         assert r["code"] == 0, r["err"][-2000:]
         assert r["launches"] >= 25
         assert r["out"] == want
+
+    # Both many small tensors and a single tensor larger than the staging budget
+    # must survive multiple map/unmap waves with exactly the interpreter's bytes.
+    for r in runs[-2:]:
+        assert r["readback"]["readbackPeakBytes"] <= 32
+        assert r["readback"]["readbackWaves"] > 1

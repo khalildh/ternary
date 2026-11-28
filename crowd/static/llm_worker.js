@@ -48,7 +48,7 @@ function runTrainer(msg, transfer) {
   });
 }
 
-async function setup(threads, want) {
+async function setup(threads, want, profile = null) {
   if (wasmModule) return;
   say("status", {text: "loading the trainer (WebAssembly)"});
   wasmModule = await WebAssembly.compileStreaming(fetch("/web/hybrid_int_train.wasm"));
@@ -58,12 +58,17 @@ async function setup(threads, want) {
   } catch (e) { /* the build's */ }
   let p = want === "cpu" ? {ok: false, reason: "the CPU was chosen"} : await probeAdapter();
   if (p.ok) {
-    const genv = {TERN_DEVICE: "gpu", TERN_GPU_RESIDENT: "1", TERN_THREADS: String(threads)};
+    const bounded = profile && profile.format === "tern-agent-session2-package-v1";
+    // Full M5c shares unified RAM with the browser and the Mac coordinator.
+    // Release GPU copies between train/eval batches and collect temporaries
+    // sooner. Arithmetic and the donor's signed optimizer arguments are unchanged.
+    const genv = {TERN_DEVICE: "gpu", TERN_GPU_RESIDENT: bounded ? "0" : "1", TERN_THREADS: String(threads)};
+    if (bounded) Object.assign(genv, {TERN_GC_MAX_MB:"256", TERN_GC_GROWTH:"2"});
     const r = await runTrainer({module: wasmModule, env: genv, wgsl, files: [], args: [], probe: true}, []);
     if (r.code === 0 && r.gpu) {
       env = genv;
       device = {device: "webgpu", adapter: r.gpu.adapter || p.adapter};
-      say("device", {...device, text: `WebGPU: ${device.adapter} (subgroups ${r.gpu.subgroups})`});
+      say("device", {...device, environment:genv, text: `WebGPU: ${device.adapter} (subgroups ${r.gpu.subgroups})`});
       return;
     }
     p = {ok: false, reason: r.lines.slice(-1)[0] || "the GPU didn't start"};
@@ -90,8 +95,8 @@ async function start(name, threads, want, token, optedIn, expectedPackageId, req
   const deviceClaim = device || {device:"unknown", adapter:""};
   const io = {
     device: deviceClaim,
-    prepare: requireProtectedAgent ? async () => {
-      await setup(threads, want);
+    prepare: requireProtectedAgent ? async profile => {
+      await setup(threads, want, profile);
       Object.assign(deviceClaim, device);
     } : undefined,
     writeFile: async (p, b) => { files.set(p, b); },

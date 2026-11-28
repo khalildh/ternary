@@ -60,6 +60,16 @@ def prepare(args):
         deps[str(path.resolve())] = P.J.file_sha(path)
     (out / "judge-dependencies.json").write_text(json.dumps(deps, indent=2) + "\n")
     shutil.copytree(args.package, out / "package")
+    if args.web:
+        for name, pin in (("hybrid_int_train.js", "browser_js_sha256"),
+                          ("hybrid_int_train.wasm", "browser_wasm_sha256"),
+                          ("kernels.wgsl", "browser_kernels_sha256")):
+            path = args.web / name
+            if path.is_file():
+                source["replay_pins"][pin] = P.J.file_sha(path)
+            else:
+                P._require(name == "kernels.wgsl", "browser build is incomplete")
+                source["replay_pins"].pop(pin, None)
     source["replay_pins"].update(trainer_sha256=P.J.file_sha(args.trainer), tool_sha256=P.J.file_sha(args.tool))
     source["evaluation_pins"] = dict(judge_sha256=P.J.file_sha(inspect.getsourcefile(evaluate)),
         judge_entrypoint_sha256=P.digest(dict(module=evaluate.__module__, qualname=evaluate.__qualname__)),
@@ -91,4 +101,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("package", "checkpoint", "runtime", "trainer", "tool", "output"):
         parser.add_argument("--" + name, required=True, type=Path)
+    parser.add_argument("--web", type=Path, help="pin a rebuilt browser trainer")
     prepare(parser.parse_args())

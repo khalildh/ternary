@@ -2,9 +2,11 @@
 
 The public volunteer launch requested on 2026-11-27 is **not running**. The
 rebuilt full M5c package completed a real browser donation, native replay,
-merge and pinned heldout evaluation. Broader actor/skill qualification and the
-public campaign transport remain unfinished. The initial numerical probe below
-is separate from [the complete local cycle](verification/m5c_webgpu_donor_cycle_20261127.json).
+merge and pinned heldout evaluation, including a complete cycle through public
+HTTPS. Broader actor/skill curriculum and campaign operation remain unfinished.
+The initial numerical probe below is separate from
+[the complete local cycle](verification/m5c_webgpu_donor_cycle_20261127.json) and
+[the public HTTPS cycle](verification/m5c_webgpu_public_cycle_20261127.json).
 
 The checkpoint was `runs/tools-unified-m5c/step_05860`, D768, 12 layers,
 V179334. Native and browser trainers were built from main `ba7b3f58`.
@@ -64,14 +66,14 @@ runtime-semantic validation before inclusion; vocabulary size alone is inadequat
 
 1. **Done:** materialize a separately identified M5c training package with the
    current Session2 and actor bindings and exact protected-asset inventory.
-2. **Done for the local qualification cycle:** admit its ordinary training state
+2. **Done for local and public HTTPS qualification cycles:** admit its ordinary training state
    through the browser donor contract, serializer and native replay, preserving
    the binding after an update.
 3. Generate compatible actor/skill conversations with forced outputs masked,
    whole-context sampling, language replay and separate behavioral evaluations.
-4. **Local cycle passed; public launch pending:** the actual volunteer page,
-   upload, native replay and candidate evaluation ran. Add public transport and
-   campaign lifecycle before starting a public HTTPS tunnel.
+4. **Public transport passed; campaign launch pending:** the actual volunteer
+   page, chunk upload, native replay and candidate evaluation ran through HTTPS.
+   Add campaign lifecycle and lease recovery before opening the volunteer campaign.
 
 Original M5c has no attached latent module. This probe does not add or train
 `reason_more`; that feature requires its own compatible profile and data.
@@ -162,14 +164,74 @@ Serve the volunteer page, workers and WASM from one HTTPS origin, preserving
 a reverse proxy or tunnel supplies HTTPS. The user's requested temporary Mac
 hosting is authorized; `cloudflared` is installed, but no public tunnel is live.
 
-The measured update exceeds Cloudflare's documented 100 MB Free/Pro request
-limit. Before the temporary link launches, the transport needs bounded,
-authenticated chunk uploads (or another verified hosting transport), with
-reassembly followed by the same full-update hash and exact replay checks.
-See [Cloudflare's upload-limit documentation](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/4xx-client-error/error-413/).
-The existing one-round qualification coordinator also needs campaign lifecycle,
+The update exceeds Cloudflare's documented 100 MB Free/Pro request limit.
+The transport now uses bounded 8 MiB chunk uploads, with an upload ticket,
+per-chunk hashes, idempotent retries, full reassembly hash and the existing
+exact replay checks. Each request remains below that limit. See
+[Cloudflare's upload-limit documentation](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/4xx-client-error/error-413/).
+The existing one-round qualification coordinator still needs campaign lifecycle,
 lease recovery and the broader actor/skill curriculum before it is a useful
 public volunteer campaign. These remain work items, not completed deployment.
+
+## Public HTTPS cycle and bounded readback
+
+Three earlier HTTPS attempts were terminal: two stopped at the memory floor,
+and one failed during temporary-domain DNS readiness. The runner now retries
+page readiness within a bounded interval. Changing GC/residency settings alone
+did not solve the memory peak.
+
+`tern/wasm_webgpu.js` previously allocated readback staging for every dirty
+tensor at once. It now packs their copies into one reusable staging buffer,
+64 MiB by default, splitting individual large tensors across waves. Kernel
+math, host byte layout and numerical updates are unchanged. Scratch buffers
+are released or pooled after queued kernels finish, before data readback.
+The interpreter-differential batch test also forces a 32-byte budget, covering
+multi-wave tensors, odd-offset views, host read/write barriers, packed bindings
+and resident/non-resident batches.
+
+The rebuilt trainer then completed the actual consent-page cycle through a
+Cloudflare temporary HTTPS tunnel. Download was 468.9 MB in 100.6 seconds.
+Training and validation completed with the same losses as the local cycle:
+4.600275039672852 and 4.301837921142578. It executed 1,074 training dispatches,
+using 61 data-readback waves with a 67,108,864-byte staging peak. This peak is
+only staging memory, not the model's total memory footprint.
+
+The 146,624,458-byte update arrived in 18 chunks. Chrome closed before native
+replay. All 435 learned/optimizer tensors matched native Metal replay exactly;
+the full-update SHA-256 remained
+`87fa6c1052e742579230d451a3d9e686f581ee6eb8df8524ed253ede5838d78b`.
+All 1,093 protected file entries remained unchanged in the merged candidate.
+Heldout loss was again 5.301082611083984 → 5.203304290771484. The pinned
+qualification judge deliberately rolled back this one-example update.
+
+The guarded process exited 0 in 302.1 seconds, with minimum free memory 32%,
+peak process-tree RSS 5,546,624 KiB, and no leftover owned processes. RSS excludes
+some shared/device memory; the free-memory floor is the separate system guard.
+This demonstrates this full-model short-context public transport path, not
+longer-context memory qualification, broad skill learning or campaign readiness.
+After the public run, the coordinator upload limits were tightened separately:
+compressed requests are capped at 512 MiB, and expanded requests at the
+mutable inventory plus 8 MiB of metadata allowance. Fixed circuits no longer
+inflate the upload budget. The captured real update fits both limits.
+The focused suite passed 113 tests, with one optional Node/WASM test skipped
+(`TERN_CROWD_LLM_WASM` unset); the follow-up upload-budget suite passed 19.
+The full pre-merge suite was not run, as requested.
+The temporary qualification tunnel was closed. See
+[the full receipt](verification/m5c_webgpu_public_cycle_20261127.json).
+
+The build used `TERN_WASM_HEAP_MB=12288` and
+`python -m tern.wasm examples/hybrid_int_train.tern --web -o WEB/hybrid_int_train.js`.
+Create `WEB` first and configure Emscripten/SIMDe as described in `docs/wasm.md`.
+`prepare_cycle --web WEB` pins the rebuilt browser artifacts. Then run the
+freshly prepared experiment with:
+
+```sh
+python scripts/webgpu_train/guard.py GUARD_OUTPUT -- \
+  python -m scripts.webgpu_train.donor_cycle CAMPAIGN --web WEB --chunk-mb 8 --tunnel
+```
+
+`GUARD_OUTPUT` and the experiment's round directory must be fresh. The runner
+closes the test tunnel on completion; it does not leave a volunteer campaign live.
 
 ## Harness changes and checks
 

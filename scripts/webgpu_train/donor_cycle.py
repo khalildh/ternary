@@ -7,9 +7,11 @@ import argparse
 import inspect
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import threading
+import time
 from http.server import ThreadingHTTPServer
 
 from crowd import agent_package as P, llm as L
@@ -23,6 +25,8 @@ def main():
     parser.add_argument("--web", required=True)
     parser.add_argument("--port", type=int, default=8790)
     parser.add_argument("--round", default="round")
+    parser.add_argument("--chunk-mb", type=int, default=0)
+    parser.add_argument("--tunnel", action="store_true", help="temporary public HTTPS qualification; stops when this test exits")
     args = parser.parse_args()
     campaign = args.campaign.resolve()
     config = json.loads((campaign / "judge-config.json").read_text())
@@ -35,12 +39,33 @@ def main():
         evaluation_files={"judge_dependencies_sha256": campaign / "judge-dependencies.json",
                           "judge_config_sha256": campaign / "judge-config.json", "heldout_sha256": campaign / "heldout"},
         steps=1, seq=config["seq"], seed=1, opts="etrit=1 mixed=0 lr=67109", web=args.web,
-        max_package_bytes=4096 << 20, verification_schedule="staged", replay_device="gpu")
+        max_package_bytes=4096 << 20, verification_schedule="staged", replay_device="gpu",
+        upload_chunk_bytes=args.chunk_mb << 20)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), L.make_handler(co))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
+    tunnel = None
+    tunnel_log = None
     try:
-        url = f"http://127.0.0.1:{args.port}/train-agent?package_id={manifest['package_id']}"
+        origin = f"http://127.0.0.1:{args.port}"
+        if args.tunnel:
+            tunnel_log = (campaign / "tunnel.log").open("w")
+            tunnel = subprocess.Popen(["cloudflared", "tunnel", "--url", origin, "--protocol", "http2", "--no-autoupdate"],
+                                      stdout=tunnel_log, stderr=subprocess.STDOUT)
+            deadline = time.monotonic() + 45
+            while time.monotonic() < deadline:
+                text = (campaign / "tunnel.log").read_text()
+                found = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", text)
+                if found and "Registered tunnel connection" in text:
+                    origin = found.group(0)
+                    break
+                if tunnel.poll() is not None:
+                    raise RuntimeError("tunnel exited; see tunnel.log")
+                time.sleep(0.5)
+            else:
+                raise TimeoutError("tunnel did not become ready")
+        url = f"{origin}/train-agent?package_id={manifest['package_id']}"
+        (campaign / "qualification-url.txt").write_text(url + "\n")
         print("browser", url, flush=True)
         subprocess.run(["node", str(Path(__file__).with_suffix(".js")), url,
                         str(campaign / "browser-events.json")], check=True, timeout=360)
@@ -50,6 +75,14 @@ def main():
         P._require(co.done and co.outcome and co.outcome["native_replay_verified"], str(result))
         print(result, flush=True)
     finally:
+        if tunnel:
+            tunnel.terminate()
+            try:
+                tunnel.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                tunnel.kill(); tunnel.wait()
+        if tunnel_log:
+            tunnel_log.close()
         server.shutdown(); server.server_close(); thread.join(timeout=5)
 
 

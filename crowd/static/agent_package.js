@@ -231,6 +231,8 @@
       "unsupported verification schedule");
     need(["cpu", "gpu"].includes(job.replay_device === undefined ? "cpu" : job.replay_device),
       "unsupported native replay device");
+    const chunk = job.upload_chunk_bytes === undefined ? 0 : job.upload_chunk_bytes;
+    need(Number.isSafeInteger(chunk) && chunk >= 0 && chunk <= 16 * 1024 * 1024, "invalid upload chunk budget");
     need(job.format === "tern-agent-job-v1" && job_sha256 === options.expectedJobSha256 &&
          await digest(body) === job_sha256, "job hash/format mismatch");
     await checkPackage(m, assets, options.currentPackageId, {forTraining:true});
