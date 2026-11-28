@@ -1,8 +1,10 @@
 # M5c browser training qualification
 
 The public volunteer launch requested on 2026-11-27 is **not running**. The
-full M5c language model completed a browser WebGPU update, but that numerical
-probe does not qualify the current bound actor/skill runtime for donation.
+rebuilt full M5c package completed a real browser donation, native replay,
+merge and pinned heldout evaluation. Broader actor/skill qualification and the
+public campaign transport remain unfinished. The initial numerical probe below
+is separate from [the complete local cycle](verification/m5c_webgpu_donor_cycle_20261127.json).
 
 The checkpoint was `runs/tools-unified-m5c/step_05860`, D768, 12 layers,
 V179334. Native and browser trainers were built from main `ba7b3f58`.
@@ -30,7 +32,7 @@ A prior 128-token native probe completed its training step, then the 25%-free
 memory guard stopped it before validation/checkpoint completion. Its partial
 output was preserved. The 32-token native and browser runs finished.
 
-## Binding and curriculum blockers
+## Initial binding and curriculum failures
 
 The source's `tools.json` now requires `skill-session-v2` and pins
 `native_session/`, `native_calls/` and `operator_profile.json`. None of those
@@ -60,18 +62,114 @@ runtime-semantic validation before inclusion; vocabulary size alone is inadequat
 
 ## Remaining launch work
 
-1. Materialize a separately identified, complete M5c runtime package with the
+1. **Done:** materialize a separately identified M5c training package with the
    current Session2 and actor bindings and exact protected-asset inventory.
-2. Admit its ordinary training-state profile through the browser donor contract,
-   serializer and native replay, preserving the binding after an update.
+2. **Done for the local qualification cycle:** admit its ordinary training state
+   through the browser donor contract, serializer and native replay, preserving
+   the binding after an update.
 3. Generate compatible actor/skill conversations with forced outputs masked,
    whole-context sampling, language replay and separate behavioral evaluations.
-4. Exercise the actual volunteer page, upload, native replay and candidate
-   evaluation before starting a public HTTPS tunnel. The existing diagnostic
-   page is not a public training coordinator.
+4. **Local cycle passed; public launch pending:** the actual volunteer page,
+   upload, native replay and candidate evaluation ran. Add public transport and
+   campaign lifecycle before starting a public HTTPS tunnel.
 
 Original M5c has no attached latent module. This probe does not add or train
 `reason_more`; that feature requires its own compatible profile and data.
+
+## Rebuilt package and real donor integration
+
+The current package has now been rebuilt under the separately identified
+`tern-agent-session2-package-v1` / `integer-hybrid-session2-full-v1` profile.
+It contains 1,528 files (3,607,860,658 bytes), including the current Session2,
+Calls, binding adapter, canonical filesystem, raw skill sources and newly
+compiled ABI3 actor controls. All 127 learned and 308 optimizer tensors are
+byte-identical to the starting M5c checkpoint. Relocation verification passed.
+The source schema and export hashes are retained as provenance; stale runtime
+pointers are replaced with protected relative paths and independently checked
+asset identities. This is a training binding, not a serving qualification.
+
+The browser downloads the numerical state and authenticated runtime
+declarations: 455 files, 1,067,645,936 bytes. Fixed runtime operands remain in
+the coordinator's fully verified package. The browser does not execute those
+circuits during transcript training, and its reduced training view does not
+claim to have independently read every fixed operand byte.
+
+`crowd_llm_tool jobcontexts` samples complete conversations from explicit
+boundaries, rejects contexts too large for the chosen bucket, and pads only
+with zero-loss positions. It never cuts a tool request away from its response.
+Compiled and interpreter outputs match. The coordinator can pin native Metal
+replay in the job contract, then perform it after Chrome has closed.
+
+The first actual donor-page attempt was stopped below 25% free memory. A retry
+completed WebGPU training and staged a 146,624,336-byte update. All mutable
+tensor hashes matched native replay, but the subsequent native checker exposed
+a missing protected `E.tset.txt` in the deliberately mutable-only upload.
+The verifier now checks and merges the matching native replay output, which
+contains the settings inherited from the pinned base. Donors still cannot
+upload protected settings. A real ternary-embedding regression test covers this
+path. The focused suite passed 87 tests; the complete pre-merge suite was not run.
+
+After that fix, the complete local cycle passed. The real browser consent page
+performed 1,074 training GPU dispatches, uploaded 146,624,482 bytes, and closed
+before native Metal replay. All 435 mutable tensor files matched exactly.
+The candidate retained the complete protected inventory. Training loss was
+4.600275039672852 and donor-validation loss 4.301837921142578. A separate native
+holdout evaluation measured 5.301082611083984 for the base and 5.203304290771484
+for the merged candidate. This is one short calculator example per split,
+not evidence of broad learning. The pinned qualification judge deliberately
+rejected promotion, and rollback restored the original package. The browser
+trainer interval was 10.42 seconds including load, train, validation and save;
+the guarded complete process took 132.6 seconds including coordinator setup,
+download, upload, replay, merge and evaluation. These are not throughput claims.
+
+Reproducible qualification helpers:
+
+- `scripts/rebuild_m5c_actor_controls.py` compiles the current actor controls.
+- `python -m crowd.agent_session2` builds or verifies the explicit bound package.
+- `python -m scripts.webgpu_train.prepare_cycle` verifies fresh teacher traces
+  against the exported circuits and prepares a small transport experiment.
+- `python -m scripts.webgpu_train.donor_cycle` uses the real consent page,
+  closes Chrome, and performs native replay, merge and pinned heldout evaluation.
+- `python -m scripts.webgpu_train.actor_conformance` stages/checks supplied
+  spawn/wait/answer actions with the existing full-model native runner.
+
+The cycle's loss judge deliberately rejects promotion: its tiny calculator
+holdout is not an actor, all-skills or language-retention benchmark. It must not
+be substituted for the public campaign's curriculum or promotion policy.
+
+The rebuilt actor controls also passed a separate full-M5c native Metal
+conformance run: 24 supplied actions, two participating actors and one completed
+calculator call. Spawn, wait, child answer, parent resumption, forced result,
+final arenas, positions, authority and call ledger matched the independent
+fixture. Every captured control, gate, authority and mask transition matched
+its compiled source graph. The process exited successfully in 6.0 guarded
+seconds. This verifies this integration path, not learned coordination or all
+actor operations. No latent module or external provider was enabled. See
+[the actor receipt](verification/m5c_actor_conformance_20261127.json).
+
+## Website transfer preparation
+
+The model/runtime package is self-contained and relocation-checked. A website
+deployment must transfer that package, the approved curriculum and heldout data,
+the pinned evaluator and dependencies, browser JS/WASM, coordinator source, and
+native trainer/merger binaries. The current native binaries target Apple Silicon;
+another server architecture needs rebuilt binaries and a new exact-replay
+qualification. Keep round directories and receipts on persistent storage.
+
+Serve the volunteer page, workers and WASM from one HTTPS origin, preserving
+`Cross-Origin-Opener-Policy: same-origin` and
+`Cross-Origin-Embedder-Policy: require-corp`. The coordinator binds to loopback;
+a reverse proxy or tunnel supplies HTTPS. The user's requested temporary Mac
+hosting is authorized; `cloudflared` is installed, but no public tunnel is live.
+
+The measured update exceeds Cloudflare's documented 100 MB Free/Pro request
+limit. Before the temporary link launches, the transport needs bounded,
+authenticated chunk uploads (or another verified hosting transport), with
+reassembly followed by the same full-update hash and exact replay checks.
+See [Cloudflare's upload-limit documentation](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/4xx-client-error/error-413/).
+The existing one-round qualification coordinator also needs campaign lifecycle,
+lease recovery and the broader actor/skill curriculum before it is a useful
+public volunteer campaign. These remain work items, not completed deployment.
 
 ## Harness changes and checks
 

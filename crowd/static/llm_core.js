@@ -336,7 +336,7 @@
       const jobData = unbundle(data);
       await writeDir(dirs.data, jobData);
       if (agent) {
-        for (const n of Object.keys(agentManifest.files)) if (!state.has(n)) {
+        for (const n of g.AgentPackage.trainingFiles(agentManifest)) if (!state.has(n)) {
           const b = await bytes(root + field(job, "agent_assets") + n.split("/").map(encodeURIComponent).join("/"));
           down += b.length;
           await writeDir(dirs.state, new Map([[n, b]]));
@@ -346,7 +346,10 @@
           optedIn: opts.optedIn, expectedJobSha256: field(job, "agent_contract_sha"),
           currentPackageId: field(job, "agent_package_id"),
         });
-        io.say("status", {text: `job ${id}: protected package, curriculum and mutable allowlist verified`});
+        const checked = agentManifest.format === "tern-agent-session2-package-v1" ?
+          "protected training files, runtime declarations, curriculum and mutable allowlist verified" :
+          "protected package, curriculum and mutable allowlist verified";
+        io.say("status", {text: `job ${id}: ${checked}`});
       }
       await io.rmrf(dirs.run);
       const args = agent ? g.AgentPackage.trainingArgs(agent, dirs) :
@@ -374,7 +377,7 @@
       for (const n of names) { const b = await look(`${out}/${n}`); h[n] = [b.length, await sha256hex(b)]; }
       let provenance = null;
       if (agent) {
-        await g.AgentPackage.checkPackage(agentManifest, state, agent.package_id);
+        await g.AgentPackage.checkPackage(agentManifest, state, agent.package_id, {forTraining:true});
         const update = new Map();
         for (const n of names) update.set(n, await look(`${out}/${n}`));
         const receipt = await g.AgentPackage.validateUpdate(agent, state, update);

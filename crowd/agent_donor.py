@@ -44,7 +44,7 @@ class AgentCoordinator:
 
     def __init__(self, package, dataset, directory, *, expected_package_id, trainer, tool,
                  evaluator, evaluator_path, evaluation_files, steps=1, seq=4, seed=3, opts="", ttl=1800,
-                 web="", max_package_bytes=64 << 20, verification_schedule="inline"):
+                 web="", max_package_bytes=64 << 20, verification_schedule="inline", replay_device="cpu"):
         P._require(verification_schedule in ("inline", "staged"), "unsupported verification schedule")
         self.verification_schedule = verification_schedule
         raw = json.loads((Path(package) / P.MANIFEST).read_text())
@@ -92,7 +92,7 @@ class AgentCoordinator:
         self.contract = P.make_job(self.current, self.data, job_id=self.job_id, steps=steps, seq=seq,
                                    seed=seed, expires_at=int(time.time()) + ttl,
                                    curriculum_sha256=P.digest(curriculum), opts=opts,
-                                   verification_schedule=verification_schedule)
+                                   verification_schedule=verification_schedule, replay_device=replay_device)
         (self.dir / "job.json").write_bytes(P.canonical(self.contract))
         self.names = self.contract["allowed_files"]
         self.state_names = sorted(p.name for p in self.saved.iterdir() if p.is_file())
@@ -350,6 +350,7 @@ def main(argv=None):
     ap.add_argument("--seed", type=int, default=3)
     ap.add_argument("--opts", default="")
     ap.add_argument("--ttl", type=int, default=1800)
+    ap.add_argument("--replay-device", choices=("cpu", "gpu"), default="cpu")
     ap.add_argument("--max-package-mb", type=int, default=64)
     ap.add_argument("--port", type=int, default=8771)
     a = ap.parse_args(argv)
@@ -360,7 +361,7 @@ def main(argv=None):
                           evaluation_files={"judge_dependencies_sha256": a.judge_dependencies,
                                             "judge_config_sha256": a.judge_config, "heldout_sha256": a.heldout},
                           web=a.web, steps=a.steps, seq=a.seq, seed=a.seed, opts=a.opts, ttl=a.ttl,
-                          max_package_bytes=a.max_package_mb << 20)
+                          max_package_bytes=a.max_package_mb << 20, replay_device=a.replay_device)
     server = ThreadingHTTPServer(("127.0.0.1", a.port), L.make_handler(co))
     print(f"Same-host protected donor: http://127.0.0.1:{a.port}/train-agent (explicit opt-in)", flush=True)
     try:

@@ -139,8 +139,16 @@ def create_package(checkpoint, out, *, learned, optimizer, capabilities, replay_
     checkpoint). These are always copied and protected. The trusted publisher,
     not a donor, chooses these roles and pins.
     """
-    checkpoint, out = Path(checkpoint), Path(out)
     _require_legacy_runtime(checkpoint)
+    return _create_package(checkpoint, out, learned=learned, optimizer=optimizer, capabilities=capabilities,
+                           replay_pins=replay_pins, evaluation_pins=evaluation_pins,
+                           protected_assets=protected_assets)
+
+
+def _create_package(checkpoint, out, *, learned, optimizer, capabilities, replay_pins, evaluation_pins,
+                    protected_assets=None, session_binding=None):
+    """Shared file materialization; public entrypoints validate their own profile."""
+    checkpoint, out = Path(checkpoint), Path(out)
     _require(not out.exists(), "package output already exists")
     _disjoint(checkpoint, out)
     _pins(replay_pins)
@@ -201,6 +209,9 @@ def create_package(checkpoint, out, *, learned, optimizer, capabilities, replay_
             else:
                 shutil.copyfile(source, out / dest)
         (out / MANIFEST).unlink(missing_ok=True)
+        if session_binding is not None:
+            from crowd import agent_session2 as S
+            S.write_binding(out, session_binding)
         files = _files(out, package=True)
         _require(learned | optimizer <= files.keys(), "declared mutable file is missing")
         _require("tokenizer.json" in files and "cfg.npy" in files, "tokenizer and cfg must be packaged")
@@ -209,6 +220,8 @@ def create_package(checkpoint, out, *, learned, optimizer, capabilities, replay_
         body = dict(format=FORMAT, training_state_abi=NATIVE_STATE_ABI, files=files,
                     vocab_size=int(np.load(out / "cfg.npy", allow_pickle=False)[0]), capabilities=capabilities,
                     replay_pins=replay_pins, evaluation_pins=evaluation_pins)
+        if session_binding is not None:
+            body.update(format=S.FORMAT, training_state_abi=S.STATE_ABI)
         result = _write_manifest(out, body)
         check_package(out, result["package_id"])
         return result
@@ -220,12 +233,15 @@ def create_package(checkpoint, out, *, learned, optimizer, capabilities, replay_
 def check_package(directory, expected_id=None):
     """Validate every byte and role; expected_id must come from the trusted coordinator."""
     directory = Path(directory)
-    _require_legacy_runtime(directory)
     _require(not (directory / MANIFEST).is_symlink(), "manifest is a symlink")
     m = json.loads((directory / MANIFEST).read_text())
+    from crowd import agent_session2 as S
+    bound = m.get("format") == S.FORMAT
+    if not bound:
+        _require_legacy_runtime(directory)
     body = {k: v for k, v in m.items() if k != "package_id"}
-    _require(m.get("format") == FORMAT and m.get("package_id") == digest(body), "invalid package identity/format")
-    _require(m.get("training_state_abi") == NATIVE_STATE_ABI, "unsupported training-state ABI")
+    _require(m.get("format") in (FORMAT, S.FORMAT) and m.get("package_id") == digest(body), "invalid package identity/format")
+    _require(m.get("training_state_abi") == (S.STATE_ABI if bound else NATIVE_STATE_ABI), "unsupported training-state ABI")
     _require(expected_id is None or m["package_id"] == expected_id, "unexpected package ID")
     _pins(m["replay_pins"])
     _pins(m["evaluation_pins"])
@@ -259,6 +275,8 @@ def check_package(directory, expected_id=None):
             assets = [n for n in actual if n.startswith(d + "/")]
             _require(assets and all(m["files"][n]["role"] == "protected" for n in assets),
                      "circuit assets must exist and be protected")
+    if bound:
+        S.validate_binding(directory, m)
     return m
 
 
@@ -313,7 +331,7 @@ def select_curriculum(records, receipts, package, *, verifier_pins, receipt_veri
                 vocab_size=package["vocab_size"], tokenizer_sha256=tokenizer, abi_sha256=abi, examples=selected)
 
 
-def prepare_job_data(tool, curriculum, out, *, steps, seq, seed):
+def prepare_job_data(tool, curriculum, out, *, steps, seq, seed, whole_contexts=False):
     """Serialize selected SFT through the existing writer and native jobdata tool.
 
     Existing tfs.data writers preserve wide token IDs; crowd_llm_tool selects
@@ -333,14 +351,22 @@ def prepare_job_data(tool, curriculum, out, *, steps, seq, seed):
         with tempfile.TemporaryDirectory(prefix="agent-curriculum-") as temp:
             corpus = Path(temp) / "corpus"
             for split in ("train", "valid"):
-                ids, mask = [], []
+                ids, mask, spans = [], [], []
                 for tokens, loss in docs[split]:
+                    spans.append([len(ids), len(tokens)])
                     ids.extend([*tokens, 0])
                     mask.extend([*loss, 0])
                 write_tokens(corpus / f"{split}.bin", ids, vocabulary=curriculum["vocab_size"])
                 np.asarray(mask, np.uint8).tofile(corpus / f"{split}.mask.bin")
-            J.run([tool, "jobdata", corpus / "train.bin", out, steps, seq, seed,
-                   corpus / "valid.bin", seq], threads=1)
+                if whole_contexts:
+                    np.save(corpus / f"{split}.spans.npy", np.asarray(spans, np.int64))
+            if whole_contexts:
+                J.run([tool, "jobcontexts", corpus / "train.bin", corpus / "train.spans.npy",
+                       out, steps, seq, seed, corpus / "valid.bin", corpus / "valid.spans.npy"], threads=1)
+                (out / "windows.txt").write_text(f"curriculum:{digest(curriculum)} whole-context-v1 {seed}\n")
+            else:
+                J.run([tool, "jobdata", corpus / "train.bin", out, steps, seq, seed,
+                       corpus / "valid.bin", seq], threads=1)
         # jobdata records its input path; replace that path with its content ID so
         # the shipped data contains no dependency on the coordinator's temp dir.
         windows = (out / "windows.txt").read_text().split()
@@ -371,7 +397,7 @@ def _check_dataset(directory, steps, seq, vocab):
 
 
 def make_job(package_dir, dataset_dir, *, job_id, steps, seq, seed, expires_at, curriculum_sha256,
-             opts=J.DEFAULT_OPTS, verification_schedule="inline"):
+             opts=J.DEFAULT_OPTS, verification_schedule="inline", replay_device="cpu"):
     """A bounded full-weight native crowd job; no worker-supplied trainer arguments."""
     m = check_package(package_dir)
     _check_native_roles(package_dir, m)
@@ -379,6 +405,7 @@ def make_job(package_dir, dataset_dir, *, job_id, steps, seq, seed, expires_at, 
     _require(steps * (seq + 1) <= 1048576, "job dataset budget exceeded")
     _require(type(seed) is int and isinstance(job_id, str) and job_id, "invalid job identity/seed")
     _require(verification_schedule in ("inline", "staged"), "unsupported verification schedule")
+    _require(replay_device in ("cpu", "gpu"), "unsupported native replay device")
     _require(type(expires_at) is int and expires_at > 0, "integer expiry required")
     _require(SHA.fullmatch(curriculum_sha256), "missing curriculum hash")
     files = _files(dataset_dir)
@@ -402,7 +429,10 @@ def make_job(package_dir, dataset_dir, *, job_id, steps, seq, seed, expires_at, 
             _require(value in ("0", "1"), "unsupported embedding optimizer mode")
     etrit = "etrit=1" in opts.split()
     _require(etrit == ("E.tacc.npy" in m["files"]), "trit embedding optimizer ABI/options mismatch")
-    body = dict(format=JOB_FORMAT, training_state_abi=NATIVE_STATE_ABI, job_id=job_id, package_id=m["package_id"], dataset=files,
+    from crowd import agent_session2 as S
+    if m["format"] == S.FORMAT:
+        _require("mixed=0" in opts.split(), "Session2 policy tapes require explicit autoregressive mixed=0")
+    body = dict(format=JOB_FORMAT, training_state_abi=m["training_state_abi"], job_id=job_id, package_id=m["package_id"], dataset=files,
                 dataset_sha256=digest(files), curriculum_sha256=curriculum_sha256,
                 capabilities_sha256=digest(m["capabilities"]), replay_pins=m["replay_pins"],
                 evaluation_pins=m["evaluation_pins"], steps=steps, seq=seq, seed=seed,
@@ -410,6 +440,8 @@ def make_job(package_dir, dataset_dir, *, job_id, steps, seq, seed, expires_at, 
                 allowed_files=sorted(n for n, e in m["files"].items() if e["role"] != "protected"))
     if verification_schedule == "staged":
         body["verification_schedule"] = "staged"
+    if replay_device != "cpu":
+        body["replay_device"] = replay_device
     body["job_sha256"] = digest(body)
     return body
 
@@ -423,6 +455,7 @@ def validate_job(job, package_dir, dataset_dir, *, opted_in, expected_job_sha256
     m = check_package(package_dir, current_package_id)
     _require(job.get("training_state_abi") == m["training_state_abi"], "training-state ABI mismatch")
     _require(job.get("verification_schedule", "inline") in ("inline", "staged"), "unsupported verification schedule")
+    _require(job.get("replay_device", "cpu") in ("cpu", "gpu"), "unsupported native replay device")
     _check_native_roles(package_dir, m)
     _require(job["package_id"] == current_package_id, "stale package/base")
     _require((time.time() if now is None else now) < job["expires_at"], "expired job")
@@ -471,7 +504,8 @@ def _check_native_roles(directory, manifest):
     from grow import core as G
     from tern import intref_hybrid as H
     cfg = G.load_cfg(directory)
-    _require(manifest.get("training_state_abi") == NATIVE_STATE_ABI, "unsupported native training-state ABI")
+    from crowd import agent_session2 as S
+    _require(manifest.get("training_state_abi") in (NATIVE_STATE_ABI, S.STATE_ABI), "unsupported native training-state ABI")
     _require(not any(n.startswith("latent/") for n in manifest["files"]),
              "latent parameter/optimizer state requires a separately versioned donor serializer")
     _require("lora.npy" not in manifest["files"],
@@ -513,15 +547,19 @@ def verify_and_merge(job, package_dir, dataset_dir, update_dir, provenance, out,
     with tempfile.TemporaryDirectory(prefix="agent-replay-") as temp:
         temp = Path(temp)
         replay, _ = J.run_job(trainer, temp / "run", package_dir, dataset_dir, job["steps"], job["seq"],
-                              job["seed"], job["opts"], threads=1, device="cpu")
+                              job["seed"], job["opts"], threads=1, device=job.get("replay_device", "cpu"))
         replay_files = {n: dict(size=(replay / n).stat().st_size, sha256=J.file_sha(replay / n))
                         for n in names if (replay / n).is_file()}
         _require(replay_files == _files(update_dir) and digest(replay_files) == provenance["update_sha256"],
                  "native replay mismatch")
-        J.check(tool, names, package_dir, update_dir, job["steps"], temp / "names.txt")
+        # Donors send only mutable tensors. The native check also reads protected
+        # serializer settings (E.tset.txt for ternary embeddings). The replay has
+        # those settings from the pinned base and its mutable files just matched
+        # the upload exactly; never accept settings supplied outside the allowlist.
+        J.check(tool, names, package_dir, replay, job["steps"], temp / "names.txt")
         merged = temp / "merged"
         # mean in lambda/master space, reset momentum per crowd job; no trit averaging.
-        J.merge(tool, merged, names, package_dir, [update_dir], momentum="zero", threads=1)
+        J.merge(tool, merged, names, package_dir, [replay], momentum="zero", threads=1)
         shutil.copytree(package_dir, out)
         try:
             for n in names:
