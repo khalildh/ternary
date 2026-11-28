@@ -1,5 +1,9 @@
 # M5c browser training qualification
 
+Mobile status: the [memory32/Asyncify compatibility build](m5c_webgpu_mobile.md)
+passes full-model numerical parity on desktop. It is not yet qualified on iPhone
+or deployed to the public campaign below.
+
 The public volunteer launch requested on 2026-11-27 is **qualified and live at the recorded launch check**. The
 rebuilt full M5c package completed a real browser donation, native replay,
 merge and pinned heldout evaluation, including a complete cycle through public

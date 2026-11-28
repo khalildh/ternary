@@ -315,7 +315,7 @@ fn setup_etrit(c: HM.Cfg, P: HM.Params, seed, lr, dir) {
     let eta = qround(g * 2.0 / tau * 65536.0)
     let gamma = qround(g * 65536.0)
     let escale = qround(parse_float(sv[3]) * 16777216.0)
-    let st = U.state_frac(cast(P.mats[0].W, "ptrit"), k, frac)
+    let st = U.state_shape(shape(P.mats[0].W)[0], shape(P.mats[0].W)[1], k, frac)
     if resumed {
         assign(st.acc[0], load_tensor(p + ".tacc.npy", "int8", 2))
         if v[6] != frac { panic(format("etrit: {} has accumulators of {} fraction bits, efrac={}", dir, v[6], frac)) }

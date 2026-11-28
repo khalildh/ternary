@@ -402,6 +402,10 @@ static uint32_t take_pages(size_t n, int pin, int *fresh) {
             return first;
         }
     }
+    if (getenv("TERN_GC_STATS"))
+        fprintf(stderr, "gc: allocation failed: requested %zu KiB, main frontier %zu / %zu KiB\n",
+                n * PAGE_SIZE / 1024, rg[R_MAIN].frontier * PAGE_SIZE / 1024,
+                rg[R_MAIN].npages * PAGE_SIZE / 1024);
     rt_error("out of memory");
     return 0;
 }

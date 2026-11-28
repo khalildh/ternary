@@ -143,6 +143,14 @@ def run_both(src, tmp_path, envs=({},)):
     return want, outs
 
 
+@native
+def test_dense_int8_packing(tmp_path):
+    src = (ROOT / "tests/wasm_pack_int8.tern").read_text()
+    expected = interpret(src)
+    assert expected == ("int8 packing exact\n", 0)
+    assert compiled(src, tmp_path) == expected
+
+
 def test_ptrit_interpreter_checks(tmp_path, monkeypatch):
     """the interpreter's own comparisons with dense trits all hold"""
     monkeypatch.chdir(tmp_path)  # (save_tensor writes a scratch .npy)

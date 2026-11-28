@@ -53,13 +53,25 @@ async function run() {
     const t0 = performance.now();
     let bytes = 0;
     for (const [p, url] of manifest.files) {
-      const b = new Uint8Array(await (await fetch(url)).arrayBuffer());
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`download ${url}: ${response.status}`);
+      const size = Number(response.headers.get("Content-Length"));
+      log(`loading ${p} (${size} bytes)`);
+      const b = new Uint8Array(size), reader = response.body.getReader();
+      let offset = 0;
+      for (;;) {
+        const {done,value} = await reader.read();
+        if (done) break;
+        b.set(value,offset); offset += value.byteLength;
+      }
+      if (offset !== size) throw new Error(`incomplete file ${p}`);
       let d = "";
       for (const part of p.split("/").slice(1, -1)) { d += "/" + part; try { mod.FS.mkdir(d); } catch (e) {} }
-      mod.FS.writeFile(p, b);
+      mod.FS.writeFile(p, b, {canOwn:true});
       bytes += b.length;
     }
     row("files", `${(bytes / 1e9).toFixed(2)} GB in ${((performance.now() - t0) / 1000).toFixed(1)} s`);
+    if (window.savePartialTrainingEvidence) await window.savePartialTrainingEvidence({phase:"before main", log:$("log").textContent, rows:$("res").textContent, memory:mod.ternMemoryBytes?.()});
     const t1 = performance.now();
     const initialLaunches = mod.ternGPU.stats.launches;
     const code = await mod.callMain(manifest.args);
@@ -90,6 +102,7 @@ async function run() {
     }
     const trainingLaunches = s.launches - initialLaunches;
     window.result = {code, secs, out: out.join("\n"), stats: s, trainingLaunches, parity,
+                     wasmMemoryBytes:mod.ternMemoryBytes?.(),
                      ok: code === 0 && trainingLaunches > 0 && (!parity || parity.same === parity.total)};
   } catch (e) {
     row("error", String(e && e.message || e), "bad");

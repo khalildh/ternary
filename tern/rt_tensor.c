@@ -2350,9 +2350,19 @@ tensor_t *rt_t_unpack(const tensor_t *t) {
 }
 
 // cast(a, "ptrit"): a new packed matrix (rank 1: one row) of a's values saturated to trits
+static int dense_i8_trits(const tensor_t *a) {
+    if (a->dtype != D_I8 || !contiguous(a)) return 0;
+    const int8_t *v = (const int8_t *)a->data;
+    for (int64_t i = 0; i < a->size; i++)
+        if ((unsigned)(v[i] + 1) > 2) return 0;
+    return 1;
+}
+
 static tensor_t *pk_pack(const tensor_t *a, const char *what) {
     if (a->rank < 1 || a->rank > 2) FAIL("%s: a ptrit tensor has rank 1 or 2, got %lld", what, (long long)a->rank);
-    const tensor_t *c = a->dtype == D_TRIT ? dense(a) : rt_t_cast(a, D_TRIT);
+    // An already-ternary int8 checkpoint needs no full-size saturation copy.
+    // Other values and strided inputs retain the existing cast path.
+    const tensor_t *c = a->dtype == D_TRIT ? dense(a) : dense_i8_trits(a) ? a : rt_t_cast(a, D_TRIT);
     trits_t *w = pk_new(a->rank == 2 ? a->shape[0] : 1, a->shape[a->rank - 1]);
     pk_encode(w, (const int8_t *)c->data);
     tensor_t *t = pk_wrap(w);
