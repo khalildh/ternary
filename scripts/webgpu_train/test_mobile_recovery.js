@@ -8,7 +8,7 @@ const vm=require('node:vm');
  const receipts=[],messages=[];
  const context={
   importScripts(){},crypto:{randomUUID:()=> 'test'},postMessage:m=>messages.push(m),
-  navigator:{userAgent:'mock worker',storage:{getDirectory:async()=>({getDirectoryHandle:async()=>({}),removeEntry:async()=>{}}),estimate:async()=>({quota:1e9,usage:0})}},
+  navigator:{userAgent:'mock worker',storage:{getDirectory:async()=>({getDirectoryHandle:async()=>({async *entries(){}}),removeEntry:async()=>{}}),estimate:async()=>({quota:1e9,usage:0})}},
   fetch:async(url,options)=>url==='/manifest.json'?{json:async()=>({ref:{'output.npy':'reference'},files:[],env:{}})}:
    (receipts.push(JSON.parse(options.body)),{ok:true}),
   TernProgram:async()=>{assert.equal(receipts.at(-1).stage,'wasm-init');throw Error('simulated allocation failure')},
@@ -19,6 +19,7 @@ const vm=require('node:vm');
  await context.onmessage({data:{type:'start',diagnostics:true}});
  assert.deepEqual(receipts.map(r=>r.stage),['downloading','wasm-init']);
  assert.equal(messages.at(-1).result.ok,false);
+ assert.equal(messages.at(-1).result.retainedInputs,true);
  assert.match(messages.at(-1).result.error,/simulated allocation failure/);
  assert.equal(messages.at(-1).result.lastPhase.stage,'wasm-init');
  const b=await chromium.launch({channel:'chrome'});
@@ -35,7 +36,8 @@ const vm=require('node:vm');
   });
   await p.reload();
   assert.match(await p.locator('#status').textContent(),/interrupted.*Initializing the WebAssembly trainer/);
-  assert.equal(await p.locator('#run').isEnabled(),false);
+  assert.equal(await p.locator('#run').isEnabled(),true);
+  assert.equal(await p.locator('#run').textContent(),'Resume download and test');
   assert.equal(await p.evaluate(()=>workers.length),0);
   await p.locator('#stop').click();
   await p.waitForFunction(()=>document.getElementById('status').textContent==='Stopped and cleared.');

@@ -5,7 +5,7 @@
 <p>This experimental test downloads about 1.1 GB and needs about 2.4 GB of browser storage. It runs one training step, then checks all 435 saved weight and optimizer files against the Mac's reference.</p>
 <p>Matrix multiplications run on your GPU; other calculations run in WebAssembly. This tests the complete transformer with the existing training example. It does not run the compiled actors or tools during training.</p>
 <p>Keep this page open. Your phone may become warm, or Safari may close the page if memory runs out. This test does not submit an update to the public training campaign.</p>
-<p>Starting sends your browser version, progress stages and test results to the temporary development server. Model files stay in browser-private storage and are removed after a completed run.</p>
+<p>Starting sends your browser version, progress stages and test results to the temporary development server. Model files stay in browser-private storage and are removed after a successful run. Verified downloads are kept after interruptions so you can resume; Stop and clear removes them.</p>
 <button id="run">Download and test M5c</button><button id="stop" disabled>Stop and clear test files</button>
 <p id="status">Ready when you are.</p><p id="elapsed"></p><pre id="log"></pre><pre id="res"></pre>
 <script>
@@ -15,9 +15,9 @@ let progress;
 try{progress=JSON.parse(sessionStorage.getItem('m5c-test-progress'))}catch(e){}
 if(progress?.run!==runName)progress=null;
 if(runName){
- $('stop').disabled=false;$('stop').textContent='Clear previous test files';$('run').disabled=true;
+ $('stop').disabled=false;$('stop').textContent='Clear previous test files';$('run').disabled=false;$('run').textContent='Resume download and test';
  $('status').textContent='The previous test was interrupted before a result was recorded. Last recorded stage: '+(progress?.text||'unknown (the earlier page did not save progress)')+'.';
- $('log').textContent='This message does not prove training completed. A page reload, browser termination or memory pressure can leave this marker. The exact cause is unknown. Clear the previous test files before another attempt.';
+ $('log').textContent='This message does not prove training completed. A page reload, browser termination or memory pressure can leave this marker. The exact cause is unknown. Resume to reuse verified downloads, or clear the test files.';
 }
 function remember(text,stage){
  progress={run:runName,text,stage:stage||progress?.stage||'starting',time:new Date().toISOString()};
@@ -39,15 +39,16 @@ $('run').onclick=()=>{
   if(m.type==='phase'){remember(m.text,m.stage);$('status').textContent=m.text;return}
   if(m.type==='line'){remember(m.text);$('status').textContent=m.text;$('log').textContent+=m.text+'\n';return}
   if(m.type==='result'){
-   worker.terminate();worker=null;$('stop').disabled=!m.result.cleanupError;
-   if(!m.result.cleanupError){runName=null;sessionStorage.removeItem('m5c-test-directory');sessionStorage.removeItem('m5c-test-progress')}
-   $('status').textContent=m.result.ok?'Passed: the saved update matches the reference.':'The full-model test did not pass.';
+   worker.terminate();worker=null;$('stop').disabled=!(m.result.retainedInputs||m.result.cleanupError);
+   $('run').disabled=false;$('run').textContent=m.result.retainedInputs?'Resume download and test':'Download and test M5c';
+   if(!m.result.retainedInputs&&!m.result.cleanupError){runName=null;sessionStorage.removeItem('m5c-test-directory');sessionStorage.removeItem('m5c-test-progress')}
+   $('status').textContent=m.result.ok?'Passed: the saved update matches the reference.':m.result.lastPhase?.stage==='downloading'&&m.result.retainedInputs?'Download interrupted. Verified chunks are saved; tap Resume download and test.':'The full-model test did not pass.';
    await report(m.result);
   }
  };
- worker.onerror=async e=>{worker.terminate();worker=null;$('status').textContent='The browser stopped the training worker.';await report({ok:false,error:e.message})};
- deadline=setTimeout(()=>{$('stop').click()},600000);
- worker.postMessage({type:'start',diagnostics:true});
+ worker.onerror=async e=>{worker.terminate();worker=null;$('run').disabled=false;$('run').textContent='Resume download and test';$('status').textContent='The browser stopped the training worker.';await report({ok:false,error:e.message})};
+ deadline=setTimeout(async()=>{worker?.terminate();worker=null;$('run').disabled=false;$('run').textContent='Resume download and test';$('status').textContent='Paused after ten minutes. Downloads are retained; resume when ready.';await report({ok:false,timedOut:true,retainedInputs:!!runName,run:runName})},600000);
+ worker.postMessage({type:'start',diagnostics:true,resume:runName});
 };
-$('stop').onclick=async()=>{worker?.terminate();worker=null;$('stop').disabled=true;$('status').textContent='Stopped. Clearing this test’s files…';try{await clearFiles();$('status').textContent='Stopped and cleared.';$('run').disabled=false}catch(e){$('stop').disabled=false;$('status').textContent='Stopped; file cleanup failed: '+e}await report({ok:false,stopped:true})};
+$('stop').onclick=async()=>{$('run').disabled=true;worker?.terminate();worker=null;$('stop').disabled=true;$('status').textContent='Stopped. Clearing this test’s files…';try{await clearFiles();$('status').textContent='Stopped and cleared.';$('run').disabled=false;$('run').textContent='Download and test M5c'}catch(e){$('stop').disabled=false;$('status').textContent='Stopped; file cleanup failed: '+e}await report({ok:false,stopped:true})};
 </script></html>

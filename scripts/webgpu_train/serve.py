@@ -24,6 +24,8 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from downloads import describe_file, serve_file
+
 ROOT = Path(__file__).resolve().parents[2]
 RUN_FILES = ["cfg.npy", "rope.npy", "qlevels.npy", "window.npy", "diffusion.npy", "ropeint.npy", "rope_glob.npy",
              "codegate.npy", "groups.npy"]
@@ -75,7 +77,7 @@ def main():
     build, state, job = Path(a.build), Path(a.state), Path(a.job)
     js = next(build.glob("*.js"))   # (the build's script, and its .wasm under the name the script asks for)
     routes = {"/": Path(__file__).parent / ("mobile_training_check.html" if a.portable else "index.html"), "/hit.js": js, "/" + js.stem + ".wasm": js.with_suffix(".wasm")}
-    for name in ("opfs_check.html", "opfs_worker.js", "opfs.js", "mobile_training_check.html"):
+    for name in ("opfs_check.html", "opfs_worker.js", "opfs.js", "downloads.js", "mobile_training_check.html"):
         routes["/" + name] = Path(__file__).parent / name
     files = []
     for p in sorted(state.iterdir()):
@@ -111,7 +113,8 @@ def main():
     if a.resident:
         env["TERN_GPU_RESIDENT"] = "1"
     input_bytes = sum(routes['/' + url].stat().st_size for _, url in files)
-    manifest = json.dumps({"files": files, "inputBytes": input_bytes, "args": args, "env": env, "out": f"/run/step_{s:05d}", "ref": ref,
+    file_info = {path: describe_file(routes['/' + url]) for path, url in files}
+    manifest = json.dumps({"fileInfo": file_info, "files": files, "inputBytes": input_bytes, "args": args, "env": env, "out": f"/run/step_{s:05d}", "ref": ref,
                            "steps": s, "seq": a.seq}).encode()
     print("generating the kernels' WGSL ...", flush=True)
     kernels = wgsl().encode()
@@ -149,9 +152,8 @@ def main():
             elif path == "/hit.wgsl":
                 body, ctype = kernels, "text/plain"
             elif path in routes:
-                body = routes[path].read_bytes()
-                ctype = {".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm"}.get(
-                    routes[path].suffix, "application/octet-stream")
+                serve_file(self, routes[path])
+                return
             else:
                 self.send_error(404)
                 return
