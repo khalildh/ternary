@@ -1,5 +1,5 @@
 const vm=require('node:vm'),fs=require('node:fs'),assert=require('node:assert/strict');
-const c={self:{},FileReaderSync:class{},Uint8Array,Number,Math,RangeError,Error};vm.createContext(c);
+const c={crypto:require("node:crypto").webcrypto,self:{},FileReaderSync:class{},Uint8Array,Number,Math,RangeError,Error};vm.createContext(c);
 vm.runInContext(fs.readFileSync(__dirname+'/opfs.js','utf8'),c);
 const bytes=new Uint8Array(20);
 const handle={write:(src,{at})=>{bytes.set(src,at);return src.length},read:(dst,{at})=>{dst.set(bytes.slice(at,at+dst.length));return dst.length},flush(){}};
@@ -10,4 +10,20 @@ a.write(Uint8Array.from([9]),{at:5});assert.equal(a.getSize(),6);assert.deepEqua
 const out=new Uint8Array(10);assert.equal(a.read(out,{at:0}),6);assert.equal(a.read(out,{at:6}),0);
 assert.throws(()=>a.write(new Uint8Array(11),{at:0}),/reference size/);
 assert.throws(()=>a.truncate(11),/truncate size/);
-console.log('PASS: shared output slices isolate writes, enforce capacity, preserve size and zero-fill gaps.');
+(async()=>{
+ const source=b,dst=new Uint8Array(8);
+ assert.equal(source.read(dst,{at:1}),2);assert.deepEqual([...dst.slice(0,2)],[5,6]);
+ assert.equal(source.read(dst,{at:4}),0);assert.throws(()=>source.read(dst,{at:-1}),/offset/);
+ const hash=bytes=>require('node:crypto').createHash('sha256').update(bytes).digest('hex');
+ const spec={size:3,chunkBytes:2,sha256:[hash(Buffer.from([4,5])),hash(Buffer.from([6]))]};
+ const buffer=new Uint8Array(2);
+ assert.equal(await c.self.TernVerifyStorage(source,spec,buffer),true);
+ bytes[11]=8;assert.equal(await c.self.TernVerifyStorage(source,spec,buffer),false);bytes[11]=5;
+ assert.equal(await c.self.TernVerifyStorage({...source,getSize:()=>2},spec,buffer),false);
+ assert.equal(await c.self.TernVerifyStorage({...source,getSize:()=>4},spec,buffer),false);
+ assert.equal(await c.self.TernVerifyStorage({...source,read:()=>0},spec,buffer),false);
+ assert.equal(await c.self.TernVerifyStorage({...source,getSize:()=>0},{size:0,chunkBytes:2,sha256:[]},buffer),true);
+ await assert.rejects(c.self.TernVerifyStorage(source,{...spec,chunkBytes:0},buffer),/reference/);
+ await assert.rejects(c.self.TernVerifyStorage(source,{...spec,sha256:[]},buffer),/reference/);
+ console.log('PASS: bounded reads/writes, isolation, EOF, zero-fill, and exact chunk checks rejecting corruption/truncation/extra bytes.');
+})().catch(e=>{console.error(e);process.exit(1)});

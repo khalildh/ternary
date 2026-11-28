@@ -101,9 +101,11 @@ def main():
     args = ["train", "/run"] + job_args("/state", "/job", s, a.seq, a.seed, a.opts)
     ref = {}
     ref_sizes = {}
+    ref_info = {}
     if a.ref:
         ref = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(Path(a.ref).iterdir()) if p.is_file()}
         ref_sizes = {p.name: p.stat().st_size for p in sorted(Path(a.ref).iterdir()) if p.is_file()}
+        ref_info = {p.name: describe_file(p) for p in sorted(Path(a.ref).iterdir()) if p.is_file()}
     env = {"TERN_DEVICE": "gpu", "TERN_THREADS": str(a.threads)}
     if a.portable: env["TERN_DEVICE"] = "cpu"  # WASM tensor matmuls independently route to initialized WebGPU.
     if a.no_subgroups: env["TERN_WEBGPU_SUBGROUPS"] = "0"
@@ -117,7 +119,7 @@ def main():
         env["TERN_GPU_RESIDENT"] = "1"
     input_bytes = sum(routes['/' + url].stat().st_size for _, url in files)
     file_info = {path: describe_file(routes['/' + url]) for path, url in files}
-    manifest = json.dumps({"fileInfo": file_info, "files": files, "inputBytes": input_bytes, "args": args, "env": env, "out": f"/run/step_{s:05d}", "ref": ref, "refSizes": ref_sizes,
+    manifest = json.dumps({"fileInfo": file_info, "files": files, "inputBytes": input_bytes, "args": args, "env": env, "out": f"/run/step_{s:05d}", "ref": ref, "refSizes": ref_sizes, "refInfo": ref_info,
                            "steps": s, "seq": a.seq}).encode()
     print("generating the kernels' WGSL ...", flush=True)
     kernels = wgsl().encode()

@@ -11,7 +11,7 @@ function run(){
    else {document.querySelector('#log').textContent+=e.data.text+'\n';console.log(e.data.text);}
  };
  worker.onerror=e=>{window.result={ok:false,error:e.message};worker.terminate()};
- worker.postMessage({type:'start',trace:true});
+ worker.postMessage({type:'start',trace:true,diagnostics:true});
 }
 document.querySelector('#run').onclick=run;
 if(new URLSearchParams(location.search).has('auto'))run();

@@ -72,22 +72,31 @@ onmessage=async event=>{
   say('Starting full trainer on '+mod.ternGPU.adapterInfo+'.');
   await phase('trainer','Loading model tensors, then running training and validation.');
   const before=mod.ternGPU.stats.launches,beforeMM=mod.ternGPU.calls,started=performance.now();
+  if(event.data.diagnostics){
+   const mm=mod.ternGPU.mm;
+   mod.ternGPU.mm=async(...args)=>{
+    const value=await mm(...args),done=mod.ternGPU.calls-beforeMM;
+    if(done%64===0)await phase('trainer','Completed '+done+' GPU matrix multiplications.');
+    return value;
+   };
+  }
   const code=await mod.callMain([...manifest.args]);
   const secs=(performance.now()-started)/1000;
-  for(const h of opened){h.flush();h.close();}opened.length=0;
+  outputHandle.flush();
+  mod.ternGPU.device.destroy();
   await phase('verifying','Trainer returned. Comparing saved checkpoint files.');
   let same=0;const different=[];
-  const saved=await outputFile.getFile();
-  for(const [path,{offset,slice}] of outputs){
-   const bytes=await saved.slice(offset,offset+slice.getSize()).arrayBuffer();
-   const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(x=>x.toString(16).padStart(2,'0')).join('');
-   if(hash===manifest.ref[path])same++;else different.push(path);
+  const verifyBuffer=new Uint8Array(4*1048576);
+  for(const [path,{slice}] of outputs){
+   const matches=await TernVerifyStorage(slice,manifest.refInfo?.[path],verifyBuffer);
+   if(matches)same++;else different.push(path);
   }
+  outputHandle.close();opened.length=0;
   const trainingLaunches=mod.ternGPU.stats.launches-before,trainingMatmuls=mod.ternGPU.calls-beforeMM;
   result={ok:code===0&&different.length===0&&(trainingLaunches>0||trainingMatmuls>0),code,secs,
    trainingLaunches,trainingMatmuls,subgroups:mod.ternGPU.subgroupSizes,maxBinding:mod.ternGPU.maxBinding,
    matmulDevicePeakBytes:mod.ternGPU.matmulDevicePeakBytes,
-   parity:{same,total:outputs.size,different},wasmMemoryBytes:mod.ternMemoryBytes(),stats:mod.ternGPU.stats,out:lines.join('\n')};
+   parity:{same,total:outputs.size,different,method:'size-and-chunk-sha256'},wasmMemoryBytes:mod.ternMemoryBytes(),stats:mod.ternGPU.stats,out:lines.join('\n')};
  }catch(e){result={ok:false,error:String(e),download:e.download,out:lines.join('\n'),wasmMemoryBytes:mod?.ternMemoryBytes()};say(result.error)}
  finally{
   for(const h of opened){try{h.close()}catch(e){}}

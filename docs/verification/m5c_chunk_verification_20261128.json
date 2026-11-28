@@ -1,0 +1,33 @@
+{
+  "ok": true,
+  "code": 0,
+  "secs": 20.36920999979973,
+  "trainingMatmuls": 298,
+  "trainingLaunches": 0,
+  "parity": {
+    "same": 435,
+    "total": 435,
+    "different": [],
+    "method": "size-and-chunk-sha256"
+  },
+  "wasmMemoryBytes": 4180213760,
+  "matmulDevicePeakBytes": 82930720,
+  "subgroups": "none",
+  "date": "2026-11-28",
+  "platform": "Chrome on Apple M4 Pro",
+  "wasm_sha256": "d71a84bc8a6aedca25d0600e5f6eaad20c0cdf5ea3390b977710dce513cae84c",
+  "js_sha256": "55686338c4f023a23cddd653496187ea9254d49241e17e2e2e9ef1bfdbd146ce",
+  "gpu_progress_receipts": [
+    64,
+    128,
+    192,
+    256
+  ],
+  "verification_buffer_bytes": 4194304,
+  "physical_iphone_qualified": false,
+  "notes": [
+    "All 435 outputs have the same sizes and SHA-256 of every 4 MiB chunk as the original native reference. This does not substitute a new numerical reference.",
+    "The shipped input path remains the existing resumable per-file loader. A temporary packed-input experiment is excluded.",
+    "Mac Safari qualification of the numerical unthreaded build passed in PR460; current native Safari sessions have been interrupted/suspended and are not reported as successful new runs."
+  ]
+}

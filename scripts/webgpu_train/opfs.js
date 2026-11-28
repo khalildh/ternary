@@ -68,3 +68,19 @@ self.TernStorageSlice=(handle,start,capacity)=>{
   flush:()=>handle.flush()
  };
 };
+
+// Exact byte comparison against native file chunks, without a whole-file buffer.
+self.TernVerifyStorage=async(source,spec,buffer)=>{
+ if(!spec||!Number.isSafeInteger(spec.size)||spec.size<0||
+    !Number.isSafeInteger(spec.chunkBytes)||spec.chunkBytes<1||spec.chunkBytes>buffer.length||
+    !Array.isArray(spec.sha256)||spec.sha256.length!==Math.ceil(spec.size/spec.chunkBytes)||
+    spec.sha256.some(h=>!/^[0-9a-f]{64}$/.test(h)))throw Error('Invalid reference chunk hashes');
+ if(source.getSize()!==spec.size)return false;
+ for(let i=0,pos=0;pos<spec.size;i++,pos+=spec.chunkBytes){
+  const bytes=buffer.subarray(0,Math.min(spec.chunkBytes,spec.size-pos));
+  if(source.read(bytes,{at:pos})!==bytes.length)return false;
+  const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+  if(hash!==spec.sha256[i])return false;
+ }
+ return true;
+};
