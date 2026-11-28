@@ -124,6 +124,83 @@ fn update_scaled32(W: tensor[ptrit, 2], st: TState, G: tensor[int32, 2], eta, ga
     return step(W, st, G, eta, gamma, "trit_update", gmul, 16)
 }
 
+# The exact dense update when row r's gradient is G[index[r]]. A compact table
+# can map untouched vocabulary rows to one zero row. Every weight still takes
+# its decay and its original row-major random draw; only gradient storage differs.
+fn update_indexed32(W: tensor[ptrit, 2], st: TState, G: tensor[int32, 2], index: tensor[int64, 1], eta, gamma, gmul) -> int {
+    assert(gmul >= 0 & gmul <= 65536, "indexed update multiplier")
+    assert(shape(W)[0] == st.rows & shape(W)[1] == st.cols & shape(G)[1] == st.cols & len(index) == st.rows,
+           "indexed update shape")
+    assert(st.rows * st.cols < 1073741824, "indexed update weight count")
+    if st.rows * st.cols == 0 { return update_scaled32(W, st, zeros("int32", [st.rows, st.cols]), eta, gamma, gmul) }
+    assert(tmin(index) >= 0 & tmax(index) < shape(G)[0], "indexed update row")
+    let t = st.s[S_T] + 1
+    st.s[S_T] = t
+    if t == 1 {
+        let total = zeros("int128", [1])
+        let start = 0
+        while start < st.rows {
+            let end = min(start + 256, st.rows)
+            total = total + indexed_sq(G, index[start..end], gmul)
+            start = end
+        }
+        ema(st, total)
+    }
+    params(st, eta, gamma)
+    let linear = zeros("int64", [256 * st.cols])
+    for i in 0..len(linear) { linear[i] = i }
+    let local = reshape(linear, [256, st.cols])
+    let total = zeros("int128", [1])
+    let flips = 0
+    let start = 0
+    while start < st.rows {
+        let end = min(start + 256, st.rows)
+        let (sq, moved) = indexed_block(W, st, G, index, [start, end], gamma, gmul, local)
+        total = total + sq
+        flips = flips + moved
+        start = end
+    }
+    if t >= 2 { ema(st, total) }
+    st.s[S_FLIPS] = st.s[S_FLIPS] + flips
+    return flips
+}
+
+fn indexed_sq(G: tensor[int32, 2], index: tensor[int64, 1], gmul) -> tensor[int128, 1] {
+    let g = rshr(cast(take(G, index), "int64") * gmul, 16)
+    return tsum(reshape(tsum(cast(g * g, "int128")), [1, len(index)]))
+}
+
+# A function per bounded block is also a WASM GC safepoint.
+fn indexed_block(W: tensor[ptrit, 2], st: TState, G: tensor[int32, 2], index: tensor[int64, 1], bounds: list[int],
+                 gamma, gmul, local: tensor[int64, 2]) {
+    let start = bounds[0]
+    let end = bounds[1]
+    let F = st.s[S_F]
+    let K = st.s[S_K]
+    let S = st.s[S_S]
+    let h = 0
+    if S > 0 { h = bit_shl(1, S - 1) }
+    let A = st.acc[0][start..end]
+    let weights = W[start..end]
+    let gradient = take(G, index[start..end])
+    let random = rand32_at(local[0..end-start] + start * st.cols, st.s[S_SEED], st.s[S_T])
+    let lo = -4 * bit_shl(1, F)
+    let hi = min(4 * bit_shl(1, F), 127)
+    let (sq, flips) = fused {
+        let w = cast(weights, "trit")
+        let g = rshr(cast(gradient, "int64") * gmul, 16)
+        let u = cast(clamp(floordiv(cast(A, "int64") * (ONE - gamma), bit_shl(1, F)) + rshr(g * K - h, S),
+                           -1073741824, 1073741824), "int32")
+        let nt = w - (gt(u, TH) - lt(u, -TH))
+        let moved = ne(nt, w)
+        let rh = cast(floordiv(random, bit_shl(1, 16 + F)), "int32")
+        assign(A, cast(clamp(floordiv(where(moved, 0, u) + rh, bit_shl(1, 16 - F)), lo, hi), "int8"))
+        assign(weights, nt)
+        (tsum(cast(g * g, "int128")), tsum(tsum(cast(moved, "int64"))))
+    }
+    return (tsum(reshape(sq, [1, end - start])), flips)
+}
+
 # The same with G = sum_t s_t tau[t] (x) x[t] (tau: ternary errors (T, rows), s: per-token scales (T), x:
 # int8 activations (T, cols)), with the deleted builtin trit_update_fused's checks: |s| <= 2^15, every s_t x_t[c] an int16, |G| < 2^31.
 fn update_fused(W: tensor[ptrit, 2], st: TState, tau: tensor[trit, 2], s: tensor[int64, 1], x: tensor[int8, 2], eta,

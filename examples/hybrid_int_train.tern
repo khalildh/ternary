@@ -909,8 +909,11 @@ fn load_params(c: HM.Cfg, dir, seed, opt: logic) -> HM.Params {
             continue
         }
         if opt & env("TERN_H2_LOW_MEMORY") == "1" {
-            let m = HM.mat_loaded(load_tensor(p + ".npy", "int16", 2), load_tensor(p + ".e.npy", "int64", 1),
-                                  load_tensor(p + ".m.npy", "int16", 2), HM.rseed(seed, mat_k(c, i)))
+            let master = load_tensor(p + ".npy", "int16", 2)
+            let rows = shape(master)[0]
+            if i == 0 & -GPU & ETRIT & HM.gathered(c) & env("TERN_H2_COMPACT_GRAD") == "1" { rows = 1 }
+            let m = HM.mat_loaded_rows(master, load_tensor(p + ".e.npy", "int64", 1),
+                                  load_tensor(p + ".m.npy", "int16", 2), HM.rseed(seed, mat_k(c, i)), rows)
             push(mats, HM.mat_with(m, load_rule(p, HM.rseed(seed, mat_k(c, i)))))
             continue
         }

@@ -70,6 +70,7 @@ def main():
     ap.add_argument("--gpu-batch-mb", type=int, default=0)
     ap.add_argument("--gpu-pool-mb", type=int, default=0)
     ap.add_argument("--low-memory", action="store_true", help="Reuse gathered-head halves and gradient storage")
+    ap.add_argument("--compact-gradient", action="store_true", help="Compact vocabulary gradients for portable trit-E training")
     ap.add_argument("--portable", action="store_true", help="Tensor trainer with WebGPU integer matmuls, no subgroup kernels")
     ap.add_argument("--no-subgroups", action="store_true", help="Do not request WebGPU subgroups (device qualification)")
     ap.add_argument("--max-buffer-mb", type=int, default=0, help="Cap requested WebGPU buffer limits")
@@ -111,6 +112,9 @@ def main():
     if a.no_subgroups: env["TERN_WEBGPU_SUBGROUPS"] = "0"
     if a.max_buffer_mb: env["TERN_WEBGPU_MAX_BUFFER_MB"] = str(a.max_buffer_mb)
     if a.low_memory: env.update(TERN_H2_LOW_MEMORY="1", TERN_TENSOR_STREAM_LOAD="1")
+    if a.compact_gradient:
+        if not (a.low_memory and a.portable): ap.error("--compact-gradient requires --low-memory --portable")
+        env["TERN_H2_COMPACT_GRAD"] = "1"
     if a.gc_max_mb:
         env.update(TERN_GC_MAX_MB=str(a.gc_max_mb), TERN_GC_GROWTH="2", TERN_GC_STATS="1")
     if a.gpu_batch_mb: env["TERN_GPU_BATCH_MB"] = str(a.gpu_batch_mb)

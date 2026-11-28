@@ -1,0 +1,139 @@
+{
+  "date": "2026-11-28",
+  "configuration": {
+    "browser": "Mac Chrome WebGPU",
+    "model": "full M5c",
+    "sequence": 313,
+    "steps": 1,
+    "threads": 1,
+    "gcHeapMiB": 2304,
+    "maxWasmMiB": 4096,
+    "originalNativeReferenceUnchanged": true,
+    "compactGradient": true
+  },
+  "baselinePR464": {
+    "ok": true,
+    "secs": 18.032205000162126,
+    "trainingMatmuls": 298,
+    "parity": {
+      "same": 435,
+      "total": 435,
+      "different": [],
+      "method": "size-and-chunk-sha256"
+    },
+    "wasmMemoryBytes": 3366387712,
+    "rendererPeakBytes": 3842758248,
+    "milestoneBytes": {
+      "Completed 16 GPU matrix multiplications.": 1773048248,
+      "Completed 32 GPU matrix multiplications.": 1807274424,
+      "Completed 48 GPU matrix multiplications.": 1813221816,
+      "Completed 64 GPU matrix multiplications.": 1842303416,
+      "Completed 80 GPU matrix multiplications.": 2577929112,
+      "Completed 96 GPU matrix multiplications.": 2638926768,
+      "Completed 112 GPU matrix multiplications.": 2678772656,
+      "Completed 128 GPU matrix multiplications.": 2746504112,
+      "Completed 144 GPU matrix multiplications.": 2748437424,
+      "Completed 160 GPU matrix multiplications.": 2803602352,
+      "Completed 176 GPU matrix multiplications.": 2841646000,
+      "Completed 192 GPU matrix multiplications.": 2888864688,
+      "Completed 208 GPU matrix multiplications.": 2925171632,
+      "Completed 224 GPU matrix multiplications.": 3294811296,
+      "Completed 240 GPU matrix multiplications.": 3295761568,
+      "Completed 256 GPU matrix multiplications.": 3295040672,
+      "Completed 272 GPU matrix multiplications.": 3295990944,
+      "Completed 288 GPU matrix multiplications.": 3295450272
+    }
+  },
+  "candidate": {
+    "ok": true,
+    "secs": 16.749170000076294,
+    "trainingMatmuls": 298,
+    "parity": {
+      "same": 435,
+      "total": 435,
+      "different": [],
+      "method": "size-and-chunk-sha256"
+    },
+    "wasmMemoryBytes": 2559115264,
+    "rendererPeakBytes": 3150189680,
+    "milestoneBytes": {
+      "Completed 192 GPU matrix multiplications.": 2405405304,
+      "Completed 160 GPU matrix multiplications.": 2317521528,
+      "Completed 73 GPU matrix multiplications.": 1873285560,
+      "Completed 69 GPU matrix multiplications.": 1873285560,
+      "Completed 76 GPU matrix multiplications.": 1961300480,
+      "Completed 84 GPU matrix multiplications.": 2097255008,
+      "Completed 144 GPU matrix multiplications.": 2263863928,
+      "Completed 208 GPU matrix multiplications.": 2433864312,
+      "Completed 74 GPU matrix multiplications.": 1873285560,
+      "Completed 240 GPU matrix multiplications.": 2570441408,
+      "Completed 68 GPU matrix multiplications.": 1873285560,
+      "Completed 77 GPU matrix multiplications.": 1961300480,
+      "Completed 62 GPU matrix multiplications.": 1850298808,
+      "Completed 79 GPU matrix multiplications.": 1961300480,
+      "Completed 64 GPU matrix multiplications.": 1850298808,
+      "Completed 272 GPU matrix multiplications.": 2571424448,
+      "Completed 224 GPU matrix multiplications.": 2572440256,
+      "Completed 81 GPU matrix multiplications.": 2097255008,
+      "Completed 82 GPU matrix multiplications.": 2097255008,
+      "Completed 65 GPU matrix multiplications.": 1850298808,
+      "Completed 71 GPU matrix multiplications.": 1873285560,
+      "Completed 60 GPU matrix multiplications.": 1850298808,
+      "Completed 176 GPU matrix multiplications.": 2358973048,
+      "Completed 80 GPU matrix multiplications.": 1961300480,
+      "Completed 63 GPU matrix multiplications.": 1850298808,
+      "Completed 61 GPU matrix multiplications.": 1850298808,
+      "Completed 83 GPU matrix multiplications.": 2097255008,
+      "Completed 96 GPU matrix multiplications.": 2167804536,
+      "Completed 75 GPU matrix multiplications.": 1873285560,
+      "Completed 48 GPU matrix multiplications.": 1823953336,
+      "Completed 78 GPU matrix multiplications.": 1961300480,
+      "Completed 288 GPU matrix multiplications.": 2571981504,
+      "Completed 70 GPU matrix multiplications.": 1873285560,
+      "Completed 128 GPU matrix multiplications.": 2254803576,
+      "Completed 72 GPU matrix multiplications.": 1873285560,
+      "Completed 66 GPU matrix multiplications.": 1850298808,
+      "Completed 256 GPU matrix multiplications.": 2570867392,
+      "Completed 32 GPU matrix multiplications.": 1801343416,
+      "Completed 67 GPU matrix multiplications.": 1873285560,
+      "Completed 112 GPU matrix multiplications.": 2204570232,
+      "Completed 16 GPU matrix multiplications.": 1758761400
+    }
+  },
+  "gradient": {
+    "vocabularyRows": 179334,
+    "storedNonSentinelRows": 5863,
+    "width": 768,
+    "denseBytes": 550914048,
+    "compactBytes": 18014208,
+    "mapBytes": 1434672,
+    "allVocabularyWeightsUpdated": true
+  },
+  "focusedTests": {
+    "passed": 12,
+    "coverage": [
+      "dense/indexed exact updates across fractions 0..5, extrema, zero multipliers, 256-row boundaries, GC stress",
+      "five-step compact training with clipping on/off and row-scale updates",
+      "all-masked targets",
+      "interpreter parity",
+      "existing portable and loaded-momentum regressions"
+    ]
+  },
+  "measurement": "250 ms macOS proc_pid_rusage ri_phys_footprint samples of the test-owned renderer with the largest peak; nearest sample to each receipt. Excludes separate browser/GPU processes. Single runs, not a speed benchmark.",
+  "phoneBeforeChange": {
+    "lastCompletedMatmuls": 75,
+    "time": "2026-11-28T23:47:20.497Z",
+    "nextOperation": "first output-head gradient GPU product",
+    "cause": "unconfirmed"
+  },
+  "limitations": [
+    "Physical iPhone has not completed this candidate.",
+    "No new native Safari qualification for this candidate.",
+    "Memory savings depend on the target groups and input tokens in each batch.",
+    "Compiled actor/skill circuits are not executed in this numerical training forward pass."
+  ],
+  "hashes": {
+    "hybrid_int_train.js": "deef1d5cc2b0f6cce74ede5a532e5416cb55f8de85cc8a5ca6466212e6e295e6",
+    "hybrid_int_train.wasm": "ff5d1c7c409b31d1b5e5819571b2e9400f623922db6e550ad0313dd34415215a"
+  }
+}

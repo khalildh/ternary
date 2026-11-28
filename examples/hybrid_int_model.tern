@@ -158,7 +158,7 @@ fn llama_n(c: Cfg) {
 # a matrix: int16 master P, Q32 row scales e, the int8 copy W, its rule state, momentum M (int16 Q11) and gradient
 # G (Q20)
 type Mat = { P: tensor[int16, 2], e: tensor[int64, 1], W: tensor[int8, 2], G: tensor[int32, 2], st: IP.PState,
-             M: tensor[int16, 2] }
+             M: tensor[int16, 2], gmap: tensor[int64, 1] }
 # a gain vector (Q16, one row), its rule state, momentum and gradient (Q24)
 type Gain = { g: tensor[int64, 2], G: tensor[int64, 2], st: IP.PState, M: tensor[int16, 2] }
 
@@ -600,14 +600,17 @@ fn rseed(seed, k) { return seed + (1000 + k) * 4294967296 }
 
 fn mat_of(P: tensor[int16, 2], e: tensor[int64, 1], seed) -> Mat {
     return Mat { P: P, e: e, W: cast(rshr(cast(P, "int64"), 8), "int8"), G: zeros("int32", [shape(P)[0], shape(P)[1]]),
-                 st: IP.pstate(shape(P)[0], [seed]), M: zeros("int16", [shape(P)[0], shape(P)[1]]) }
+                 st: IP.pstate(shape(P)[0], [seed]), M: zeros("int16", [shape(P)[0], shape(P)[1]]), gmap: zeros("int64", [0]) }
 }
 # A resumed matrix owns its loaded momentum directly. Avoid allocating a zero
 # momentum tensor and a second full tensor to copy over it during checkpoint load.
 fn mat_loaded(P: tensor[int16, 2], e: tensor[int64, 1], M: tensor[int16, 2], seed) -> Mat {
+    return mat_loaded_rows(P, e, M, seed, shape(P)[0])
+}
+fn mat_loaded_rows(P: tensor[int16, 2], e: tensor[int64, 1], M: tensor[int16, 2], seed, rows) -> Mat {
     assert(shape(P)[0] == shape(M)[0] & shape(P)[1] == shape(M)[1], "loaded momentum shape")
-    return Mat { P: P, e: e, W: cast(rshr(cast(P, "int64"), 8), "int8"), G: zeros("int32", [shape(P)[0], shape(P)[1]]),
-                 st: IP.pstate(shape(P)[0], [seed]), M: M }
+    return Mat { P: P, e: e, W: cast(rshr(cast(P, "int64"), 8), "int8"), G: zeros("int32", [rows, shape(P)[1]]),
+                 st: IP.pstate(shape(P)[0], [seed]), M: M, gmap: zeros("int64", [0]) }
 }
 # A frozen matrix (a base matrix of a LoRA run, docs/lora.md "Memory"): only what the forward and the backward through
 # it read, the int8 copy W and the row scales e (and the rule state, a few integers per row, which a checkpoint
@@ -615,7 +618,7 @@ fn mat_loaded(P: tensor[int16, 2], e: tensor[int64, 1], M: tensor[int16, 2], see
 # its checkpoints copy the master and the momentum from the files it was loaded from (examples/hybrid_int_train.tern).
 fn mat_frozen(W: tensor[int8, 2], e: tensor[int64, 1], seed) -> Mat {        # (W: the int8 copy rshr(P, 8))
     return Mat { P: zeros("int16", [0, 0]), e: e, W: W, G: zeros("int32", [0, 0]), st: IP.pstate(shape(W)[0], [seed]),
-                 M: zeros("int16", [0, 0]) }
+                 M: zeros("int16", [0, 0]), gmap: zeros("int64", [0]) }
 }
 fn is_frozen(m: Mat) -> logic { return shape(m.P)[0] == 0 & shape(m.W)[0] > 0 }
 fn gain_of(g: tensor[int64, 1], seed) -> Gain {
@@ -2865,7 +2868,7 @@ fn head_dw(X: Ctx, E: Mat, st: H2Step, seed, ctr) {
             let zs = where(ge(s, 0), shl(clamp(z, -1125899906842624, 1125899906842624), max(s, 0)), rshr(z, max(-s, 0)))
             let out = cast(clampc(rdiv127(zs), HI32, 2), "int32")
             let ids = members()[st.gs[k]]
-            for j in 0..S { assign(E.G[ids[j]], out[j]) }
+            for j in 0..S { assign(E.G[gradient_row(E, ids[j])], out[j]) }
         }
         return ()
     }
@@ -3478,6 +3481,33 @@ fn set_erows(X: Ctx, tok: tensor[int64, 1]) {
     if len(ERW) == 0 { push(ERW, rows) } else { ERW[0] = rows }
 }
 
+# Each touched row has one compact slot; all other vocabulary rows map to an
+# extra zero row. Keep this mapping with the matrix, not with a particular
+# context. Rebuild it every backward so prior groups cannot leak gradients.
+fn compact_gradient(E: Mat, st: H2Step, tok: tensor[int64, 1]) -> Mat {
+    let V = shape(E.W)[0]
+    let marks = ints_zeros(V)
+    for group in st.gs {
+        for id in to_ints(members()[group]) { marks[id] = 1 }
+    }
+    for id in to_ints(tok) { marks[id] = 1 }
+    let map = ints_zeros(V)
+    let n = 0
+    for id in 0..V {
+        if marks[id] == 1 {
+            map[id] = n
+            n = n + 1
+        }
+    }
+    for id in 0..V { if marks[id] == 0 { map[id] = n } }
+    print(format("embedding gradient: {} of {} vocabulary rows stored (plus one zero row)", n, V))
+    return Mat { G: zeros("int32", [n + 1, shape(E.W)[1]]), gmap: tensor_of(map), ..E }
+}
+fn gradient_row(E: Mat, id) {
+    if len(E.gmap) > 0 { return E.gmap[id] }
+    return id
+}
+
 fn cpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
     let c = X.cfg
     let se = seed + 4294967296
@@ -3485,6 +3515,10 @@ fn cpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
     let E = P.mats[0]
     let none = zeros("int32", [0, 0])
     let fr = FRZ[0] == 0 & -lora_on()                 # (frozen, or adapters: no gradient of the base's matrices)
+    if fr & gathered(c) & etrit() & env("TERN_H2_LOW_MEMORY") == "1" & env("TERN_H2_COMPACT_GRAD") == "1" {
+        E = compact_gradient(E, X.H2S[0], tok)
+        P.mats[0] = E
+    }
     if gathered(c) {                                  # the gathered head (X.LOG: the target groups' dlogits)
         head_dx(X, E, X.H2S[0], Bw.DH, se, 256 * t + 2 * jh)
         if fr { head_dw(X, E, X.H2S[0], se, 256 * t + 2 * jh + 1) }
@@ -3569,7 +3603,8 @@ fn cpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
                 for j in 0..X.N {
                     if tok[j] == id { sum = sum + cast(Bw.DX[j], "int64") }
                 }
-                assign(E.G[id], satc(cast(E.G[id], "int64") + rshr(sum, 4)))
+                let row = gradient_row(E, id)
+                assign(E.G[row], satc(cast(E.G[row], "int64") + rshr(sum, 4)))
             }
         }
     } else if fr {
@@ -3820,14 +3855,26 @@ fn etrit_step(X: Ctx, P: Params, lr, gmul) {
     let m = P.mats[0]
     let es = efrac(ETR[4], lr)
     let gr = zeros("int64", [0])
-    if es > 0 { gr = tsum(rshr(cast(m.G, "int64") * gmul, 16) * cast(m.W, "int64")) }
+    if es > 0 {
+        if len(m.gmap) > 0 {
+            gr = zeros("int64", [shape(m.W)[0]])
+            let start = 0
+            while start < len(gr) {
+                let end = min(start + 256, len(gr))
+                assign(gr[start..end], indexed_scale_gradient(m, start, end, gmul))
+                start = end
+            }
+        } else { gr = tsum(rshr(cast(m.G, "int64") * gmul, 16) * cast(m.W, "int64")) }
+    }
     if ETR[7] == 1 {                                  # (the GPU stepped E: its trits from the int8 copy)
         EPT[0] = cast(m.W, "ptrit")
         ETR[7] = 0
     }
     let W = EPT[0]
     if len(X.H2B) > 0 { X.H2B[0].cur[0] = 0 }         # (E's members-order copies: eperm again)
-    if env("TERN_H2_LOW_MEMORY") == "1" {
+    if len(m.gmap) > 0 {
+        let fl = U.update_indexed32(W, ETS[0], m.G, m.gmap, efrac(ETR[1], lr), efrac(ETR[2], lr), gmul)
+    } else if env("TERN_H2_LOW_MEMORY") == "1" {
         let fl = U.update_scaled32(W, ETS[0], m.G, efrac(ETR[1], lr), efrac(ETR[2], lr), gmul)
     } else {
         let g = cast(m.G, "int64")
@@ -3849,6 +3896,11 @@ fn etrit_step(X: Ctx, P: Params, lr, gmul) {
         assign(m.e, max(m.e - sign(gr) * rshr(m.e * es, 24), 1))
         if tmax(m.e) >= E_MAX { panic("E: a row scale reached 2^29") }
     }
+}
+
+fn indexed_scale_gradient(m: Mat, start, end, gmul) -> tensor[int64, 1] {
+    let g = take(m.G, m.gmap[start..end])
+    return tsum(rshr(cast(g, "int64") * gmul, 16) * cast(m.W[start..end], "int64"))
 }
 
 # The GPU path: E's step in the step's batch after the rule (etrit_row: the same integers as etrit_step; the
