@@ -61,8 +61,7 @@ reference. The simulator checks the in-place kernels too.
 The qualification worker stages inputs in browser-private OPFS storage and maps
 them through a bounded libc adapter rather than retaining MEMFS copies. Outputs
 also go to OPFS. `opfs.js` contains only host file I/O; Tern still performs the
-numerical operations. Normal completion and caught errors close handles and remove
-the run's UUID directory. Browser crashes can leave that directory behind; this
+numerical operations. Successful completion closes handles and removes the run's UUID directory. Failed attempts retain inputs for verified resume (see below). Browser crashes can leave that directory behind; this
 diagnostic is not a production campaign storage manager.
 
 ## Reproduction
@@ -180,3 +179,43 @@ A real run in the installed **iPhone 17 Pro / iOS 26.2 simulator** downloaded al
 It did not train. See [the simulator receipt](verification/m5c_ios_simulator_20261128.json).
 That simulator session cannot qualify GPU training or reproduce the physical
 phone's memory limit. The real phone's earlier GPU self-test did pass.
+
+
+## Verified, resumable downloads
+
+The next physical-phone attempt returned `TypeError: Load failed` during download
+(receipt `780e2ea9a94b4dffaffd3dc40658bc2f`). The tunnel log records a matching
+`timeout: no recent network activity` at 14:08:34 UTC while serving `E.tacc.npy`,
+then reconnection one second later. This attempt never reached model loading or
+training. It does not diagnose the earlier interrupted attempt.
+
+The server now streams HTTP byte ranges and includes a SHA-256 for each 4 MiB
+input chunk in its manifest. The worker retries a failed chunk up to four times,
+with a 45-second deadline per attempt and exponential backoff. It verifies each
+chunk's length and hash before flushing it to browser-private storage. Resume
+rehashes cached chunks against the current manifest and fetches missing or
+corrupt chunks; a complete file is not trusted merely because its size matches.
+
+Failed attempts and the ten-minute pause retain inputs, and the page offers
+**Resume download and test**, including after reload. Partial outputs are removed
+before reuse. **Stop and clear test files** explicitly discards this test's files;
+successful validation also removes them. The previous worker deleted the phone's
+failed download, so that particular attempt cannot be recovered retroactively.
+
+Validation: real HTTP range and manifest-hash tests; injected transport and hash
+failures; real browser Worker/OPFS retention and resume fetching only missing
+ranges; reload/cleanup UI regression; public HTTPS 206 response and chunk hash.
+The full desktop trainer still performed 298 GPU matrix products and matched all
+435 native-reference files. The [receipt](verification/m5c_resumable_downloads_20261128.json)
+records the failed phone attempt and successful desktop comparison. No numerical
+trainer code changed, and physical-phone training remains unqualified.
+
+Reproduce the transport regressions with:
+
+```sh
+python -m pytest -q tests/test_webgpu_downloads.py -n0
+node scripts/webgpu_train/test_download_resume.js
+# Existing qualification server; NODE_PATH points to installed Playwright:
+node scripts/webgpu_train/test_download_browser.js http://127.0.0.1:8782
+node scripts/webgpu_train/test_mobile_recovery.js http://127.0.0.1:8782
+```

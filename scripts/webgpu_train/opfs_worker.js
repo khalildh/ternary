@@ -1,8 +1,9 @@
-importScripts('/hit.js','/opfs.js');
+importScripts('/hit.js','/opfs.js','/downloads.js');
 onmessage=async event=>{
  const say=text=>postMessage({type:'line',text});
- const name='tern-mobile-qualification-'+crypto.randomUUID();
- let root,dir,mod;const opened=[],lines=[];
+ const resume=event.data.resume;
+ const name=typeof resume==='string'&&/^tern-mobile-qualification-[a-z0-9-]+$/.test(resume)?resume:'tern-mobile-qualification-'+crypto.randomUUID();
+ let root,dir,mod;const opened=[],lines=[],outputNames=[];
  let result={ok:false},lastPhase;
  // Persist a receipt before each large allocation stage. If the browser process
  // disappears, an ordinary catch/onerror handler cannot report the failure.
@@ -22,23 +23,29 @@ onmessage=async event=>{
   if(!Object.keys(manifest.ref).length)throw Error('This qualification requires --ref with native checkpoint files.');
   root=await navigator.storage.getDirectory();dir=await root.getDirectoryHandle(name,{create:true});
   postMessage({type:'directory',name});
+  // An interrupted run can leave outputs; only verified input chunks are reused.
+  let retainedBytes=0;
+  for await(const [entry,handle] of dir.entries()){
+   if(entry.startsWith('output-'))await dir.removeEntry(entry);
+   else if(entry.startsWith('input-')&&handle.kind==='file')retainedBytes+=(await handle.getFile()).size;
+  }
   const storage=await navigator.storage.estimate();
-  if(manifest.inputBytes && storage.quota-storage.usage < manifest.inputBytes*2.2)
+  if(manifest.inputBytes && storage.quota-storage.usage < manifest.inputBytes*2.2-Math.min(retainedBytes,manifest.inputBytes))
    throw Error('Not enough browser storage for the checkpoint and its saved update.');
   if(event.data.trace)say('Browser storage estimate: '+JSON.stringify(storage));
   await phase('downloading','Downloading checkpoint files to browser storage.');
   const stored=new Map();
-  let downloaded=0,lastProgress=0;
-  // Stream into browser storage before instantiating the large trainer heap.
+  let downloaded=0,reused=0,lastProgress=0;
+  // Each 4 MiB chunk is hashed before use; completed chunks survive interruption.
   for(const [path,url] of manifest.files){
    const f=await dir.getFileHandle('input-'+stored.size,{create:true});
-   const writable=await f.createWritable();
-   const response=await fetch(url);if(!response.ok)throw Error('Download '+response.status+': '+url);
-   await response.body.pipeThrough(new TransformStream({transform(chunk,controller){
-    downloaded+=chunk.byteLength;
-    if(downloaded-lastProgress>32*1048576){say('Downloaded '+Math.round(downloaded/1048576)+' MiB of '+Math.round(manifest.inputBytes/1048576)+' MiB.');lastProgress=downloaded;}
-    controller.enqueue(chunk);
-   }})).pipeTo(writable);stored.set(path,await f.getFile());
+   const file=await downloadCheckpointFile(f,url,manifest.fileInfo?.[path],{notify:say,progress:(n,cached)=>{
+    downloaded+=n;if(cached)reused+=n;
+    if(downloaded-lastProgress>=32*1048576||downloaded===manifest.inputBytes){
+     say('Verified '+Math.round(downloaded/1048576)+' MiB of '+Math.round(manifest.inputBytes/1048576)+' MiB ('+Math.round(reused/1048576)+' MiB reused).');lastProgress=downloaded;
+    }
+   }});
+   stored.set(path,file);
   }
   say('Checkpoint staged in browser storage ('+stored.size+' files).');
   if(event.data.trace)say('Browser storage after staging: '+JSON.stringify(await navigator.storage.estimate()));
@@ -53,7 +60,8 @@ onmessage=async event=>{
   for(const [path,file] of stored)TernStorageFile(mod,path,file);
   const outputs=new Map();
   for(const path of Object.keys(manifest.ref)){
-   const f=await dir.getFileHandle('output-'+outputs.size,{create:true});
+   const outputName='output-'+outputs.size;outputNames.push(outputName);
+   const f=await dir.getFileHandle(outputName,{create:true});
    const h=await f.createSyncAccessHandle();opened.push(h);outputs.set(path,f);
    TernStorageFile(mod,manifest.out+'/'+path,h,true);
   }
@@ -75,11 +83,17 @@ onmessage=async event=>{
    trainingLaunches,trainingMatmuls,subgroups:mod.ternGPU.subgroupSizes,maxBinding:mod.ternGPU.maxBinding,
    matmulDevicePeakBytes:mod.ternGPU.matmulDevicePeakBytes,
    parity:{same,total:outputs.size,different},wasmMemoryBytes:mod.ternMemoryBytes(),stats:mod.ternGPU.stats,out:lines.join('\n')};
- }catch(e){result={ok:false,error:String(e),out:lines.join('\n'),wasmMemoryBytes:mod?.ternMemoryBytes()};say(result.error)}
+ }catch(e){result={ok:false,error:String(e),download:e.download,out:lines.join('\n'),wasmMemoryBytes:mod?.ternMemoryBytes()};say(result.error)}
  finally{
   for(const h of opened){try{h.close()}catch(e){}}
   mod?.ternGPU.device?.destroy();
-  if(root&&dir){try{await root.removeEntry(name,{recursive:true})}catch(e){result.cleanupError=String(e)}}
+  if(root&&dir){
+   if(result.ok){try{await root.removeEntry(name,{recursive:true})}catch(e){result.cleanupError=String(e)}}
+   else{
+    result.retainedInputs=true;
+    for(const outputName of outputNames){try{await dir.removeEntry(outputName)}catch(e){result.cleanupError=String(e)}}
+   }
+  }
  }
  postMessage({type:'result',result:{...result,run:name,lastPhase}});
 };
