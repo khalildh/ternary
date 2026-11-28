@@ -157,3 +157,26 @@ all-file parity plus actual GPU work. Receipt contents are diagnostic client
 reports, not trusted campaign donations. It does not change the live campaign.
 The public volunteer launch still requires a successful full phone test followed
 by the protected donation/replay/promotion qualification.
+
+
+## Interrupted physical-phone attempt and simulator follow-up
+
+The user reported that the physical phone downloaded the checkpoint, then showed
+"A previous test left files in this tab." No final phone receipt reached the
+server. That message was produced on page initialization when a session marker
+survived; it is evidence of an unfinished attempt, not a completed training result
+or proof of its cause. Memory pressure is a hypothesis, not a measured diagnosis.
+
+The phone page now preserves the last progress stage and explains interrupted
+attempts on reload. The worker sends bounded, best-effort diagnostic receipts
+before WASM initialization, GPU initialization, file mapping, trainer execution,
+and checkpoint comparison. These are progress observations, never accepted as
+training updates. Older attempts have no saved stage and are labeled unknown.
+`test_mobile_recovery.js` exercises a simulated allocation failure, receipt order,
+reload recovery, the legacy marker, cleanup, and absence of automatic restart.
+
+A real run in the installed **iPhone 17 Pro / iOS 26.2 simulator** downloaded all
+459 files and initialized the module, then returned `Error: no WebGPU adapter`.
+It did not train. See [the simulator receipt](verification/m5c_ios_simulator_20261128.json).
+That simulator session cannot qualify GPU training or reproduce the physical
+phone's memory limit. The real phone's earlier GPU self-test did pass.

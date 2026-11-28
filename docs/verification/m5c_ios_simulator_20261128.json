@@ -1,0 +1,45 @@
+{
+  "date": "2026-11-28",
+  "device": "Xcode iPhone 17 Pro simulator, iOS 26.2",
+  "url": "http://127.0.0.1:8782/mobile_training_check.html",
+  "result": "Downloaded model and initialized WASM module; no WebGPU adapter, so no training executed. Not equivalent to the physical iPhone probe, which passed GPU self-test.",
+  "receipts": [
+    {
+      "kind": "progress",
+      "run": "tern-mobile-qualification-f2f0535e-76b3-4b31-94fa-e36b8a45a4aa",
+      "userAgent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.2 Mobile/15E148 Safari/604.1",
+      "stage": "downloading",
+      "text": "Downloading checkpoint files to browser storage.",
+      "time": "2026-11-28T13:57:45.700Z"
+    },
+    {
+      "kind": "progress",
+      "run": "tern-mobile-qualification-f2f0535e-76b3-4b31-94fa-e36b8a45a4aa",
+      "userAgent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.2 Mobile/15E148 Safari/604.1",
+      "stage": "wasm-init",
+      "text": "Download complete. Initializing the WebAssembly trainer.",
+      "time": "2026-11-28T13:57:52.962Z"
+    },
+    {
+      "kind": "progress",
+      "run": "tern-mobile-qualification-f2f0535e-76b3-4b31-94fa-e36b8a45a4aa",
+      "userAgent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.2 Mobile/15E148 Safari/604.1",
+      "stage": "gpu-init",
+      "text": "WebAssembly initialized. Preparing the GPU.",
+      "time": "2026-11-28T13:57:53.068Z"
+    },
+    {
+      "userAgent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.2 Mobile/15E148 Safari/604.1",
+      "ok": false,
+      "error": "Error: no WebGPU adapter",
+      "out": "",
+      "wasmMemoryBytes": 67108864,
+      "run": "tern-mobile-qualification-f2f0535e-76b3-4b31-94fa-e36b8a45a4aa",
+      "lastPhase": {
+        "stage": "gpu-init",
+        "text": "WebAssembly initialized. Preparing the GPU.",
+        "time": "2026-11-28T13:57:53.068Z"
+      }
+    }
+  ]
+}

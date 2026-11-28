@@ -3,7 +3,20 @@ onmessage=async event=>{
  const say=text=>postMessage({type:'line',text});
  const name='tern-mobile-qualification-'+crypto.randomUUID();
  let root,dir,mod;const opened=[],lines=[];
- let result={ok:false};
+ let result={ok:false},lastPhase;
+ // Persist a receipt before each large allocation stage. If the browser process
+ // disappears, an ordinary catch/onerror handler cannot report the failure.
+ const phase=async(stage,text)=>{
+  lastPhase={stage,text,time:new Date().toISOString()};
+  postMessage({type:'phase',...lastPhase});
+  if(!event.data.diagnostics)return;
+  const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),3000);
+  try{
+   const response=await fetch('/report',{method:'POST',headers:{'Content-Type':'application/json'},
+    signal:controller.signal,body:JSON.stringify({kind:'progress',run:name,userAgent:navigator.userAgent,...lastPhase})});
+   if(!response.ok)say('Progress receipt was not accepted ('+response.status+').');
+  }catch(e){say('Could not send progress receipt: '+e)}finally{clearTimeout(timeout)}
+ };
  try {
   const manifest=await(await fetch('/manifest.json')).json();
   if(!Object.keys(manifest.ref).length)throw Error('This qualification requires --ref with native checkpoint files.');
@@ -13,6 +26,7 @@ onmessage=async event=>{
   if(manifest.inputBytes && storage.quota-storage.usage < manifest.inputBytes*2.2)
    throw Error('Not enough browser storage for the checkpoint and its saved update.');
   if(event.data.trace)say('Browser storage estimate: '+JSON.stringify(storage));
+  await phase('downloading','Downloading checkpoint files to browser storage.');
   const stored=new Map();
   let downloaded=0,lastProgress=0;
   // Stream into browser storage before instantiating the large trainer heap.
@@ -28,11 +42,14 @@ onmessage=async event=>{
   }
   say('Checkpoint staged in browser storage ('+stored.size+' files).');
   if(event.data.trace)say('Browser storage after staging: '+JSON.stringify(await navigator.storage.estimate()));
+  await phase('wasm-init','Download complete. Initializing the WebAssembly trainer.');
   mod=await TernProgram({noInitialRun:true,mainScriptUrlOrBlob:'/hit.js',locateFile:p=>'/'+p,
    tern_env:manifest.env,print:x=>{lines.push(x);say(x)},printErr:x=>{lines.push(x);say(x)}});
+  await phase('gpu-init','WebAssembly initialized. Preparing the GPU.');
   mod.ternWGSL=await(await fetch('/hit.wgsl')).text();
   if(!await mod.ternGPU.init())throw Error(mod.ternGPU.reason);
   if(event.data.trace)mod.ternStorageTrace=(path,length,memory)=>say('Read '+path+' ('+length+' bytes; WASM '+memory+' bytes).');
+  await phase('storage-mapping','GPU ready. Mapping model and checkpoint files.');
   for(const [path,file] of stored)TernStorageFile(mod,path,file);
   const outputs=new Map();
   for(const path of Object.keys(manifest.ref)){
@@ -41,10 +58,12 @@ onmessage=async event=>{
    TernStorageFile(mod,manifest.out+'/'+path,h,true);
   }
   say('Starting full trainer on '+mod.ternGPU.adapterInfo+'.');
+  await phase('trainer','Loading model tensors, then running training and validation.');
   const before=mod.ternGPU.stats.launches,beforeMM=mod.ternGPU.calls,started=performance.now();
   const code=await mod.callMain([...manifest.args]);
   const secs=(performance.now()-started)/1000;
   for(const h of opened){h.flush();h.close();}opened.length=0;
+  await phase('verifying','Trainer returned. Comparing saved checkpoint files.');
   let same=0;const different=[];
   for(const [path,f] of outputs){
    const bytes=await(await f.getFile()).arrayBuffer();
@@ -62,5 +81,5 @@ onmessage=async event=>{
   mod?.ternGPU.device?.destroy();
   if(root&&dir){try{await root.removeEntry(name,{recursive:true})}catch(e){result.cleanupError=String(e)}}
  }
- postMessage({type:'result',result});
+ postMessage({type:'result',result:{...result,run:name,lastPhase}});
 };
