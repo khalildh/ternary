@@ -3699,9 +3699,9 @@ static tensor_t *t5_load(const unsigned char *b, size_t size, const char *file, 
     return NULL;
 }
 
-// Standalone exact-dtype .npy files can be read straight into their final tensor.
-// mmap under WASM is another malloc'd file-sized copy. Keep only a small header
-// here; conversions and archive formats retain the existing validated path.
+// Standalone exact-dtype .npy files need only a bounded read buffer, instead of
+// the file-sized malloc'd copy used by mmap under WASM. Conversions and archive
+// formats retain the existing validated path.
 static tensor_t *load_npy_stream(const char *path, int64_t d, int64_t rank) {
     const char *enabled = getenv("TERN_TENSOR_STREAM_LOAD");
     size_t plen = strlen(path);
@@ -3740,15 +3740,24 @@ static tensor_t *load_npy_stream(const char *path, int64_t d, int64_t rank) {
     if (count > SIZE_MAX / (size_t)a.itemsize || count * (size_t)a.itemsize > (uint64_t)st.st_size - off - hl) {
         fclose(f); FAIL("load_tensor: %s is truncated", path);
     }
-    tensor_t *raw = t_new(sd, a.rank, a.shape, 0);
+    // Fresh zero tensor pages need no writes. Checkpoint momentum can contain
+    // hundreds of MiB of zeros; writing them all needlessly commits RAM on a
+    // memory-constrained browser. Recycled GC pages are zeroed by t_new.
+    tensor_t *raw = t_new(sd, a.rank, a.shape, 1);
     size_t size = count * (size_t)a.itemsize;
+    unsigned char *chunk = size ? malloc(size < 1048576 ? size : 1048576) : NULL;
+    if (size && !chunk) { fclose(f); FAIL("cannot allocate read buffer for %s", path); }
     for (size_t pos = 0; pos < size;) {
         size_t n = size - pos;
         if (n > 1048576) n = 1048576;
-        size_t got = fread(raw->data + pos, 1, n, f);
-        if (!got) { fclose(f); FAIL("cannot read %s", path); }
+        size_t got = fread(chunk, 1, n, f);
+        if (!got) { free(chunk); fclose(f); FAIL("cannot read %s", path); }
+        size_t first = 0;
+        while (first < got && chunk[first] == 0) first++;
+        if (first < got) memcpy(raw->data + pos, chunk, got);
         pos += got;
     }
+    free(chunk);
     fclose(f);
     return raw;
 }

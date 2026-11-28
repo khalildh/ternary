@@ -2849,7 +2849,14 @@ fn head_dw(X: Ctx, E: Mat, st: H2Step, seed, ctr) {
         # Each vocabulary row belongs to one group. Compute its integer sum
         # from that group's examples, then store the same converted gradient.
         # No V-by-D int64 scatter or conversion temporaries are needed.
-        assign(E.G, 0)
+        # Fresh zero pages need not be written. Clear only rows with a previous
+        # contribution, including input-token rows outside the last head group.
+        # The scan also handles shared contexts and caller-written gradients;
+        # no per-context dirty-row bookkeeping can become stale.
+        let dirty = to_ints(tmax(abs(cast(E.G, "int64"))))
+        for row in 0..len(dirty) {
+            if dirty[row] != 0 { assign(E.G[row], 0) }
+        }
         for k in 0..P {
             let ord = st.order[st.cuts[k]..st.cuts[k + 1]]
             let G = transpose(take(q, ord)) @ cast(take(X.FQ, ord), "int64")
