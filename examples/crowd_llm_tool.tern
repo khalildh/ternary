@@ -138,6 +138,58 @@ fn mkdir_p(d) {
     let r = mkdir(d, 493)
 }
 
+# Whole conversation sampling. Each input has an explicit [start,length] row;
+# never infer boundaries from token 0 (it may legitimately occur in a trace).
+# One context per row, right padding token 0 with zero loss, no truncation.
+fn context_windows(path, spans_path, out, nwin, T, seed, split_name) {
+    let spans = load_tensor(spans_path, "int64", 2)
+    let count = shape(spans)[0]
+    if count < 1 | shape(spans)[1] != 2 | nwin < 1 | T < 1 | seed <= 0 | seed >= 2147483647 {
+        panic("jobcontexts: invalid spans, budget or seed")
+    }
+    let mask = mask_of(path)
+    if mask == "" { panic("jobcontexts: explicit loss masks required") }
+    let total = tokfile.count(path)
+    if file_size(mask) != total { panic("jobcontexts: mask length differs") }
+    for i in 0..count {
+        let start = spans[i][0]
+        let length = spans[i][1]
+        if start < 0 | length < 2 | length > T + 1 | start + length > total {
+            panic("jobcontexts: a whole conversation does not fit; choose another bucket")
+        }
+    }
+    let tok = ints_zeros(4 * nwin * (T + 1))
+    let msk = ints_zeros(nwin * (T + 1))
+    let selected = zeros("int64", [nwin, 3])
+    let starts = zeros("int64", [nwin])
+    let rng = seed
+    for i in 0..nwin {
+        rng = 48271 * rng
+        rng = rng - 2147483647 * ifloor(rng, 2147483647)
+        let row = rng - count * ifloor(rng, count)
+        let start = spans[row][0]
+        let length = spans[row][1]
+        copy_window(path, mask, start, length, tok, msk, i * (T + 1))
+        let trained = 0
+        for j in 0..length {
+            let value = msk[i * (T + 1) + j]
+            if value != 0 & value != 1 { panic("jobcontexts: loss mask must be binary") }
+            if j > 0 { trained = trained + value }
+        }
+        if trained == 0 | msk[i * (T + 1)] != 0 { panic("jobcontexts: missing supervised target or unmasked initial token") }
+        starts[i] = i * (T + 1)
+        selected[i][0] = row
+        selected[i][1] = start
+        selected[i][2] = length
+    }
+    mkdir_p(out)
+    write_bytes(out + "/" + split_name + ".bin", tok)
+    write_bytes(out + "/" + split_name + ".mask.bin", msk)
+    save_tensor(out + "/" + split_name + ".contexts.npy", selected)
+    if split_name == "train" { save_tensor(out + "/starts.npy", starts) }
+    write_file(out + "/meta.json", "{\"dtype\":\"uint32\",\"sampling\":\"whole-context-v1\"}\n")
+}
+
 # ---------------------------------------------------------------- merging
 
 # merge's options (key=value arguments before the results; crowd/llm.py and scripts/research_crowd/llm_dynamics.py
@@ -569,6 +621,12 @@ fn check_ref(names: list[str], res, ref) {
 }
 
 let cmd = a[0]
+if cmd == "jobcontexts" {
+    if len(a) != 9 { panic("jobcontexts TRAIN SPANS OUT NWIN T SEED VALID VALID_SPANS") }
+    context_windows(a[1], a[2], a[3], parse_int(a[4]), parse_int(a[5]), parse_int(a[6]), "train")
+    context_windows(a[7], a[8], a[3], 1, parse_int(a[5]), parse_int(a[6]), "valid")
+    exit(0)
+}
 if cmd == "jobdata" {
     jobdata(a[1], a[2], parse_int(a[3]), parse_int(a[4]), parse_int(a[5]), a[6], parse_int(a[7]))
 } else if cmd == "merge" {

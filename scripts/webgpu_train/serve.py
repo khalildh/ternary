@@ -54,6 +54,10 @@ def main():
     ap.add_argument("--state", required=True)
     ap.add_argument("--job", required=True)
     ap.add_argument("--steps", type=int, default=16)
+    ap.add_argument("--seq", type=int, default=256)
+    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--opts", default="etrit=1 mixed=4 dlen=128 dblock=16 mask_id=8 lr=26843",
+                    help="Explicit trainer options; use mixed=0 for autoregressive skill tapes")
     ap.add_argument("--ref", default="")
     ap.add_argument("--port", type=int, default=8790)
     ap.add_argument("--host", default="127.0.0.1")
@@ -76,9 +80,11 @@ def main():
             routes[f"/job/{p.name}"] = p
             files.append([f"/job/{p.name}", f"job/{p.name}"])
     s = a.steps
-    args = ["train", "/run", "from=/state", "from_opt=1", "data=/job", "starts=/job/starts.npy", "batch=1", "seq=256",
-            f"tokens={s * 256}", "sched=wsd", "warmup_tokens=0", f"ckpt_every={s}", "eval_tokens=256",
-            "resume_dir=0", "seed=1", "etrit=1", "mixed=4", "dlen=128", "dblock=16", "mask_id=8", "lr=26843"]
+    sys.path.insert(0, str(ROOT))
+    from crowd.llm_jobs import job_args
+    if min(s, a.seq, a.seed) < 1:
+        ap.error("steps, seq and seed must be positive")
+    args = ["train", "/run"] + job_args("/state", "/job", s, a.seq, a.seed, a.opts)
     ref = {}
     if a.ref:
         ref = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(Path(a.ref).iterdir()) if p.is_file()}
@@ -86,7 +92,7 @@ def main():
     if a.resident:
         env["TERN_GPU_RESIDENT"] = "1"
     manifest = json.dumps({"files": files, "args": args, "env": env, "out": f"/run/step_{s:05d}", "ref": ref,
-                           "steps": s}).encode()
+                           "steps": s, "seq": a.seq}).encode()
     print("generating the kernels' WGSL ...", flush=True)
     kernels = wgsl().encode()
 

@@ -37,6 +37,7 @@ function runTrainer(msg, transfer) {
     w.onmessage = e => {
       const m = e.data;
       if (m.type === "line") { lines.push(m.text); progress(m.text); return; }
+      if (m.type === "memory") { say("memory", m); return; }
       w.terminate();          // (its heap and its GPU device go at once)
       resolve(m);
     };
@@ -48,7 +49,7 @@ function runTrainer(msg, transfer) {
   });
 }
 
-async function setup(threads, want) {
+async function setup(threads, want, profile = null) {
   if (wasmModule) return;
   say("status", {text: "loading the trainer (WebAssembly)"});
   wasmModule = await WebAssembly.compileStreaming(fetch("/web/hybrid_int_train.wasm"));
@@ -58,12 +59,18 @@ async function setup(threads, want) {
   } catch (e) { /* the build's */ }
   let p = want === "cpu" ? {ok: false, reason: "the CPU was chosen"} : await probeAdapter();
   if (p.ok) {
-    const genv = {TERN_DEVICE: "gpu", TERN_GPU_RESIDENT: "1", TERN_THREADS: String(threads)};
+    const bounded = profile && profile.format === "tern-agent-session2-package-v1";
+    // Full M5c shares unified RAM with the browser and the Mac coordinator.
+    // Release GPU copies between train/eval batches and collect temporaries
+    // sooner. Arithmetic and the donor's signed optimizer arguments are unchanged.
+    const genv = {TERN_DEVICE: "gpu", TERN_GPU_RESIDENT: bounded ? "0" : "1", TERN_THREADS: String(threads)};
+    if (bounded) Object.assign(genv, {TERN_GC_MAX_MB:"256", TERN_GC_GROWTH:"2",
+      TERN_GPU_BATCH_MB:"1024", TERN_GPU_POOL_MB:"128"});
     const r = await runTrainer({module: wasmModule, env: genv, wgsl, files: [], args: [], probe: true}, []);
     if (r.code === 0 && r.gpu) {
       env = genv;
       device = {device: "webgpu", adapter: r.gpu.adapter || p.adapter};
-      say("device", {...device, text: `WebGPU: ${device.adapter} (subgroups ${r.gpu.subgroups})`});
+      say("device", {...device, environment:genv, text: `WebGPU: ${device.adapter} (subgroups ${r.gpu.subgroups})`});
       return;
     }
     p = {ok: false, reason: r.lines.slice(-1)[0] || "the GPU didn't start"};
@@ -82,16 +89,25 @@ function progress(t) {
 const files = new Map();
 const under = (p, d) => p === d || p.startsWith(d + "/");
 
-async function start(name, threads, want, token, optedIn, expectedPackageId, requireProtectedAgent) {
+async function start(name, threads, want, token, optedIn, expectedPackageId, requireProtectedAgent, requireWebGPU) {
   if (!self.crossOriginIsolated) throw new Error("this page is not cross-origin isolated: WebAssembly threads need it");
   if (requireProtectedAgent && !optedIn) throw new Error("protected jobs require explicit compute donation consent");
   if (optedIn && !self.AgentPackage) importScripts("/static/agent_package.js");
+  // Probe before claiming the campaign's single job, so unsupported visitors
+  // cannot reserve its lease while falling back to CPU.
+  if (requireProtectedAgent && requireWebGPU) {
+    await setup(threads, want, {format:"tern-agent-session2-package-v1"});
+    if (device.device !== "webgpu")
+      throw new Error("This M5c campaign requires supported WebGPU hardware. Return to the campaign page on a compatible device.");
+  }
   if (!requireProtectedAgent) await setup(threads, want);
   const deviceClaim = device || {device:"unknown", adapter:""};
   const io = {
     device: deviceClaim,
-    prepare: requireProtectedAgent ? async () => {
-      await setup(threads, want);
+    prepare: requireProtectedAgent ? async profile => {
+      await setup(threads, want, profile);
+      if (requireWebGPU && device.device !== "webgpu")
+        throw new Error("This M5c campaign requires supported WebGPU hardware. Return to the campaign page on a compatible device.");
       Object.assign(deviceClaim, device);
     } : undefined,
     writeFile: async (p, b) => { files.set(p, b); },
@@ -124,7 +140,7 @@ onmessage = e => {
     stopped = false;
     const threads = Math.max(1, Math.min(8, Number(e.data.threads) || 2));
     start(e.data.name, threads, e.data.device || "auto", e.data.token || "", e.data.optedIn === true,
-      e.data.expectedPackageId || "", e.data.requireProtectedAgent === true)
+      e.data.expectedPackageId || "", e.data.requireProtectedAgent === true, e.data.requireWebGPU === true)
       .catch(err => say("error", {text: String(err && err.message || err)}));
   }
 };

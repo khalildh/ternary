@@ -887,15 +887,20 @@ def make_handler(co):
         def do_POST(self):
             u = urlparse(self.path)
             q = parse_qs(u.query)
-            if u.path != "/api/llm/result":
+            chunked = u.path in ("/api/llm/agent/chunk", "/api/llm/agent/finish") and getattr(co, "chunk_upload", None)
+            if u.path != "/api/llm/result" and not chunked:
                 return self.send(404, "not found\n")
             n = self.name(q)
             if n is None:
                 return self.send(400, "worker: 1-40 letters, digits, - _ .\n")
-            size = int(self.headers.get("Content-Length", "0"))
-            if size <= 0 or size > co.a.max_upload:
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                return self.send(400, "invalid content length\n")
+            limit = (co.chunk_upload.chunk_bytes if u.path.endswith("/chunk") else 1024) if chunked else co.a.max_upload
+            if size <= 0 or size > limit:
                 return self.send(413, "rejected: size\n")
-            if not co.allow("upload", self.addr()):     # (before reading it: an upload costs ~10 s of checking)
+            if not co.allow("chunk" if chunked else "upload", self.addr()):
                 return self.send(429, "rejected: too many uploads from this address (--rate-uploads)\n")
             body = bytearray()
             while len(body) < size:
@@ -904,6 +909,8 @@ def make_handler(co):
                     break
                 body += chunk
             co.count("upload", len(body))
+            if chunked:
+                return self.send(200, co.chunk_submit(u.path, q, n, bytes(body)) + "\n")
             num = lambda k: int(q.get(k, ["0"])[0]) if q.get(k, ["0"])[0].isdigit() else 0  # noqa: E731
             return self.send(200, co.submit(n, q.get("job", [""])[0], bytes(body), num("ms"), num("tok_s")) + "\n")
 

@@ -298,7 +298,7 @@
       }
       // Protected browser setup is deferred until the required contract is
       // present/pinned, before any model state or data is downloaded.
-      if (io.prepare) await io.prepare();
+      if (io.prepare) await io.prepare(agentManifest);
       if (mode === "lora" && !base) {
         io.say("status", {text: "downloading the base checkpoint (once)"});
         const b = await gunzip(await bytes(`${root}/llm/base`));
@@ -336,7 +336,7 @@
       const jobData = unbundle(data);
       await writeDir(dirs.data, jobData);
       if (agent) {
-        for (const n of Object.keys(agentManifest.files)) if (!state.has(n)) {
+        for (const n of g.AgentPackage.trainingFiles(agentManifest)) if (!state.has(n)) {
           const b = await bytes(root + field(job, "agent_assets") + n.split("/").map(encodeURIComponent).join("/"));
           down += b.length;
           await writeDir(dirs.state, new Map([[n, b]]));
@@ -346,7 +346,10 @@
           optedIn: opts.optedIn, expectedJobSha256: field(job, "agent_contract_sha"),
           currentPackageId: field(job, "agent_package_id"),
         });
-        io.say("status", {text: `job ${id}: protected package, curriculum and mutable allowlist verified`});
+        const checked = agentManifest.format === "tern-agent-session2-package-v1" ?
+          "protected training files, runtime declarations, curriculum and mutable allowlist verified" :
+          "protected package, curriculum and mutable allowlist verified";
+        io.say("status", {text: `job ${id}: ${checked}`});
       }
       await io.rmrf(dirs.run);
       const args = agent ? g.AgentPackage.trainingArgs(agent, dirs) :
@@ -374,7 +377,7 @@
       for (const n of names) { const b = await look(`${out}/${n}`); h[n] = [b.length, await sha256hex(b)]; }
       let provenance = null;
       if (agent) {
-        await g.AgentPackage.checkPackage(agentManifest, state, agent.package_id);
+        await g.AgentPackage.checkPackage(agentManifest, state, agent.package_id, {forTraining:true});
         const update = new Map();
         for (const n of names) update.set(n, await look(`${out}/${n}`));
         const receipt = await g.AgentPackage.validateUpdate(agent, state, update);
@@ -398,8 +401,44 @@
       }
       const body = await gz.finish();
       const tps = r.lines.map(l => /\| (\d+) tok\/s/.exec(l)).filter(Boolean).map(m => Number(m[1])).pop() || 0;
-      const reply = await (await fetchOk(`${root}/api/llm/result?${who}&job=${encodeURIComponent(id)}&ms=${ms}&tok_s=${tps}`,
-        {method: "POST", body, headers: {"Content-Type": "application/octet-stream"}})).text();
+      let reply;
+      if (agent && agent.upload_chunk_bytes) {
+        const ticket = field(job, "upload_ticket");
+        if (!ticket) throw new Error("chunked job omitted its upload ticket");
+        const query = `${who}&job=${encodeURIComponent(id)}&ticket=${encodeURIComponent(ticket)}`;
+        for (let offset = 0; offset < body.size; offset += agent.upload_chunk_bytes) {
+          if (opts.stopped && opts.stopped()) throw new Error("upload stopped");
+          const part = body.slice(offset, offset + agent.upload_chunk_bytes);
+          const hash = await sha256hex(new Uint8Array(await part.arrayBuffer()));
+          const url = `${root}/api/llm/agent/chunk?${query}&offset=${offset}&total=${body.size}&sha256=${hash}`;
+          let answer;
+          for (let attempt = 0; ; attempt++) {
+            try {
+              answer = await (await fetchOk(url, {method:"POST", body:part})).text();
+              break;
+            } catch (error) {
+              if (attempt >= 2 || opts.stopped && opts.stopped()) throw error;
+              await sleep(500 * (attempt + 1));
+            }
+          }
+          if (!answer.startsWith("stored ")) throw new Error(answer.trim());
+          io.say("status", {text:`job ${id}: uploaded ${Math.min(offset + part.size, body.size)} / ${body.size} bytes`});
+        }
+        const hash = await sha256hex(new Uint8Array(await body.arrayBuffer()));
+        for (let attempt = 0; ; attempt++) {
+          try {
+            reply = await (await fetchOk(`${root}/api/llm/agent/finish?${query}&sha256=${hash}`,
+              {method:"POST", body:"finish"})).text();
+            break;
+          } catch (error) {
+            if (attempt >= 2) throw error;
+            await sleep(500 * (attempt + 1));
+          }
+        }
+      } else {
+        reply = await (await fetchOk(`${root}/api/llm/result?${who}&job=${encodeURIComponent(id)}&ms=${ms}&tok_s=${tps}`,
+          {method: "POST", body, headers: {"Content-Type": "application/octet-stream"}})).text();
+      }
       jobs++;
       await io.rmrf(dirs.run);
       const val = r.lines.filter(l => l.startsWith("val ")).pop() || "";

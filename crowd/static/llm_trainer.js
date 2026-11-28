@@ -71,11 +71,18 @@ onmessage = async e => {
       // Snapshot after device initialization/self-tests, immediately before the
       // actual job. Adapter availability and startup dispatches are not learning.
       const beforeGPU = mod.ternGPU.device ? {...mod.ternGPU.stats} : null;
-      out.code = (await mod.callMain(args)) || 0;   // (JSPI: a promise)
+      const memoryTimer = setInterval(() => postMessage({type:"memory",
+        launches:mod.ternGPU.stats.launches,
+        memory_flushes:mod.ternGPU.stats.memoryFlushes || 0,
+        device_working_peak_bytes:mod.ternGPU.stats.deviceWorkingPeakBytes || 0}), 2000);
+      try { out.code = (await mod.callMain(args)) || 0; }   // (JSPI: a promise)
+      finally { clearInterval(memoryTimer); }
       out.ms = performance.now() - t0;
       if (mod.ternGPU.device) {
         const s = mod.ternGPU.stats;
         out.stats = {launches: s.launches - beforeGPU.launches, up: s.up - beforeGPU.up, down: s.down - beforeGPU.down,
+          readback_peak_bytes: s.readbackPeakBytes || 0, readback_waves: (s.readbackWaves || 0) - (beforeGPU.readbackWaves || 0),
+          memory_flushes: (s.memoryFlushes || 0) - (beforeGPU.memoryFlushes || 0), device_working_peak_bytes: s.deviceWorkingPeakBytes || 0,
           phase: "training", job_sha256: job.job_sha256, package_id: job.package_id};
       }
     }

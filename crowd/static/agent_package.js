@@ -8,6 +8,19 @@
     "descriptor_spans.npy", "rope.npy", "qlevels.npy", "window.npy", "diffusion.npy", "ropeint.npy",
     "rope_glob.npy", "codegate.npy", "groups.npy"]);
   const need = (ok, why) => { if (!ok) throw new Error(why); };
+  const sessionFormat = "tern-agent-session2-package-v1", sessionABI = "integer-hybrid-session2-full-v1";
+  const runtimePaths = {session:"native_session",calls:"native_calls",binding:"native_binding_adapter",
+    filesystem:"native_fs_profile",actors:"actor_runtime"};
+  const runtimeManifests = Object.fromEntries(Object.entries(runtimePaths).map(([k,p]) =>
+    [k,p + (k === "actors" ? "/actor_stage1.json" : "/manifest.json")]));
+  const sourceTools = "runtime_sources/tools.json", sourceExport = "runtime_sources/export-manifest.json";
+  function trainingFiles(m) {
+    // Fixed circuits are verified and retained by the coordinator. The donor
+    // needs their authenticated declarations, not duplicate executable buffers.
+    if (m.format !== sessionFormat) return Object.keys(m.files).sort();
+    return [...new Set([...Object.keys(m.files).filter(n => !n.includes("/")),
+      sourceTools, sourceExport, ...Object.values(runtimeManifests)])].sort();
+  }
   const cpOrder = (a, b) => {
     const x = Array.from(a, c => c.codePointAt(0)), y = Array.from(b, c => c.codePointAt(0));
     for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i] - y[i];
@@ -88,9 +101,10 @@
   }
   async function checkManifest(m, expectedId, {forTraining = false} = {}) {
     const {package_id, ...body} = m;
-    need(m.format === "tern-agent-package-v1" && package_id === expectedId && await digest(body) === package_id,
+    const bound = m.format === sessionFormat;
+    need(["tern-agent-package-v1", sessionFormat].includes(m.format) && package_id === expectedId && await digest(body) === package_id,
          "package hash/format mismatch");
-    need(m.training_state_abi === "integer-hybrid-full-v1", "unsupported training-state ABI");
+    need(m.training_state_abi === (bound ? sessionABI : "integer-hybrid-full-v1"), "unsupported training-state ABI");
     need(m.capabilities.abi_version, "versioned ABI required");
     for (const p of m.capabilities.asset_paths || []) name(p);
     for (const pins of [m.replay_pins, m.evaluation_pins])
@@ -107,6 +121,16 @@
       if (m.files[n]) need(m.files[n].role === "protected", n + " must be protected");
     need(m.files["tokenizer.json"] && m.files["cfg.npy"], "missing tokenizer/cfg");
     need(!m.files["native_bundle.json"], "portable package retains borrowed native bundle pointer");
+    need(!m.files["BOUND.sha256"] && !m.files["native_binding.json"], "old native seal requires a bound archive migration");
+    if (bound) {
+      for (const p of ["runtime-binding.json", sourceTools, sourceExport, "actor_v2.json", ...Object.values(runtimeManifests)])
+        need(m.files[p] && m.files[p].role === "protected", "missing protected Session2 declaration: " + p);
+      for (const p of Object.values(runtimePaths)) {
+        const ns = Object.keys(m.files).filter(n => n.startsWith(p + "/"));
+        need(ns.length && ns.every(n => m.files[n].role === "protected"), "runtime operands must be protected");
+      }
+      need(!m.files["operator_profile.json"], "old serving profile cannot authorize new training state");
+    }
     for (const p of m.capabilities.asset_paths || []) {
       const ns = Object.keys(m.files).filter(n => n === p || n.startsWith(p + "/"));
       need(ns.length && ns.every(n => m.files[n].role === "protected"), "capability asset missing or mutable");
@@ -127,9 +151,12 @@
     if (assets.has("agent-package.json"))
       need(equal(JSON.parse(dec.decode(assets.get("agent-package.json"))), m), "downloaded manifest differs");
     const actual = await files(assets, true);
-    need(equal(Object.keys(actual).sort(), Object.keys(m.files).sort()), "package inventory changed");
-    for (const [n, e] of Object.entries(m.files))
+    const expected = options.forTraining && m.format === sessionFormat ? trainingFiles(m) : Object.keys(m.files).sort();
+    need(equal(Object.keys(actual).sort(), expected), "package inventory changed");
+    for (const n of expected) {
+      const e = m.files[n];
       need(equal(actual[n], {size: e.size, sha256: e.sha256}), "package file hash/role mismatch: " + n);
+    }
     const cfg = npy(assets.get("cfg.npy"));
     need(cfg.dtype === "<i8" && Number(new DataView(assets.get("cfg.npy").buffer,
          assets.get("cfg.npy").byteOffset).getBigInt64(cfg.start, true)) === m.vocab_size, "vocabulary mismatch");
@@ -138,17 +165,79 @@
       const ns = Object.keys(m.files).filter(n => n.startsWith(t.dir + "/"));
       need(ns.length && ns.every(n => m.files[n].role === "protected"), "missing/protected circuit assets");
     }
+    if (m.format === sessionFormat) await checkSessionMetadata(m, assets);
+    else if (assets.has("tools.json"))
+      need(!JSON.parse(dec.decode(assets.get("tools.json"))).native_runtime, "Session2 requires a versioned bound package");
     return m;
+  }
+  async function checkSessionMetadata(m, assets) {
+    const read = p => { need(assets.has(p), "missing runtime declaration: " + p); return JSON.parse(dec.decode(assets.get(p))); };
+    const ref = (p, pin) => { name(p); need(m.files[p] && m.files[p].role === "protected" &&
+      m.files[p].sha256 === pin, "runtime declaration/operand pin differs: " + p); };
+    const b = read("runtime-binding.json");
+    need(equal(Object.keys(b).sort(), ["version","kind","paths","pins","source_tools_sha256","tokenizer_sha256",
+      "actor_namespace_sha256","export_manifest_sha256","training","serving_qualified"].sort()) &&
+      b.version === 1 && b.kind === "session2-actor-full-training-binding" && equal(b.paths,runtimePaths) &&
+      b.training === "ordinary-autoregressive-policy; fixed-runtime-outputs-masked" && b.serving_qualified === false,
+      "unsupported Session2 training binding");
+    need(equal(Object.keys(b.pins).sort(), Object.keys(runtimePaths).sort()), "incomplete runtime pins");
+    ref(sourceTools,b.source_tools_sha256); ref(sourceExport,b.export_manifest_sha256);
+    ref("tokenizer.json",b.tokenizer_sha256); ref("actor_v2.json",b.actor_namespace_sha256);
+    const profiles = {};
+    for (const [k,p] of Object.entries(runtimeManifests)) {
+      ref(p,b.pins[k]); profiles[k]=read(p);
+      for (const [n,pin] of Object.entries(k === "actors" ? profiles[k].files : profiles[k].artifacts || {})) {
+        name(n); ref(runtimePaths[k]+"/"+n,pin);
+      }
+    }
+    const {session:s,calls:c,binding:d,filesystem:f,actors:a} = profiles;
+    need(s.version === 2 && s.source_tools_sha256 === b.source_tools_sha256 && s.vocabulary === m.vocab_size &&
+      s.source_native_manifest_sha256 === b.export_manifest_sha256 &&
+      s.canonical_fs_profile_sha256 === b.pins.filesystem && c.session2_manifest_sha256 === b.pins.session &&
+      d.session2_manifest_sha256 === b.pins.session && f.tokenizer_sha256 === b.tokenizer_sha256 &&
+      f.vocabulary === m.vocab_size, "runtime dependency identities differ");
+    const fsFiles = {...Object.fromEntries(Object.entries(f.graphs).map(([n,p]) => [n+".npy",p])),
+      "config.npy":f.config_sha256,"codec/manifest.json":f.codec_manifest_sha256};
+    for (const [n,pin] of Object.entries(fsFiles)) {
+      ref(runtimePaths.filesystem+"/"+n,pin); ref(runtimePaths.session+"/canonical_fs/"+n,pin);
+    }
+    const ns=read("actor_v2.json"), {sha256,...actorBody}=a;
+    need(a.version === 3 && a.kind === "actor-native-stage1-control" && a.actor_lo === ns.v0 &&
+      a.namespace_actors === ns.actors && a.namespace_counts === ns.count_values &&
+      a.config.actors === c.actors && a.config.calls === c.max_calls && a.latent.capable === false &&
+      await digest(actorBody) === sha256, "actor namespace/ledger binding differs");
+    const tools=read("tools.json"), source=read(sourceTools), exported=read(sourceExport);
+    const schema = x => {const {native_runtime,...r}=x; return {...r,tools:r.tools.map(({dir,...t})=>t)};};
+    need(equal(schema(tools),schema(source)), "runtime rebuild changed tool schema or token IDs");
+    need(exported.source_tools_sha256 === b.source_tools_sha256 && exported.vocabulary === m.vocab_size &&
+      equal(exported.circuits.map(x=>x.kind),tools.tools.map(x=>x.kind)), "compiled export schema differs");
+    exported.circuits.forEach((r,i)=>{
+      need(Object.keys(r.source_files).length, "compiled export lacks provenance");
+      for (const [n,pin] of Object.entries(r.source_files)) {name(n);ref(tools.tools[i].dir+"/"+n,pin);}
+    });
+    const metadata={version:3,required:"skill-session-v2",profile:"session2-actor-full-training-v1",
+      bundle_dir:runtimePaths.session,bundle_manifest_sha256:b.pins.session,
+      call_profile_dir:runtimePaths.calls,call_manifest_sha256:b.pins.calls,
+      binding_adapter_dir:runtimePaths.binding,binding_adapter_sha256:b.pins.binding,
+      canonical_fs_profile_dir:runtimePaths.filesystem,canonical_fs_profile_sha256:b.pins.filesystem,
+      actor_profile_dir:runtimePaths.actors,actor_profile_sha256:b.pins.actors,
+      tokenizer_sha256:b.tokenizer_sha256,training_state_abi:sessionABI,binding_file:"runtime-binding.json",serving_qualified:false};
+    need(equal(tools.native_runtime,metadata), "current runtime metadata differs");
   }
   async function validateJob(job, m, assets, data, options) {
     need(options.optedIn === true, "donor must explicitly opt in");
     const {job_sha256, ...body} = job;
     need(["inline", "staged"].includes(job.verification_schedule === undefined ? "inline" : job.verification_schedule),
       "unsupported verification schedule");
+    need(["cpu", "gpu"].includes(job.replay_device === undefined ? "cpu" : job.replay_device),
+      "unsupported native replay device");
+    const chunk = job.upload_chunk_bytes === undefined ? 0 : job.upload_chunk_bytes;
+    need(Number.isSafeInteger(chunk) && chunk >= 0 && chunk <= 16 * 1024 * 1024, "invalid upload chunk budget");
     need(job.format === "tern-agent-job-v1" && job_sha256 === options.expectedJobSha256 &&
          await digest(body) === job_sha256, "job hash/format mismatch");
     await checkPackage(m, assets, options.currentPackageId, {forTraining:true});
     need(job.training_state_abi === m.training_state_abi, "training-state ABI mismatch");
+    if (m.format === sessionFormat) need(job.opts.split(" ").includes("mixed=0"), "Session2 tapes require mixed=0");
     need(job.package_id === options.currentPackageId, "stale package/base");
     need((options.now === undefined ? Date.now() / 1000 : options.now) < job.expires_at, "expired job");
     need(equal(await files(data), job.dataset) && await digest(job.dataset) === job.dataset_sha256, "dataset hash mismatch");
@@ -171,12 +260,16 @@
   }
   function trainingArgs(job, dirs) {
     // Serialization of crowd.llm_jobs.job_args, covered by cross-language parity.
-    const allowed = new Set(["etrit", "mixed", "dlen", "dblock", "mask_id", "lr", "egamma", "gamma"]);
+    const allowed = new Set(["etrit", "mixed", "dlen", "dblock", "mask_id", "lr", "egamma", "gamma",
+      "attn", "attn_chunk", "layer_recompute"]);
     const seen = new Set(), opts = job.opts.split(" ").filter(Boolean);
     for (const option of opts) {
       const [key, value, extra] = option.split("=");
-      need(allowed.has(key) && /^\d+$/.test(value) && extra === undefined && !seen.has(key), "unsafe trainer option");
+      const valid = key === "attn" ? ["stored", "recompute"].includes(value) : /^\d+$/.test(value);
+      need(allowed.has(key) && valid && extra === undefined && !seen.has(key), "unsafe trainer option");
       if (key === "etrit") need(value === "0" || value === "1", "unsupported embedding optimizer mode");
+      if (key === "layer_recompute") need(value === "0" || value === "1", "unsupported layer recomputation mode");
+      if (key === "attn_chunk") need(Number(value) <= 32768, "attention chunk exceeds trainer bound");
       seen.add(key);
     }
     return ["train", dirs.run, `from=${dirs.state}`, "from_opt=1", `data=${dirs.data}`,
@@ -184,7 +277,7 @@
       "sched=wsd", "warmup_tokens=0", `ckpt_every=${job.steps}`, `eval_tokens=${job.seq}`, "resume_dir=0",
       `seed=${job.seed}`, ...opts];
   }
-  const api = {canonical, digest, files, checkManifest, checkPackage, validateJob, validateUpdate, trainingArgs};
+  const api = {canonical, digest, files, checkManifest, checkPackage, validateJob, validateUpdate, trainingArgs, trainingFiles};
   g.AgentPackage = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof self !== "undefined" ? self : globalThis);

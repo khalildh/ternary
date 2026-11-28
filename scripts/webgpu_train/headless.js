@@ -2,16 +2,24 @@
 // with WebGPU on the machine's GPU (Node's playwright and Google Chrome installed), run it, print the results table.
 // On macOS, Chrome's new headless mode gives WebGPU on Metal with 32-lane subgroups.
 const { chromium } = require("playwright");
+const fs = require("fs");
+let browser;
 (async () => {
   const url = process.argv[2] || "http://127.0.0.1:8790/";
   const b = await chromium.launch({channel: "chrome", args: ["--enable-unsafe-webgpu", "--headless=new"]});
+  browser = b;
   const p = await b.newPage();
   p.on("console", m => { if (process.env.VERBOSE) process.stderr.write("[page] " + m.text() + "\n"); });
   await p.goto(url + (url.includes("?") ? "&" : "?") + "auto=1");
-  await p.waitForFunction(() => window.result, null, {timeout: 0, polling: 1000});
+  await p.waitForFunction(() => window.result, null, {timeout: Number(process.env.TIMEOUT_MS || 600000), polling: 1000});
   const rows = await p.evaluate(() => [...document.querySelectorAll("#res tr")].map(r => [...r.cells].map(c => c.textContent)));
   for (const [k, v] of rows) console.log(`${k.padEnd(22)} ${v}`);
   const r = await p.evaluate(() => window.result);
+  if (process.env.EVIDENCE) fs.writeFileSync(process.env.EVIDENCE, JSON.stringify(r, null, 2) + "\n");
   await b.close();
-  process.exit(r.error ? 1 : 0);
-})();
+  process.exit(r.ok ? 0 : 1);
+})().catch(async error => {
+  console.error(error);
+  if (browser) await browser.close();
+  process.exit(1);
+});

@@ -1,0 +1,63 @@
+{
+  "format": "tern-m5c-webgpu-numerical-probe-v1",
+  "date": "2026-11-27",
+  "source_commit": "ba7b3f58",
+  "checkpoint": "runs/tools-unified-m5c/step_05860",
+  "checkpoint_top_level_sha256": "f7a42119f67ce1a1a739f718a908dfc16d2efea4b4c96d339fb56a7b12063255",
+  "checkpoint_top_level_files": 443,
+  "source_metadata": {
+    "cfg.npy": "fdb25697949d70c3dff92bf18e9625d4c5377dff1aa1710a641baff622321f83",
+    "tokenizer.json": "0166d81792777697d0e1301d4b985e6300ac1c88936c751bdc11a7c26cfe4303",
+    "tools.json": "56ceec1c758e2f92367999fe521fbf9f1aa6e86a3ffbe3ef6e5a664b8899eb28",
+    "actor_v2.json": "b2491a3eabc806d6f7c74f3b88921ee47cb02b83b9d6a4f354e61c7455d2d95e",
+    "E.tset.txt": "3cb196c9dff3bc718e1cb490035d4c4e19a6e482978f047f361c30dd4ebf29a8"
+  },
+  "artifacts": {
+    "web/hybrid_int_train.js": "48be337e87c7d456450ec9f1dd7929c3694f399e11482c8bad016d8e00e1beb3",
+    "web/hybrid_int_train.wasm": "26c527cc3ffddc4f8a71bbd6e9ca25efc612526ea6586f2f0d7bdde4788c6f5e",
+    "native/hybrid_int_train": "9c6c198d65d9378228ab56afacfd60be04457ae90fa58d99a51a62bcffdfc421",
+    "native/crowd_llm_tool": "5169bb0c22ef4a185905275b55dedb635a0fab701f0ce10629d566761f52541d"
+  },
+  "job": {
+    "steps": 1,
+    "seq": 32,
+    "batch": 1,
+    "seed": 1,
+    "opts": "etrit=1 mixed=0 lr=67109",
+    "source": "build/tools_unified/m4_data/skills",
+    "scope": "Numerical training probe using a historical masked window; not an approved Session2 actor/skill curriculum",
+    "data_files": {
+      "meta.json": "f6649e26e31f5d108baa7c76ac5419a211d9fe4fecfb0683e8e9a349008f7614",
+      "starts.npy": "f6df0000bed676f0a4b777e2a1d915b6608dab452e11737f82c685cebf0e8ba7",
+      "train.bin": "dcf27ad230532ae9d1e58ab07a6e7b290f558b4304c37bdffa9275abf6e8a720",
+      "train.mask.bin": "bf11c023fb3b3c0b40fd6940bc3118fef538c1b80f004f77b1eb49f311e21f16",
+      "valid.bin": "8a3c581cafe3561a398884e55ed86d9efe9345ff78c98425e4f80507799222ee",
+      "valid.mask.bin": "c9e385ab1fe6b80394957718fd837ec4d741f9c21c2a1df701416cef3595e93f",
+      "windows.txt": "48ca2ac3ab3c0470246c2a968cbb0e39f81280ef8e1ce7fc5d0b01458e8877f9"
+    }
+  },
+  "result": {
+    "exit_code": 0,
+    "training_gpu_dispatches": 1074,
+    "browser_total_seconds": 12.859954999923707,
+    "train_loss": "0.8954980032784599",
+    "validation_loss": "0.01592430701622596",
+    "numpy_arrays_equal": 437,
+    "numpy_arrays_total": 437,
+    "output_files_equal": 441,
+    "output_files_total": 442,
+    "different_files": [
+      "native_bundle.json"
+    ],
+    "strict_harness_passed": false,
+    "update_merged": false,
+    "public_link_started": false
+  },
+  "limitations": [
+    "One 32-token update; no learning, language-retention, skill-success or throughput benchmark.",
+    "native_bundle.json differs because native and browser outputs refer to different host paths.",
+    "Source tools.json requires skill-session-v2 but native_session, native_calls and operator_profile.json are absent beside the checkpoint.",
+    "Legacy actor artifact verification and legacy corpus/runtime compatibility fail; no actor curriculum produced or trained.",
+    "Full-v1 package validator now rejects bound/Session2 checkpoints instead of losing their runtime binding."
+  ]
+}

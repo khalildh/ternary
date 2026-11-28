@@ -99,6 +99,29 @@ def test_package_is_portable_independent_and_protected(package, tmp_path):
     assert A.check_package(p, m["package_id"]) == m
 
 
+@pytest.mark.parametrize("binding", ["schema", "native_binding.json", "BOUND.sha256"])
+def test_full_v1_rejects_bound_runtime_before_copy_and_even_if_rehashed(package, tmp_path, binding):
+    p, m = package
+    if binding == "schema":
+        schema = json.loads((p / "tools.json").read_text())
+        schema["native_runtime"] = {"required": "skill-session-v2", "bundle_dir": "native_session"}
+        (p / "tools.json").write_text(json.dumps(schema))
+    else:
+        (p / binding).write_text("immutable native binding marker")
+    # A publisher cannot make an unsupported binding valid just by hashing it.
+    for name, entry in A._files(p, package=True).items():
+        m["files"][name] = {**entry, "role": m["files"].get(name, {}).get("role", "protected")}
+    A._write_manifest(p, m)
+    with pytest.raises(ValueError, match="separately qualified bound training package"):
+        A.check_package(p)
+    target = tmp_path / "must-not-copy"
+    with pytest.raises(ValueError, match="separately qualified bound training package"):
+        A.create_package(p, target, learned=["learned.npy"], optimizer=["learned.m.npy"],
+                         capabilities=m["capabilities"], replay_pins=m["replay_pins"],
+                         evaluation_pins=m["evaluation_pins"])
+    assert not target.exists()
+
+
 @pytest.mark.parametrize("name", ["groups.npy", "padding.npy", "actor_v2.json", "act.json", "descriptor_tokens.npy", "tokenizer.json"])
 def test_interface_cannot_be_misclassified_as_learned(package, tmp_path, name):
     p, m = package
