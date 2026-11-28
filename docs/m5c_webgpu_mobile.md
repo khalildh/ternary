@@ -296,3 +296,29 @@ bounded verification, retaining the original per-file input loader and its
 2.4 GB storage estimate. It is a qualification candidate, not a public campaign
 update or a declaration that iPhone training works. Existing verified input
 chunks remain reusable at the same HTTPS origin.
+
+## Streaming checkpoint load (follow-up to phone startup interruptions)
+
+The phone stopped after its attention configuration message, before a final
+result. This does not establish a crash cause. Low-memory runs now print context,
+backward-buffer and per-matrix loading milestones; diagnostic browser runs also
+send those lines and WASM memory capacity to the server.
+
+`--low-memory` enables `TERN_TENSOR_STREAM_LOAD=1`: exact-dtype standalone NPY
+files load directly into the final tensor with reads bounded to 1 MiB. This avoids
+the file-sized WASM mmap copy. Conversion and archive paths retain the existing
+loader. Resumed matrices use loaded momentum directly, avoiding a zero momentum
+tensor plus a full duplicate loaded for copying. Optimizer values are unchanged.
+
+With `TERN_WASM_HEAP_MB=3072`, `TERN_WASM_MAX_MB=4096`,
+`TERN_WASM_PTHREADS=0`, `TERN_WASM_ASYNC=asyncify`, and `--wasm32 --web`,
+the full M5c GPU update passed all 435 native-reference output comparisons in
+19.30 seconds, completing 298 matrix products. WASM linear-memory capacity was
+3,366,387,712 bytes (3.14 GiB), down from 4,180,213,760 bytes (3.89 GiB).
+This is not a measurement of total browser physical memory.
+
+A 2560 MiB heap reached 223 GPU products but failed allocation during the
+parameter update; it is not the published candidate. The selected 3072 MiB
+build still needs a successful physical-iPhone run. Checkpoint input hashes,
+numerical settings and the original reference remain unchanged, so existing
+verified downloads are reusable. See [sanitized evidence](verification/m5c_stream_load_20261128.json).

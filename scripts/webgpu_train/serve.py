@@ -110,7 +110,7 @@ def main():
     if a.portable: env["TERN_DEVICE"] = "cpu"  # WASM tensor matmuls independently route to initialized WebGPU.
     if a.no_subgroups: env["TERN_WEBGPU_SUBGROUPS"] = "0"
     if a.max_buffer_mb: env["TERN_WEBGPU_MAX_BUFFER_MB"] = str(a.max_buffer_mb)
-    if a.low_memory: env["TERN_H2_LOW_MEMORY"] = "1"
+    if a.low_memory: env.update(TERN_H2_LOW_MEMORY="1", TERN_TENSOR_STREAM_LOAD="1")
     if a.gc_max_mb:
         env.update(TERN_GC_MAX_MB=str(a.gc_max_mb), TERN_GC_GROWTH="2", TERN_GC_STATS="1")
     if a.gpu_batch_mb: env["TERN_GPU_BATCH_MB"] = str(a.gpu_batch_mb)

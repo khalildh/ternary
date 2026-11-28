@@ -602,6 +602,13 @@ fn mat_of(P: tensor[int16, 2], e: tensor[int64, 1], seed) -> Mat {
     return Mat { P: P, e: e, W: cast(rshr(cast(P, "int64"), 8), "int8"), G: zeros("int32", [shape(P)[0], shape(P)[1]]),
                  st: IP.pstate(shape(P)[0], [seed]), M: zeros("int16", [shape(P)[0], shape(P)[1]]) }
 }
+# A resumed matrix owns its loaded momentum directly. Avoid allocating a zero
+# momentum tensor and a second full tensor to copy over it during checkpoint load.
+fn mat_loaded(P: tensor[int16, 2], e: tensor[int64, 1], M: tensor[int16, 2], seed) -> Mat {
+    assert(shape(P)[0] == shape(M)[0] & shape(P)[1] == shape(M)[1], "loaded momentum shape")
+    return Mat { P: P, e: e, W: cast(rshr(cast(P, "int64"), 8), "int8"), G: zeros("int32", [shape(P)[0], shape(P)[1]]),
+                 st: IP.pstate(shape(P)[0], [seed]), M: M }
+}
 # A frozen matrix (a base matrix of a LoRA run, docs/lora.md "Memory"): only what the forward and the backward through
 # it read, the int8 copy W and the row scales e (and the rule state, a few integers per row, which a checkpoint
 # writes); no master, gradient or momentum (0 x 0). The trainer never steps it (trains is false with adapters), and

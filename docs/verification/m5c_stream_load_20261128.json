@@ -1,0 +1,50 @@
+{
+  "date": "2026-11-28",
+  "environment": "Mac Chrome WebGPU, full M5c, memory32 Asyncify, unthreaded",
+  "configuration": {
+    "steps": 1,
+    "sequence": 313,
+    "gcHeapMiB": 3072,
+    "maxMemoryMiB": 4096,
+    "streamLoad": true,
+    "lowMemory": true,
+    "modelDimensions": {
+      "D": 768,
+      "NL": 12,
+      "V": 179334
+    },
+    "reference": "Original native step_00001; unchanged"
+  },
+  "accepted": {
+    "ok": true,
+    "code": 0,
+    "secs": 19.29905500006676,
+    "trainingMatmuls": 298,
+    "wasmMemoryBytes": 3366387712,
+    "matmulDevicePeakBytes": 82930720,
+    "matchingFiles": 435,
+    "referenceFiles": 435
+  },
+  "rejected2560MiB": {
+    "ok": false,
+    "code": null,
+    "secs": 15.501529999971389,
+    "trainingMatmuls": 223,
+    "wasmMemoryBytes": 2828206080,
+    "matmulDevicePeakBytes": 82930720,
+    "matchingFiles": 0,
+    "referenceFiles": 435,
+    "reason": "gc: allocation failed: requested 38416 KiB, main frontier 2591152 / 2621440 KiB; examples/int_params.tern:77:42"
+  },
+  "previousWasmMemoryBytes": 4180213760,
+  "limitations": [
+    "WASM byte length is linear-memory capacity, not total physical browser memory.",
+    "Physical iPhone remains unqualified.",
+    "No compiled actor/skill execution in the numerical training forward pass.",
+    "Some startup progress requests timed out; final result and GPU milestones were recorded."
+  ],
+  "artifacts": {
+    "hybrid_int_train.js": "55686338c4f023a23cddd653496187ea9254d49241e17e2e2e9ef1bfdbd146ce",
+    "hybrid_int_train.wasm": "3c718085824d7111330a9eb4910d865e0f1a6fc49b5a5ee104eb54761dc4aac5"
+  }
+}

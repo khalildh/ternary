@@ -8,7 +8,7 @@ onmessage=async event=>{
  // Persist a receipt before each large allocation stage. If the browser process
  // disappears, an ordinary catch/onerror handler cannot report the failure.
  const phase=async(stage,text)=>{
-  lastPhase={stage,text,time:new Date().toISOString()};
+  lastPhase={stage,text,time:new Date().toISOString(),wasmMemoryBytes:mod?.ternMemoryBytes()};
   postMessage({type:'phase',...lastPhase});
   if(!event.data.diagnostics)return;
   const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),3000);
@@ -50,8 +50,12 @@ onmessage=async event=>{
   say('Checkpoint staged in browser storage ('+stored.size+' files).');
   if(event.data.trace)say('Browser storage after staging: '+JSON.stringify(await navigator.storage.estimate()));
   await phase('wasm-init','Download complete. Initializing the WebAssembly trainer.');
+  const log=x=>{
+   lines.push(x);say(x);
+   if(event.data.diagnostics&&lastPhase?.stage==='trainer')void phase('trainer',x);
+  };
   mod=await TernProgram({noInitialRun:true,mainScriptUrlOrBlob:'/hit.js',locateFile:p=>'/'+p,
-   tern_env:manifest.env,print:x=>{lines.push(x);say(x)},printErr:x=>{lines.push(x);say(x)}});
+   tern_env:manifest.env,print:log,printErr:log});
   await phase('gpu-init','WebAssembly initialized. Preparing the GPU.');
   mod.ternWGSL=await(await fetch('/hit.wgsl')).text();
   if(!await mod.ternGPU.init())throw Error(mod.ternGPU.reason);
