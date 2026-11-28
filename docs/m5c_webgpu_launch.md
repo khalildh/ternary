@@ -290,3 +290,32 @@ M5c checkpoint to the verified local assets, followed by actor and browser
 qualification. There is no need to ask the user to locate another M5c checkpoint.
 The [search receipt](verification/m5c_package_recovery_20261127.json) records the
 archive revision, full-checkpoint verification and runtime hashes.
+
+## Broader workflow corpus prepared
+
+A separate workflow-compatible package now retains the exact runtime identities
+used by the existing compiled-proof corpus: Session2
+`f8be525ba5ed8a7d3a2ffc7458f33b0d3e0464e90ffd26d5a4e638fbed6e7f8a`,
+with its corresponding Calls and binding adapter and the rebuilt actor controls.
+This is the existing history-8192 runtime; numerical learned/optimizer tensors
+are identical to the public-cycle base. It does not inherit that cycle's
+qualification for its changed binding or longer contexts.
+
+`scripts/webgpu_train/workflow_data.py` imported the operator-pinned proof files
+only after checking their candidate/manifest hashes, exact runtime identities,
+tokenizer, per-case compiled verification, masks/counts and cross-split plan
+isolation. It preserves offline teacher evidence as `fixture`; these are not
+model-selected successes. The importer tests passed 8 cases, including wrong
+runtime/source/proof rejection, mask changes and heldout plan leakage.
+
+The materialized corpus has 1,792 training examples (227,459 tokens, complete
+contexts of 46–314 tokens), 32 validation examples and 32 heldout examples.
+Heldout records are separate and absent from the donor curriculum. Four SHA
+stress cases in each evaluation split have contexts above 512 tokens, up to
+4,636; those need their own evaluation path and must not force ordinary short
+jobs to use that window or be silently truncated.
+
+This is still a partial campaign curriculum: actor records and language replay
+remain to add, along with job preparation and memory qualification at the
+actual context lengths. See
+[the import receipt](verification/m5c_webgpu_workflow_import_20261127.json).
