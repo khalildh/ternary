@@ -352,3 +352,33 @@ Focused ownership tests run with `node scripts/webgpu_train/test_buffer_lifetime
 They cover shared/unshared upload handling, WASM growth while awaiting readback,
 mapping/copy failures, storage EOF, chunk detachment, the missing-transfer
 fallback, and reusable writable staging. Existing output-slice tests also pass.
+
+## Zero-valued checkpoint and gradient storage
+
+A fresh phone attempt on PR463 recorded products 16/32/48/64 and then no final
+result. A desktop shape trace places products 62–73 in the final transformer
+layers, 74–75 in the output head, and 76 onward in backward computation. Thus
+the 64 marker does not identify an exact failing operation.
+
+The opt-in streaming loader now reads through one reusable buffer of at most
+1 MiB into a zero-initialized destination, copying only chunks containing a
+nonzero byte. The M5c embedding momentum file has 275,457,024 bytes of all-zero
+payload. This preserves fresh zero pages rather than writing the entire file
+into the destination. Recycled GC storage is still initialized correctly.
+The low-memory gathered-head backward scans gradient row extrema and clears
+only nonzero rows instead of blindly writing zero across all 550,914,048 bytes.
+It does not rely on potentially stale per-context dirty-row metadata.
+
+Both baseline and candidate full Chrome GPU updates match 435/435 original
+native-reference files and complete 298 GPU products. Candidate training took
+18.03 s versus 17.29 s for the baseline (single runs). Sampled renderer physical
+footprint changed from 2.00 to 1.72 GiB at product 64, 2.60 to 2.40 GiB at
+product 80, and 3.65 to 3.58 GiB at peak. The avoided-write sizes must **not** be
+reported as equivalent RAM savings. The dense table and later temporaries
+still keep the peak high. See [evidence](verification/m5c_zero_pages_20261128.json).
+
+Six multi-step portable training parity tests and six streaming-loader tests
+pass. Loader coverage includes all-zero chunks, nonzero bytes late in a chunk,
+partial final chunks, signed/float storage bits, conversions, and GC stress.
+Physical iPhone completion remains unqualified. Safari was in use on this Mac
+during the follow-up, so no new Safari measurement is claimed.

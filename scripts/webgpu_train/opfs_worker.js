@@ -79,6 +79,7 @@ onmessage=async event=>{
   if(event.data.diagnostics){
    const mm=mod.ternGPU.mm;
    mod.ternGPU.mm=async(...args)=>{
+    if(event.data.trace)say('GPU product '+(mod.ternGPU.calls-beforeMM+1)+' shape '+args.slice(2,8).map(Number).join(','));
     const value=await mm(...args),done=mod.ternGPU.calls-beforeMM;
     if(value===1&&done%16===0)await phase('trainer','Completed '+done+' GPU matrix multiplications.');
     return value;
