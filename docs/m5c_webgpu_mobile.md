@@ -382,3 +382,37 @@ pass. Loader coverage includes all-zero chunks, nonzero bytes late in a chunk,
 partial final chunks, signed/float storage bits, conversions, and GC stress.
 Physical iPhone completion remains unqualified. Safari was in use on this Mac
 during the follow-up, so no new Safari measurement is claimed.
+
+## Compact vocabulary gradients (portable trit training)
+
+Start/end receipts for products 60–84 narrowed the next phone interruption to
+after product 75 (the output head), before product 76 (its first GPU gradient
+product). The interruption's cause remains unconfirmed.
+
+`--compact-gradient --low-memory --portable` enables `TERN_H2_COMPACT_GRAD=1`.
+The gathered trit embedding/head gradient stores each row touched by input tokens
+or target-group members once, plus one zero sentinel. The mapping is rebuilt for
+every backward pass. The resumed loader initially allocates only one gradient
+row, avoiding the full 550,914,048-byte gradient before the batch is known.
+
+This changes gradient storage, not the optimizer: every vocabulary weight and
+accumulator still updates, including zero-gradient rows. Bounded 256-row blocks
+preserve the original row-major random draws, full-vocabulary normalizer,
+clipping, row-scale gradients, global step and flip counts. Checkpoint format,
+weights, input files, loss masks and reference outputs are unchanged.
+
+For the qualification batch, 5,863 of 179,334 rows are stored, plus the zero row:
+18,014,208 gradient bytes and 1,434,672 mapping bytes. A 2304 MiB heap now completes
+the full update with 298 GPU products and **435/435 exact checkpoint matches**.
+Twelve focused regression tests pass, covering multi-step training, clipping,
+row-scale updates, all-masked targets, interpreter/native parity and GC stress.
+
+Compared with PR464's desktop Chrome run, sampled renderer footprint falls from
+2.40 to 1.83 GiB near product 80 and from 3.58 to 2.93 GiB at peak. WASM capacity
+falls from 3.14 to 2.38 GiB. Candidate training took 16.75 s versus 18.03 s; these
+are single runs, not a speed benchmark. See [evidence](verification/m5c_compact_gradient_20261128.json).
+
+Savings depend on how many vocabulary rows the batch touches. This does not yet
+qualify physical-iPhone training, larger batches, or execution of compiled actor
+and skill circuits. No new native Safari result is claimed. The same public
+origin and unchanged input hashes allow verified downloads to be reused.

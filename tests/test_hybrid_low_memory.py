@@ -77,3 +77,43 @@ def test_loaded_momentum(monkeypatch, tmp_path):
     expected = ("loaded momentum matches resumed state\n", 0)
     assert interpret(source) == expected
     assert compiled(source, tmp_path) == expected
+
+
+@needs_metal
+def test_indexed_int32_update(monkeypatch, tmp_path):
+    from test_ptrit import compiled, interpret, ROOT
+    monkeypatch.setenv("TERN_PATH", str(ROOT / "examples"))
+    monkeypatch.setenv("TERN_GC_STRESS", "1")
+    source = (ROOT / "tests/trit_update_indexed32.tern").read_text()
+    expected = ("indexed int32 update exact\n", 0)
+    assert interpret(source) == expected
+    assert compiled(source, tmp_path) == expected
+
+
+@needs_metal
+@pytest.mark.parametrize("clip", [0, 1])
+def test_compact_gradient_updates(monkeypatch, tmp_path, exe, clip):
+    monkeypatch.setenv("TERN_H2_LOW_MEMORY", "1")
+    monkeypatch.setenv("TERN_H2_COMPACT_GRAD", "1")
+    rows.test_trit_compiled(tmp_path, exe, "cpu", clip)
+
+
+def test_compact_gradient_interpreter(monkeypatch, tmp_path):
+    monkeypatch.setenv("TERN_H2_LOW_MEMORY", "1")
+    monkeypatch.setenv("TERN_H2_COMPACT_GRAD", "1")
+    rows.test_trit_interpreter(tmp_path, "cpu", 1)
+
+
+@needs_metal
+def test_compact_gradient_all_masked(monkeypatch, tmp_path, exe):
+    import numpy as np
+    monkeypatch.setenv("TERN_H2_LOW_MEMORY", "1")
+    monkeypatch.setenv("TERN_H2_COMPACT_GRAD", "1")
+    make = rows.make_dir
+    def masked(*args, **kwargs):
+        d = make(*args, **kwargs)
+        target = np.load(d / "tgt.npy")
+        np.save(d / "tgt.npy", np.full_like(target, -1))
+        return d
+    monkeypatch.setattr(rows, "make_dir", masked)
+    rows.test_trit_compiled(tmp_path, exe, "cpu", 1)
