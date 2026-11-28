@@ -115,6 +115,17 @@ def _write_manifest(directory, body):
     return body
 
 
+def _require_legacy_runtime(directory):
+    """full-v1 has no current-state binding for the newer Session2 runtime."""
+    directory = Path(directory)
+    schema = directory / "tools.json"
+    metadata = json.loads(schema.read_text()) if schema.is_file() else {}
+    _require(not metadata.get("native_runtime")
+             and not any((directory / name).exists() for name in ("native_binding.json", "BOUND.sha256")),
+             "Session2/bound native checkpoints require a separately qualified bound training package; "
+             "full-v1 cannot preserve or revalidate their runtime binding")
+
+
 def create_package(checkpoint, out, *, learned, optimizer, capabilities, replay_pins, evaluation_pins,
                    protected_assets=None):
     """Copy a checkpoint and every fixed circuit into a self-contained package.
@@ -129,6 +140,7 @@ def create_package(checkpoint, out, *, learned, optimizer, capabilities, replay_
     not a donor, chooses these roles and pins.
     """
     checkpoint, out = Path(checkpoint), Path(out)
+    _require_legacy_runtime(checkpoint)
     _require(not out.exists(), "package output already exists")
     _disjoint(checkpoint, out)
     _pins(replay_pins)
@@ -208,6 +220,7 @@ def create_package(checkpoint, out, *, learned, optimizer, capabilities, replay_
 def check_package(directory, expected_id=None):
     """Validate every byte and role; expected_id must come from the trusted coordinator."""
     directory = Path(directory)
+    _require_legacy_runtime(directory)
     _require(not (directory / MANIFEST).is_symlink(), "manifest is a symlink")
     m = json.loads((directory / MANIFEST).read_text())
     body = {k: v for k, v in m.items() if k != "package_id"}

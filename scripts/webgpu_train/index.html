@@ -61,6 +61,7 @@ async function run() {
     }
     row("files", `${(bytes / 1e9).toFixed(2)} GB in ${((performance.now() - t0) / 1000).toFixed(1)} s`);
     const t1 = performance.now();
+    const initialLaunches = mod.ternGPU.stats.launches;
     const code = await mod.callMain(manifest.args);
     const secs = (performance.now() - t1) / 1000;
     row("exit", String(code), code === 0 ? "ok" : "bad");
@@ -68,12 +69,13 @@ async function run() {
     const pb = (mod.ternGPU.stats.perBatch || []).filter(b => b[0] > 400);   // (the training steps' batches)
     if (pb.length > 3) {
       const ms = pb.slice(2).map(b => b[4]).sort((a, b) => a - b), med = ms[Math.floor(ms.length / 2)];
-      row("steady step", `${med.toFixed(0)} ms (median of ${ms.length}), ${(256 / med * 1000).toFixed(0)} tokens/s at seq 256, batch 1`);
+      row("steady step", `${med.toFixed(0)} ms (median of ${ms.length}), ${(manifest.seq / med * 1000).toFixed(0)} tokens/s at seq ${manifest.seq}, batch 1`);
     }
     for (const l of out.filter(l => /^(step|val|vald) /.test(l))) row(l.split(" ")[0], l.slice(l.indexOf(" ") + 1));
     const s = mod.ternGPU.stats;
     row("GPU work", `${s.launches} launches, ${(s.up / 1e9).toFixed(2)} GB up, ${(s.down / 1e9).toFixed(2)} GB down`);
     const ref = manifest.ref || {}, names = Object.keys(ref);
+    let parity = null;
     if (code === 0 && names.length) {
       let same = 0;
       const bad = [];
@@ -84,8 +86,11 @@ async function run() {
       }
       row("checkpoint vs native", `${same} / ${names.length} files identical` + (bad.length ? ` (differ: ${bad.slice(0, 6).join(", ")})` : ""),
           same === names.length ? "ok" : "bad");
+      parity = {same, total: names.length, different: bad};
     }
-    window.result = {code, secs, out: out.join("\n"), stats: s, ok: true};
+    const trainingLaunches = s.launches - initialLaunches;
+    window.result = {code, secs, out: out.join("\n"), stats: s, trainingLaunches, parity,
+                     ok: code === 0 && trainingLaunches > 0 && (!parity || parity.same === parity.total)};
   } catch (e) {
     row("error", String(e && e.message || e), "bad");
     window.result = {error: String(e), out: out.join("\n")};
