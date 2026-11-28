@@ -350,7 +350,8 @@ window.runIt = async (useGpu, env, readbackBytes, batchBytes) => {{
   let code;
   try {{ code = await mod.callMain([]); }} catch (e) {{ code = String(e); }}
   return {{code, gpu, reason: mod.ternGPU.reason, calls: mod.ternGPU.calls, launches: mod.ternGPU.launches || 0,
-          readback: mod.ternGPU.stats, subgroups: mod.ternGPU.subgroupSizes, out: lines.join('\\n') + '\\n', err: errs.join('\\n')}};
+          readback: mod.ternGPU.stats, subgroups: mod.ternGPU.subgroupSizes, maxBinding: mod.ternGPU.maxBinding,
+          out: lines.join('\\n') + '\\n', err: errs.join('\\n')}};
 }};
 </script>""")
 

@@ -1,0 +1,134 @@
+{
+  "date": "2026-11-28",
+  "model_cfg": [
+    179334,
+    768,
+    12,
+    8,
+    80,
+    4,
+    2,
+    1024,
+    45,
+    768,
+    768,
+    246
+  ],
+  "source_package_id": "8ed3382847244d406829bc873d2df5c311eb8000fdc66a252783027b8171a049",
+  "dataset_sha256": "70b407450d2818c3b635c61f75b092899376762faf099ca9427d6371905a6e50",
+  "steps": 1,
+  "seq": 313,
+  "seed": 1,
+  "opts": "etrit=1 mixed=0 lr=67109 attn=recompute attn_chunk=32 layer_recompute=1",
+  "status": "portable-desktop-exact; iphone-basic-probe-passed; iphone-full-training-unverified",
+  "device": "M4 Pro; Chrome 158; WebGPU Metal, subgroups not requested, 1 GiB requested buffer limit",
+  "build": {
+    "memory_bits": 32,
+    "suspension": "asyncify",
+    "emcc": "6.0.13",
+    "tern_heap_mib": 3584,
+    "linear_memory_max_mib": 4096,
+    "js_sha256": "78190e0aae1570357fa0798de10cc2dd247a9e1993e4bd52a954157332456551",
+    "wasm_sha256": "ac77d7864381e1929a884a7fc5caf6ca06e4d876cd0708de1935b0eb34928b9e"
+  },
+  "reference_receipt": "m5c_webgpu_memory32_20261128.json",
+  "reference_receipt_sha256": "b4da2523a801eae906ccf178fadd5044a0ce990a9b4740ec83e21a12efd03a20",
+  "result": {
+    "ok": true,
+    "code": 0,
+    "secs": 13.779549999952316,
+    "trainingLaunches": 0,
+    "trainingMatmuls": 298,
+    "subgroups": "none",
+    "maxBinding": 1073741824,
+    "matmulDevicePeakBytes": 82930720,
+    "parity": {
+      "same": 435,
+      "total": 435,
+      "different": []
+    },
+    "wasmMemoryBytes": 4189454336,
+    "stats": {
+      "launches": 0,
+      "batches": 0,
+      "up": 0,
+      "down": 0,
+      "flushMs": 0,
+      "waitMs": 0,
+      "encodeMs": 0,
+      "packCopies": 0,
+      "evicted": 0
+    },
+    "out": "two-level head: 246 groups of 729 tokens (/state/groups.npy)\nRoPE: YaRN for 8192 positions of a model trained on 1024\nqueries: quantized per head vector, levels -4..4\nattention: 60 of 96 heads local (windows [512]), sinks 1\nfine-tuning /state (cfg <ints [179334, 768, 12, 8, ...] len 12>), its optimizer state\netrit: the trit update's state of /state (step 328302)\netrit: E ternary (96798474 of 137728512 nonzero), trit update egamma=0.000125 etau=0.05 efrac=5 elr=0: eta 328 gamma 8 (Q16) frac 5, row scales frozen\nhybrid (integer): 1 steps x 313 tokens, warmup 0, lr 67109 (Q32), wsd (decay over the last 0 steps), gain decay off, checkpoints every 1 steps, cpu\nloss masks: train /job/train.mask.bin, valid /job/valid.mask.bin\nstep 1 | train 3.250449209502249 | 8s | 37 tok/s | gmul 5100 | sat 21 0 0\nval 1 | tokens 313 | 2.0461861746651784 | 8.459964928s"
+  },
+  "guard": {
+    "returncode": 0,
+    "seconds": 25.779683583183214,
+    "min_free_percent": 43,
+    "peak_group_rss_kib": 137488,
+    "stop_reason": null,
+    "leftover_owned_pids": [],
+    "observed_processes": {
+      "64976": {
+        "rss_kib": 74896,
+        "identity": "Sat Nov 28 08:41:02 2026"
+      }
+    }
+  },
+  "iphone_probe": {
+    "userAgent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.6.1 Mobile/15E148 Safari/604.1",
+    "isolated": true,
+    "jspi": false,
+    "lines": [
+      "async result 3"
+    ],
+    "features": [
+      "depth-clip-control",
+      "depth32float-stencil8",
+      "timestamp-query",
+      "texture-compression-bc",
+      "texture-compression-bc-sliced-3d",
+      "texture-compression-etc2",
+      "texture-compression-astc",
+      "texture-compression-astc-sliced-3d",
+      "indirect-first-instance",
+      "shader-f16",
+      "rg11b10ufloat-renderable",
+      "bgra8unorm-storage",
+      "float32-filterable",
+      "float32-blendable",
+      "float16-renderable",
+      "float32-renderable",
+      "core-features-and-limits",
+      "texture-formats-tier1"
+    ],
+    "limits": {
+      "maxBufferSize": 1073741824,
+      "maxStorageBufferBindingSize": 1073741824,
+      "maxStorageBuffersPerShaderStage": 44,
+      "maxComputeWorkgroupStorageSize": 32768
+    },
+    "subgroups": [
+      null,
+      null
+    ],
+    "gpuSelfTest": true,
+    "gpuReason": "",
+    "asyncExit": 0,
+    "passed": true
+  },
+  "source_sha256": {
+    "examples/hybrid_int_model.tern": "fb6b51ab53af54e4a5bd696ac1df82ddf0e579b647a087b1386925d7403b19c1",
+    "examples/int_params.tern": "5f34bbb501014c5d233e6fc8b820a7a6cf92c8025d004960242d7d21527e44b0",
+    "examples/trit_update.tern": "7048ff3c9f588859dbc7768dda4505a6e19ede9c46c107f2092a532ec90d227b",
+    "tern/wasm_webgpu.js": "7d37227a1bffc28705e440b7a3cf7cf16fdc3755ca218d13c35f436ed67fcf28"
+  },
+  "limitations": [
+    "One 313-token update, validation, and save on desktop; no sustained phone or volunteer donation qualification.",
+    "GPU matrix multiplication only; remaining tensor operations execute in WASM on CPU.",
+    "WASM buffer length is virtual capacity, not resident memory. GPU peak counts matrix-product buffers, not every browser allocation.",
+    "Guard process-group RSS excludes some browser subprocesses and is not total RAM usage.",
+    "Tern heap 3072 MiB still exhausted; successful run used 3584 MiB.",
+    "Compiled actors and skills are not executed inside this numerical training step."
+  ]
+}

@@ -190,6 +190,36 @@ fn update_m(st0: PState, P, G, L: tensor[int64, 2], lrwd, nolag, gmul, M: tensor
     let sh = col(max(s, 1))
     let half = col(shl(s * 0 + 1, max(s, 1) - 1))
     let h = hashes(st, shape(P)[0], shape(P)[1])
+    if env("TERN_H2_LOW_MEMORY") == "1" {
+        # Keep the original global hash stream and row normalizers. Only the
+        # elementwise momentum temporaries are bounded to 32 rows.
+        let v = zeros("int64", [shape(P)[0], shape(P)[1]])
+        let start = 0
+        while start < shape(P)[0] {
+            let end = min(start + 32, shape(P)[0])
+            let z = clamp(rshr(cast(g[start..end], "int64") * col(k[start..end]) - half[start..end], sh[start..end]), -2147483648, 2147483647)
+            let zq = clamp(rshr(z, 5), -32767, 32767)
+            let m0 = cast(M[start..end], "int64")
+            let hr = h[start..end]
+            let lr = L
+            if shape(L)[0] != 1 { lr = L[start..end] }
+            let vr = shl(cast(P[start..end], "int64"), 16) - rshr(cast(P[start..end], "int64") * lrwd - 32768, 16)
+            if RULE[0] == 1 {
+                let dir = cast(gt(RULE[1] * m0 + (ONE - RULE[1]) * zq, 0), "int64") -
+                          cast(lt(RULE[1] * m0 + (ONE - RULE[1]) * zq, 0), "int64")
+                let mn = clamp(floordiv(RULE[2] * m0 + (ONE - RULE[2]) * zq + floordiv(hr, 65536), 65536), -32767, 32767)
+                assign(M[start..end], cast(mn, "int16"))
+                assign(v[start..end], vr - dir * lr)
+            } else {
+                let mn = clamp(m0 + floordiv(zq - m0 + floordiv(hr, 65536) - floordiv(hr, 524288) * 8, 8), -32767, 32767)
+                assign(M[start..end], cast(mn, "int16"))
+                assign(v[start..end], vr - floordiv(mn * lr, 2048))
+            }
+            start = end
+        }
+        if (-first) & (nolag == 0) { st = fold(st, m) }
+        return (st, v, h)
+    }
     let z = clamp(rshr(cast(g, "int64") * col(k) - half, sh), -2147483648, 2147483647)
     let zq = clamp(rshr(z, 5), -32767, 32767)                       # the normalized gradient in Q11
     let m0 = cast(M, "int64")

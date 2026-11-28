@@ -128,3 +128,20 @@ def test_memory32_high_address_pthread(monkeypatch, tmp_path):
     code, out, err = wasm.run(js, timeout=60)
     assert code == 0, err
     assert out == "high-address pthread exact\n"
+
+
+@pytest.mark.skipif(wasm.available() is not None, reason="requires Emscripten/SIMDe/Node")
+def test_portable_tensor_products_without_subgroups(monkeypatch, tmp_path):
+    from pathlib import Path
+    from test_wasm import in_chromium, interpret
+    monkeypatch.setenv("TERN_WASM_ASYNC", "asyncify")
+    monkeypatch.setenv("TERN_WASM_HEAP_MB", "256")
+    path = Path("tests/wasm_gpu_mm.tern").resolve()
+    wasm.build(path.read_text(), tmp_path / "mm.js", path=path, bits=32, env="web")
+    [r] = in_chromium(tmp_path, "mm.js", [
+        "runIt(true, {TERN_DEVICE:'cpu', TERN_WEBGPU_MIN:'0', TERN_WEBGPU_SUBGROUPS:'0', TERN_WEBGPU_MAX_BUFFER_MB:'1024'})"])
+    if not r["gpu"]: pytest.skip(r["reason"])
+    assert r["code"] == 0, r["err"]
+    assert r["subgroups"] == "none" and r["maxBinding"] <= 1073741824
+    assert r["calls"] >= 19 and r["launches"] == 0
+    assert r["out"] == interpret(path.read_text())[0]

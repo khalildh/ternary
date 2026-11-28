@@ -82,6 +82,8 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     const outBytes = batches * M * N * 8;
     const bufC = mk(outBytes, S.STORAGE | S.COPY_SRC), bufR = mk(outBytes, S.MAP_READ | S.COPY_DST);
     const bufP = mk(32, S.UNIFORM | S.COPY_DST);
+    gpu.matmulDevicePeakBytes = Math.max(gpu.matmulDevicePeakBytes || 0,
+      bufA.size + bufB.size + bufC.size + bufR.size + bufP.size);
     try {
       d.queue.writeBuffer(bufA, 0, a);
       d.queue.writeBuffer(bufB, 0, bt);
@@ -139,7 +141,16 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
                        "maxComputeInvocationsPerWorkgroup", "maxComputeWorkgroupSizeX", "maxComputeWorkgroupSizeY",
                        "maxComputeWorkgroupSizeZ", "maxComputeWorkgroupStorageSize", "maxBindingsPerBindGroup"])
         if (L[k] !== undefined) want[k] = L[k];
-      const sg = adapter.features.has("subgroups");
+      // Capability-restricted qualification also runs on desktop hardware: do
+      // not request the feature at all, rather than merely hiding its result.
+      const env = Module["tern_env"] || {};
+      const capMB = Number(env["TERN_WEBGPU_MAX_BUFFER_MB"] || 0);
+      if (Number.isFinite(capMB) && capMB > 0) {
+        const cap = Math.floor(capMB * 1048576);
+        for (const key of ["maxBufferSize", "maxStorageBufferBindingSize"])
+          want[key] = Math.min(want[key], cap);
+      }
+      const sg = adapter.features.has("subgroups") && env["TERN_WEBGPU_SUBGROUPS"] !== "0";
       // (timestamp-query: gpu.prof, the per-kernel GPU times of a profiling run)
       const features = [...(sg ? ["subgroups"] : []), ...(adapter.features.has("timestamp-query") ? ["timestamp-query"] : [])];
       gpu.device = await adapter.requestDevice({requiredLimits: want, requiredFeatures: features});
@@ -154,7 +165,7 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
       const info = adapter.info || {};
       gpu.subgroups32 = sg && info.subgroupMinSize === 32 && info.subgroupMaxSize === 32;
       gpu.subgroupSizes = sg ? `${info.subgroupMinSize}..${info.subgroupMaxSize}` : "none";
-      gpu.maxBinding = adapter.limits.maxStorageBufferBindingSize;
+      gpu.maxBinding = gpu.device.limits.maxStorageBufferBindingSize;
       gpu.maxStorage = gpu.device.limits.maxStorageBuffersPerShaderStage;
       // the merge of a secondary binding's changed words (gpu.queue): E[eo + i] = S[i] where S[i] != O[i]
       gpu.merge = gpu.device.createComputePipeline({layout: "auto", compute: {entryPoint: "main", module:
