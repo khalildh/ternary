@@ -1,0 +1,57 @@
+{
+  "steps": 2000,
+  "seeds": [
+    0,
+    1,
+    2
+  ],
+  "variants": {
+    "ffn-final": [
+      4,
+      false,
+      false,
+      16
+    ],
+    "ffn-trace": [
+      4,
+      false,
+      true,
+      16
+    ],
+    "block-final": [
+      4,
+      true,
+      false,
+      16
+    ],
+    "block-trace": [
+      4,
+      true,
+      true,
+      16
+    ],
+    "wide-ffn-trace": [
+      4,
+      false,
+      true,
+      19
+    ],
+    "onehop-trace": [
+      1,
+      true,
+      true,
+      16
+    ]
+  },
+  "source_sha256": {
+    "triadic/step_loops.py": "0a54081d2855980bbd14608f711800e7916cb779ba410bd54a4f909fc442a457",
+    "triadic/step_loops_run.py": "bcd39c0bcb3fb98f07e3b5f8696d20f6472c52f2b3bf977bce71c55b18402bc2",
+    "tern/intref_hybrid.py": "aa1546d8c9a7f9fde1967afb25c32d70fb1dc749b72b70bae71bf10aea4b7a78"
+  },
+  "evaluation_seed": 712345,
+  "evaluation_batches": 64,
+  "training_seed_offset": 10000,
+  "device": "cpu",
+  "matrix_arithmetic": "int64",
+  "baseline_pr": 485
+}
