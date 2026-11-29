@@ -3,13 +3,47 @@
 // the caller commits the new state and calls collect(). Never removes another
 // worker's directory or the separate mobile qualification download cache.
 self.AgentOPFS = {
+  // Also callable from the page. Only donor-owned, unlocked directories are
+  // eligible; qualification caches and unrelated site files are left alone.
+  async savedRuns(remove = false) {
+    if (!navigator.storage?.getDirectory || !navigator.locks)
+      throw Error('Saved-file cleanup requires browser storage and Web Locks');
+    const root = await navigator.storage.getDirectory();
+    const result = {runs:0, bytes:0, active:0, entries:[]};
+    const size = async directory => {
+      const info = {bytes:0, files:0, lastModified:0};
+      for await (const handle of directory.values()) {
+        const file = handle.kind === 'directory' ? await size(handle) : await handle.getFile();
+        info.bytes += handle.kind === 'directory' ? file.bytes : file.size;
+        info.files += handle.kind === 'directory' ? file.files : 1;
+        info.lastModified = Math.max(info.lastModified, file.lastModified);
+      }
+      return info;
+    };
+    for await (const [name, directory] of root.entries()) {
+      if (directory.kind !== 'directory' || !/^tern-donor-[a-f0-9-]+$/.test(name)) continue;
+      await navigator.locks.request(name, {ifAvailable:true}, async lock => {
+        if (!lock) {result.active++; result.entries.push({name, active:true}); return}
+        try {
+          const info = await size(directory);
+          if (remove) await root.removeEntry(name, {recursive:true});
+          result.runs++; result.bytes += info.bytes;
+          result.entries.push({name, active:false, ...info});
+        } catch (error) {if (error.name !== 'NotFoundError') throw error}
+      });
+    }
+    return result;
+  },
   async create() {
     const root = await navigator.storage.getDirectory();
     if (!navigator.locks) throw Error('Browser storage requires Web Locks');
     // A closed/reloaded tab cannot run finally. Reclaim only donor directories
     // whose owning worker no longer holds its origin-scoped lock.
     for await (const [old,handle] of root.entries()) if (handle.kind === 'directory' && /^tern-donor-[a-f0-9-]+$/.test(old))
-      await navigator.locks.request(old,{ifAvailable:true},async lock=>{if(lock)await root.removeEntry(old,{recursive:true})});
+      await navigator.locks.request(old,{ifAvailable:true},async lock=>{
+        if (lock) try {await root.removeEntry(old,{recursive:true})}
+        catch (error) {if (error.name !== 'NotFoundError') throw error}
+      });
     const name = 'tern-donor-' + crypto.randomUUID();
     let unlock, ready, failed;
     const held=new Promise(resolve=>{unlock=resolve}), acquired=new Promise((resolve,reject)=>{ready=resolve;failed=reject});

@@ -422,6 +422,7 @@
         field(job, "args").split(" ").map(x => x.replace("{run}", dirs.run).replace("{state}", dirs.state)
         .replace("{data}", dirs.data).replace("{base}", dirs.base));
       io.say("job", {id, round, job_sha256: agent ? agent.job_sha256 : null,
+        steps: Number(field(job, "steps")),
         package_id: agent ? agent.package_id : null, text: `job ${id}: training ${field(job, "steps")} steps`});
       const t0 = Date.now();
       const r = await io.train(args, agent ? {job_sha256: agent.job_sha256, package_id: agent.package_id,
@@ -436,6 +437,7 @@
         state = new Map(), stateRound = null;
       }
       if (r.code) throw new Error(`the trainer exited with ${r.code}: ${r.lines.slice(-5).join(" | ")}`);
+      io.say('status', {text:'Checking the trained checkpoint and preparing the upload…'});
       // the result: its manifest (every file's hash), then the files the job asks for, as a delta from the round's
       const out = `${dirs.run}/step_${String(field(job, "steps")).padStart(5, "0")}`;
       const skip = field(job, "skip").split(" ").filter(Boolean);
