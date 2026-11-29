@@ -21,7 +21,8 @@ from .tensor_recurrence import Graph
 def compile_graph(cfg,params,actors,skill,clock,phase_directory,mode='inline',toy_only=True,shared_layer=None):
     """toy_only=False lifts the d128 / L4 / V85 shape check, for measuring how the circuit grows
     (scripts/research_reglu_scaling/, docs/reglu_scaling.md): the actor rules still name the toy's token ids, so a
-    graph of another shape is a sizing artifact, not a trained or tested system.
+    arbitrary shapes are sizing artifacts unless separately trained and tested.
+    The V94 combined-skill toy is separately qualified by actor_graph_eval.
 
     shared_layer selects one checkpoint block as a reusable attention + FFN
     transition. Its weights, scales and gains are stored once; iteration-specific
@@ -64,6 +65,9 @@ def compile_graph(cfg,params,actors,skill,clock,phase_directory,mode='inline',to
         return {k:op('take',v,c(np.array(w,ndmin=1,dtype=np.int64))) for k,w in outs.items()}
     def ports(p,features):return circuit(p.net,[(w,features[k]) for k,w in p.inputs.items()],p.outputs)
     def numeric(p,features):
+        if getattr(p,'fast',False):
+            result=op('reglu_network',*(c(a) for a in p.program(tuple(features))),*features.values())
+            return {name:op('tuple_item',result,index=i) for i,name in enumerate(p.net.names)}
         return circuit(p.net,[(np.array([p.inputs[k]]),v) for k,v in features.items()],p.net.names)
     s={k:state(k) for k in ('phase','at','fault','budget','prompt_length')}
     s.update({k:state(k,(N,)) for k in ('p','t','o','j','c')})
@@ -85,7 +89,9 @@ def compile_graph(cfg,params,actors,skill,clock,phase_directory,mode='inline',to
     newctx={**{k:dec[k] for k in SIGNALS},'k':dec['k'],'tail':dec['tail'],
             'candidate':pack(*(candidate[k] for k in region.REGS)),
             'before':s['regs'],'live':live}
+    skill_state=state('skill_state',(len(skill.state_names),)) if skill.state_names else None
     skillout=numeric(skill.net,dict(live=ctx['live'],token_mode=c(np.array([int(mode=='token')])),
+        **{name:take(skill_state,i) for i,name in enumerate(skill.state_names)},
         **{f't{i}':take(ctx['tail'],i) for i in range(7)}))
     # The counterfactual is an explicit input, implemented in circuit weights.
     # Zero delta leaves the ordinary skill output untouched.
@@ -98,6 +104,8 @@ def compile_graph(cfg,params,actors,skill,clock,phase_directory,mode='inline',to
     if mode=='zero':delta=op('mul',delta,zero)
     skillvec=pack(delivered['valid'],skillout['sum'],delivered['delivered'],delivered['token'],*(delivered[f'y{i}'] for i in range(31)))
     skillphase=finish if mode=='token' else take(ph['block'],D.CUT)
+    if skill.state_names:
+        g.outputs['skill_state']=mux(skill_state,pack(*(skillout['next_'+n] for n in skill.state_names)),skillphase)
     newctx['skill']=skillvec
     for k in ctx:
         g.outputs['ctx_'+k]=mux(ctx[k],newctx[k],skillphase if k=='skill' else begin)
@@ -257,6 +265,7 @@ class Run:
 def compare(reference,recurrent):
     """Compare every token's numeric control/logit record and all final caches."""
     s=recurrent.state
+    if 'skill_state' in s:assert np.array_equal(reference.skill_state,s['skill_state'])
     assert reference.tokens==recurrent.tokens
     assert reference.owners==recurrent.owners and reference.positions==recurrent.positions
     assert reference.state==recurrent.regs and reference.records==recurrent.records

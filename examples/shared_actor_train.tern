@@ -44,30 +44,54 @@ let data=a[1]; let init=a[2]; let out=a[3]; let steps=parse_int(a[4]); let share
 let seed=parse_int(HT.opt("seed","0")); let lr=parse_int(HT.opt("lr","12884902"))
 assert(steps>0 & (shared==0 | shared==1) & -file_exists(out),"fresh run required")
 Files.make_dir(out)
-let c=HM.cfg_of(tensor([85,128,4,4,8,4,16,40],"int64"))
+let c:HM.Cfg=HM.cfg_of(tensor([85,128,4,4,8,4,16,40],"int64"))
+let bucketed=file_exists(data+"/cfg.npy")
+if bucketed { c=HM.cfg_of(load_tensor(data+"/cfg.npy","int64",1)) }
 HM.set_rope_int(1)
 let P=HT.load_params(c,init,seed,false)
 let U=HM.params([P.mats[0],P.mats[1],P.mats[2],P.mats[3],P.mats[4]],
                 [P.gains[0],P.gains[1],P.gains[8]])
 if shared==1 { broadcast(P,U) }
-let X=HM.with_gain_wd(HM.ctx(c,false),0);let Bw=HM.bwd_bufs(X)
+let X:HM.Ctx=HM.with_gain_wd(HM.ctx(c,false),0);let Bw:HM.Bwd=HM.bwd_bufs(X)
 save_tensor(out+"/cfg.npy",HM.cfg_vec(c))
-let tokens=load_tensor(data+"/train.tokens.npy","int64",2)
-let targets=load_tensor(data+"/train.targets.npy","int64",2)
-let shifts=load_tensor(data+"/train.shifts.npy","int32",3)
-let pairs=HM.fdiv(shape(tokens)[0],2)
-let leaves=to_ints(load_tensor(data+"/leaf.pairs.npy","int64",1))
+let tokens=zeros("int64",[0,0]);let targets=zeros("int64",[0,0]);let shifts=zeros("int32",[0,0,0])
+let leaves=to_ints(zeros("int64",[0]))
+let TS:list[tensor[int64,2]]=[];let YS:list[tensor[int64,2]]=[];let SS:list[tensor[int32,3]]=[]
+let XS:list[HM.Ctx]=[];let BWS:list[HM.Bwd]=[]
+
+if bucketed {
+    for size in [16,32,64,128] {
+        let path=data+"/b"+str(size)
+        push(TS,load_tensor(path+".tokens.npy","int64",2))
+        push(YS,load_tensor(path+".targets.npy","int64",2))
+        push(SS,load_tensor(path+".shifts.npy","int32",3))
+        let cv=HM.cfg_vec(c);cv[7]=size
+        let ctx=HM.with_gain_wd(HM.ctx(HM.cfg_of(cv),false),0)
+        push(XS,ctx);push(BWS,HM.bwd_bufs(ctx))
+
+    }
+} else {
+    tokens=load_tensor(data+"/train.tokens.npy","int64",2)
+    targets=load_tensor(data+"/train.targets.npy","int64",2)
+    shifts=load_tensor(data+"/train.shifts.npy","int32",3)
+    leaves=to_ints(load_tensor(data+"/leaf.pairs.npy","int64",1))
+}
 let started=clock_ns();let supervised=0
 for step in 0..steps {
-    let draws=to_ints(rand32([8],seed+97,step+1));let ids:list[int]=[]
-    for j in 0..8 {
+    if bucketed {
+        let bi=step-4*HM.fdiv(step,4)
+        tokens=TS[bi];targets=YS[bi];shifts=SS[bi];X=XS[bi];Bw=BWS[bi]
+    }
+    let pairs=HM.fdiv(shape(tokens)[0],2)
+    let draws=to_ints(rand32([HM.fdiv(c.B,2)],seed+97,step+1));let ids:list[int]=[]
+    for j in 0..len(draws) {
         let draw=draws[j];let q=draw-pairs*HM.fdiv(draw,pairs)
-        if j<2 { q=leaves[draw-len(leaves)*HM.fdiv(draw,len(leaves))] }
+        if -bucketed & j<2 { q=leaves[draw-len(leaves)*HM.fdiv(draw,len(leaves))] }
         push(ids,2*q);push(ids,2*q+1)
     }
     let index=tensor(ids,"int64")
     let tk=reshape(take(tokens,index),[-1]);let tg=reshape(take(targets,index),[-1])
-    let ledger=reshape(take(shifts,index),[c.B*c.T,c.D])
+    let ledger=reshape(take(shifts,index),[X.N,c.D])
     HM.set_latent(X,1,ledger)
     HM.forward(X,P,tk,tg);HM.backward(X,P,Bw,tk,step+1,seed)
     if shared==1 { reduce(P,U) }

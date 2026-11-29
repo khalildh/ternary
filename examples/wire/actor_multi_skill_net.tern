@@ -1,0 +1,86 @@
+# Combined bounded calculator/list, persistent filesystem, and VM circuits.
+# Same scalar result port as actor_mid_add, with no host dispatch or oracle.
+import wire
+import toolnet
+from wire import w_lin, w_mul
+from toolnet import tok_feat, eqb, geb, leb, andb, gate_by
+fn choose(c: wire.Circuit, flag: int, yes: int, no: int) -> int {
+    return w_lin(c,[(no,1),(gate_by(c,w_lin(c,[(yes,1),(no,-1)],0),flag),1)],0)
+}
+# A bounded interpreter executes instruction tables, not answer lookups.
+# Opcodes: set/add/sub/jz/jnz; operands 0..3 are registers, 4+n is n,
+# and -1 is the invocation input. Programs match graphs.PROGRAMS sum/fib.
+fn vm(c: wire.Circuit, input: int, program: list[list[int]]) -> list[int] {
+    let z=w_lin(c,[],0);let pc=z;let regs=[z,z,z,z]
+    for tick in 0..64 {
+        let nr=[regs[0],regs[1],regs[2],regs[3]];let np=pc
+        for i in 0..len(program) {
+            let ins=program[i];let op=ins[0];let x=ins[1];let y=ins[2]
+            let rhs=input
+            if y>=0 & y<4 { rhs=regs[y] }
+            if y>=4 { rhs=w_lin(c,[],y-4) }
+            let enabled=eqb(c,pc,i);let target=w_lin(c,[],i+1)
+            if op<3 {
+                let value=rhs
+                if op==1 { value=w_lin(c,[(regs[x],1),(rhs,1)],0) }
+                if op==2 { value=w_lin(c,[(regs[x],1),(rhs,-1)],0) }
+                nr[x]=choose(c,enabled,value,nr[x])
+            } else {
+                let zero=eqb(c,regs[x],0)
+                if op==3 { target=choose(c,zero,rhs,target) }
+                if op==4 { target=choose(c,zero,target,rhs) }
+            }
+            np=choose(c,enabled,target,np)
+        }
+        regs=nr;pc=np
+    }
+    return [regs[0],eqb(c,pc,len(program))]
+}
+let features=["t0","t1","t2","t3","t4","t5","t6","live","token_mode"]
+for i in 0..4 { push(features,format("fs_data{}",i));push(features,format("fs_present{}",i)) }
+let g=toolnet.new_graph(7,features,[])
+let c=g.c;let mode=eqb(c,tok_feat(g,"token_mode"),1)
+let ts:list[int]=[]
+for i in 0..6 { push(ts,choose(c,mode,tok_feat(g,format("t{}",i+1)),tok_feat(g,format("t{}",i)))) }
+let phase=w_lin(c,[(mode,1),(andb(c,[eqb(c,tok_feat(g,"token_mode"),0),eqb(c,tok_feat(g,"t6"),3)],[]),1)],0)
+let a=w_lin(c,[(ts[2],1)],-23);let b=w_lin(c,[(ts[4],1)],-23)
+let add=eqb(c,ts[3],15);let sub=eqb(c,ts[3],85);let mul=eqb(c,ts[3],86)
+let minimum=eqb(c,ts[3],87);let maximum=eqb(c,ts[3],88)
+let ge=geb(c,w_lin(c,[(a,1),(b,-1)],0),0)
+let calc=w_lin(c,[(gate_by(c,w_lin(c,[(a,1),(b,1)],0),add),1),
+    (gate_by(c,w_lin(c,[(a,1),(b,-1)],0),sub),1),(gate_by(c,w_mul(c,a,b),mul),1)],0)
+let list_result=w_lin(c,[(gate_by(c,choose(c,ge,b,a),minimum),1),
+    (gate_by(c,choose(c,ge,a,b),maximum),1)],0)
+let write=eqb(c,ts[3],89);let read=eqb(c,ts[3],90);let delete=eqb(c,ts[3],91)
+let sum_program=vm(c,a,[[0,1,-1],[1,0,1],[2,1,5],[4,1,5]])
+let fib_program=vm(c,a,[[0,1,-1],[0,2,5],[3,1,12],[0,3,2],[1,2,0],[0,0,3],[2,1,5],[4,1,7]])
+let vs=andb(c,[eqb(c,ts[3],92),geb(c,a,1),leb(c,a,7),eqb(c,b,0),sum_program[1]],[])
+let vf=andb(c,[eqb(c,ts[3],93),geb(c,a,1),leb(c,a,8),eqb(c,b,0),fib_program[1]],[])
+let stored=w_lin(c,[],0);let exists=w_lin(c,[],0)
+for i in 0..4 {
+    stored=w_lin(c,[(stored,1),(gate_by(c,tok_feat(g,format("fs_data{}",i)),eqb(c,a,i)),1)],0)
+    exists=w_lin(c,[(exists,1),(andb(c,[eqb(c,a,i),eqb(c,tok_feat(g,format("fs_present{}",i)),1)],[]),1)],0)
+}
+let fw=andb(c,[write,leb(c,b,3)],[])
+let fr=andb(c,[read,exists,eqb(c,b,0)],[])
+let fd=andb(c,[delete,exists,eqb(c,b,0)],[])
+let s=w_lin(c,[(calc,1),(list_result,1),(gate_by(c,b,fw),1),(gate_by(c,stored,fr),1),
+    (gate_by(c,sum_program[0],vs),1),(gate_by(c,fib_program[0],vf),1)],0)
+let op=w_lin(c,[(add,1),(sub,1),(mul,1),(minimum,1),(maximum,1),(fw,1),(fr,1),(fd,1),(vs,1),(vf,1)],0)
+let book=w_lin(c,[(eqb(c,ts[1],12),1),(eqb(c,ts[1],13),1),(eqb(c,ts[1],14),1)],0)
+let valid=andb(c,[eqb(c,tok_feat(g,"live"),1),phase,eqb(c,ts[0],0),book,op,eqb(c,ts[5],16),
+    geb(c,a,0),leb(c,a,30),geb(c,b,0),leb(c,b,30),geb(c,s,0),leb(c,s,30)],[])
+for i in 0..4 {
+    let writing=andb(c,[valid,fw,eqb(c,b,i)],[])
+    let deleting=andb(c,[valid,fd,eqb(c,a,i)],[])
+    toolnet.name(g,format("next_fs_data{}",i),choose(c,writing,a,choose(c,deleting,w_lin(c,[],0),tok_feat(g,format("fs_data{}",i)))))
+    toolnet.name(g,format("next_fs_present{}",i),choose(c,writing,w_lin(c,[],1),choose(c,deleting,w_lin(c,[],0),tok_feat(g,format("fs_present{}",i)))))
+}
+toolnet.name(g,"vm_sum_halted",sum_program[1]);toolnet.name(g,"vm_fib_halted",fib_program[1])
+toolnet.name(g,"valid",valid);toolnet.name(g,"sum",gate_by(c,s,valid))
+toolnet.name(g,"calc_valid",andb(c,[valid,w_lin(c,[(add,1),(sub,1),(mul,1)],0)],[]))
+toolnet.name(g,"sort_valid",andb(c,[valid,w_lin(c,[(minimum,1),(maximum,1)],0)],[]))
+for j in 0..31 { toolnet.name(g,format("y{}",j),andb(c,[valid,eqb(c,s,j)],[])) }
+toolnet.name(g,"token",gate_by(c,w_lin(c,[(s,1)],23),valid))
+let z=w_lin(c,[],0)
+toolnet.export(toolnet.built(g,"actor_multi_skill",7,0,0,[z,z,z,z,z,z,z],z,z),args()[0])
