@@ -5,6 +5,11 @@ generated all 64 dependent two-call chains correctly in both delivery modes,
 including exact calls, arguments, publications and stopping. Sharing performed
 better on sibling calls and on the aggregate held-out suite in this seed.
 
+The [frozen longer-chain follow-up](actor_long_chains.md) tests these same
+checkpoints at 4, 8 and 16 calls. Neither generalizes successfully to that
+untrained request extension; the curriculum and context-length limitations
+are documented separately there.
+
 This is a matched, single-seed CPU integer training comparison of the shared
 transition from `shared_actor_transition.md` and the original four-distinct-layer
 actor architecture. Both are trained afresh. The control is the original
