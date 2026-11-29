@@ -6,6 +6,16 @@ iterations against wider, single-pass triadic FFNs. It is a small training
 experiment in the NumPy integer reference, not a modification to the native,
 Metal, browser, or M5c decoder.
 
+Across three seeds, looping trained successfully with the same 21,600 parameters,
+but the outcome was task-dependent. The wider controls had lower text loss in
+every paired seed: means 1.751 nats versus 1.775 for two loops and 1.770 for four
+loops (current: 1.762). Two loops had the best mean Boolean accuracy, 60.68%
+versus the current model's 50%, but with a 9.25-point sample standard deviation.
+Four loops averaged 55.47%; wider controls averaged 54.95% and 55.73%. None of
+these means exceeds the 67.19% root-operator shortcut. This supports a working
+integer recurrence and a possible task-specific learning benefit, not reliable
+Boolean evaluation or a general quality advantage over widening.
+
 ## What repeats
 
 Let `base(h)` be the existing integer FFN's **complete residual update**, including
@@ -64,11 +74,13 @@ Looping keeps parameter count fixed but adds activation tapes. Widening adds
 parameters and optimizer state. The report includes measured training time,
 forward latency and process peak RSS as separate quantities.
 
-Every condition trains from scratch for the same updates and sees identical
+Every condition trains all model weights end to end from scratch for the same
+number of updates and sees identical
 training batches for its seed. Seeds are 0, 1 and 2. Runs execute serially in
 separate CPU processes; their order rotates across seeds. No best checkpoint or
 best seed is selected. These runs used an Apple M4 Pro CPU. Timing is local wall
-time on a shared machine, not an exclusive-machine hardware benchmark. RSS includes Python, NumPy, datasets,
+time on a shared machine, not an exclusive-machine hardware benchmark. Timings
+measure the NumPy integer reference, not compiled Tern kernels. RSS includes Python, NumPy, datasets,
 evaluation and allocator high-water marks. `optimizer_state_array_bytes` in the
 raw JSON includes **both parameters and optimizer/checkpoint arrays**, excludes
 activation tapes and Python overhead, and is not packed-weight storage. Parameter
@@ -99,7 +111,16 @@ accumulators. It does not load Torch, MLX, or a GPU backend.
   positions. Batches use a fixed length of 72, padding after the prompt with
   masked targets; causal attention prevents padding from influencing the answer.
   Splits are disjoint by complete prompt, not by expression template. Each depth
-  is label-balanced. This is a composition probe, not a tool-use benchmark.
+  is label-balanced. Accuracy uses the unconstrained argmax over all 256 bytes;
+  always answering `0` scores 50%. Depth 4 also moves the answer to a later
+  position than any supervised training answer, so this tests joint depth and
+  length extrapolation, not depth alone. This is a composition probe, not a
+  tool-use benchmark.
+
+The report also fits a post-run diagnostic baseline using only the root operator
+and training-label counts. It ignores variable values and nested subexpressions.
+This reveals how much accuracy a structural shortcut can achieve; above-50%
+accuracy alone is not evidence that a model learned the evaluation algorithm.
 
 The same hyperparameters are used across variants: default integer SRM, learning
 rate 8,589,935 in Q32 (about 0.002), 20 warmup updates, and the reference learning
@@ -139,6 +160,10 @@ SwiGLU, code gating and LoRA configurations. It guards the extraction of the FFN
 methods from the original trainer. The recurrence tests compare an explicit
 unroll and reverse traversal, check summed shared gradients, and independently
 parse the Boolean labels.
+
+Recorded CPU checks: **38 passed** across the 12 new recurrence/parity checks,
+the existing Tern interpreter comparison, `tests/test_bilinear.py`, and
+`tests/test_hybrid_latent_bwd.py`. No GPU tests were run for this experiment.
 
 ## Results
 

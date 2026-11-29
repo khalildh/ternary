@@ -2,12 +2,43 @@
 import argparse
 import hashlib
 import json
+import math
 import shutil
 import statistics as stats
+from collections import Counter, defaultdict
 from pathlib import Path
+
+from triadic.looped_ffn import boolean_data, digest
 
 
 VARIANTS = ('current', 'loop2', 'wide2', 'loop4', 'wide4')
+
+
+def boolean_baseline():
+    """Fit a shortcut only on training labels: predict from the root operator."""
+    data = boolean_data()
+    def root(prompt):
+        depth = 0
+        for char in prompt.split(':')[1][:-1]:
+            if char == '(': depth += 1
+            elif char == ')': depth -= 1
+            elif depth == 1 and char in '&|^': return char
+        raise ValueError(prompt)
+    counts = defaultdict(Counter)
+    for prompt, answer, _ in data['train']:
+        counts[root(prompt)][answer] += 1
+    predictions = {op: max(('0', '1'), key=lambda y: counts[op][y]) for op in counts}
+    scores = {}
+    splits = {k: data[k] for k in ('test', 'ood_depth4')}
+    splits.update({f'depth{d}': [r for r in data['test'] if r[2] == d] for d in (1, 2, 3)})
+    for name, rs in splits.items():
+        correct = sum(predictions[root(prompt)] == answer for prompt, answer, _ in rs)
+        # Diagnostic reporting only: probabilities are fitted from training counts.
+        loss = sum(-math.log(counts[root(prompt)][answer]/sum(counts[root(prompt)].values()))
+                   for prompt, answer, _ in rs)
+        scores[name] = dict(correct=correct, targets=len(rs), accuracy=correct/len(rs), nats=loss/len(rs))
+    return dict(training_counts=dict(counts), predictions=predictions, scores=scores,
+                data={n: dict(examples=len(v), sha256=digest(v)) for n, v in data.items()})
 
 
 def pm(values, digits=3):
@@ -74,12 +105,24 @@ def main():
                      for s in protocol['seeds']]
             lines.append(f'| {loop} − {control} | {pm(delta, 5)} | '+', '.join(f'{d:+.5f}' for d in delta)+' |')
         if task == 'boolean':
-            lines += ['', '| Variant | Depth 1 accuracy (%) | Depth 2 | Depth 3 | Unseen depth 4 |',
-                      '| --- | ---: | ---: | ---: | ---: |']
+            baseline = boolean_baseline()
+            assert baseline['data'] == rows[task, 'current', protocol['seeds'][0]]['data']
+            (a.out / 'boolean_baseline.json').write_text(json.dumps(baseline, indent=2)+'\n')
+            lines += ['', 'A post-run diagnostic fits a root-operator-only majority predictor '
+                      'on the training split (ignoring variable values and all subexpressions). '
+                      f"It scores {100*baseline['scores']['test']['accuracy']:.2f}% on the test split "
+                      f"and {100*baseline['scores']['ood_depth4']['accuracy']:.2f}% at depth 4. "
+                      f"Using its training-label frequencies as probabilities gives losses of "
+                      f"{baseline['scores']['test']['nats']:.4f} and {baseline['scores']['ood_depth4']['nats']:.4f} nats, respectively. "
+                      'Thus exceeding the 50% constant-answer baseline alone does not demonstrate '
+                      'Boolean evaluation. This diagnostic does not alter any model or choose a checkpoint.', '']
+            lines += ['', '| Variant | Depth 1 accuracy (%) | Depth 2 | Depth 3 | Unseen depth 4 | Depth 4 loss (nats) |',
+                      '| --- | ---: | ---: | ---: | ---: | ---: |']
             for variant in VARIANTS:
                 rs = [rows[task, variant, s] for s in protocol['seeds']]
                 cells = [pm((100*r['final'][k]['accuracy'] for r in rs), 2)
                          for k in ('depth1', 'depth2', 'depth3', 'ood_depth4')]
+                cells.append(pm(r['final']['ood_depth4']['nats'] for r in rs))
                 lines.append(f'| {variant} | '+' | '.join(cells)+' |')
         lines += ['']
     lines += ['## Parameters and recorded state', '',
