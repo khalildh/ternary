@@ -3,6 +3,9 @@ const {chromium, webkit} = require("playwright");
 const fs = require("fs");
 let browser;
 (async () => {
+  const timeoutMs=Number(process.env.DONOR_TIMEOUT_MS||540000);
+  if(!Number.isSafeInteger(timeoutMs)||timeoutMs<1000||timeoutMs>1800000)
+    throw Error('DONOR_TIMEOUT_MS must be an integer from 1000 to 1800000');
   fs.writeFileSync(process.argv[3], "[]\n");
   const engineName=process.env.BROWSER_ENGINE||'chromium';
   if(!['chromium','webkit'].includes(engineName))throw Error('Unsupported BROWSER_ENGINE');
@@ -48,7 +51,7 @@ let browser;
   await page.screenshot({path:process.argv[3] + ".consent.png", fullPage:true});
   await page.locator("#start").click();
   await page.waitForFunction(() => window.events.some(e => e.type === "result" || e.type === "error"),
-    null, {timeout:540000, polling:1000});
+    null, {timeout:timeoutMs, polling:1000});
   const events = await page.evaluate(() => window.events);
   fs.writeFileSync(process.argv[3], JSON.stringify(events, null, 2) + "\n");
   await browser.close(); browser = null;
