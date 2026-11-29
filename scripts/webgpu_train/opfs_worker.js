@@ -8,8 +8,8 @@ onmessage=async event=>{
  // Persist a receipt before each large allocation stage. If the browser process
  // disappears, an ordinary catch/onerror handler cannot report the failure.
  let lastCheckpointReceipt=0,checkpointStarted=false;
- const phase=async(stage,text)=>{
-  lastPhase={stage,text,time:new Date().toISOString(),wasmMemoryBytes};
+ const phase=async(stage,text,detail={})=>{
+  lastPhase={stage,text,time:new Date().toISOString(),wasmMemoryBytes,...detail};
   postMessage({type:'phase',...lastPhase});
   if(!event.data.diagnostics)return;
   if(stage==='checkpoint'){if(Date.now()-lastCheckpointReceipt<1000)return;lastCheckpointReceipt=Date.now()}
@@ -37,18 +37,26 @@ onmessage=async event=>{
   if(event.data.trace)say('Browser storage estimate: '+JSON.stringify(storage));
   await phase('downloading','Downloading checkpoint files to browser storage.');
   const stored=new Map();
-  let downloaded=0,reused=0,lastProgress=0;
+  let downloaded=0,reused=0,lastProgress=0,transferBytes=0,lastDownloadReceipt=Date.now();
+  const downloadStarted=Date.now();
   // Each 4 MiB chunk is hashed before use; completed chunks survive interruption.
   for(const [path,url] of manifest.files){
    const f=await dir.getFileHandle('input-'+stored.size,{create:true});
-   const file=await downloadCheckpointFile(f,url,manifest.fileInfo?.[path],{notify:say,progress:(n,cached)=>{
-    downloaded+=n;if(cached)reused+=n;
+   const file=await downloadCheckpointFile(f,url,manifest.fileInfo?.[path],{compression:manifest.chunkCompression,notify:say,progress:(n,cached,detail)=>{
+    downloaded+=n;if(cached)reused+=n;transferBytes+=detail?.transferBytes||0;
+    const progress={type:'download-progress',verifiedBytes:downloaded,totalBytes:manifest.inputBytes,reusedBytes:reused,transferBytes};
+    postMessage(progress);
+    if(Date.now()-lastDownloadReceipt>=5000||downloaded===manifest.inputBytes){
+     lastDownloadReceipt=Date.now();
+     void phase('downloading','Verified '+Math.round(downloaded/1048576)+' MiB of '+Math.round(manifest.inputBytes/1048576)+' MiB ('+Math.round(reused/1048576)+' MiB reused).',{download:progress});
+    }
     if(downloaded-lastProgress>=32*1048576||downloaded===manifest.inputBytes){
      say('Verified '+Math.round(downloaded/1048576)+' MiB of '+Math.round(manifest.inputBytes/1048576)+' MiB ('+Math.round(reused/1048576)+' MiB reused).');lastProgress=downloaded;
     }
    }});
    stored.set(path,file);
   }
+  const downloadStats={verifiedBytes:downloaded,reusedBytes:reused,transferBytes,seconds:(Date.now()-downloadStarted)/1000};
   say('Checkpoint staged in browser storage ('+stored.size+' files).');
   if(event.data.trace)say('Browser storage after staging: '+JSON.stringify(await navigator.storage.estimate()));
   await phase('wasm-init','Download complete. Initializing the WebAssembly trainer.');
@@ -98,7 +106,7 @@ onmessage=async event=>{
   result={ok:different.length===0&&(trainingLaunches>0||trainingMatmuls>0),code:resultRun.code,secs:resultRun.ms/1000,
    trainingLaunches,trainingMatmuls,subgroups:resultRun.gpu.subgroups,
    parity:{same,total:Object.keys(manifest.ref).length,different,method:'size-and-chunk-sha256'},
-   wasmMemoryBytes,stats:resultRun.stats,trainerReleasedBeforeVerification:true,out:lines.join('\n')};
+   wasmMemoryBytes,stats:resultRun.stats,download:downloadStats,trainerReleasedBeforeVerification:true,out:lines.join('\n')};
  }catch(e){result={ok:false,error:String(e),download:e.download,out:lines.join('\n'),wasmMemoryBytes};say(result.error)}
  finally{
   for(const h of opened){try{h.close()}catch(e){}}

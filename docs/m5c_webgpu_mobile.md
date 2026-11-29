@@ -696,3 +696,42 @@ Chrome also matches all 435 files with this assembly path (29.359 seconds in the
 trainer, 1,852 GPU products). A separate native one-shot regression checks deferred
 copy descriptors against direct checkpoint saving, and a bounded-storage test
 covers partial writes, range errors, metadata relocation and handle cleanup.
+
+
+## Download progress budgets and compressed chunks
+
+The next physical-phone attempt stopped at 716 MiB with `timedOut: true` and
+`retainedInputs: true`, before training. The page's fixed ten-minute timer covered
+both downloading and training, so it terminated a transfer still making progress.
+Zero reused bytes meant this run was fetching the full checkpoint again.
+
+Downloads now have a five-minute **no verified progress** budget, refreshed after
+each successfully checked chunk; they have no ten-minute total limit. The separate
+ten-minute training/verification budget starts after download. Timeout receipts
+include the phase and byte counters. Progress receipts arrive during downloading,
+and human visits to `/opfs_check.html` use the resumable phone UI (`?auto` retains
+the automated harness). Existing raw cached chunks keep their names and hashes.
+
+The server serves each original 4 MiB chunk as a complete URL resource with
+standard HTTP `Content-Encoding: gzip`. The browser networking stack decompresses
+it; JavaScript verifies the original length and SHA-256, then stores the
+original bytes. Existing manifests without compression retain the raw range path.
+The full checkpoint is 1,064,117,892 bytes; gzip level 1 chunks total 468,804,259
+bytes, a 55.94% payload reduction. This is a byte count, not a promise of a
+particular phone download speed. Chunk URLs avoid combining HTTP byte ranges
+with content coding. Raw cache identities and index order are unchanged.
+
+Application-level decompression and an extra download worker were evaluated and
+rejected because their full-run WebKit memory peaks were higher. The selected
+implementation keeps the existing OPFS downloader and browser-native response
+buffering. There is no application gzip decoder or additional worker boundary.
+
+The selected HTTP-gzip implementation matched **435/435** reference files after
+1,852 GPU products (32.171 seconds in the trainer). The comparison baseline also
+matched all files (32.290 seconds). Sampled WebContent peak was 1,728 MiB versus
+1,841 MiB for that baseline run. Earlier baseline measurements were lower, so
+these single-run figures do not establish an iPhone memory guarantee. Local gzip
+staging took 19.142 seconds; the intended network benefit is fewer transferred
+bytes, not faster localhost staging. See
+[the evidence](verification/m5c_download_progress_20261129.json). Physical-phone
+completion remains pending.

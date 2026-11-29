@@ -15,7 +15,7 @@ const {webcrypto}=require('node:crypto');
   fetch:async(url,opts)=>{const [a,b]=opts.headers.Range.slice(6).split('-').map(Number);calls.push(a);
    if(failing&&a===4096)throw TypeError('Load failed');
    const bytes=data.slice(a,b+1);if(corruptOnce){bytes[0]^=1;corruptOnce=false}
-   return{status:206,headers:{get:()=>`bytes ${a}-${b}/${data.length}`},arrayBuffer:async()=>bytes.buffer};}};
+   return new Response(bytes,{status:206,headers:{'Content-Range':`bytes ${a}-${b}/${data.length}`}});}};
  vm.createContext(c);vm.runInContext(fs.readFileSync(__dirname+'/downloads.js','utf8'),c);
  await assert.rejects(c.downloadCheckpointFile(file,'weights.npy',spec,{retryMs:0,attempts:3}),e=>e.download.offset===4096&&e.download.attempts===3);
  assert.deepEqual(calls,[0,4096,4096,4096]);assert.equal(closed,1);assert.equal(disk.length,4096);
