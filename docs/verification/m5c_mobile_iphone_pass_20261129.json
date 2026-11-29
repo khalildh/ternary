@@ -1,0 +1,73 @@
+{
+  "date": "2026-11-29",
+  "scope": "Physical user iPhone full M5c one-update, 313-token GPU training and exact saved-checkpoint qualification. Does not establish a phone campaign donation.",
+  "receipt_id": "8d4d36e8adc24e9994aeaf12e35bfa1c",
+  "receipt_sha256": "bf2376ef6785cc7761396a3898d46d41e070650149660a6e0d031c7638251697",
+  "build": {
+    "pr": 475,
+    "source_commit": "11950a9ad3ec3835a30b4279bbd933ef9d92bbf2",
+    "merge_commit": "9136b14c8c32d42300f8793228dd4d6d7e850e0f",
+    "origin": "https://resolutions-creation-auditor-theory.trycloudflare.com",
+    "assets": {
+      "hybrid_int_train.js": {
+        "bytes": 100823,
+        "sha256": "c5b089d9e7ec6b313ba37e7f96b744eb870dc18893439928af25d5af5c18227b"
+      },
+      "hybrid_int_train.wasm": {
+        "bytes": 17504383,
+        "sha256": "4c226ae5eb6c584aaa6d484eba1e2958888c39c9515936998b73b0140fccaf69"
+      }
+    },
+    "manifest_preserved_exactly": true,
+    "phone_verified": true,
+    "verified_at_unix": 1795933756.229901
+  },
+  "result": {
+    "userAgent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.6.1 Mobile/15E148 Safari/604.1",
+    "ok": true,
+    "code": 0,
+    "secs": 27.469820000000002,
+    "trainingLaunches": 0,
+    "trainingMatmuls": 1852,
+    "subgroups": "none",
+    "parity": {
+      "same": 435,
+      "total": 435,
+      "different": [],
+      "method": "size-and-chunk-sha256"
+    },
+    "wasmMemoryBytes": 944701440,
+    "stats": {
+      "launches": 0,
+      "up": 0,
+      "down": 0,
+      "readback_peak_bytes": 0,
+      "readback_waves": 0,
+      "memory_flushes": 0,
+      "device_working_peak_bytes": 0,
+      "matmuls": 1852,
+      "phase": "training"
+    },
+    "download": {
+      "verifiedBytes": 1064117892,
+      "reusedBytes": 0,
+      "transferBytes": 468804259,
+      "seconds": 441.002
+    },
+    "trainerReleasedBeforeVerification": true,
+    "out": "two-level head: 246 groups of 729 tokens (/state/groups.npy)\nRoPE: YaRN for 8192 positions of a model trained on 1024\nqueries: quantized per head vector, levels -4..4\nattention: 60 of 96 heads local (windows [512]), sinks 1\nallocating training context\nallocating backward buffers\nloading parameters E\nembedding master and unchanged momentum: streamed checkpoint storage\nloading parameters 0.qkv\nloading parameters 0.o\nloading parameters 0.xy\nloading parameters 0.C\nloading parameters 1.qkv\nloading parameters 1.o\nloading parameters 1.xy\nloading parameters 1.C\nloading parameters 2.qkv\nloading parameters 2.o\nloading parameters 2.xy\nloading parameters 2.C\nloading parameters 3.qkv\nloading parameters 3.o\nloading parameters 3.xy\nloading parameters 3.C\nloading parameters 4.qkv\nloading parameters 4.o\nloading parameters 4.xy\nloading parameters 4.C\nloading parameters 5.qkv\nloading parameters 5.o\nloading parameters 5.xy\nloading parameters 5.C\nloading parameters 6.qkv\nloading parameters 6.o\nloading parameters 6.xy\nloading parameters 6.C\nloading parameters 7.qkv\nloading parameters 7.o\nloading parameters 7.xy\nloading parameters 7.C\nloading parameters 8.qkv\nloading parameters 8.o\nloading parameters 8.xy\nloading parameters 8.C\nloading parameters 9.qkv\nloading parameters 9.o\nloading parameters 9.xy\nloading parameters 9.C\nloading parameters 10.qkv\nloading parameters 10.o\nloading parameters 10.xy\nloading parameters 10.C\nloading parameters 11.qkv\nloading parameters 11.o\nloading parameters 11.xy\nloading parameters 11.C\nloading parameters proj\nloading parameters grp\nfine-tuning /state (cfg <ints [179334, 768, 12, 8, ...] len 12>), its optimizer state\netrit: the trit update's state of /state (step 328302)\netrit: E ternary (96798474 of 137728512 nonzero), trit update egamma=0.000125 etau=0.05 efrac=5 elr=0: eta 328 gamma 8 (Q16) frac 5, row scales frozen\nhybrid (integer): 1 steps x 313 tokens, warmup 0, lr 67109 (Q32), wsd (decay over the last 0 steps), gain decay off, checkpoints every 1 steps, cpu\nloss masks: train /job/train.mask.bin, valid /job/valid.mask.bin\npaged forward layer 1/12\npaged forward layer 2/12\npaged forward layer 3/12\npaged forward layer 4/12\npaged forward layer 5/12\npaged forward layer 6/12\npaged forward layer 7/12\npaged forward layer 8/12\npaged forward layer 9/12\npaged forward layer 10/12\npaged forward layer 11/12\npaged forward layer 12/12\nembedding gradient: 5863 of 179334 vocabulary rows stored (plus one zero row)\npaged backward layer 12/12\npaged backward layer 11/12\npaged backward layer 10/12\npaged backward layer 9/12\npaged backward layer 8/12\npaged backward layer 7/12\npaged backward layer 6/12\npaged backward layer 5/12\npaged backward layer 4/12\npaged backward layer 3/12\npaged backward layer 2/12\npaged backward layer 1/12\npaged update matrix 0.qkv\npaged update matrix 0.o\npaged update matrix 0.xy\npaged update matrix 0.C\npaged update matrix 1.qkv\npaged update matrix 1.o\npaged update matrix 1.xy\npaged update matrix 1.C\npaged update matrix 2.qkv\npaged update matrix 2.o\npaged update matrix 2.xy\npaged update matrix 2.C\npaged update matrix 3.qkv\npaged update matrix 3.o\npaged update matrix 3.xy\npaged update matrix 3.C\npaged update matrix 4.qkv\npaged update matrix 4.o\npaged update matrix 4.xy\npaged update matrix 4.C\npaged update matrix 5.qkv\npaged update matrix 5.o\npaged update matrix 5.xy\npaged update matrix 5.C\npaged update matrix 6.qkv\npaged update matrix 6.o\npaged update matrix 6.xy\npaged update matrix 6.C\npaged update matrix 7.qkv\npaged update matrix 7.o\npaged update matrix 7.xy\npaged update matrix 7.C\npaged update matrix 8.qkv\npaged update matrix 8.o\npaged update matrix 8.xy\npaged update matrix 8.C\npaged update matrix 9.qkv\npaged update matrix 9.o\npaged update matrix 9.xy\npaged update matrix 9.C\npaged update matrix 10.qkv\npaged update matrix 10.o\npaged update matrix 10.xy\npaged update matrix 10.C\npaged update matrix 11.qkv\npaged update matrix 11.o\npaged update matrix 11.xy\npaged update matrix 11.C\npaged update matrix proj\npaged update matrix grp\nstep 1 | train 3.250449209502249 | 22s | 15 tok/s | gmul 5100 | sat 21 0 0\npaged forward layer 1/12\npaged forward layer 2/12\npaged forward layer 3/12\npaged forward layer 4/12\npaged forward layer 5/12\npaged forward layer 6/12\npaged forward layer 7/12\npaged forward layer 8/12\npaged forward layer 9/12\npaged forward layer 10/12\npaged forward layer 11/12\npaged forward layer 12/12\nval 1 | tokens 313 | 2.0461861746651784 | 21.56122s",
+    "run": "tern-mobile-qualification-87548ce4-648e-48d0-825b-3f9514e5bb08",
+    "lastPhase": {
+      "stage": "verifying",
+      "text": "Trainer released. Comparing saved checkpoint files.",
+      "time": "2026-11-29T06:46:04.160Z",
+      "wasmMemoryBytes": 944701440
+    }
+  },
+  "limitations": [
+    "One physical iPhone run; not all iOS hardware or browser versions.",
+    "Wasm heap size is not measured total browser memory.",
+    "Protected actor and tool circuits are preserved; this trainer does not execute them during the update.",
+    "Phone HTTPS donation, native replay and promotion remain separate qualification steps."
+  ]
+}

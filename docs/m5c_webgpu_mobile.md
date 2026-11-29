@@ -808,3 +808,25 @@ trained 12% faster in this single paired comparison. Both performed 9,720 GPU
 products. Physical iPhone completion is still required.
 
 [Evidence](verification/m5c_mobile_wasm_split_20261129.json).
+
+### Physical iPhone completion
+
+The physical iPhone completed the smaller-function build on November 29. The
+server received a successful result for run
+`tern-mobile-qualification-87548ce4-648e-48d0-825b-3f9514e5bb08`:
+
+- Full 12-layer model, one 313-token update, followed by validation and saving.
+- 1,852 GPU matrix multiplications; trainer returned zero in 27.470 seconds.
+- All 435 saved weight and optimizer files matched the native reference by size
+  and chunk SHA-256, with no differing files.
+- Training loss 3.250449209502249; validation loss 2.0461861746651784.
+- The initial download transferred 468,804,259 compressed bytes in 441.002 seconds.
+
+This supersedes the earlier interrupted phone attempts for this build. It proves
+one full phone training/checkpoint run, not a sustained campaign or general iOS
+compatibility. The compiled actor/tool circuits are preserved in the model
+package; training does not execute those circuits. The WebAssembly heap was
+944,701,440 bytes; total phone process memory was not measured. Public donation,
+native replay, the held-out gate and recovery are qualified separately.
+
+[Physical-phone receipt and build pins](verification/m5c_mobile_iphone_pass_20261129.json).
