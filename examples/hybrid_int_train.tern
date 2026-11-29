@@ -673,7 +673,13 @@ fn save_state(c: HM.Cfg, X: HM.Ctx, P: HM.Params, dir) {
     for i in 0..len(P.mats) {
         let m = P.mats[i]
         let p = dir + "/" + mat_name(c, i)
-        if HM.is_frozen(m) {
+        if HM.page_has(i) {
+            if HM.PAGE_SRC[i] != p {
+                copy_file(HM.PAGE_SRC[i] + ".npy", p + ".npy")
+                copy_file(HM.PAGE_SRC[i] + ".m.npy", p + ".m.npy")
+            }
+            HM.PAGE_SRC[i] = p
+        } else if HM.is_frozen(m) {
             save_frozen(i, p)
         } else if i == 0 & shape(m.P)[0] == 0 & len(STREAM_E) > 0 {
             save_streamed_trit(m.W, p + ".npy")
@@ -937,6 +943,7 @@ fn save_lora(c: HM.Cfg, dir) {
 fn load_params(c: HM.Cfg, dir, seed, opt: logic) -> HM.Params {
     let mats = []
     let gains = []
+    if HM.page_mode() { HM.page_init(HM.n_mats(c)) }
     while len(FSRC) > 0 {
         let a = pop(FSRC)
         let b = pop(FSRM)
@@ -961,6 +968,13 @@ fn load_params(c: HM.Cfg, dir, seed, opt: logic) -> HM.Params {
         if c.GT > 0 & i >= HM.nbase(c) & -file_exists(p + ".npy") {   # an ungated model: zero gates (exactly it)
             if i == HM.nbase(c) { print(format("{}: no output gates, zero gates (the ungated model exactly)", dir)) }
             push(mats, HM.init_gate(c, i - HM.nbase(c), seed))
+            continue
+        }
+        if HM.page_mode() & i > 0 {
+            assert(opt & FROZEN[0] == 0, "paged training requires a complete optimizer checkpoint")
+            let m = HM.page_empty(load_tensor(p + ".e.npy", "int64", 1), HM.rseed(seed, mat_k(c, i)))
+            HM.PAGE_SRC[i] = p
+            push(mats, HM.mat_with(m, load_rule(p, HM.rseed(seed, mat_k(c, i)))))
             continue
         }
         if FROZEN[0] == 1 {                           # (the frozen base of a LoRA run)
@@ -2591,6 +2605,16 @@ fn parent_dir(p) {
 }
 
 fn train(run) {
+    if env("TERN_H2_PAGED") == "1" {
+        HM.PAGE_ON[0] = 1
+        assert(-GPU & ETRIT & env("TERN_H2_COMPACT_GRAD") == "1" & env("TERN_H2_STREAM_E") == "1" &
+               env("TERN_H2_LOW_MEMORY") == "1", "paged training requires portable compact streamed-trit mode")
+        assert(TEACHER == "" & TCACHE == "" & MIXED == 0 & opt("lora", "0") == "0" & opt("freeze", "0") == "0" &
+               opt("ttrit", "0") == "0", "paged training currently supports the gathered trit-E transformer update")
+        Files.make_dir(run)
+        HM.PAGE_DIR[0] = run + "/pages"
+        Files.make_dir(HM.PAGE_DIR[0])
+    }
     let resume = opt("resume", "1") == "1"
     let branch = opt("branch", "")
     if branch != "" & file_exists(branch + "/crash.json") {
@@ -3253,6 +3277,12 @@ fn train(run) {
                  ", \"note\": \"not a checkpoint: never resume_NNNNN / step_NNNNN, never in resume.npy, and branch= refuses it; from=, eval and the chat harness load it for exploration\"" +
                  ", \"complete\": "
         write_file(run + "/crash.json", js + "false}}\n")
+        if HM.page_mode() {
+            # Error handling must not materialize a second full checkpoint in
+            # browser MEMFS after the bounded computation has already failed.
+            print(format("crash: report {}; paged state dump omitted", run + "/crash.json"))
+            return ()
+        }
         Files.make_dir(dump)
         write_file(dump + "/crash.json", js + "false}}\n")
         save_state(c, X, P, dump)

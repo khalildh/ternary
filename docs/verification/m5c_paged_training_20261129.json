@@ -1,0 +1,86 @@
+{
+  "date": "2026-11-29",
+  "configuration": {
+    "model": "full M5c",
+    "browser": "Mac Chrome WebGPU",
+    "sequence": 313,
+    "steps": 1,
+    "gcHeapMiB": 768,
+    "threads": 1,
+    "compactGradient": true,
+    "streamEmbedding": true,
+    "pagedTraining": true,
+    "originalNativeReferenceUnchanged": true
+  },
+  "baselinePR466": {
+    "ok": true,
+    "secs": 29.69162999987602,
+    "trainingMatmuls": 1780,
+    "parity": {
+      "same": 435,
+      "total": 435,
+      "different": [],
+      "method": "size-and-chunk-sha256"
+    },
+    "wasmMemoryBytes": 2020933632,
+    "rendererPeakBytes": 2339934864
+  },
+  "candidate": {
+    "ok": true,
+    "secs": 36.76967999982834,
+    "trainingMatmuls": 1852,
+    "parity": {
+      "same": 435,
+      "total": 435,
+      "different": [],
+      "method": "size-and-chunk-sha256"
+    },
+    "wasmMemoryBytes": 944570368,
+    "matmulDevicePeakBytes": 37206816,
+    "rendererPeakBytes": 1365659488,
+    "trainLoss": 3.250449209502249,
+    "validationLoss": 2.0461861746651784,
+    "gmul": 5100,
+    "saturation": [
+      21,
+      0,
+      0
+    ]
+  },
+  "scratch": {
+    "slots": 150,
+    "bytes": 716397312,
+    "backing": "disjoint bounded slices of one OPFS SyncAccessHandle"
+  },
+  "allocationFailureBeforeBestFit": {
+    "heapMiB": 768,
+    "completedMatmuls": 648,
+    "lastLiveKiB": 692467,
+    "freeKiB": 75872,
+    "largestFreeKiB": 12400,
+    "requestKiB": 15664
+  },
+  "measurement": "250 ms macOS proc_pid_rusage ri_phys_footprint samples of the largest test-owned renderer; excludes separate browser/GPU processes. Single desktop runs, not a phone memory limit.",
+  "limitations": [
+    "Physical iPhone completion pending.",
+    "Native Safari was in use playing video; no new Safari qualification.",
+    "Paged mode currently requires portable gathered-head training, trit E, compact gradients and streamed embedding.",
+    "Stateful latent hooks require replay support; experts, mixed objectives, teacher/cache, adapters and freezing are not supported in this opt-in mode.",
+    "Compiled actor/skill circuits are not executed inside this numerical training forward pass.",
+    "Mobile public donation/replay/promotion qualification remains required after phone numerical parity."
+  ],
+  "hashes": {
+    "hybrid_int_train.wasm": "5168f7a556b7a246849b21e90b8e12f2301d3cda3952b684cc8efee8eec42780",
+    "hybrid_int_train.js": "d52c8cca9bd688b438a7c6226acc124a4481245ebe30be4a2b5549f87c6fc1de"
+  },
+  "validation": {
+    "pytestPassed": 41,
+    "pytest": "tests/test_gc.py tests/test_hybrid_low_memory.py tests/test_webgpu_paging.py; tests/test_wasm.py::test_gc_stress[32] (Asyncify, no pthreads)",
+    "nodePassed": [
+      "test_output_slices.js",
+      "test_buffer_lifetimes.js"
+    ],
+    "nativeCheckpointParity": "three steps and stop/resume, every checkpoint file byte-identical",
+    "fullPreMergeSuite": "not run, per user instruction"
+  }
+}

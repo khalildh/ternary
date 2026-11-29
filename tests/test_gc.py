@@ -250,6 +250,17 @@ def test_slot_lookup_is_exact():
         assert all((x * recip) >> 32 == x // size for x in range(page)), size
 
 
+def test_fragmented_large_workspaces(tmp_path):
+    source = Path(__file__).with_name("gc_fragmented_pages.c")
+    exe = tmp_path / "gc_fragmented_pages"
+    subprocess.run(target.cc("-O2", "-o", str(exe), str(source), "-pthread", *target.LINK_FLAGS),
+                   capture_output=True, text=True, check=True)
+    result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30,
+                            env=dict(os.environ, TERN_GC_STATS="0"))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "bounded fragmented workspaces fit\n"
+
+
 GROWTH = """
     let keep = []
     let i = 0

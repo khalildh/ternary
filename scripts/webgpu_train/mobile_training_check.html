@@ -2,7 +2,7 @@
 <title>M5c phone training test</title>
 <style>body{font:17px/1.5 system-ui;max-width:700px;margin:20px auto;padding:20px;background:#10141c;color:#eef2fa}button{font:inherit;padding:12px;margin:8px 8px 8px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere}#status{font-weight:600}</style>
 <h1>Test the full M5c model</h1>
-<p>This experimental test downloads about 1.1 GB and needs about 2.4 GB of browser storage. It runs one training step, then checks all 435 saved weight and optimizer files against the Mac's reference.</p>
+<p>This experimental test downloads about 1.1 GB and uses additional browser storage while training. Available space is checked before starting. It runs one training step, then checks all 435 saved weight and optimizer files against the Mac's reference.</p>
 <p>Matrix multiplications run on your GPU; other calculations run in WebAssembly. This tests the complete transformer with the existing training example. It does not run the compiled actors or tools during training.</p>
 <p>Keep this page open. Your phone may become warm, or Safari may close the page if memory runs out. This test does not submit an update to the public training campaign.</p>
 <p>Starting sends your browser version, progress stages and test results to the temporary development server. Model files stay in browser-private storage and are removed after a successful run. Verified downloads are kept after interruptions so you can resume; Stop and clear removes them.</p>
