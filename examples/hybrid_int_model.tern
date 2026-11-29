@@ -635,6 +635,14 @@ let PAGE_DIR = [""]
 let PAGE_SRC: list[str] = []
 let PAGE_SQ: list[tensor[int128, 1]] = []
 fn page_mode() -> logic { return PAGE_ON[0] == 1 }
+let PAGE_EG: list[tensor[int32, 2]] = []
+let PAGE_EG_ROWS = 256
+fn page_step_done(P: Params) {
+    while len(PAGE_EG) > 0 { let old = pop(PAGE_EG) }
+    # One placeholder row retains the streamed trainable representation;
+    # zero rows are reserved for the frozen-matrix checkpoint path.
+    P.mats[0] = Mat { G: zeros("int32", [1, shape(P.mats[0].W)[1]]), gmap: zeros("int64", [0]), ..P.mats[0] }
+}
 fn page_init(n) {
     while len(PAGE_SRC) > 0 { let a = pop(PAGE_SRC) }
     while len(PAGE_SQ) > 0 { let a = pop(PAGE_SQ) }
@@ -2947,7 +2955,7 @@ fn head_dw(X: Ctx, E: Mat, st: H2Step, seed, ctr) {
             let zs = where(ge(s, 0), shl(clamp(z, -1125899906842624, 1125899906842624), max(s, 0)), rshr(z, max(-s, 0)))
             let out = cast(clampc(rdiv127(zs), HI32, 2), "int32")
             let ids = members()[st.gs[k]]
-            for j in 0..S { assign(E.G[gradient_row(E, ids[j])], out[j]) }
+            for j in 0..S { assign(gradient_at(E, gradient_row(E, ids[j])), out[j]) }
         }
         return ()
     }
@@ -3616,7 +3624,23 @@ fn compact_gradient(E: Mat, st: H2Step, tok: tensor[int64, 1]) -> Mat {
     }
     for id in 0..V { if marks[id] == 0 { map[id] = n } }
     print(format("embedding gradient: {} of {} vocabulary rows stored (plus one zero row)", n, V))
+    if page_mode() {
+        while len(PAGE_EG) > 0 { let old = pop(PAGE_EG) }
+        let first = 0
+        while first <= n {
+            push(PAGE_EG, zeros("int32", [min(PAGE_EG_ROWS, n + 1 - first), shape(E.W)[1]]))
+            first = first + PAGE_EG_ROWS
+        }
+        return Mat { G: zeros("int32", [1, shape(E.W)[1]]), gmap: tensor_of(map), ..E }
+    }
     return Mat { G: zeros("int32", [n + 1, shape(E.W)[1]]), gmap: tensor_of(map), ..E }
+}
+fn gradient_at(E: Mat, row) -> tensor[int32, 1] {
+    if page_mode() & len(PAGE_EG) > 0 {
+        let block = fdiv(row, PAGE_EG_ROWS)
+        return PAGE_EG[block][row - block * PAGE_EG_ROWS]
+    }
+    return E.G[row]
 }
 fn gradient_row(E: Mat, id) {
     if len(E.gmap) > 0 { return E.gmap[id] }
@@ -3679,7 +3703,8 @@ fn cpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
                     if tok[j] == id { sum = sum + cast(Bw.DX[j], "int64") }
                 }
                 let row = gradient_row(E, id)
-                assign(E.G[row], satc(cast(E.G[row], "int64") + rshr(sum, 4)))
+                let gradient = gradient_at(E, row)
+                assign(gradient, satc(cast(gradient, "int64") + rshr(sum, 4)))
             }
         }
     } else if fr {
@@ -3768,7 +3793,11 @@ fn clip_s2(X: Ctx, P: Params) -> tensor[int128, 1] {
     let S2 = zeros("int128", [1])
     for i in 0..len(P.mats) {
         if trains(X.cfg, i) {
-            if page_has(i) { S2 = S2 + PAGE_SQ[i] } else { S2 = S2 + floordiv(sumsq(P.mats[i].G), 16777216) }
+            if i == 0 & page_mode() & len(PAGE_EG) > 0 {
+                let total = zeros("int128", [1])
+                for block in PAGE_EG { total = total + sumsq(block) }
+                S2 = S2 + floordiv(total, 16777216)
+            } else if page_has(i) { S2 = S2 + PAGE_SQ[i] } else { S2 = S2 + floordiv(sumsq(P.mats[i].G), 16777216) }
         }
     }
     if trains_gains() {
@@ -4017,7 +4046,9 @@ fn etrit_step(X: Ctx, P: Params, lr, gmul) {
     }
     let W = EPT[0]
     if len(X.H2B) > 0 { X.H2B[0].cur[0] = 0 }         # (E's members-order copies: eperm again)
-    if len(m.gmap) > 0 {
+    if page_mode() & len(PAGE_EG) > 0 {
+        let fl = U.update_indexed_blocks32(W, ETS[0], PAGE_EG, m.gmap, efrac(ETR[1], lr), efrac(ETR[2], lr), gmul)
+    } else if len(m.gmap) > 0 {
         let fl = U.update_indexed32(W, ETS[0], m.G, m.gmap, efrac(ETR[1], lr), efrac(ETR[2], lr), gmul)
     } else if env("TERN_H2_LOW_MEMORY") == "1" {
         let fl = U.update_scaled32(W, ETS[0], m.G, efrac(ETR[1], lr), efrac(ETR[2], lr), gmul)
@@ -4051,7 +4082,8 @@ fn etrit_step(X: Ctx, P: Params, lr, gmul) {
 }
 
 fn indexed_scale_gradient(m: Mat, start, end, gmul) -> tensor[int64, 1] {
-    let g = take(m.G, m.gmap[start..end])
+    let g = zeros("int32", [0, 0])
+    if page_mode() & len(PAGE_EG) > 0 { g = U.gather_indexed32(PAGE_EG, m.gmap[start..end]) } else { g = take(m.G, m.gmap[start..end]) }
     return tsum(rshr(cast(g, "int64") * gmul, 16) * cast(m.W[start..end], "int64"))
 }
 

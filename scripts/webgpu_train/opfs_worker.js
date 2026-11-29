@@ -7,7 +7,7 @@ onmessage=async event=>{
  let result={ok:false},lastPhase;
  // Persist a receipt before each large allocation stage. If the browser process
  // disappears, an ordinary catch/onerror handler cannot report the failure.
- let lastCheckpointReceipt=0;
+ let lastCheckpointReceipt=0,checkpointStarted=false;
  const phase=async(stage,text)=>{
   lastPhase={stage,text,time:new Date().toISOString(),wasmMemoryBytes};
   postMessage({type:'phase',...lastPhase});
@@ -64,8 +64,10 @@ onmessage=async event=>{
     if(m.type==='line'){lines.push(m.text);say(m.text);void phase('trainer',m.text);return}
     if(m.type==='memory'){
      if(m.wasmMemoryBytes)wasmMemoryBytes=m.wasmMemoryBytes;
-     if(m.stage==='checkpoint')void phase('checkpoint','Saving checkpoint: '+m.file.split('/').pop());
-     else if(m.matmuls)void phase('trainer','Completed '+m.matmuls+' GPU matrix multiplications.');
+     if(m.stage==='checkpoint'){
+      checkpointStarted=true;
+      void phase('checkpoint','Saving checkpoint: '+m.file.split('/').pop());
+     } else if(m.matmuls&&!checkpointStarted)void phase('trainer','Completed '+m.matmuls+' GPU matrix multiplications.');
      return;
     }
     trainer.terminate();trainer=null;resolve(m);
@@ -76,6 +78,8 @@ onmessage=async event=>{
     storage:true,directoryName:name,job:{steps:manifest.steps,allowed_files:Object.keys(manifest.ref)}});
   });
   if(resultRun.code!==0)throw Error('Trainer exited with '+resultRun.code+': '+resultRun.lines.slice(-5).join(' | '));
+  await phase('assembling','Trainer released. Assembling checkpoint file copies.');
+  await TernFinishCheckpoint(dir,resultRun);
   const outputName=resultRun.backing;outputNames.push(outputName);
   const outputFile=await dir.getFileHandle(outputName);
   const outputHandle=await outputFile.createSyncAccessHandle();opened.push(outputHandle);

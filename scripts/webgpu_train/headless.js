@@ -1,22 +1,28 @@
 // node scripts/webgpu_train/headless.js URL: open the check page (scripts/webgpu_train/serve.py) in headless Chrome
 // with WebGPU on the machine's GPU (Node's playwright and Google Chrome installed), run it, print the results table.
 // On macOS, Chrome's new headless mode gives WebGPU on Metal with 32-lane subgroups.
-const { chromium } = require("playwright");
+const { chromium, webkit } = require("playwright");
 const fs = require("fs");
 let browser;
 (async () => {
   const url = process.argv[2] || "http://127.0.0.1:8790/";
-  const options = {channel: "chrome", args: ["--enable-unsafe-webgpu", "--headless=new"]};
+  const engineName = process.env.BROWSER_ENGINE || 'chromium';
+  if (!['chromium','webkit'].includes(engineName)) throw Error('Unsupported BROWSER_ENGINE');
+  const engine = engineName === 'webkit' ? webkit : chromium;
+  const options = engineName === 'webkit' ? {} : {channel: "chrome", args: ["--enable-unsafe-webgpu", "--headless=new"]};
   // Incognito contexts have smaller storage quotas. Use an explicitly supplied,
   // test-owned profile when qualifying multi-GB OPFS checkpoints.
   const context = process.env.PERSISTENT_PROFILE
-    ? await chromium.launchPersistentContext(process.env.PERSISTENT_PROFILE, options) : null;
-  const b = context ? context.browser() : await chromium.launch(options);
+    ? await engine.launchPersistentContext(process.env.PERSISTENT_PROFILE, options) : null;
+  const b = context ? context.browser() : await engine.launch(options);
   browser = b;
-  const inspector = await b.newBrowserCDPSession();
-  await inspector.send("Target.setDiscoverTargets", {discover:true});
-  inspector.on("Target.targetCrashed", detail => process.stderr.write("[target crashed] " + JSON.stringify(detail) + "\n"));
+  if (engineName === 'chromium') {
+    const inspector = await b.newBrowserCDPSession();
+    await inspector.send("Target.setDiscoverTargets", {discover:true});
+    inspector.on("Target.targetCrashed", detail => process.stderr.write("[target crashed] " + JSON.stringify(detail) + "\n"));
+  }
   const p = context ? await context.newPage() : await b.newPage();
+  p.on('crash', () => process.stderr.write('[page crashed]\n'));
   p.on("console", m => { if (process.env.VERBOSE) process.stderr.write("[page] " + m.text() + "\n"); });
   p.on("pageerror", e => process.stderr.write("[page error] " + e + "\n"));
   if (process.env.EVIDENCE) {

@@ -143,13 +143,16 @@ async function start(name, threads, want, token, optedIn, expectedPackageId, req
   };
   let store;
   if (storageMode) {
-    importScripts('/static/byte_sources.js','/static/opfs_store.js');
+    importScripts('/static/byte_sources.js','/static/opfs_store.js','/static/storage_fs.js');
     store=await AgentOPFS.create();
     Object.assign(io,store);
     io.train=async(args,job)=>{
       const r=await runTrainer({env,wgsl,fileRefs:store.references(),args,job,
         probe:false,storage:true,directoryName:store.directoryName},[]);
-      if (r.code === 0 && r.backing) await store.adopt(r.backing,r.records);
+      if (r.code === 0 && r.backing) {
+        await TernFinishCheckpoint(store.directory,r);
+        await store.adopt(r.backing,r.records);
+      }
       if (r.stats) say('gpu',r.stats);
       return {code:r.code,lines:r.lines};
     };

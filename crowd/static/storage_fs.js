@@ -92,3 +92,56 @@ self.TernVerifyStorage=async(source,spec,buffer)=>{
  }
  return true;
 };
+
+// The caller must terminate the trainer first. Copy already serialized checkpoint bytes
+// after its WASM heap/GPU are released, then discard scratch and compact logs.
+// Only host file I/O moves here; the compiled trainer produced all new values.
+self.TernFinishCheckpoint=async(directory,result)=>{
+ if(!result.compact)return; // Compatible with trainers predating deferred copies.
+ const need=(ok,message)=>{if(!ok)throw Error(message)};
+ const integer=n=>Number.isSafeInteger(n)&&n>=0;
+ const {from,to}=result.compact;
+ need(/^result-[a-f0-9-]+$/.test(result.backing)&&integer(from)&&integer(to)&&from>=to&&
+   Array.isArray(result.copies)&&result.copies.length<=4096,'invalid checkpoint assembly');
+ let backing,source;
+ try {
+  backing=await(await directory.getFileHandle(result.backing)).createSyncAccessHandle();
+  const size=backing.getSize(),tail=size-from;
+  need(tail>=0&&tail<=16*1048576,'invalid checkpoint metadata range');
+  let end=0;
+  const copies=[...result.copies].sort((a,b)=>a.target-b.target);
+  for(const c of copies){
+   need(typeof c.id==='string'&&/^(file-[a-f0-9-]+|result-[a-f0-9-]+|input-[0-9]+)$/.test(c.id)&&
+     [c.offset,c.size,c.target].every(integer)&&c.target>=end&&c.target+c.size<=to,
+     'invalid checkpoint copy range');
+   if(c.id===result.backing)need(c.offset>=to&&c.offset+c.size<=from,'checkpoint copy overlaps output');
+   end=c.target+c.size;
+  }
+  const buffer=new Uint8Array(1048576);
+  async function copy(handle,start,target,length){
+   for(let pos=0;pos<length;){
+    const bytes=buffer.subarray(0,Math.min(buffer.length,length-pos));
+    need(handle.read(bytes,{at:start+pos})===bytes.length,'short checkpoint copy read');
+    for(let n=0;n<bytes.length;){
+     const wrote=backing.write(bytes.subarray(n),{at:target+pos+n});
+     need(wrote>0,'short checkpoint copy write');n+=wrote;
+    }
+    pos+=bytes.length;
+    if(pos%(4*1048576)===0)await new Promise(resolve=>setTimeout(resolve,0));
+   }
+  }
+  for(const c of copies){
+   source=c.id===result.backing?backing:await(await directory.getFileHandle(c.id)).createSyncAccessHandle();
+   need(c.offset+c.size<=source.getSize(),'checkpoint copy exceeds source');
+   await copy(source,c.offset,c.target,c.size);
+   if(source!==backing)source.close();source=null;
+  }
+  await copy(backing,from,to,tail);
+  for(const record of result.records)if(record[1]>=from)record[1]-=from-to;
+  result.records.sort((a,b)=>a[1]-b[1]);
+  backing.truncate(to+tail);backing.flush();
+ } finally {
+  if(source&&source!==backing)source.close();
+  backing?.close();
+ }
+};

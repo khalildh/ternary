@@ -814,6 +814,13 @@ fn w8_rows(path, hl, W: tensor[int8, 2], r0, r1) {
 # so large that a fragmented heap has no room for it: a chunk is 2 MB of ints)
 let COPY_CHUNK = 262144
 fn copy_file(src, dst) {
+    # The paged browser host materializes these exact byte copies only after
+    # terminating the trainer. No numerical work or optimizer state is skipped.
+    if env("TERN_H2_DEFER_COPY") == "1" {
+        assert(HM.page_mode(), "deferred checkpoint copies require paged training")
+        write_file(dst + ".tern-copy", src)
+        return ()
+    }
     if GPU {                                          # (by chunks the bytes are ints, 8 per byte: on the GPU path's large
         save_tensor(dst, load_tensor(src, "int16", 2))   # heap that garbage only adds pages)
         return ()
@@ -3322,6 +3329,12 @@ fn train(run) {
             push(recent_n, n_cur)
         }
         HM.set_kvraw(0)
+        if HM.page_mode() {
+            # The update has consumed E's compact gradient. Do not keep the
+            # previous step's vocabulary rows alive through evaluation, saving,
+            # or allocation of the next step's differently sized gradient.
+            HM.page_step_done(P)
+        }
         for j in FSRC[cur] { SR.drawn[j] = SR.drawn[j] + 1 }
         if routed {
             let targets = n_cur
