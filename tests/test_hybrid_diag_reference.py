@@ -6,12 +6,13 @@ import pytest
 from tern import intref_hybrid as H
 
 
-@pytest.mark.parametrize('mode,f', [('diag', 12), ('hybrid', 32), ('bi5match', 11), ('bi6match', 15)])
+@pytest.mark.parametrize('mode,f', [('diag', 12), ('hybrid', 32), ('bi5match', 11),
+                                   ('bi6match', 15), ('bi4fullmatch', 25)])
 def test_structured_pairs_match_masked_cube_forward_and_backward(mode, f):
     d = 64
     outer = H.Cfg(64, d, 2, 4, f, 1, 1, 8)
     structured = H.Cfg(64, d, 2, 4, f, 1, 1, 8,
-                       FK={'diag': 2, 'hybrid': 3, 'bi5match': 5, 'bi6match': 5}[mode])
+                       FK={'diag': 2, 'hybrid': 3, 'bi5match': 5, 'bi6match': 5, 'bi4fullmatch': 5}[mode])
     rng = np.random.default_rng(7)
     par_outer = {}
     for name, rows, cols in H.mat_names(outer):
