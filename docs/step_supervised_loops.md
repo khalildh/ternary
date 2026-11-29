@@ -1,5 +1,9 @@
 # Integer attention loops, transition supervision, and discrete state resets
 
+The [colored-marker follow-up](colored_marker_feedback.md) tests a task where a
+node-only reset discards information needed later, with richer discrete feedback
+and reset-timing controls.
+
 This follows [PR #485](https://github.com/khalildh/ternary/pull/485) and the earlier
 [looped-hops work](https://github.com/khalildh/ternary/blob/looped-hops/docs/hops_loop.md).
 The comparison separates repeated attention from intermediate supervision. All
