@@ -103,3 +103,7 @@ Regenerate the results archive with:
 python -m triadic.multitask_reset_report --runs build/multitask-reset \
   --out docs/results/multitask_reset
 ```
+
+The [delayed-query comparison](delayed_query_reset.md) removes the single early
+branch-answer shortcut and adds integer QBI and SR adaptations, with explicit
+fidelity and training-budget limitations.

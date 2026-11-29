@@ -1,0 +1,74 @@
+{
+  "seed": 2,
+  "codec": {
+    "bits": 3,
+    "classes": 8,
+    "occupied": 4,
+    "history": [
+      {
+        "step": 1,
+        "sse": 2455534,
+        "values": 8704
+      },
+      {
+        "step": 5000,
+        "sse": 1074706,
+        "values": 8704
+      }
+    ],
+    "steps": 5000,
+    "architecture": "17-32-3(binary)-32-17",
+    "optimizer": "integer SGD with Q14 gradients and remainder accumulation; lr 1/16"
+  },
+  "results": {
+    "1": {
+      "seen_nuisance": {
+        "complete": 96,
+        "examples": 384,
+        "answers_correct": 784,
+        "answers": 1152
+      },
+      "heldout_nuisance": {
+        "complete": 96,
+        "examples": 384,
+        "answers_correct": 784,
+        "answers": 1152
+      }
+    },
+    "2": {
+      "seen_nuisance": {
+        "complete": 152,
+        "examples": 384,
+        "answers_correct": 900,
+        "answers": 1152
+      },
+      "heldout_nuisance": {
+        "complete": 154,
+        "examples": 384,
+        "answers_correct": 900,
+        "answers": 1152
+      }
+    },
+    "4": {
+      "seen_nuisance": {
+        "complete": 148,
+        "examples": 384,
+        "answers_correct": 842,
+        "answers": 1152
+      },
+      "heldout_nuisance": {
+        "complete": 144,
+        "examples": 384,
+        "answers_correct": 836,
+        "answers": 1152
+      }
+    }
+  },
+  "arithmetic": "integer CPU",
+  "teacher_checkpoint_sha256": "4d0288a9d29270c36e45a29a45f3fed4241fa72a280d437d7dc9578da4e44fc0",
+  "source_sha256": {
+    "triadic/query_qbi_mlp.py": "139bda9675f133769f06f72d054a9d2f518b0e1d207e9e5130c8b617b9cb5679",
+    "triadic/delayed_query_reset.py": "c4ff45a10135ffacd538a8b065939f2ffb202acdbb6db3110bff25080f9e8106"
+  },
+  "scope": "QBI multilayer reconstruction/STE adaptation; binary 8-state code instead of published ternary activation; no distillation fine-tuning"
+}
