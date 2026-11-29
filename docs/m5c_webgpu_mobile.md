@@ -801,8 +801,10 @@ edges, branch flags, resume-table holes, recursion, callbacks, GC stress, tensor
 and GPU suspension. The full 18-update / 2,304-token qualification also matched
 all 435 native files, with 9,720 GPU products, 276.07 seconds of training, and a
 1,523 MiB WebContent peak. That run checks training and checkpoint serialization;
-it does not repeat the HTTPS donation or held-out promotion. The earlier campaign
-included upload, so its overall memory peak is not a matched comparison. Physical
-iPhone completion is still required.
+it does not repeat the HTTPS donation or held-out promotion. A matched run of the
+previous binary through the same local OPFS flow also reproduced all 435 files:
+313.02 seconds and a 1,929 MiB peak. The split build used 21% less peak memory and
+trained 12% faster in this single paired comparison. Both performed 9,720 GPU
+products. Physical iPhone completion is still required.
 
 [Evidence](verification/m5c_mobile_wasm_split_20261129.json).

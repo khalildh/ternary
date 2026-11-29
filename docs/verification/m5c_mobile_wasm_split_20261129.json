@@ -1,6 +1,6 @@
 {
   "date": "2026-11-29",
-  "scope": "Full M5c one-update,seq313,WebKit27.2 on macOS; physical iPhone not qualified",
+  "scope": "Full M5c one-update seq313 and 18-update seq128 qualifications, WebKit27.2 on macOS; physical iPhone not qualified",
   "browser_options": "Normal WebKit optimization for baseline and split; no-OMG diagnostic explicitly disables useOMGJIT",
   "baseline": {
     "evidence": "current-baseline-webkit",
@@ -89,5 +89,30 @@
     "gpu_products": 9720,
     "native_reference_update_sha256": "fc5f1dd3f262f8f4d2c629774a1540193f001ef8b4b7b410a09bed2c36f0f6eb",
     "scope": "Local browser training/checkpoint qualification; does not repeat HTTPS upload or heldout promotion."
+  },
+  "matched_18_update_comparison": {
+    "baseline": {
+      "seconds": 313.01608,
+      "peak_mib": 1928.9095001220703,
+      "parity": {
+        "same": 435,
+        "total": 435,
+        "different": [],
+        "method": "size-and-chunk-sha256"
+      },
+      "gpu_products": 9720
+    },
+    "split": {
+      "seconds": 276.06754000000006,
+      "peak_mib": 1522.8930053710938,
+      "parity": {
+        "same": 435,
+        "total": 435,
+        "different": [],
+        "method": "size-and-chunk-sha256"
+      },
+      "gpu_products": 9720
+    },
+    "scope": "Same local OPFS full-model qualification; single runs on same desktopWebKit. Phone completion still unverified."
   }
 }
