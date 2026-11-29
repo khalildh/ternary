@@ -1,0 +1,91 @@
+# Matched CPU integer actor training. The shared variant sums gradients over
+# four unrolled uses, then updates ONE parameter/optimizer bank exactly once.
+import hybrid_int_model as HM
+import hybrid_int_train as HT
+import train_files as Files
+
+fn broadcast(P: HM.Params, U: HM.Params) {
+    P.mats[0] = U.mats[0]
+    for l in 0..4 {
+        for k in 0..4 {
+            let src=U.mats[1+k]; let dst=P.mats[1+4*l+k]
+            assign(dst.P,src.P); assign(dst.W,src.W); assign(dst.e,src.e)
+            # Keep distinct gradient buffers for the four backward uses.
+            assign(dst.M,src.M)
+            P.mats[1+4*l+k]=HM.mat_with(dst,src.st)
+        }
+        for k in 0..2 {
+            let src=U.gains[k]; let dst=P.gains[2*l+k]
+            assign(dst.g,src.g)
+            assign(dst.M,src.M)
+            P.gains[2*l+k]=HM.gain_with(dst,src.st)
+        }
+    }
+    P.gains[8]=U.gains[2]
+}
+
+fn reduce(P: HM.Params, U: HM.Params) {
+    for k in 0..4 {
+        let total=cast(P.mats[1+k].G,"int64")+0
+        for l in 1..4 { total=total+cast(P.mats[1+4*l+k].G,"int64") }
+        assign(U.mats[1+k].G,HM.satc(total))
+    }
+    for k in 0..2 {
+        let total=P.gains[k].G+0
+        for l in 1..4 { total=total+P.gains[2*l+k].G }
+        assign(U.gains[k].G,cast(HM.satc(total),"int64"))
+    }
+}
+
+let a=args()
+assert(len(a)>=6 && a[0]=="shared-actor-train","shared-actor-train DATA INIT OUT STEPS SHARED [seed=0]")
+assert(env("TERN_DEVICE")=="cpu","CPU required")
+let data=a[1]; let init=a[2]; let out=a[3]; let steps=parse_int(a[4]); let shared=parse_int(a[5])
+let seed=parse_int(HT.opt("seed","0")); let lr=parse_int(HT.opt("lr","12884902"))
+assert(steps>0 & (shared==0 | shared==1) & -file_exists(out),"fresh run required")
+Files.make_dir(out)
+let c=HM.cfg_of(tensor([85,128,4,4,8,4,16,40],"int64"))
+HM.set_rope_int(1)
+let P=HT.load_params(c,init,seed,false)
+let U=HM.params([P.mats[0],P.mats[1],P.mats[2],P.mats[3],P.mats[4]],
+                [P.gains[0],P.gains[1],P.gains[8]])
+if shared==1 { broadcast(P,U) }
+let X=HM.with_gain_wd(HM.ctx(c,false),0);let Bw=HM.bwd_bufs(X)
+save_tensor(out+"/cfg.npy",HM.cfg_vec(c))
+let tokens=load_tensor(data+"/train.tokens.npy","int64",2)
+let targets=load_tensor(data+"/train.targets.npy","int64",2)
+let shifts=load_tensor(data+"/train.shifts.npy","int32",3)
+let pairs=HM.fdiv(shape(tokens)[0],2)
+let leaves=to_ints(load_tensor(data+"/leaf.pairs.npy","int64",1))
+let started=clock_ns();let supervised=0
+for step in 0..steps {
+    let draws=to_ints(rand32([8],seed+97,step+1));let ids:list[int]=[]
+    for j in 0..8 {
+        let draw=draws[j];let q=draw-pairs*HM.fdiv(draw,pairs)
+        if j<2 { q=leaves[draw-len(leaves)*HM.fdiv(draw,len(leaves))] }
+        push(ids,2*q);push(ids,2*q+1)
+    }
+    let index=tensor(ids,"int64")
+    let tk=reshape(take(tokens,index),[-1]);let tg=reshape(take(targets,index),[-1])
+    let ledger=reshape(take(shifts,index),[c.B*c.T,c.D])
+    HM.set_latent(X,1,ledger)
+    HM.forward(X,P,tk,tg);HM.backward(X,P,Bw,tk,step+1,seed)
+    if shared==1 { reduce(P,U) }
+    if step==0 {
+        save_tensor(out+"/first.tokens.npy",tk);save_tensor(out+"/first.targets.npy",tg)
+        save_tensor(out+"/first.shifts.npy",ledger)
+        let G=P
+        if shared==1 { G=U }
+        for i in 0..len(G.mats) { save_tensor(out+"/grad."+str(i)+".npy",G.mats[i].G) }
+        for i in 0..len(G.gains) { save_tensor(out+"/gain_grad."+str(i)+".npy",G.gains[i].G) }
+    }
+    let rate=HM.fdiv(lr*HM.sched(step,steps,max(1,HM.fdiv(steps,10))),65536)
+    if shared==1 { let r=HM.cpu_update(X,U,rate,1);broadcast(P,U) } else { let r=HM.cpu_update(X,P,rate,1) }
+    let count=tsum(cast(ge(tg,0),"int64"));supervised=supervised+count
+    if (step+1)-100*HM.fdiv(step+1,100)==0 | step+1==steps {
+        print(format("step {} loss {} supervised {} seconds {} shared {} cpu",
+            step+1,float(HT.loss_sum(X))/65536.0/float(count),supervised,
+            float(clock_ns()-started)/1000000000.0,shared))
+    }
+}
+HT.save_state(c,X,P,out+"/step_"+HT.pad5(steps))

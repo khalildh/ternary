@@ -1,0 +1,3817 @@
+{
+  "device": "cpu",
+  "gpu_used": false,
+  "checkpoint": "step_06000",
+  "inline_stage": "publish",
+  "checkpoint_sha256": "e34fb4fef7d039488228be8ac9ef60db9469f46d106aa67cd694177c19160a69",
+  "config": {
+    "vocabulary": 85,
+    "width": 128,
+    "layers": 4,
+    "heads": 4,
+    "kvq": 4
+  },
+  "structural": {
+    "parent_secret_and_length_isolated": true,
+    "child_scratch_and_length_isolated": true,
+    "skill_in_child_after_block": 2,
+    "lower_cache_unchanged": true,
+    "upper_cache_and_logits_changed": true,
+    "request_quote_publication_and_copy_gates": true,
+    "replay_and_all_owner_cache_exact": true,
+    "forbidden_attention_nonzero": 0,
+    "scripted": [
+      {
+        "mode": "inline",
+        "case": [
+          "nested",
+          4,
+          7,
+          0
+        ],
+        "tokens": 52,
+        "skill_owners": [
+          2
+        ]
+      },
+      {
+        "mode": "inline",
+        "case": [
+          "siblings",
+          4,
+          7,
+          1,
+          2,
+          9
+        ],
+        "tokens": 55,
+        "skill_owners": [
+          1,
+          2
+        ]
+      },
+      {
+        "mode": "inline",
+        "case": [
+          "chain",
+          2,
+          3,
+          0,
+          4
+        ],
+        "tokens": 52,
+        "skill_owners": [
+          1,
+          2
+        ]
+      },
+      {
+        "mode": "inline",
+        "case": [
+          "deep",
+          4,
+          7,
+          0
+        ],
+        "tokens": 64,
+        "skill_owners": []
+      },
+      {
+        "mode": "token",
+        "case": [
+          "nested",
+          4,
+          7,
+          0
+        ],
+        "tokens": 53,
+        "skill_owners": [
+          2
+        ]
+      },
+      {
+        "mode": "token",
+        "case": [
+          "siblings",
+          4,
+          7,
+          1,
+          2,
+          9
+        ],
+        "tokens": 57,
+        "skill_owners": [
+          1,
+          2
+        ]
+      },
+      {
+        "mode": "token",
+        "case": [
+          "chain",
+          2,
+          3,
+          0,
+          4
+        ],
+        "tokens": 54,
+        "skill_owners": [
+          1,
+          2
+        ]
+      },
+      {
+        "mode": "token",
+        "case": [
+          "deep",
+          4,
+          7,
+          0
+        ],
+        "tokens": 64,
+        "skill_owners": []
+      }
+    ]
+  },
+  "summary": {
+    "leaf": {
+      "inline": {
+        "total": 72,
+        "correct": 71,
+        "exact_execution": 71
+      },
+      "token": {
+        "total": 72,
+        "correct": 72,
+        "exact_execution": 72
+      }
+    },
+    "delegate": {
+      "inline": {
+        "total": 72,
+        "correct": 71,
+        "exact_execution": 71
+      },
+      "token": {
+        "total": 72,
+        "correct": 72,
+        "exact_execution": 72
+      }
+    },
+    "nested": {
+      "inline": {
+        "total": 72,
+        "correct": 71,
+        "exact_execution": 71
+      },
+      "token": {
+        "total": 72,
+        "correct": 72,
+        "exact_execution": 72
+      }
+    },
+    "deep": {
+      "inline": {
+        "total": 72,
+        "correct": 72,
+        "exact_execution": 72
+      },
+      "token": {
+        "total": 72,
+        "correct": 72,
+        "exact_execution": 72
+      }
+    },
+    "chain": {
+      "inline": {
+        "total": 64,
+        "correct": 64,
+        "exact_execution": 64
+      },
+      "token": {
+        "total": 64,
+        "correct": 64,
+        "exact_execution": 64
+      }
+    },
+    "siblings": {
+      "inline": {
+        "total": 72,
+        "correct": 28,
+        "exact_execution": 28
+      },
+      "token": {
+        "total": 72,
+        "correct": 29,
+        "exact_execution": 29
+      }
+    },
+    "ood_nested": {
+      "inline": {
+        "total": 60,
+        "correct": 7,
+        "exact_execution": 6
+      },
+      "token": {
+        "total": 60,
+        "correct": 5,
+        "exact_execution": 4
+      }
+    }
+  },
+  "interventions": [
+    {
+      "case": [
+        "chain",
+        4,
+        1,
+        0,
+        0
+      ],
+      "mode": "inline",
+      "events": [
+        {
+          "at": 23,
+          "owner": 1,
+          "depth": 1,
+          "result": 5,
+          "delivered": 6,
+          "after_block": 2,
+          "delivery": "inline"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 6,
+          "delivered": 6,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ],
+      "answer": [
+        54
+      ],
+      "expected": 54,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        1,
+        0,
+        0
+      ],
+      "mode": "token",
+      "events": [
+        {
+          "at": 22,
+          "owner": 1,
+          "depth": 1,
+          "result": 5,
+          "delivered": 6,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 6,
+          "delivered": 6,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        54
+      ],
+      "expected": 54,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        7,
+        1,
+        0,
+        1
+      ],
+      "mode": "inline",
+      "events": [
+        {
+          "at": 23,
+          "owner": 1,
+          "depth": 1,
+          "result": 8,
+          "delivered": 9,
+          "after_block": 2,
+          "delivery": "inline"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 10,
+          "delivered": 10,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ],
+      "answer": [
+        59
+      ],
+      "expected": 59,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        7,
+        1,
+        0,
+        1
+      ],
+      "mode": "token",
+      "events": [
+        {
+          "at": 22,
+          "owner": 1,
+          "depth": 1,
+          "result": 8,
+          "delivered": 9,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 10,
+          "delivered": 10,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        59
+      ],
+      "expected": 59,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        1,
+        3,
+        1,
+        0
+      ],
+      "mode": "inline",
+      "events": [
+        {
+          "at": 23,
+          "owner": 1,
+          "depth": 1,
+          "result": 4,
+          "delivered": 5,
+          "after_block": 2,
+          "delivery": "inline"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 5,
+          "delivered": 5,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ],
+      "answer": [
+        77
+      ],
+      "expected": 77,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        1,
+        3,
+        1,
+        0
+      ],
+      "mode": "token",
+      "events": [
+        {
+          "at": 22,
+          "owner": 1,
+          "depth": 1,
+          "result": 4,
+          "delivered": 5,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 5,
+          "delivered": 5,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        77
+      ],
+      "expected": 77,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        6,
+        2,
+        0,
+        2
+      ],
+      "mode": "inline",
+      "events": [
+        {
+          "at": 23,
+          "owner": 1,
+          "depth": 1,
+          "result": 8,
+          "delivered": 9,
+          "after_block": 2,
+          "delivery": "inline"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 11,
+          "delivered": 11,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ],
+      "answer": [
+        71
+      ],
+      "expected": 71,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        6,
+        2,
+        0,
+        2
+      ],
+      "mode": "token",
+      "events": [
+        {
+          "at": 22,
+          "owner": 1,
+          "depth": 1,
+          "result": 8,
+          "delivered": 9,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 11,
+          "delivered": 11,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        71
+      ],
+      "expected": 71,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        2,
+        0,
+        0,
+        2
+      ],
+      "mode": "inline",
+      "events": [
+        {
+          "at": 23,
+          "owner": 1,
+          "depth": 1,
+          "result": 2,
+          "delivered": 3,
+          "after_block": 2,
+          "delivery": "inline"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 5,
+          "delivered": 5,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ],
+      "answer": [
+        56
+      ],
+      "expected": 56,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        2,
+        0,
+        0,
+        2
+      ],
+      "mode": "token",
+      "events": [
+        {
+          "at": 22,
+          "owner": 1,
+          "depth": 1,
+          "result": 2,
+          "delivered": 3,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 5,
+          "delivered": 5,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        56
+      ],
+      "expected": 56,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        0,
+        6,
+        0,
+        2
+      ],
+      "mode": "inline",
+      "events": [
+        {
+          "at": 23,
+          "owner": 1,
+          "depth": 1,
+          "result": 6,
+          "delivered": 7,
+          "after_block": 2,
+          "delivery": "inline"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 9,
+          "delivered": 9,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ],
+      "answer": [
+        72
+      ],
+      "expected": 72,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        0,
+        6,
+        0,
+        2
+      ],
+      "mode": "token",
+      "events": [
+        {
+          "at": 22,
+          "owner": 1,
+          "depth": 1,
+          "result": 6,
+          "delivered": 7,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 9,
+          "delivered": 9,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        72
+      ],
+      "expected": 72,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        5,
+        2,
+        0,
+        5
+      ],
+      "mode": "inline",
+      "events": [
+        {
+          "at": 23,
+          "owner": 1,
+          "depth": 1,
+          "result": 7,
+          "delivered": 8,
+          "after_block": 2,
+          "delivery": "inline"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 13,
+          "delivered": 13,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ],
+      "answer": [
+        65
+      ],
+      "expected": 65,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        5,
+        2,
+        0,
+        5
+      ],
+      "mode": "token",
+      "events": [
+        {
+          "at": 22,
+          "owner": 1,
+          "depth": 1,
+          "result": 7,
+          "delivered": 8,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 13,
+          "delivered": 13,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        65
+      ],
+      "expected": 65,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        2,
+        4,
+        1,
+        0
+      ],
+      "mode": "inline",
+      "events": [
+        {
+          "at": 23,
+          "owner": 1,
+          "depth": 1,
+          "result": 6,
+          "delivered": 7,
+          "after_block": 2,
+          "delivery": "inline"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 7,
+          "delivered": 7,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ],
+      "answer": [
+        79
+      ],
+      "expected": 79,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        2,
+        4,
+        1,
+        0
+      ],
+      "mode": "token",
+      "events": [
+        {
+          "at": 22,
+          "owner": 1,
+          "depth": 1,
+          "result": 6,
+          "delivered": 7,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 7,
+          "delivered": 7,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        79
+      ],
+      "expected": 79,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        2,
+        4,
+        0,
+        7
+      ],
+      "mode": "inline",
+      "events": [
+        {
+          "at": 23,
+          "owner": 1,
+          "depth": 1,
+          "result": 6,
+          "delivered": 7,
+          "after_block": 2,
+          "delivery": "inline"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 14,
+          "delivered": 14,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ],
+      "answer": [
+        78
+      ],
+      "expected": 78,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        2,
+        4,
+        0,
+        7
+      ],
+      "mode": "token",
+      "events": [
+        {
+          "at": 22,
+          "owner": 1,
+          "depth": 1,
+          "result": 6,
+          "delivered": 7,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 14,
+          "delivered": 14,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        78
+      ],
+      "expected": 78,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        2,
+        1,
+        0,
+        6
+      ],
+      "mode": "inline",
+      "events": [
+        {
+          "at": 23,
+          "owner": 1,
+          "depth": 1,
+          "result": 3,
+          "delivered": 4,
+          "after_block": 2,
+          "delivery": "inline"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 10,
+          "delivered": 10,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ],
+      "answer": [
+        59
+      ],
+      "expected": 59,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        2,
+        1,
+        0,
+        6
+      ],
+      "mode": "token",
+      "events": [
+        {
+          "at": 22,
+          "owner": 1,
+          "depth": 1,
+          "result": 3,
+          "delivered": 4,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 10,
+          "delivered": 10,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        59
+      ],
+      "expected": 59,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        3,
+        1,
+        1
+      ],
+      "mode": "inline",
+      "events": [
+        {
+          "at": 23,
+          "owner": 1,
+          "depth": 1,
+          "result": 7,
+          "delivered": 8,
+          "after_block": 2,
+          "delivery": "inline"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 9,
+          "delivered": 9,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ],
+      "answer": [
+        78
+      ],
+      "expected": 78,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        3,
+        1,
+        1
+      ],
+      "mode": "token",
+      "events": [
+        {
+          "at": 22,
+          "owner": 1,
+          "depth": 1,
+          "result": 7,
+          "delivered": 8,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 9,
+          "delivered": 9,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        78
+      ],
+      "expected": 78,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        1,
+        0,
+        1,
+        2
+      ],
+      "mode": "inline",
+      "events": [
+        {
+          "at": 23,
+          "owner": 1,
+          "depth": 1,
+          "result": 1,
+          "delivered": 2,
+          "after_block": 2,
+          "delivery": "inline"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 4,
+          "delivered": 4,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ],
+      "answer": [
+        84
+      ],
+      "expected": 84,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        1,
+        0,
+        1,
+        2
+      ],
+      "mode": "token",
+      "events": [
+        {
+          "at": 22,
+          "owner": 1,
+          "depth": 1,
+          "result": 1,
+          "delivered": 2,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 4,
+          "delivered": 4,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        84
+      ],
+      "expected": 84,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        0,
+        0,
+        1,
+        3
+      ],
+      "mode": "inline",
+      "events": [
+        {
+          "at": 23,
+          "owner": 1,
+          "depth": 1,
+          "result": 0,
+          "delivered": 1,
+          "after_block": 2,
+          "delivery": "inline"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 4,
+          "delivered": 4,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ],
+      "answer": [
+        84
+      ],
+      "expected": 84,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        0,
+        0,
+        1,
+        3
+      ],
+      "mode": "token",
+      "events": [
+        {
+          "at": 22,
+          "owner": 1,
+          "depth": 1,
+          "result": 0,
+          "delivered": 1,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 4,
+          "delivered": 4,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        84
+      ],
+      "expected": 84,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        2,
+        0,
+        3
+      ],
+      "mode": "inline",
+      "events": [
+        {
+          "at": 23,
+          "owner": 1,
+          "depth": 1,
+          "result": 6,
+          "delivered": 7,
+          "after_block": 2,
+          "delivery": "inline"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 10,
+          "delivered": 10,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ],
+      "answer": [
+        59
+      ],
+      "expected": 59,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        2,
+        0,
+        3
+      ],
+      "mode": "token",
+      "events": [
+        {
+          "at": 22,
+          "owner": 1,
+          "depth": 1,
+          "result": 6,
+          "delivered": 7,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 10,
+          "delivered": 10,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        59
+      ],
+      "expected": 59,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        0,
+        1,
+        6
+      ],
+      "mode": "inline",
+      "events": [
+        {
+          "at": 23,
+          "owner": 1,
+          "depth": 1,
+          "result": 4,
+          "delivered": 5,
+          "after_block": 2,
+          "delivery": "inline"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 11,
+          "delivered": 11,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ],
+      "answer": [
+        54
+      ],
+      "expected": 54,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        0,
+        1,
+        6
+      ],
+      "mode": "token",
+      "events": [
+        {
+          "at": 22,
+          "owner": 1,
+          "depth": 1,
+          "result": 4,
+          "delivered": 5,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 11,
+          "delivered": 11,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        54
+      ],
+      "expected": 54,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        2,
+        0,
+        6
+      ],
+      "mode": "inline",
+      "events": [
+        {
+          "at": 23,
+          "owner": 1,
+          "depth": 1,
+          "result": 6,
+          "delivered": 7,
+          "after_block": 2,
+          "delivery": "inline"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 13,
+          "delivered": 13,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ],
+      "answer": [
+        65
+      ],
+      "expected": 65,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        2,
+        0,
+        6
+      ],
+      "mode": "token",
+      "events": [
+        {
+          "at": 22,
+          "owner": 1,
+          "depth": 1,
+          "result": 6,
+          "delivered": 7,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 13,
+          "delivered": 13,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        65
+      ],
+      "expected": 65,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        3,
+        0,
+        0,
+        2
+      ],
+      "mode": "inline",
+      "events": [
+        {
+          "at": 23,
+          "owner": 1,
+          "depth": 1,
+          "result": 3,
+          "delivered": 4,
+          "after_block": 2,
+          "delivery": "inline"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 6,
+          "delivered": 6,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ],
+      "answer": [
+        54
+      ],
+      "expected": 54,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        3,
+        0,
+        0,
+        2
+      ],
+      "mode": "token",
+      "events": [
+        {
+          "at": 22,
+          "owner": 1,
+          "depth": 1,
+          "result": 3,
+          "delivered": 4,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 6,
+          "delivered": 6,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        54
+      ],
+      "expected": 54,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        2,
+        1,
+        4
+      ],
+      "mode": "inline",
+      "events": [
+        {
+          "at": 23,
+          "owner": 1,
+          "depth": 1,
+          "result": 6,
+          "delivered": 7,
+          "after_block": 2,
+          "delivery": "inline"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 11,
+          "delivered": 11,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ],
+      "answer": [
+        54
+      ],
+      "expected": 54,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        2,
+        1,
+        4
+      ],
+      "mode": "token",
+      "events": [
+        {
+          "at": 22,
+          "owner": 1,
+          "depth": 1,
+          "result": 6,
+          "delivered": 7,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 11,
+          "delivered": 11,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        54
+      ],
+      "expected": 54,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        0,
+        3,
+        0,
+        6
+      ],
+      "mode": "inline",
+      "events": [
+        {
+          "at": 23,
+          "owner": 1,
+          "depth": 1,
+          "result": 3,
+          "delivered": 4,
+          "after_block": 2,
+          "delivery": "inline"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 10,
+          "delivered": 10,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ],
+      "answer": [
+        59
+      ],
+      "expected": 59,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        0,
+        3,
+        0,
+        6
+      ],
+      "mode": "token",
+      "events": [
+        {
+          "at": 22,
+          "owner": 1,
+          "depth": 1,
+          "result": 3,
+          "delivered": 4,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 10,
+          "delivered": 10,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        59
+      ],
+      "expected": 59,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        7,
+        6,
+        1,
+        7
+      ],
+      "mode": "inline",
+      "events": [
+        {
+          "at": 23,
+          "owner": 1,
+          "depth": 1,
+          "result": 13,
+          "delivered": 14,
+          "after_block": 2,
+          "delivery": "inline"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 21,
+          "delivered": 21,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ],
+      "answer": [
+        63
+      ],
+      "expected": 63,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        7,
+        6,
+        1,
+        7
+      ],
+      "mode": "token",
+      "events": [
+        {
+          "at": 22,
+          "owner": 1,
+          "depth": 1,
+          "result": 13,
+          "delivered": 14,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 21,
+          "delivered": 21,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        63
+      ],
+      "expected": 63,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        4,
+        0,
+        0
+      ],
+      "mode": "inline",
+      "events": [
+        {
+          "at": 23,
+          "owner": 1,
+          "depth": 1,
+          "result": 8,
+          "delivered": 9,
+          "after_block": 2,
+          "delivery": "inline"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 9,
+          "delivered": 9,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ],
+      "answer": [
+        72
+      ],
+      "expected": 72,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        4,
+        0,
+        0
+      ],
+      "mode": "token",
+      "events": [
+        {
+          "at": 22,
+          "owner": 1,
+          "depth": 1,
+          "result": 8,
+          "delivered": 9,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 9,
+          "delivered": 9,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        72
+      ],
+      "expected": 72,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        1,
+        0,
+        6
+      ],
+      "mode": "inline",
+      "events": [
+        {
+          "at": 23,
+          "owner": 1,
+          "depth": 1,
+          "result": 5,
+          "delivered": 6,
+          "after_block": 2,
+          "delivery": "inline"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 12,
+          "delivered": 12,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ],
+      "answer": [
+        80
+      ],
+      "expected": 80,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        1,
+        0,
+        6
+      ],
+      "mode": "token",
+      "events": [
+        {
+          "at": 22,
+          "owner": 1,
+          "depth": 1,
+          "result": 5,
+          "delivered": 6,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 12,
+          "delivered": 12,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        80
+      ],
+      "expected": 80,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        7,
+        5,
+        0,
+        1
+      ],
+      "mode": "inline",
+      "events": [
+        {
+          "at": 23,
+          "owner": 1,
+          "depth": 1,
+          "result": 12,
+          "delivered": 13,
+          "after_block": 2,
+          "delivery": "inline"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 14,
+          "delivered": 14,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ],
+      "answer": [
+        78
+      ],
+      "expected": 78,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        7,
+        5,
+        0,
+        1
+      ],
+      "mode": "token",
+      "events": [
+        {
+          "at": 22,
+          "owner": 1,
+          "depth": 1,
+          "result": 12,
+          "delivered": 13,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 14,
+          "delivered": 14,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        78
+      ],
+      "expected": 78,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        6,
+        7,
+        0,
+        5
+      ],
+      "mode": "inline",
+      "events": [
+        {
+          "at": 23,
+          "owner": 1,
+          "depth": 1,
+          "result": 13,
+          "delivered": 14,
+          "after_block": 2,
+          "delivery": "inline"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 19,
+          "delivered": 19,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ],
+      "answer": [
+        68
+      ],
+      "expected": 68,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        6,
+        7,
+        0,
+        5
+      ],
+      "mode": "token",
+      "events": [
+        {
+          "at": 22,
+          "owner": 1,
+          "depth": 1,
+          "result": 13,
+          "delivered": 14,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 19,
+          "delivered": 19,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        68
+      ],
+      "expected": 68,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        4,
+        1,
+        3
+      ],
+      "mode": "inline",
+      "events": [
+        {
+          "at": 23,
+          "owner": 1,
+          "depth": 1,
+          "result": 8,
+          "delivered": 9,
+          "after_block": 2,
+          "delivery": "inline"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 12,
+          "delivered": 12,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ],
+      "answer": [
+        68
+      ],
+      "expected": 68,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        4,
+        1,
+        3
+      ],
+      "mode": "token",
+      "events": [
+        {
+          "at": 22,
+          "owner": 1,
+          "depth": 1,
+          "result": 8,
+          "delivered": 9,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 12,
+          "delivered": 12,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        68
+      ],
+      "expected": 68,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        0,
+        5,
+        1,
+        6
+      ],
+      "mode": "inline",
+      "events": [
+        {
+          "at": 23,
+          "owner": 1,
+          "depth": 1,
+          "result": 5,
+          "delivered": 6,
+          "after_block": 2,
+          "delivery": "inline"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 12,
+          "delivered": 12,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ],
+      "answer": [
+        68
+      ],
+      "expected": 68,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        0,
+        5,
+        1,
+        6
+      ],
+      "mode": "token",
+      "events": [
+        {
+          "at": 22,
+          "owner": 1,
+          "depth": 1,
+          "result": 5,
+          "delivered": 6,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 12,
+          "delivered": 12,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        68
+      ],
+      "expected": 68,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        7,
+        7,
+        1,
+        1
+      ],
+      "mode": "inline",
+      "events": [
+        {
+          "at": 23,
+          "owner": 1,
+          "depth": 1,
+          "result": 14,
+          "delivered": 15,
+          "after_block": 2,
+          "delivery": "inline"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 16,
+          "delivered": 16,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ],
+      "answer": [
+        67
+      ],
+      "expected": 67,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        7,
+        7,
+        1,
+        1
+      ],
+      "mode": "token",
+      "events": [
+        {
+          "at": 22,
+          "owner": 1,
+          "depth": 1,
+          "result": 14,
+          "delivered": 15,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 16,
+          "delivered": 16,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        67
+      ],
+      "expected": 67,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        0,
+        0,
+        3
+      ],
+      "mode": "inline",
+      "events": [
+        {
+          "at": 23,
+          "owner": 1,
+          "depth": 1,
+          "result": 4,
+          "delivered": 5,
+          "after_block": 2,
+          "delivery": "inline"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 8,
+          "delivered": 8,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ],
+      "answer": [
+        82
+      ],
+      "expected": 82,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        0,
+        0,
+        3
+      ],
+      "mode": "token",
+      "events": [
+        {
+          "at": 22,
+          "owner": 1,
+          "depth": 1,
+          "result": 4,
+          "delivered": 5,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 8,
+          "delivered": 8,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        82
+      ],
+      "expected": 82,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        0,
+        6,
+        0,
+        1
+      ],
+      "mode": "inline",
+      "events": [
+        {
+          "at": 23,
+          "owner": 1,
+          "depth": 1,
+          "result": 6,
+          "delivered": 7,
+          "after_block": 2,
+          "delivery": "inline"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 8,
+          "delivered": 8,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ],
+      "answer": [
+        82
+      ],
+      "expected": 82,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        0,
+        6,
+        0,
+        1
+      ],
+      "mode": "token",
+      "events": [
+        {
+          "at": 22,
+          "owner": 1,
+          "depth": 1,
+          "result": 6,
+          "delivered": 7,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 8,
+          "delivered": 8,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        82
+      ],
+      "expected": 82,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        1,
+        1,
+        7
+      ],
+      "mode": "inline",
+      "events": [
+        {
+          "at": 23,
+          "owner": 1,
+          "depth": 1,
+          "result": 5,
+          "delivered": 6,
+          "after_block": 2,
+          "delivery": "inline"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 13,
+          "delivered": 13,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ],
+      "answer": [
+        60
+      ],
+      "expected": 60,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        1,
+        1,
+        7
+      ],
+      "mode": "token",
+      "events": [
+        {
+          "at": 22,
+          "owner": 1,
+          "depth": 1,
+          "result": 5,
+          "delivered": 6,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 13,
+          "delivered": 13,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        60
+      ],
+      "expected": 60,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        3,
+        0,
+        1,
+        7
+      ],
+      "mode": "inline",
+      "events": [
+        {
+          "at": 23,
+          "owner": 1,
+          "depth": 1,
+          "result": 3,
+          "delivered": 4,
+          "after_block": 2,
+          "delivery": "inline"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 11,
+          "delivered": 11,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ],
+      "answer": [
+        54
+      ],
+      "expected": 54,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        3,
+        0,
+        1,
+        7
+      ],
+      "mode": "token",
+      "events": [
+        {
+          "at": 22,
+          "owner": 1,
+          "depth": 1,
+          "result": 3,
+          "delivered": 4,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 11,
+          "delivered": 11,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        54
+      ],
+      "expected": 54,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        6,
+        0,
+        3
+      ],
+      "mode": "inline",
+      "events": [
+        {
+          "at": 23,
+          "owner": 1,
+          "depth": 1,
+          "result": 10,
+          "delivered": 11,
+          "after_block": 2,
+          "delivery": "inline"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 14,
+          "delivered": 14,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ],
+      "answer": [
+        78
+      ],
+      "expected": 78,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    },
+    {
+      "case": [
+        "chain",
+        4,
+        6,
+        0,
+        3
+      ],
+      "mode": "token",
+      "events": [
+        {
+          "at": 22,
+          "owner": 1,
+          "depth": 1,
+          "result": 10,
+          "delivered": 11,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 43,
+          "owner": 2,
+          "depth": 1,
+          "result": 14,
+          "delivered": 14,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        78
+      ],
+      "expected": 78,
+      "changed_operand_reaches_second_child": true,
+      "follows_intervention": true
+    }
+  ],
+  "disabled_port": [
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        0,
+        12,
+        0
+      ],
+      "answer": [
+        73
+      ],
+      "correct": false
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        0,
+        12,
+        1
+      ],
+      "answer": [
+        68
+      ],
+      "correct": true
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        12,
+        0,
+        0
+      ],
+      "answer": [
+        60
+      ],
+      "correct": false
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        12,
+        0,
+        1
+      ],
+      "answer": [
+        55
+      ],
+      "correct": false
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        1,
+        9,
+        0
+      ],
+      "answer": [
+        70
+      ],
+      "correct": false
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        1,
+        9,
+        1
+      ],
+      "answer": [
+        68
+      ],
+      "correct": false
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        9,
+        1,
+        0
+      ],
+      "answer": [
+        62
+      ],
+      "correct": false
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        9,
+        1,
+        1
+      ],
+      "answer": [
+        55
+      ],
+      "correct": false
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        1,
+        13,
+        0
+      ],
+      "answer": [
+        81
+      ],
+      "correct": false
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        1,
+        13,
+        1
+      ],
+      "answer": [
+        57
+      ],
+      "correct": false
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        13,
+        1,
+        0
+      ],
+      "answer": [
+        82
+      ],
+      "correct": false
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        13,
+        1,
+        1
+      ],
+      "answer": [
+        55
+      ],
+      "correct": false
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        2,
+        7,
+        0
+      ],
+      "answer": [
+        60
+      ],
+      "correct": false
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        2,
+        7,
+        1
+      ],
+      "answer": [
+        79
+      ],
+      "correct": false
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        7,
+        2,
+        0
+      ],
+      "answer": [
+        60
+      ],
+      "correct": false
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        7,
+        2,
+        1
+      ],
+      "answer": [
+        84
+      ],
+      "correct": false
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        2,
+        10,
+        0
+      ],
+      "answer": [
+        73
+      ],
+      "correct": false
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        2,
+        10,
+        1
+      ],
+      "answer": [
+        55
+      ],
+      "correct": false
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        10,
+        2,
+        0
+      ],
+      "answer": [
+        82
+      ],
+      "correct": false
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        10,
+        2,
+        1
+      ],
+      "answer": [
+        84
+      ],
+      "correct": false
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        2,
+        15,
+        0
+      ],
+      "answer": [
+        77
+      ],
+      "correct": false
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        2,
+        15,
+        1
+      ],
+      "answer": [
+        57
+      ],
+      "correct": false
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        15,
+        2,
+        0
+      ],
+      "answer": [
+        60
+      ],
+      "correct": false
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        15,
+        2,
+        1
+      ],
+      "answer": [
+        84
+      ],
+      "correct": false
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        3,
+        5,
+        0
+      ],
+      "answer": [
+        73
+      ],
+      "correct": false
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        3,
+        5,
+        1
+      ],
+      "answer": [
+        68
+      ],
+      "correct": false
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        5,
+        3,
+        0
+      ],
+      "answer": [
+        82
+      ],
+      "correct": true
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        5,
+        3,
+        1
+      ],
+      "answer": [
+        84
+      ],
+      "correct": false
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        4,
+        7,
+        0
+      ],
+      "answer": [
+        82
+      ],
+      "correct": false
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        4,
+        7,
+        1
+      ],
+      "answer": [
+        55
+      ],
+      "correct": false
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        7,
+        4,
+        0
+      ],
+      "answer": [
+        60
+      ],
+      "correct": false
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        7,
+        4,
+        1
+      ],
+      "answer": [
+        68
+      ],
+      "correct": false
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        4,
+        1,
+        0,
+        0
+      ],
+      "answer": [
+        82
+      ],
+      "correct": false
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        7,
+        1,
+        0,
+        1
+      ],
+      "answer": [
+        82
+      ],
+      "correct": false
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        1,
+        3,
+        1,
+        0
+      ],
+      "answer": [
+        55
+      ],
+      "correct": false
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        6,
+        2,
+        0,
+        2
+      ],
+      "answer": [
+        60
+      ],
+      "correct": false
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        2,
+        0,
+        0,
+        2
+      ],
+      "answer": [
+        82
+      ],
+      "correct": false
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        0,
+        6,
+        0,
+        2
+      ],
+      "answer": [
+        73
+      ],
+      "correct": false
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        5,
+        2,
+        0,
+        5
+      ],
+      "answer": [
+        73
+      ],
+      "correct": false
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        2,
+        4,
+        1,
+        0
+      ],
+      "answer": [
+        55
+      ],
+      "correct": false
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        2,
+        4,
+        0,
+        7
+      ],
+      "answer": [
+        82
+      ],
+      "correct": false
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        2,
+        1,
+        0,
+        6
+      ],
+      "answer": [
+        60
+      ],
+      "correct": false
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        4,
+        3,
+        1,
+        1
+      ],
+      "answer": [
+        55
+      ],
+      "correct": false
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        1,
+        0,
+        1,
+        2
+      ],
+      "answer": [
+        84
+      ],
+      "correct": false
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        0,
+        0,
+        1,
+        3
+      ],
+      "answer": [
+        84
+      ],
+      "correct": false
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        4,
+        2,
+        0,
+        3
+      ],
+      "answer": [
+        82
+      ],
+      "correct": false
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        4,
+        0,
+        1,
+        6
+      ],
+      "answer": [
+        68
+      ],
+      "correct": false
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        4,
+        2,
+        0,
+        6
+      ],
+      "answer": [
+        72
+      ],
+      "correct": false
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        3,
+        0,
+        0,
+        2
+      ],
+      "answer": [
+        60
+      ],
+      "correct": false
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        4,
+        2,
+        1,
+        4
+      ],
+      "answer": [
+        68
+      ],
+      "correct": false
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        0,
+        3,
+        0,
+        6
+      ],
+      "answer": [
+        72
+      ],
+      "correct": true
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        7,
+        6,
+        1,
+        7
+      ],
+      "answer": [
+        79
+      ],
+      "correct": false
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        4,
+        4,
+        0,
+        0
+      ],
+      "answer": [
+        82
+      ],
+      "correct": true
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        4,
+        1,
+        0,
+        6
+      ],
+      "answer": [
+        72
+      ],
+      "correct": false
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        7,
+        5,
+        0,
+        1
+      ],
+      "answer": [
+        60
+      ],
+      "correct": false
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        6,
+        7,
+        0,
+        5
+      ],
+      "answer": [
+        73
+      ],
+      "correct": false
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        4,
+        4,
+        1,
+        3
+      ],
+      "answer": [
+        84
+      ],
+      "correct": false
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        0,
+        5,
+        1,
+        6
+      ],
+      "answer": [
+        84
+      ],
+      "correct": false
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        7,
+        7,
+        1,
+        1
+      ],
+      "answer": [
+        55
+      ],
+      "correct": false
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        4,
+        0,
+        0,
+        3
+      ],
+      "answer": [
+        82
+      ],
+      "correct": false
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        0,
+        6,
+        0,
+        1
+      ],
+      "answer": [
+        62
+      ],
+      "correct": false
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        4,
+        1,
+        1,
+        7
+      ],
+      "answer": [
+        79
+      ],
+      "correct": false
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        3,
+        0,
+        1,
+        7
+      ],
+      "answer": [
+        79
+      ],
+      "correct": false
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        4,
+        6,
+        0,
+        3
+      ],
+      "answer": [
+        82
+      ],
+      "correct": false
+    }
+  ],
+  "timing": {
+    "modes": {
+      "inline": {
+        "seconds": 10.099090999001419,
+        "median_ms": 209.28997899954993,
+        "positions": 2496
+      },
+      "token": {
+        "seconds": 10.373115041007622,
+        "median_ms": 213.9274379997005,
+        "positions": 2568
+      }
+    },
+    "pairs": 48,
+    "raw": [
+      {
+        "repeat": 0,
+        "case": 19,
+        "inline": 0.22172079200026928,
+        "inline_positions": 52,
+        "token": 0.220908707999115,
+        "token_positions": 54
+      },
+      {
+        "repeat": 0,
+        "case": 21,
+        "inline": 0.21382241700121085,
+        "inline_positions": 52,
+        "token": 0.24039866599923698,
+        "token_positions": 54
+      },
+      {
+        "repeat": 0,
+        "case": 9,
+        "token": 0.22523437500058208,
+        "token_positions": 53,
+        "inline": 0.21150020799905178,
+        "inline_positions": 52
+      },
+      {
+        "repeat": 0,
+        "case": 23,
+        "inline": 0.2206551250001212,
+        "inline_positions": 52,
+        "token": 0.22213362500042422,
+        "token_positions": 54
+      },
+      {
+        "repeat": 0,
+        "case": 12,
+        "token": 0.22371970899985172,
+        "token_positions": 54,
+        "inline": 0.2192337080014113,
+        "inline_positions": 52
+      },
+      {
+        "repeat": 0,
+        "case": 8,
+        "inline": 0.21530762500151468,
+        "inline_positions": 52,
+        "token": 0.21743400000013935,
+        "token_positions": 53
+      },
+      {
+        "repeat": 0,
+        "case": 5,
+        "inline": 0.21829012499983946,
+        "inline_positions": 52,
+        "token": 0.212007750000339,
+        "token_positions": 53
+      },
+      {
+        "repeat": 0,
+        "case": 1,
+        "inline": 0.20723741700021492,
+        "inline_positions": 52,
+        "token": 0.20869204200062086,
+        "token_positions": 53
+      },
+      {
+        "repeat": 0,
+        "case": 18,
+        "token": 0.21383745899947826,
+        "token_positions": 54,
+        "inline": 0.21070516600047995,
+        "inline_positions": 52
+      },
+      {
+        "repeat": 0,
+        "case": 17,
+        "token": 0.2191201670011651,
+        "token_positions": 54,
+        "inline": 0.21158337499946356,
+        "inline_positions": 52
+      },
+      {
+        "repeat": 0,
+        "case": 7,
+        "inline": 0.20818312499977765,
+        "inline_positions": 52,
+        "token": 0.2105840000003809,
+        "token_positions": 53
+      },
+      {
+        "repeat": 0,
+        "case": 22,
+        "token": 0.22017562499968335,
+        "token_positions": 54,
+        "inline": 0.21044358300059685,
+        "inline_positions": 52
+      },
+      {
+        "repeat": 0,
+        "case": 4,
+        "inline": 0.20953383400046732,
+        "inline_positions": 52,
+        "token": 0.20889941700079362,
+        "token_positions": 53
+      },
+      {
+        "repeat": 0,
+        "case": 13,
+        "token": 0.21360450000065612,
+        "token_positions": 54,
+        "inline": 0.21045862499886425,
+        "inline_positions": 52
+      },
+      {
+        "repeat": 0,
+        "case": 20,
+        "inline": 0.20928845799971896,
+        "inline_positions": 52,
+        "token": 0.21606887500092853,
+        "token_positions": 54
+      },
+      {
+        "repeat": 0,
+        "case": 3,
+        "token": 0.21136762499918405,
+        "token_positions": 53,
+        "inline": 0.20788370800073608,
+        "inline_positions": 52
+      },
+      {
+        "repeat": 0,
+        "case": 11,
+        "inline": 0.2079870840007061,
+        "inline_positions": 52,
+        "token": 0.20821466699999291,
+        "token_positions": 53
+      },
+      {
+        "repeat": 0,
+        "case": 15,
+        "token": 0.21617041700119444,
+        "token_positions": 54,
+        "inline": 0.20966133399997489,
+        "inline_positions": 52
+      },
+      {
+        "repeat": 0,
+        "case": 6,
+        "token": 0.2093937919999007,
+        "token_positions": 53,
+        "inline": 0.2076965830001427,
+        "inline_positions": 52
+      },
+      {
+        "repeat": 0,
+        "case": 14,
+        "token": 0.21451716599949577,
+        "token_positions": 54,
+        "inline": 0.2067925000010291,
+        "inline_positions": 52
+      },
+      {
+        "repeat": 0,
+        "case": 0,
+        "inline": 0.2080193750007311,
+        "inline_positions": 52,
+        "token": 0.21034554099969682,
+        "token_positions": 53
+      },
+      {
+        "repeat": 0,
+        "case": 16,
+        "inline": 0.2088314159991569,
+        "inline_positions": 52,
+        "token": 0.21640400000069349,
+        "token_positions": 54
+      },
+      {
+        "repeat": 0,
+        "case": 10,
+        "inline": 0.20649374999993597,
+        "inline_positions": 52,
+        "token": 0.20840262499950768,
+        "token_positions": 53
+      },
+      {
+        "repeat": 0,
+        "case": 2,
+        "inline": 0.20743079199928616,
+        "inline_positions": 52,
+        "token": 0.21142850000069302,
+        "token_positions": 53
+      },
+      {
+        "repeat": 1,
+        "case": 12,
+        "token": 0.21589258300082292,
+        "token_positions": 54,
+        "inline": 0.20815650000076857,
+        "inline_positions": 52
+      },
+      {
+        "repeat": 1,
+        "case": 20,
+        "inline": 0.2092914999993809,
+        "inline_positions": 52,
+        "token": 0.21465216600154235,
+        "token_positions": 54
+      },
+      {
+        "repeat": 1,
+        "case": 15,
+        "inline": 0.21026970899947628,
+        "inline_positions": 52,
+        "token": 0.26939995899920177,
+        "token_positions": 54
+      },
+      {
+        "repeat": 1,
+        "case": 17,
+        "inline": 0.21079562499835447,
+        "inline_positions": 52,
+        "token": 0.2142755839995516,
+        "token_positions": 54
+      },
+      {
+        "repeat": 1,
+        "case": 10,
+        "inline": 0.2081290000005538,
+        "inline_positions": 52,
+        "token": 0.21282562500164204,
+        "token_positions": 53
+      },
+      {
+        "repeat": 1,
+        "case": 9,
+        "inline": 0.2105052919996524,
+        "inline_positions": 52,
+        "token": 0.21205491700129642,
+        "token_positions": 53
+      },
+      {
+        "repeat": 1,
+        "case": 22,
+        "token": 0.2165478749993781,
+        "token_positions": 54,
+        "inline": 0.20637783299935109,
+        "inline_positions": 52
+      },
+      {
+        "repeat": 1,
+        "case": 5,
+        "token": 0.20949662500061095,
+        "token_positions": 53,
+        "inline": 0.20781970800089766,
+        "inline_positions": 52
+      },
+      {
+        "repeat": 1,
+        "case": 23,
+        "inline": 0.2117128749996482,
+        "inline_positions": 52,
+        "token": 0.21484954200059292,
+        "token_positions": 54
+      },
+      {
+        "repeat": 1,
+        "case": 21,
+        "token": 0.21432912499949452,
+        "token_positions": 54,
+        "inline": 0.2092550420002226,
+        "inline_positions": 52
+      },
+      {
+        "repeat": 1,
+        "case": 4,
+        "inline": 0.20838937500047905,
+        "inline_positions": 52,
+        "token": 0.21097433300019475,
+        "token_positions": 53
+      },
+      {
+        "repeat": 1,
+        "case": 6,
+        "token": 0.20995341599882522,
+        "token_positions": 53,
+        "inline": 0.20560829099849798,
+        "inline_positions": 52
+      },
+      {
+        "repeat": 1,
+        "case": 14,
+        "inline": 0.20672387500053446,
+        "inline_positions": 52,
+        "token": 0.21634925000034855,
+        "token_positions": 54
+      },
+      {
+        "repeat": 1,
+        "case": 16,
+        "inline": 0.20775487500031886,
+        "inline_positions": 52,
+        "token": 0.21374770799957332,
+        "token_positions": 54
+      },
+      {
+        "repeat": 1,
+        "case": 3,
+        "inline": 0.20833083300021826,
+        "inline_positions": 52,
+        "token": 0.2126354160009214,
+        "token_positions": 53
+      },
+      {
+        "repeat": 1,
+        "case": 18,
+        "token": 0.21826608299852523,
+        "token_positions": 54,
+        "inline": 0.2084119160008413,
+        "inline_positions": 52
+      },
+      {
+        "repeat": 1,
+        "case": 0,
+        "inline": 0.2066648330001044,
+        "inline_positions": 52,
+        "token": 0.21369216600032814,
+        "token_positions": 53
+      },
+      {
+        "repeat": 1,
+        "case": 8,
+        "inline": 0.20998791599959077,
+        "inline_positions": 52,
+        "token": 0.21401741699992272,
+        "token_positions": 53
+      },
+      {
+        "repeat": 1,
+        "case": 19,
+        "token": 0.2135832500007382,
+        "token_positions": 54,
+        "inline": 0.20932466600061161,
+        "inline_positions": 52
+      },
+      {
+        "repeat": 1,
+        "case": 11,
+        "token": 0.20850841700121236,
+        "token_positions": 53,
+        "inline": 0.21942362499976298,
+        "inline_positions": 52
+      },
+      {
+        "repeat": 1,
+        "case": 1,
+        "token": 0.21296541699848603,
+        "token_positions": 53,
+        "inline": 0.20739904199945158,
+        "inline_positions": 52
+      },
+      {
+        "repeat": 1,
+        "case": 2,
+        "token": 0.21769004199995834,
+        "token_positions": 53,
+        "inline": 0.21390945899838698,
+        "inline_positions": 52
+      },
+      {
+        "repeat": 1,
+        "case": 7,
+        "inline": 0.21247220899931563,
+        "inline_positions": 52,
+        "token": 0.21318958300071245,
+        "token_positions": 53
+      },
+      {
+        "repeat": 1,
+        "case": 13,
+        "inline": 0.21361687500029802,
+        "inline_positions": 52,
+        "token": 0.2241552909999882,
+        "token_positions": 54
+      }
+    ],
+    "teacher_forced": true,
+    "load_average_before": [
+      3.97314453125,
+      6.04248046875,
+      7.99462890625
+    ],
+    "load_average_after": [
+      3.63525390625,
+      5.82861328125,
+      7.8720703125
+    ],
+    "system": "macOS-26.1-arm64-arm-64bit",
+    "logical_cpus": 14,
+    "note": "Warm randomized order, seed6401; identical known execution paths; construction excluded equally."
+  },
+  "limitations": [
+    "CPU toy, bounded depth2, one serial active actor and one arithmetic skill.",
+    "Fresh jointly trained small backbone; not the production checkpoint or GPU runner.",
+    "Native training precomputes input-only skill shifts; live inference executes circuit after block2.",
+    "Host clocks tokens, stores registers/KV, and applies fixed projection; circuit weights supply policy.",
+    "Held-out chains test new full requests, not necessarily unseen constituent child questions.",
+    "Timing uses Python/NumPy reference inference with diagnostics; not a kernel throughput claim."
+  ]
+}

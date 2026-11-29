@@ -94,7 +94,9 @@ TERN_DEVICE=cpu TERN_NO_GPU=1 PYTHONPATH=. python -m pytest -q -n0 tests/test_sh
 Run `tests/test_recurrent_actor.py` alongside the new tests for the 16-test
 regression check.
 
-The next learning experiment would train this tied transition with gradients
-summed across iterations and supervised intermediate transitions, then measure
-free-running actor/skill chains on held-out tasks. These execution tests do not
-substitute for that experiment.
+The [completed training follow-up](shared_actor_training.md) now trains this
+tied transition with gradients summed across iterations, using supervised
+actor/tool token trajectories, and compares held-out free-running chains with
+the four-layer control. Auxiliary supervision at each internal iteration is
+not part of that comparison. The execution tests here remain distinct from
+those learning results.

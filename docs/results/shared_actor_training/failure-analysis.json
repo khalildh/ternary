@@ -1,0 +1,130 @@
+{
+  "shared": {
+    "sibling_error_counts": {
+      "inline": {
+        "first_skill_result_wrong": 0
+      },
+      "token": {
+        "first_skill_result_wrong": 0
+      }
+    },
+    "example": {
+      "case": [
+        "siblings",
+        12,
+        0,
+        0,
+        2,
+        15
+      ],
+      "actual_child1": [
+        0,
+        12,
+        35,
+        15,
+        23,
+        16
+      ],
+      "expected_child1": [
+        0,
+        12,
+        35,
+        15,
+        23,
+        16
+      ],
+      "events": [
+        {
+          "at": 24,
+          "owner": 1,
+          "depth": 1,
+          "result": 12,
+          "delivered": 12,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 45,
+          "owner": 2,
+          "depth": 1,
+          "result": 17,
+          "delivered": 17,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        80,
+        67
+      ],
+      "expected": [
+        80,
+        67
+      ]
+    }
+  },
+  "control": {
+    "sibling_error_counts": {
+      "inline": {
+        "first_skill_result_wrong": 43
+      },
+      "token": {
+        "first_skill_result_wrong": 43
+      }
+    },
+    "example": {
+      "case": [
+        "siblings",
+        12,
+        0,
+        0,
+        2,
+        15
+      ],
+      "actual_child1": [
+        0,
+        12,
+        35,
+        15,
+        28,
+        16
+      ],
+      "expected_child1": [
+        0,
+        12,
+        35,
+        15,
+        23,
+        16
+      ],
+      "events": [
+        {
+          "at": 24,
+          "owner": 1,
+          "depth": 1,
+          "result": 17,
+          "delivered": 17,
+          "after_block": null,
+          "delivery": "token"
+        },
+        {
+          "at": 45,
+          "owner": 2,
+          "depth": 1,
+          "result": 17,
+          "delivered": 17,
+          "after_block": null,
+          "delivery": "token"
+        }
+      ],
+      "answer": [
+        67,
+        67
+      ],
+      "expected": [
+        80,
+        67
+      ]
+    }
+  }
+}
