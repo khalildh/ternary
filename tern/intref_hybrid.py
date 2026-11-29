@@ -230,10 +230,12 @@ class Cfg:
         # the Llama block (cfg.npy's 15th and 16th entries; docs/smollm_conversion.md "Stage 3"): KV key / value heads
         # (0 or absent: H; GQA: query head h reads key / value head h // (H / KV)) and FK the FFN (0 or absent: the
         # triadic codes and cube; 1: SwiGLU, xy = [gate; up] (2F x D), C = W_down (D x F);
-        # 2: experiment-only normalized elementwise bilinear codes, C = D x F.
+        # 2: experiment-only normalized elementwise bilinear codes, C = D x F;
+        # 3: experiment-only 9x9 outer core plus 23 elementwise pairs (F = 32, C = D x 104).
         self.KV = KV or H
         assert H % self.KV == 0, f"KV = {KV}: the query heads H = {H} in groups of equal size"
-        assert FK in (0, 1, 2)  # 2: normalized elementwise bilinear, the cube's diagonal
+        assert FK in (0, 1, 2, 3)
+        assert FK != 3 or F == 32
         self.FK = FK
         # experts per layer (cfg.npy's 13th entry; 0 or absent: the dense FFN): a mixture of experts is the tern
         # trainer's (examples/hybrid_int_model.tern, moe/); the spec runs dense models only
@@ -327,8 +329,9 @@ def mat_names(cfg):
     out = [("E", cfg.V, D)]
     for l in range(cfg.NL):
         if getattr(cfg, "llama", False):    # (GQA: q | k | v of D + 2 KV DH rows; SwiGLU: C is W_down, D x F)
+            width = F if cfg.FK in (1, 2) else 9 * 9 + F - 9 if cfg.FK == 3 else F * F
             out += [(f"{l}.qkv", D + 2 * cfg.KVD, D), (f"{l}.o", D, D), (f"{l}.xy", 2 * F, D),
-                    (f"{l}.C", D, F if cfg.FK else F * F)]
+                    (f"{l}.C", D, width)]
             continue
         out += [(f"{l}.qkv", 3 * D, D), (f"{l}.o", D, D), (f"{l}.xy", 2 * F, D), (f"{l}.C", D, F * F)]
     if cfg.DI:
@@ -442,8 +445,9 @@ def from_float(cfg, flat, seed=0, groups=None):
         par[f"{l}.o"], par[f"{l}.o.e"] = quantize_rows(take(D * D).reshape(D, D))
         par[f"{l}.gm"] = np.round(take(D) * 65536).astype(I64)
         par[f"{l}.xy"], par[f"{l}.xy.e"] = quantize_rows(take(2 * F * D).reshape(2 * F, D))
-        if getattr(cfg, "FK", 0):       # (SwiGLU: W_down (D x F) row-major as it is)
-            par[f"{l}.C"], par[f"{l}.C.e"] = quantize_rows(take(D * F).reshape(D, F))
+        if getattr(cfg, "FK", 0):       # (SwiGLU / experimental structured bilinear: D x active pairs)
+            width = F if cfg.FK in (1, 2) else 9 * 9 + F - 9
+            par[f"{l}.C"], par[f"{l}.C.e"] = quantize_rows(take(D * width).reshape(D, width))
         else:
             par[f"{l}.C"], par[f"{l}.C.e"] = quantize_rows(take(F * F * D).reshape(F * F, D).T)
     par["gf"] = np.round(take(D) * 65536).astype(I64)
@@ -1431,6 +1435,26 @@ def pair_diag(c8, ac, cfg):
     return c8[:, :F] * c8[:, F:], rshr(ac[:, 0] * ac[:, 1], 24)
 
 
+def pair_hybrid(c8, ac, cfg):
+    """The 9x9 outer core and 23 separate elementwise pairs (FK=3)."""
+    F, core = cfg.F, 9
+    x, y = c8[:, :F], c8[:, F:]
+    cross = (x[:, :core, None] * y[:, None, :core]).reshape(-1, core * core)
+    diag = x[:, core:] * y[:, core:]
+    return np.concatenate([cross, diag], axis=-1), rshr(ac[:, 0] * ac[:, 1], 24)
+
+
+def pair_columns(cfg):
+    """Locations of the structured pairs in the full F x F code matrix."""
+    F = cfg.F
+    if cfg.FK == 2:
+        return np.arange(F) * (F + 1)
+    if cfg.FK == 3:
+        return np.array([i * F + j for i in range(9) for j in range(9)] +
+                        [i * (F + 1) for i in range(9, F)])
+    raise ValueError(f"no structured pair layout for FK={cfg.FK}")
+
+
 def sparse_pairs(xy, axy, thr):
     """Activation sparsity of the cube (docs/integer_hybrid.md "Sparse pairs"): pair k of row n is kept iff
     |xy[n, k]| a_xy[n] >= thr[k] (int64: |xy| <= CQ^2, a_xy <= 2^40 / CQ^2), else xy[n, k] := 0. thr (F^2) int64, one
@@ -2413,7 +2437,8 @@ class Trainer:
                 p = lin(mq, ma, self.W8(f"{l}.xy"), self.e(f"{l}.xy"), 16, P_MAX)
             p0 = p
             p, c8, ac, nn = gated_codes(p, cfg, getattr(self, "codegate", None))
-            xy, axy = (pair_diag if cfg.FK == 2 else pair)(c8, ac, cfg)
+            pair_fn = pair_diag if cfg.FK == 2 else pair_hybrid if cfg.FK == 3 else pair
+            xy, axy = pair_fn(c8, ac, cfg)
             L.update(p=p, p0=p0, c8=c8, ac=ac, n=nn, xy=xy, axy=axy)
             x = cube(xy, axy, self.W8(f"{l}.C"), self.e(f"{l}.C"), xm, cfg, None if self.thr is None else self.thr[l])
             if self.has_lora(l, "C"):
@@ -2561,18 +2586,16 @@ class Trainer:
         j = 4 * l
         # FFN: x' = xm + sqrt(D) xy C
         dxy = lin_dx(dx, self.e(f"{l}.C"), self.W8(f"{l}.C"), se, ctr(j + 3, 0), cube_sqd=S)
-        if cfg.FK == 2:
-            d3 = np.zeros((dxy.shape[0], cfg.F, cfg.F), I64)
-            ii = np.arange(cfg.F)
-            d3[:, ii, ii] = dxy
-            dxy_codes = d3.reshape(dxy.shape[0], cfg.F * cfg.F)
-        else:
-            dxy_codes = dxy
         if self.has_lora(l, "C"):
             xyl = L["xy"] if self.thr is None else sparse_pairs(L["xy"], L["axy"], self.thr[l])
             dxy = satc(dxy + self.lora_bwd(G, L, l, "C", dx, xyl, L["axy"], 40, sl, t))
         if tr:
             G[f"{l}.C"] = lin_dw(dx, L["axy"], L["xy"], 40, se, ctr(j + 3, 1), cube_sqd=S)
+        if cfg.FK in (2, 3):
+            dxy_codes = np.zeros((dxy.shape[0], cfg.F * cfg.F), I64)
+            dxy_codes[:, pair_columns(cfg)] = dxy
+        else:
+            dxy_codes = dxy
         dp = codes_bwd(dxy_codes, L["c8"], L["ac"], L["p"], L["n"], cfg, getattr(self, "codegate", None), L.get("p0"))
         dhm = lin_dx(dp, self.e(f"{l}.xy"), self.W8(f"{l}.xy"), se, ctr(j + 2, 0))
         if self.has_lora(l, "xy"):

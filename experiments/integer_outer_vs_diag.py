@@ -4,7 +4,7 @@ Example:
   uv run python experiments/integer_outer_vs_diag.py --mode outer \
     --text-path /path/to/TinyStoriesV2-GPT4-valid.txt --steps 1000 \
     --batch 4 --length 64 --eval-tokens 32768 --seed 0
-Run again with --mode diag and the same settings. Only initialization uses
+Run again with --mode diag and --mode hybrid at the same settings. Only initialization uses
 floating point; both forwards, backwards, updates, and losses are integer.
 """
 import argparse
@@ -20,9 +20,10 @@ from triadic import hybrid_ref as HR
 
 
 def initial(mode, seed, batch, length):
-    d, layers, outer_f, diag_f, vocab = 64, 2, 12, 56, 256
-    f = outer_f if mode == 'outer' else diag_f
-    cfg = H.Cfg(vocab, d, layers, 4, f, 1, batch, length, FK=0 if mode == 'outer' else 2)
+    d, layers, outer_f, diag_f, hybrid_f, vocab = 64, 2, 12, 56, 32, 256
+    f = {'outer': outer_f, 'diag': diag_f, 'hybrid': hybrid_f}[mode]
+    cfg = H.Cfg(vocab, d, layers, 4, f, 1, batch, length,
+                FK={'outer': 0, 'diag': 2, 'hybrid': 3}[mode])
     base_cfg = dict(V=vocab, D=d, NL=layers, H=4, F=outer_f, KVQ=1, B=batch, T=length)
     base = H.from_float(H.Cfg(vocab, d, layers, 4, outer_f, 1, batch, length),
                         HR.flatten(base_cfg, HR.model(base_cfg, seed=seed).parameters()))
@@ -31,10 +32,12 @@ def initial(mode, seed, batch, length):
     par = {k: v.copy() for k, v in base.items() if not k.endswith(('.xy', '.xy.e', '.C', '.C.e'))}
     rng = np.random.default_rng(seed + 7919)
     out_std = .02 / math.sqrt(2 * layers)
+    width = diag_f if mode == 'diag' else 9 * 9 + hybrid_f - 9
+    c_std = out_std * math.sqrt(diag_f) if mode == 'diag' else out_std * hybrid_f / math.sqrt(width)
     for l in range(layers):
-        par[f'{l}.xy'], par[f'{l}.xy.e'] = H.quantize_rows(rng.normal(0, .02, (2 * diag_f, d)))
+        par[f'{l}.xy'], par[f'{l}.xy.e'] = H.quantize_rows(rng.normal(0, .02, (2 * f, d)))
         par[f'{l}.C'], par[f'{l}.C.e'] = H.quantize_rows(
-            rng.normal(0, out_std * math.sqrt(diag_f), (d, diag_f)))
+            rng.normal(0, c_std, (d, width)))
     return cfg, par
 
 
@@ -44,7 +47,7 @@ def params(cfg):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--mode', choices=['outer', 'diag'], required=True)
+    ap.add_argument('--mode', choices=['outer', 'diag', 'hybrid'], required=True)
     ap.add_argument('--seed', type=int, default=0)
     ap.add_argument('--steps', type=int, default=5)
     ap.add_argument('--batch', type=int, default=2)
