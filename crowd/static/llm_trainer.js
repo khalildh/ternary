@@ -41,7 +41,8 @@ function walk(FS, d, out) {
 }
 
 onmessage = async e => {
-  const {module, env, wgsl, files, args, probe, job = {}, storage = false, directory} = e.data;
+  const {module, env, wgsl, args, probe, job = {}, storage = false, directoryName, fileRefs} = e.data;
+  let files=e.data.files, directory;
   const lines = [], out = {type: "done", code: 1, lines, files: [], gpu: null, stats: null};
   const say = t => { lines.push(t); postMessage({type: "line", text: t}); };
   let mod = null, written = false, backingHandle = null;
@@ -50,14 +51,18 @@ onmessage = async e => {
   try {
     if (storage) {
       importScripts('/static/byte_sources.js','/static/agent_package.js','/static/storage_fs.js','/static/paged_job.js');
-      if (!probe) layout = await AgentPagedJob(files,args,job);
+      if (!probe) {
+        const opened=await AgentOpenTrainingFiles(directoryName,fileRefs);
+        directory=opened.directory;files=opened.files;
+        layout = await AgentPagedJob(files,args,job);
+      }
     }
     mod = await TernProgram({
       noInitialRun: true, mainScriptUrlOrBlob: "/web/hybrid_int_train.js", locateFile: f => "/web/" + f,
-      instantiateWasm: (imports, done) => {
+      ...(module ? {instantiateWasm: (imports, done) => {
         WebAssembly.instantiate(module, imports).then(inst => done(inst, module));
         return {};
-      },
+      }} : {}),
       tern_env: env, print: say, printErr: say,
     });
     if (env.TERN_DEVICE === "gpu" || storage) {

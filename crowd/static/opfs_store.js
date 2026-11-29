@@ -23,7 +23,7 @@ self.AgentOPFS = {
       p.slice(1).split('/').every(x => x && x !== '.' && x !== '..') && !/[\\\x00-\x1f]/.test(p);
     const check = p => {if (!valid(p)) throw Error('invalid virtual storage path')};
     const store = {
-      storage:true, directory,
+      storage:true, directory, directoryName:name,
       async writeChunks(path, chunks) {
         check(path);
         const id = 'file-' + crypto.randomUUID();
@@ -44,7 +44,7 @@ self.AgentOPFS = {
           h.flush(); h.close(); h = null;
           const file = await f.getFile();
           if (file.size !== offset) throw Error('stored file size mismatch');
-          physical.add(id); files.set(path, {id,file});
+          physical.add(id); files.set(path, {id,file,offset:0,size:file.size});
           return file;
         } catch (e) {
           h?.close(); await directory.removeEntry(id); throw e;
@@ -64,6 +64,7 @@ self.AgentOPFS = {
       },
       async rmrf(path) {check(path); for (const p of files.keys()) if (under(p,path)) files.delete(p)},
       entries() {return [...files].map(([p,e]) => [p,e.file])},
+      references() {return [...files].map(([p,e]) => [p,e.id,e.offset,e.size])},
       // A trainer writes one backing file, closes its handle, then returns a
       // disjoint inventory of slices. No output checkpoint passes through JS RAM.
       async adopt(id, records) {
@@ -76,7 +77,7 @@ self.AgentOPFS = {
               !Number.isSafeInteger(size) || offset < end || size < 0 || offset+size > file.size)
             throw Error('invalid result slice');
           seen.add(path); end=offset+size;
-          next.push([path,{id,file:file.slice(offset,end)}]);
+          next.push([path,{id,file:file.slice(offset,end),offset,size}]);
         }
         physical.add(id); for (const [path,entry] of next) files.set(path,entry);
       },

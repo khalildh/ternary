@@ -51,9 +51,9 @@ function runTrainer(msg, transfer) {
 }
 
 async function setup(threads, want, profile = null) {
-  if (wasmModule) return;
+  if (env) return;
   say("status", {text: "loading the trainer (WebAssembly)"});
-  wasmModule = await WebAssembly.compileStreaming(fetch("/web/hybrid_int_train.wasm"));
+  if (!storageMode) wasmModule = await WebAssembly.compileStreaming(fetch("/web/hybrid_int_train.wasm"));
   try {     // (the coordinator's kernels' WGSL, when it serves one: else the build's own)
     const r = await fetch("/web/kernels.wgsl");
     if (r.ok) wgsl = await r.text();
@@ -63,7 +63,7 @@ async function setup(threads, want, profile = null) {
     const genv = {TERN_DEVICE:'cpu', TERN_THREADS:'1', TERN_WEBGPU_SUBGROUPS:'0', TERN_WEBGPU_MAX_BUFFER_MB:'1024',
       TERN_H2_LOW_MEMORY:'1', TERN_TENSOR_STREAM_LOAD:'1', TERN_H2_COMPACT_GRAD:'1', TERN_H2_STREAM_E:'1',
       TERN_H2_PAGED:'1', TERN_GC_MAX_MB:'128', TERN_GC_GROWTH:'2', TERN_GPU_RESIDENT:'0'};
-    const r = await runTrainer({module:wasmModule,env:genv,wgsl,files:[],args:[],probe:true,storage:true},[]);
+    const r = await runTrainer({env:genv,wgsl,args:[],probe:true,storage:true},[]);
     if (r.code || !r.gpu) throw Error(r.lines.slice(-1)[0] || 'Portable WebGPU initialization failed');
     env=genv; device={device:'webgpu',adapter:r.gpu.adapter};
     say('device',{...device,environment:genv,text:'WebGPU with paged browser storage: '+device.adapter});
@@ -147,8 +147,8 @@ async function start(name, threads, want, token, optedIn, expectedPackageId, req
     store=await AgentOPFS.create();
     Object.assign(io,store);
     io.train=async(args,job)=>{
-      const r=await runTrainer({module:wasmModule,env,wgsl,files:store.entries(),args,job,
-        probe:false,storage:true,directory:store.directory},[]);
+      const r=await runTrainer({env,wgsl,fileRefs:store.references(),args,job,
+        probe:false,storage:true,directoryName:store.directoryName},[]);
       if (r.code === 0 && r.backing) await store.adopt(r.backing,r.records);
       if (r.stats) say('gpu',r.stats);
       return {code:r.code,lines:r.lines};

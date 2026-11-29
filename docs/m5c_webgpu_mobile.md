@@ -593,3 +593,24 @@ reuse and native replay), real Worker/OPFS replacement and cleanup, corrupted
 streams, exact wrapped integer deltas, libc storage I/O, and reload recovery.
 
 See [the sanitized evidence](verification/m5c_stored_donor_20261129.json).
+
+## Primitive-only training-worker messages
+
+The PR469 phone run downloaded and staged all 459 files but failed at the new
+worker handoff with `DataCloneError: The object can not be cloned.` It retained
+its verified inputs. The error does not identify which of the transferred
+browser objects Safari refused.
+
+The storage-backed protocol now sends only directory/file names, virtual paths,
+offsets and lengths. The child reopens the OPFS files and loads the pinned WASM
+module itself. No compiled module, directory handle, or File/Blob instance crosses
+that worker boundary. The desktop in-memory worker keeps its existing module and
+buffer transfers. Storage inventory validation rejects traversal, duplicate paths
+and ranges exceeding a backing file. Numerical code and WASM bytes are unchanged.
+
+A real nested-worker OPFS test verifies that reopened file bytes match the parent,
+and that malformed references are rejected. Reload recovery also passes. The full
+M5c Chrome training and verification run passes **435/435** original files with
+1,852 GPU products in 32.164 seconds. Physical-phone completion remains pending;
+reload and Resume in the existing tab preserves the retained downloads.
+See [the handoff receipt](verification/m5c_plain_worker_handoff_20261129.json).
