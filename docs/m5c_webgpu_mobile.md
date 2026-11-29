@@ -1,6 +1,14 @@
 # M5c memory32 WebGPU qualification
 
-**Desktop compatibility build passed; iPhone training is not qualified or deployed.**
+**Latest status, 2026-11-29: physical iPhone full-model training and checkpoint
+verification passed (435/435 files).** See [the physical-phone result](#physical-iphone-completion)
+and its pinned receipt. Desktop HTTPS donation, exact native replay and restart recovery also passed.
+The new update was rejected by the language-retention gate; the prior approved
+checkpoint remains active. Phone campaign donation is not yet established.
+
+The sections below record the earlier experiments in chronological order.
+Their provisional phone-status statements describe the evidence available at that
+stage; the successful physical-phone result supersedes those interruptions.
 The original phone error, `Memory64 is not enabled`, occurs before model execution.
 The new opt-in memory32/Asyncify build removes that requirement and native JSPI's
 requirement. It does not remove the model's RAM or GPU-buffer requirements.
@@ -830,3 +838,55 @@ package; training does not execute those circuits. The WebAssembly heap was
 native replay, the held-out gate and recovery are qualified separately.
 
 [Physical-phone receipt and build pins](verification/m5c_mobile_iphone_pass_20261129.json).
+
+### Public donation with the split build
+
+Desktop WebKit completed a real HTTPS donation with the deployed split trainer:
+18 updates at sequence length 157 (2,826 token positions), 9,713 GPU matrix
+multiplications, and a 159,661,442-byte upload. Trainer time was 311.517 seconds;
+the browser flow took 712.505 seconds, including download, validation, compression,
+and upload. Peak WebContent footprint was 1,778 MiB. This is a different job from
+the matched sequence-128 speed comparison above.
+
+Native replay reproduced all 435 mutable files and the uploaded update digest
+`3f1bc01a2f1cd86e29ff5230744cbc7ae302128881d1c852a0549540d8ea064a`.
+The fixed held-out gate rejected promotion: all ten other measured families
+improved, but language replay loss rose by about 0.121%. The controller retained
+the prior approved weights and advanced to the next curriculum round. Exact
+replay establishes numerical correctness; it does not imply a quality gain or
+permission to bypass the retention gate.
+
+The campaign restart test also passed. Restart preserved an assigned live job and
+its 8 MiB partial upload. Expiry removed the partial upload, requeued the job, and
+left the checkpoint unpromoted. Browser and native guards exited normally; their
+minimum free-memory observations were 42% and 25%, respectively.
+
+The first donation qualification exceeded the harness's fixed 540-second browser
+wait after saving its checkpoint, before upload. The retry used
+`DONOR_TIMEOUT_MS=900000` and `guard.py --seconds 960`; model, checkpoint, job and
+training settings were unchanged. These optional test limits are bounded at
+30 minutes, with existing defaults and memory limits preserved. The round
+supervisor's lifetime includes both attempts and is not a native-compute timing.
+
+This qualifies the desktop public donation/replay/gate path and separately the
+phone's one-update checkpoint path. The phone donation flow still needs its own
+submission result. The gate measures teacher-forced masked loss, not generated
+agent task accuracy.
+
+[Campaign evidence](verification/m5c_mobile_campaign_split_20261129.json) and
+[restart recovery](verification/m5c_mobile_campaign_recovery_20261129.json).
+
+### Transferable release
+
+`build/webgpu-mobile/mobile-release-pr476` contains a verified Darwin arm64
+campaign bundle (1,998 files, 3,675,481,559 bytes). Verification also passed when
+run from the bundle's copied source. Its externally recorded manifest SHA-256 is
+`2649713d2faeef8b080a4ad5a92aa3d510949352c3fd3993797a4e5d937657e3`.
+The runtime seed resumes curriculum round 1 from the retained approved starting
+checkpoint, with no active or partially submitted job. Do not run the transferred
+runtime alongside the original campaign: that would create two training branches.
+The bundle's `campaign_ready` flag covers its documented desktop donation,
+native replay and recovery qualification; it does not certify sustained phone
+donation or every mobile browser.
+
+[Release inventory and seed evidence](verification/m5c_mobile_release_20261129.json).

@@ -1,0 +1,27 @@
+{
+  "manifest_sha256": "2649713d2faeef8b080a4ad5a92aa3d510949352c3fd3993797a4e5d937657e3",
+  "verified": true,
+  "package_id": "909336310265e39cdb2bef2860719b06de87a0f459c7004c310faf6ed10ff966",
+  "files": 1998,
+  "bytes": 3675481559,
+  "platform": {
+    "machine": "arm64",
+    "system": "Darwin"
+  },
+  "campaign_ready": true,
+  "campaign_id": "14e9ee9442113b3cb17201f0e956ea17168e0d5335bfe37b9fb2211cd594107f",
+  "artifact": "build/webgpu-mobile/mobile-release-pr476",
+  "verified_from_packaged_source": true,
+  "qualification_sha256": "35fd6a62e1c0bc0ae752616b8c1d2d5f87c9f93a9aeba56fd16f16724348f5d4",
+  "runtime_seed": {
+    "active": null,
+    "attempts": 2,
+    "campaign_id": "14e9ee9442113b3cb17201f0e956ea17168e0d5335bfe37b9fb2211cd594107f",
+    "checkpoint": "initial",
+    "package_id": "909336310265e39cdb2bef2860719b06de87a0f459c7004c310faf6ed10ff966",
+    "promoted": 0,
+    "round": 1,
+    "verified": 1
+  },
+  "scope": "Transfer package verified from its own copied source; desktop public donation/replay/recovery qualified, physical phone single-update qualification passed, physical phone donation pending."
+}
