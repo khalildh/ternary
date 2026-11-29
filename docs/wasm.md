@@ -54,6 +54,14 @@ assuming them from a phone model or browser name.
   generated unwind/rewind code. Optimized C objects alone were insufficient:
   the full trainer exhausted V8's compiler arena even on a missing-file error
   path. The post-JS wrapper waits for every suspension before `callMain` resolves.
+- **Optional smaller generated functions.** `TERN_WASM_SPLIT_BYTES=32768` splits
+  large translated functions at labels before compiling C. This targets browser
+  JIT compilation overhead; it does not change model tensors or their arithmetic.
+  Local chunk transitions carry ARM condition flags explicitly, while original
+  function IDs and resume IDs remain unchanged. Resume tables avoid rebuilding a
+  large sparse switch in the wrapper. The setting is a C-source byte target, not
+  a hard cap on final machine code: one indivisible label block can exceed it.
+  It defaults to 0 (disabled); enabled values range from 1024 to 1048576.
 - **Memory is still limited.** `TERN_WASM_MAX_MB` sets the 32-bit linear-memory
   ceiling (64–4096 MiB, default 1024). `TERN_WASM_HEAP_MB` reserves the Tern heap
   within that ceiling. Neither setting guarantees that a phone can supply that

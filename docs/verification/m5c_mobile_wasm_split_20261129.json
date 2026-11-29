@@ -1,0 +1,75 @@
+{
+  "date": "2026-11-29",
+  "scope": "Full M5c one-update,seq313,WebKit27.2 on macOS; physical iPhone not qualified",
+  "browser_options": "Normal WebKit optimization for baseline and split; no-OMG diagnostic explicitly disables useOMGJIT",
+  "baseline": {
+    "evidence": "current-baseline-webkit",
+    "trainer_seconds": 32.037420000000004,
+    "peak_webcontent_mib": 1519.768783569336,
+    "parity": {
+      "same": 435,
+      "total": 435,
+      "different": [],
+      "method": "size-and-chunk-sha256"
+    },
+    "gpu_products": 1852
+  },
+  "compiler_disabled_diagnostic": {
+    "evidence": "no-omg-webkit",
+    "trainer_seconds": 48.733419999999995,
+    "peak_webcontent_mib": 1190.8302307128906,
+    "parity": {
+      "same": 435,
+      "total": 435,
+      "different": [],
+      "method": "size-and-chunk-sha256"
+    },
+    "gpu_products": 1852
+  },
+  "split_32768": {
+    "evidence": "split-v2-webkit",
+    "trainer_seconds": 33.41854,
+    "peak_webcontent_mib": 1242.0177764892578,
+    "parity": {
+      "same": 435,
+      "total": 435,
+      "different": [],
+      "method": "size-and-chunk-sha256"
+    },
+    "gpu_products": 1852
+  },
+  "largest_wasm_function_bytes": {
+    "baseline": 329161,
+    "split": 30107
+  },
+  "compiler_change": "Optional generated-C partitioning at labels, carried NZCV, stable external resume IDs and table-based wrapper dispatch",
+  "focused_tests": {
+    "passed": 11,
+    "covers": [
+      "condition flags across chunk edges",
+      "fallthrough and forward/backward edges",
+      "dense resume holes and sparse lookup",
+      "integer/float comparisons and arithmetic",
+      "calls and recursion",
+      "callbacks",
+      "GC stress",
+      "tensors",
+      "Asyncify GPU suspension"
+    ]
+  },
+  "artifacts": {
+    "hybrid_int_train.js": {
+      "size": 100823,
+      "sha256": "c5b089d9e7ec6b313ba37e7f96b744eb870dc18893439928af25d5af5c18227b"
+    },
+    "hybrid_int_train.wasm": {
+      "size": 17504383,
+      "sha256": "4c226ae5eb6c584aaa6d484eba1e2958888c39c9515936998b73b0140fccaf69"
+    }
+  },
+  "limitations": [
+    "Single-run peaks vary; desktop evidence does not establish phone completion.",
+    "18-update qualification pending.",
+    "No failed experimental variant deployed to phone."
+  ]
+}
