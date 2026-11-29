@@ -22,6 +22,19 @@ const vm=require('node:vm');
  assert.equal(messages.at(-1).result.retainedInputs,true);
  assert.match(messages.at(-1).result.error,/simulated worker allocation failure/);
  assert.equal(messages.at(-1).result.lastPhase.stage,'trainer');
+ receipts.length=0;messages.length=0;
+ context.Worker=class{
+  terminate(){}
+  postMessage(){
+   this.onmessage({data:{type:'memory',stage:'checkpoint',file:'/run/step_00001/E.m.npy'}});
+   this.onmessage({data:{type:'memory',matmuls:1852}});
+   this.onmessage({data:{type:'done',code:1,lines:['simulated save failure']}});
+  }
+ };
+ await context.onmessage({data:{type:'start',diagnostics:true}});
+ assert.equal(messages.at(-1).result.lastPhase.stage,'checkpoint');
+ assert.equal(messages.at(-1).result.lastPhase.text,'Saving checkpoint: E.m.npy');
+ assert.equal(receipts.at(-1).stage,'checkpoint');
  const b=await chromium.launch({channel:'chrome'});
  try{
   const p=await b.newPage({viewport:{width:390,height:844}});

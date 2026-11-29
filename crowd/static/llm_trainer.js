@@ -46,8 +46,8 @@ onmessage = async e => {
   const lines = [], out = {type: "done", code: 1, lines, files: [], gpu: null, stats: null};
   const say = t => { lines.push(t); postMessage({type: "line", text: t}); };
   let mod = null, written = false, backingHandle = null;
-  const mappedOutputs = new Map();
-  let layout, outputEnd = 0;
+  const mappedOutputs = new Map(), copySources = new Map();
+  let layout, outputEnd = 0, scratchEnd = 0;
   try {
     if (storage) {
       importScripts('/static/byte_sources.js','/static/agent_package.js','/static/storage_fs.js','/static/paged_job.js');
@@ -63,7 +63,7 @@ onmessage = async e => {
         WebAssembly.instantiate(module, imports).then(inst => done(inst, module));
         return {};
       }} : {}),
-      tern_env: env, print: say, printErr: say,
+      tern_env: storage ? {...env, TERN_H2_DEFER_COPY:'1'} : env, print: say, printErr: say,
     });
     if (env.TERN_DEVICE === "gpu" || storage) {
       if (wgsl) mod.ternWGSL = wgsl;
@@ -78,6 +78,7 @@ onmessage = async e => {
           if (!path.startsWith('/run/pages/')) postMessage({type:'memory',stage:'checkpoint',file:path,wasmMemoryBytes:memory});
         };
         for (const [path,file] of files) TernStorageFile(mod,path,file);
+        for (const [path,id,offset,size] of fileRefs) copySources.set(path,{id,offset,size});
         out.backing='result-'+crypto.randomUUID();
         const f=await directory.getFileHandle(out.backing,{create:true});
         backingHandle=await f.createSyncAccessHandle();
@@ -89,8 +90,11 @@ onmessage = async e => {
         }
         outputEnd=offset;
         for (const [path,capacity] of layout.scratch) {
-          TernStorageFile(mod,path,TernStorageSlice(backingHandle,offset,capacity),true);offset+=capacity;
+          const slice=TernStorageSlice(backingHandle,offset,capacity);
+          TernStorageFile(mod,path,slice,true);
+          copySources.set(path,{id:out.backing,offset,slice});offset+=capacity;
         }
+        scratchEnd=offset;
       } else {
         for (const [p, b] of files) {
           mkdirs(mod.FS, p.slice(0, p.lastIndexOf("/")));
@@ -122,19 +126,35 @@ onmessage = async e => {
         out.records=[];
         for (const [path,{offset,slice}] of mappedOutputs)
           if(slice.getSize()) out.records.push([path,offset,slice.getSize()]);
-        // Scratch is no longer needed. Retain the sparse output slots, then
-        // append only small ordinary trainer metadata/logs from MEMFS.
-        backingHandle.truncate(outputEnd);
+        // Resolve exact copy descriptors, but keep scratch alive until the
+        // parent has released this worker and materialized the checkpoint.
+        out.copies=[];
+        const paths=walk(mod.FS,'/run',[]), copyMarkers=new Set();
+        for (const marker of paths.filter(p=>p.endsWith('.tern-copy'))) {
+          const path=marker.slice(0,-10), target=mappedOutputs.get(path);
+          if (!target || target.slice.getSize() || mod.FS.stat(marker).size>4096)
+            throw Error('invalid deferred checkpoint target');
+          const from=mod.FS.readFile(marker,{encoding:'utf8'}), source=copySources.get(from);
+          const size=source?.slice ? source.slice.getSize() : source?.size;
+          if (!source || !Number.isSafeInteger(size) || size<0 || size>layout.outputs.find(([p])=>p===path)[1])
+            throw Error('invalid deferred checkpoint source');
+          out.copies.push({id:source.id,offset:source.offset,size,target:target.offset});
+          out.records.push([path,target.offset,size]);copyMarkers.add(marker);
+        }
+        // Append metadata above scratch. The parent compacts it after copies.
+        let metadataEnd=scratchEnd;
+        out.compact={from:scratchEnd,to:outputEnd};
         let smallBytes=0;
-        for (const path of walk(mod.FS,'/run',[])) {
-          if (mappedOutputs.has(path) || path.startsWith('/run/pages/')) continue;
+        for (const path of paths) {
+          if (mappedOutputs.has(path) || copyMarkers.has(path) || path.startsWith('/run/pages/')) continue;
           const size=mod.FS.stat(path).size;smallBytes+=size;
           if(smallBytes>16*1048576) throw Error('unmapped trainer output exceeds metadata budget');
           const bytes=view(mod.FS,path);let n=0;
-          while(n<bytes.length){const wrote=backingHandle.write(bytes.subarray(n),{at:outputEnd+n});
+          while(n<bytes.length){const wrote=backingHandle.write(bytes.subarray(n),{at:metadataEnd+n});
             if(wrote<=0)throw Error('short metadata write');n+=wrote;}
-          out.records.push([path,outputEnd,bytes.length]);outputEnd+=bytes.length;
+          out.records.push([path,metadataEnd,bytes.length]);metadataEnd+=bytes.length;
         }
+        out.records.sort((a,b)=>a[1]-b[1]);
         backingHandle.flush();
       }
     }

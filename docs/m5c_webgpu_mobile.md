@@ -614,3 +614,85 @@ M5c Chrome training and verification run passes **435/435** original files with
 1,852 GPU products in 32.164 seconds. Physical-phone completion remains pending;
 reload and Resume in the existing tab preserves the retained downloads.
 See [the handoff receipt](verification/m5c_plain_worker_handoff_20261129.json).
+
+
+## Bounded embedding-gradient blocks
+
+A private 18-step campaign using the latest approved full M5c checkpoint failed
+at step six. Its next compact embedding gradient needed 85,312 KiB in one
+allocation; the 768 MiB collector had 144,608 KiB free but its largest free run
+was only 62,352 KiB. Releasing the previous gradient after its update did not
+resolve the fragmentation by itself.
+
+Paged training now stores that gradient in blocks of at most 256 rows (768 KiB
+per block for M5c). Its vocabulary map still assigns untouched rows to a zero
+row. Clipping sums the blocks in int128 before applying the original division;
+the trit update retains one global normalization/EMA and the original row-major
+random counters, including decay for untouched weights. All gradient blocks are
+released after the update. Checkpoint formats and the complete optimizer remain
+unchanged.
+
+The browser Asyncify wrapper also preserves exit status after an asynchronous
+suspension. Previously, an `exit(1)` could resolve to `undefined`, which the
+trainer worker treated as success; the later upload check then reported missing
+checkpoint files instead of the runtime error. Both ordinary return statuses
+and explicit exits are covered by a real browser regression.
+
+A physical iPhone run of PR471 passed the plain-reference handoff, reached
+validation (`2.0461861746651784`) and began saving `E.m.npy`, then disappeared
+before a final result. Its periodic 1,852-product counter overwrote the displayed
+saving stage. The qualification worker now retains the checkpoint stage. No
+matching device crash report was retrieved, so the cause of the phone reload
+remains unconfirmed. Desktop campaign and WebKit validation do not establish
+physical-phone completion.
+
+`BROWSER_ENGINE=webkit` selects the independently installed Playwright WebKit
+engine for `scripts/webgpu_train/headless.js`; Chromium remains the default.
+This tests the same full-model OPFS qualification page without controlling the
+user's Safari session. `PERSISTENT_PROFILE` supplies a test-owned storage profile.
+
+The private full-model campaign completed all 18 steps (2,304 training tokens),
+9,720 GPU products and checkpoint saving in 293.644 seconds, then uploaded
+144,439,526 compressed bytes. Native replay matched all **435/435** mutable files
+with update SHA-256
+`fc5f1dd3f262f8f4d2c629774a1540193f001ef8b4b7b410a09bed2c36f0f6eb`.
+This proves update parity, not improved task performance or iPhone reliability.
+See [the evidence](verification/m5c_blocked_gradient_20261129.json).
+
+The private campaign's pinned frozen-heldout policy-loss gate approved this
+update, with no regressed families, and promoted it in the private campaign
+state. These are teacher-forced loss checks, not generated tool-use success
+rates. The public volunteer campaign was not repinned by this qualification.
+
+
+## Release the trainer before checkpoint copies
+
+The full-model desktop WebKit run passed 435/435 native reference files but
+peaked at 1,857 MiB physical process footprint during checkpoint saving. Bounded
+input handles and yields during writes did not reduce that peak and were not
+retained. Separate diagnostic runs suppressing save-time reads or writes
+implicated both I/O paths; those diagnostic runs deliberately failed parity.
+They do not identify the exact cause of the physical iPhone termination.
+
+In storage mode the worker now enables the internal `TERN_H2_DEFER_COPY=1`
+contract. The compiled trainer saves newly computed tensors normally, and records
+exact file copies as `.tern-copy` descriptors. This is for one-shot paged browser
+jobs, not a standalone complete checkpoint: the host must finish assembly. The
+worker validates each source against its opened input inventory or bounded
+scratch slices and each destination against the output inventory. It returns
+plain descriptors and closes the backing handle. The parent terminates that
+worker before copying bytes in bounded 1 MiB buffers, then moves small metadata
+down and truncates scratch. No optimizer state, copied file, or numerical update
+is omitted. Both qualification and campaign workers use the same assembly path.
+
+The new full-model WebKit run matched **435/435** files after 1,852 GPU products.
+Trainer time was 31.219 seconds; subsequent file assembly took about 1.066 seconds.
+Overall sampled peak dropped from 1,857 to 1,477 MiB (about 20%); the save-phase
+peak dropped to 1,365 MiB. The new overall peak occurred during training, before
+saving. These are single-run macOS WebKit process measurements, sampled every
+250 ms, not an iOS memory guarantee. Physical-phone completion remains pending.
+
+Chrome also matches all 435 files with this assembly path (29.359 seconds in the
+trainer, 1,852 GPU products). A separate native one-shot regression checks deferred
+copy descriptors against direct checkpoint saving, and a bounded-storage test
+covers partial writes, range errors, metadata relocation and handle cleanup.

@@ -399,7 +399,10 @@
       const skip = field(job, "skip").split(" ").filter(Boolean);
       const produced = (await io.listDir(out)).sort();
       const names = agent ? agent.allowed_files : produced, h = {};
-      if (agent && names.some(n => !produced.includes(n))) throw new Error("trainer omitted allowed optimizer/learned state");
+      if (agent && names.some(n => !produced.includes(n))) {
+        const missing = names.filter(n => !produced.includes(n));
+        throw new Error(`trainer omitted ${missing.length} allowed optimizer/learned state files (${missing.slice(0,5).join(', ')}); ${r.lines.slice(-8).join(' | ')}`);
+      }
       for (const n of names) { const b = await look(`${out}/${n}`); h[n] = [byteSize(b), await sha256hex(b)]; }
       let provenance = null;
       if (agent) {

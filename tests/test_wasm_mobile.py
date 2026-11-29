@@ -57,6 +57,20 @@ def test_memory32_repeated_async_returns(monkeypatch, tmp_path, pthreads):
 
 
 @pytest.mark.skipif(wasm.available() is not None, reason="requires Emscripten/SIMDe/Node")
+def test_browser_async_exit_status(monkeypatch, tmp_path):
+    from test_wasm import in_chromium
+    monkeypatch.setenv("TERN_WASM_PTHREADS", "0")
+    monkeypatch.setenv("TERN_WASM_ASYNC", "asyncify")
+    monkeypatch.setenv("TERN_WASM_HEAP_MB", "256")
+    wasm.link(["tests/wasm_async_smoke.c"], tmp_path / "probe.js", bits=32, env="web")
+    runs = in_chromium(tmp_path, "probe.js", [
+        "runIt(false, {})", "runIt(false, {ASYNC_EXIT_STATUS:'7'})",
+        "runIt(false, {ASYNC_RETURN_STATUS:'9'})"])
+    assert [r["code"] for r in runs] == [0, 7, 9]
+    assert all(r["out"] == "async result 3\n" for r in runs)
+
+
+@pytest.mark.skipif(wasm.available() is not None, reason="requires Emscripten/SIMDe/Node")
 def test_memory32_int8_packing(monkeypatch, tmp_path):
     from pathlib import Path
     monkeypatch.setenv("TERN_WASM_ASYNC", "asyncify")

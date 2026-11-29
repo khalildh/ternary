@@ -133,12 +133,14 @@ def test_bounded_backward_partial_blocks(monkeypatch, tmp_path, exe):
 
 @needs_metal
 @pytest.mark.parametrize("paged", [False, True])
-def test_streamed_trit_checkpoint_resume(monkeypatch, tmp_path, exe, paged):
+@pytest.mark.parametrize("vocab", [72, 576])
+@pytest.mark.parametrize("elr", ["0", "0.0001"])
+def test_streamed_trit_checkpoint_resume(monkeypatch, tmp_path, exe, paged, vocab, elr):
     import shutil
     import numpy as np
     from test_hybrid_int import run
     from test_hybrid_trit_e import ARGS
-    d = rows.make_dir(tmp_path / "initial", seed=3)
+    d = rows.make_dir(tmp_path / "initial", seed=3, cfg=[vocab, 32, 2, 2, 6, 1, 1, 19, 127, 0, 32, 24])
     cpu = {"TERN_DEVICE": "cpu"}
     run(rows.CAP + [str(exe), "steps", str(d), "2", "10", "2", "0", "8589935", *ARGS], cpu)
     ck = d / "tern"
@@ -150,10 +152,10 @@ def test_streamed_trit_checkpoint_resume(monkeypatch, tmp_path, exe, paged):
     data = tmp_path / "data"
     data.mkdir()
     rng = np.random.default_rng(5)
-    rng.integers(0, 72, 1200).astype(np.uint16).tofile(data / "train.bin")
-    rng.integers(0, 72, 400).astype(np.uint16).tofile(data / "valid.bin")
+    rng.integers(0, vocab, 1200).astype(np.uint16).tofile(data / "train.bin")
+    rng.integers(0, vocab, 400).astype(np.uint16).tofile(data / "valid.bin")
     opts = [f"from={ck}", "from_opt=1", "etrit=1", "head=two", f"data={data}",
-            "batch=2", "seq=20", "tokens=120", "ckpt_every=1", "eval_tokens=40"]
+            "batch=2", "seq=20", "tokens=120", "ckpt_every=1", "eval_tokens=40", f"elr={elr}"]
     baseline, streamed = tmp_path / "baseline", tmp_path / "streamed"
     run(rows.CAP + [str(exe), "train", str(baseline), *opts], cpu)
     low = {**cpu, "TERN_H2_LOW_MEMORY": "1", "TERN_H2_COMPACT_GRAD": "1", "TERN_H2_STREAM_E": "1"}
@@ -162,12 +164,50 @@ def test_streamed_trit_checkpoint_resume(monkeypatch, tmp_path, exe, paged):
     assert "streamed checkpoint storage" in out
     out = run(rows.CAP + [str(exe), "train", str(streamed), *opts], low)
     assert "resumed" in out and "streamed checkpoint storage" in out
+    if paged and vocab == 576:
+        import re
+        assert max(map(int, re.findall(r"embedding gradient: (\d+)", out))) > 256
     for step in ("step_00001", "step_00002", "step_00003"):
         files = sorted((baseline / step).iterdir())
         assert files
         for f in files:
             assert f.read_bytes() == (streamed / step / f.name).read_bytes(), (step, f.name)
     np.testing.assert_array_equal(np.load(streamed / "step_00003/E.m.npy"), momentum)
+
+
+@needs_metal
+def test_deferred_checkpoint_copies(tmp_path, exe):
+    import shutil
+    from pathlib import Path
+    import numpy as np
+    from test_hybrid_int import run
+    from test_hybrid_trit_e import ARGS
+    d = rows.make_dir(tmp_path / "initial", seed=3, cfg=[72, 32, 2, 2, 6, 1, 1, 19, 127, 0, 32, 24])
+    cpu = {"TERN_DEVICE": "cpu"}
+    run(rows.CAP + [str(exe), "steps", str(d), "2", "10", "2", "0", "8589935", *ARGS], cpu)
+    ck = d / "tern"
+    shutil.copy(d / "cfg.npy", ck / "cfg.npy")
+    data = tmp_path / "data"
+    data.mkdir()
+    rng = np.random.default_rng(5)
+    for name in ("train", "valid"):
+        rng.integers(0, 72, 400).astype(np.uint16).tofile(data / (name + ".bin"))
+    opts = [f"from={ck}", "from_opt=1", "etrit=1", "head=two", f"data={data}",
+            "batch=1", "seq=20", "tokens=20", "ckpt_every=1", "eval_tokens=20", "resume_dir=0"]
+    env = {**cpu, "TERN_H2_LOW_MEMORY": "1", "TERN_H2_COMPACT_GRAD": "1",
+           "TERN_H2_STREAM_E": "1", "TERN_H2_PAGED": "1"}
+    baseline, deferred = tmp_path / "baseline", tmp_path / "deferred"
+    run(rows.CAP + [str(exe), "train", str(baseline), *opts], env)
+    run(rows.CAP + [str(exe), "train", str(deferred), *opts], {**env, "TERN_H2_DEFER_COPY": "1"})
+    markers = list(deferred.rglob("*.tern-copy"))
+    assert markers
+    for marker in markers:
+        target = Path(str(marker)[:-len(".tern-copy")])
+        assert not target.exists()
+        shutil.copyfile(marker.read_text(), target)
+        marker.unlink()
+    for original in (baseline / "step_00001").iterdir():
+        assert original.read_bytes() == (deferred / "step_00001" / original.name).read_bytes(), original.name
 
 
 @needs_metal
