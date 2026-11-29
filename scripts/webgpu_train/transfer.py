@@ -114,7 +114,7 @@ def build(campaign, web, curriculum, output, *, qualification=None, qualificatio
     source = payload / "source"
     source.mkdir()
     names = {name.removeprefix("source/") for name in dependencies if name.startswith("source/")}
-    names.update(p.relative_to(repository).as_posix() for p in (repository / "crowd/static").glob("*") if p.is_file())
+    names.update(p.relative_to(repository).as_posix() for p in (repository / "crowd/static").rglob("*") if p.is_file())
     names.update("scripts/webgpu_train/" + n for n in
                  ("transfer.py", "dependencies.py", "cycle_judge.py", "donor_cycle.py", "donor_cycle.js", "guard.py"))
     names.update(("scripts/native_qualification_guard.py", "scripts/local_native_archive_guard.py"))

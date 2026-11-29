@@ -791,8 +791,10 @@ class LLMCoordinator:
             )
 
 
-ISOLATED = {"/train-llm", "/train-agent", "/static/llm_worker.js", "/static/llm_core.js", "/static/llm_trainer.js",
-            "/static/agent_package.js"}
+STATIC_SCRIPTS = {"/static/" + name for name in (
+    "llm_worker.js", "llm_core.js", "llm_trainer.js", "agent_package.js", "byte_sources.js",
+    "vendor/hash-wasm/sha256.umd.min.js")}
+ISOLATED = {"/train-llm", "/train-agent"} | STATIC_SCRIPTS
 
 
 def make_handler(co):
@@ -840,8 +842,8 @@ def make_handler(co):
                 return self.send(200, (STATIC / "llm.html").read_text(), "text/html; charset=utf-8")
             if u.path in ("/train-llm", "/train-agent"):
                 return self.send(200, (STATIC / "train_llm.html").read_text(), "text/html; charset=utf-8")
-            if u.path in ("/static/llm_worker.js", "/static/llm_core.js", "/static/llm_trainer.js", "/static/agent_package.js"):
-                return self.send(200, (STATIC / u.path.split("/")[-1]).read_text(), "text/javascript; charset=utf-8")
+            if u.path in STATIC_SCRIPTS:
+                return self.send(200, (STATIC / u.path.removeprefix("/static/")).read_text(), "text/javascript; charset=utf-8")
             if u.path.startswith("/web/") and co.a.web:
                 f = Path(co.a.web) / u.path[5:]
                 if f.name in ("hybrid_int_train.js", "hybrid_int_train.wasm", "kernels.wgsl") and f.exists():
