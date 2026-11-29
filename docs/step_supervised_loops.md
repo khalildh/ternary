@@ -198,6 +198,10 @@ and reset intervals four/eight achieve 0% complete trajectories at 1,000 steps;
 internal-only is already imperfect at four steps. These are separately retrained
 128-node models, not size transfer from the 16-node checkpoints.
 
+The [actor/tool integration](latent_actor_chains.md) reuses those frozen
+128-node transition weights to select instructions in structured programs,
+interleaving latent recurrence with compiled actor calls and stateful tools.
+
 The [learned-reset experiment](learned_reset.md) diagnoses the failed hard-bit
 surrogate and learns a replacement codec from future behavior. All three seeds
 reach 100% on the exhaustive marker task without giving codec discovery color

@@ -1,5 +1,9 @@
 # Selective resets at actor/tool boundaries
 
+The [latent/discrete actor follow-up](latent_actor_chains.md) instead carries a
+real query vector between tool calls and resets that vector from its own node
+prediction. It does not compact or replay the actor caches described here.
+
 This experiment compares **discrete result feedback with and without a parent
 cache reset**. Both models use the shared-transition architecture, the same
 combined calculator/list/filesystem/VM bundle and the same graph-fuzzer roots

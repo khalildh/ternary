@@ -8,7 +8,12 @@ import numpy as np
 from triadic.step_loops import H
 
 
-def query_logits(tr, tok, anchor, *, depth, interval=0):
+def query_steps(tr, tok, anchor, *, depth, interval=0):
+    """Yield (logits, latent query) while retaining recurrence across tool calls.
+
+    Only the query resets, from its own prediction, when iteration resumes.
+    The caller owns actor registers, tool state and token caches separately.
+    """
     if depth < 1 or interval < 0:
         raise ValueError('invalid depth or reset interval')
     cfg = tr.cfg
@@ -28,7 +33,6 @@ def query_logits(tr, tok, anchor, *, depth, interval=0):
     qkv = project(memory)
     keys = H.heads(H.kv_quant(qkv[:, cfg.D:2*cfg.D], cfg), cfg).copy()
     values = H.heads(H.kv_quant(qkv[:, 2*cfg.D:], cfg), cfg).copy()
-    out = []
     for step in range(depth):
         qkv = project(state)
         q = qkv[:, :cfg.D].reshape(cfg.B, cfg.H, 1, cfg.DH)
@@ -48,7 +52,11 @@ def query_logits(tr, tok, anchor, *, depth, interval=0):
         state = H.clampc(xm + H.rshr((full-xm)*tr.alpha, 16), H.I32MAX)
         fq, fa, _ = H.RT.inorm(state, tr.g('gf'), cfg.D0)
         logits = H.lin(fq, fa, w['E'], e['E'], 16, H.I32MAX)
-        out.append(logits)
+        yield logits, state.copy()
         if interval and (step+1) % interval == 0 and step+1 < depth:
             state = H.embed(w['E'], e['E'], logits.argmax(-1))
-    return np.stack(out)
+
+
+def query_logits(tr, tok, anchor, *, depth, interval=0):
+    return np.stack([logits for logits, _ in
+        query_steps(tr, tok, anchor, depth=depth, interval=interval)])
