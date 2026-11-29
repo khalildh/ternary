@@ -30,10 +30,11 @@ initialization was 0.075–0.083 across modes and seeds.
 | 0 | 1.73292 | 1.75733 | 1.73095 |
 | 1 | 1.65916 | 1.73521 | 1.77360 |
 | 2 | 1.65956 | 1.67949 | 1.67041 |
-| **Mean** | **1.68388** | **1.72401** | **1.72499** |
+| 3 | 1.68015 | 1.68181 | 1.72766 |
+| **Mean** | **1.68295** | **1.71346** | **1.72565** |
 
-The full outer FFN has the lowest three-seed mean. The hybrid is close to
-elementwise on mean loss and wins one seed against full outer. This is evidence
+The full outer FFN has the lowest four-seed mean. The hybrid wins one seed
+against full outer but has the highest mean. This is evidence
 for this small integer setup, not a result for the 768-wide, 80×80 checkpoint.
 The dataset is small, validation is one fixed byte span, and the reference CPU
 runtime is not a hardware performance benchmark. A larger matched run is
@@ -43,12 +44,13 @@ The [parity test](../tests/test_hybrid_diag_reference.py) verifies bit-for-bit
 equality of logits, loss, and every integer gradient between each structured
 mode and a full cube with unused pair columns zero.
 
-The three hybrid seeds were run concurrently. Training state and random streams
-are separate per seed, so validation losses can be compared, but wall-clock
-timings are excluded from the comparison.
+The first three hybrid seeds were run concurrently. Training state and random
+streams are separate per seed, so validation losses can be compared, but
+wall-clock timings are excluded from the comparison. Seed 3 ran one mode at a
+time, in the order full outer, elementwise, hybrid.
 
 To reproduce a run, use the same `--text-path` for all modes and repeat for
-seeds 0, 1, and 2:
+seeds 0, 1, 2, and 3:
 
 ```sh
 uv run python experiments/integer_outer_vs_diag.py --mode outer \
