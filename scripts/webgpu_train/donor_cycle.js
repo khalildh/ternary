@@ -1,12 +1,17 @@
-// Exercise the real consent page and worker. Close Chrome before native replay.
-const {chromium} = require("playwright");
+// Exercise the real consent page and worker. Close the browser before native replay.
+const {chromium, webkit} = require("playwright");
 const fs = require("fs");
 let browser;
 (async () => {
   fs.writeFileSync(process.argv[3], "[]\n");
-  const options={channel:"chrome", args:["--enable-unsafe-webgpu", "--headless=new"]};
-  const context=process.env.PERSISTENT_PROFILE ? await chromium.launchPersistentContext(process.env.PERSISTENT_PROFILE,options) : null;
-  browser = context ? context.browser() : await chromium.launch(options);
+  const engineName=process.env.BROWSER_ENGINE||'chromium';
+  if(!['chromium','webkit'].includes(engineName))throw Error('Unsupported BROWSER_ENGINE');
+  const engine=engineName==='webkit'?webkit:chromium;
+  if(engineName==='webkit'&&!process.env.PERSISTENT_PROFILE)
+    throw Error('WebKit OPFS qualification needs a test-owned PERSISTENT_PROFILE');
+  const options=engineName==='webkit'?{}:{channel:"chrome",args:["--enable-unsafe-webgpu","--headless=new"]};
+  const context=process.env.PERSISTENT_PROFILE ? await engine.launchPersistentContext(process.env.PERSISTENT_PROFILE,options) : null;
+  browser = context ? context.browser() : await engine.launch(options);
   const page = context ? await context.newPage() : await browser.newPage();
   await page.exposeFunction("saveQualificationEvents", events => {
     fs.writeFileSync(process.argv[3], JSON.stringify(events, null, 2) + "\n");
