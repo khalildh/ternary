@@ -137,3 +137,11 @@ python -m triadic.tiny_signal_report --runs build/tiny-signal-final \
   --out docs/results/tiny_signal_reset
 python -m pytest -q -n0 tests/test_tiny_signal_reset.py
 ```
+
+## Follow-up on learned states
+
+The [fresh concurrent-stream experiment](natural_reset.md) removes the engineered
+codec geometry. Raw eight-state e-means matches 100% at reset intervals 1/2/4;
+the behavior-derived codec ties at 1/2 and misses seven trajectories at interval 4.
+Thus this stress-test advantage has not carried over to that unmodified learned
+representation. Both positive and negative findings are retained.
