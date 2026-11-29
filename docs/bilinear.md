@@ -188,6 +188,10 @@ themselves (M_v is linear in u_v, so neighbours partly inherit the embedding's s
 the token's layer profile, per layer its push (with the channel out), channel share, mean write, the top 2 pairs with
 the input-direction token labels (as `weights`), and the nearest tokens by pair similarity, each with its u-cosine.
 
+A contrastive color-word versus fruit-word direction has a held-out prompt and causal ablation probe in
+[bilinear_color_concept.md](bilinear_color_concept.md) (`python -m bilinear.color_concept`). It separates an actual
+color-word continuation component from a misleading single-token ` orange` component driven by `bright`.
+
 **Cost of a full atlas** (32768 tokens x 12 layers, measured on a 390-token, 2-layer smoke run on step_268556):
 0.77 ms per token-layer (two batched 80 x 80 SVDs, numpy CPU), so ~5 minutes plus ~2 s of code statistics; peak
 RSS 2.9 GB (the integer model's matrices; one layer's C and a 1024-token chunk at a time); disk ~270 MB (676 bytes per
