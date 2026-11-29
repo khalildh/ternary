@@ -95,6 +95,10 @@ async function setup(threads, want, profile = null) {
 function progress(t) {
   const m = /^(step|val) (\d+) \| (?:train |tokens \d+ \| )?([\d.]+)/.exec(t);
   if (m) say("progress", {kind: m[1], step: Number(m[2]), loss: Number(m[3]), text: t});
+  const layer = /^paged (forward|backward) layer (\d+)\/(\d+)$/.exec(t);
+  if (layer) say('phase', {text:`${layer[1] === 'forward' ? 'Forward pass' : 'Backward pass'} — layer ${layer[2]} of ${layer[3]}`});
+  const update = /^paged update matrix (.+)$/.exec(t);
+  if (update) say('phase', {text:`Applying weight updates — ${update[1]}`});
 }
 
 // the job's files in memory: path -> bytes (llm_core.js's io over it)
@@ -150,6 +154,7 @@ async function start(name, threads, want, token, optedIn, expectedPackageId, req
       const r=await runTrainer({env,wgsl,fileRefs:store.references(),args,job,
         probe:false,storage:true,directoryName:store.directoryName},[]);
       if (r.code === 0 && r.backing) {
+        say('status', {text:'Saving the trained checkpoint to browser storage…'});
         await TernFinishCheckpoint(store.directory,r);
         await store.adopt(r.backing,r.records);
       }
@@ -161,7 +166,6 @@ async function start(name, threads, want, token, optedIn, expectedPackageId, req
   try {await CrowdLLM.run("", name, io, dirs, {
     stopped: () => stopped, token, optedIn, expectedPackageId, requireProtectedAgent});}
   finally {await store?.close()}
-  say("status", {text: "stopped"});
 }
 
 onmessage = e => {
@@ -175,6 +179,6 @@ onmessage = e => {
     start(e.data.name, threads, e.data.device || "auto", e.data.token || "", e.data.optedIn === true,
       e.data.expectedPackageId || "", e.data.requireProtectedAgent === true, e.data.requireWebGPU === true)
       .catch(err => say("error", {text: String(err && err.message || err)}))
-      .finally(()=>{running=false;wasmModule=null;env=null;device=null});
+      .finally(()=>{running=false;wasmModule=null;env=null;device=null;say('idle',{});});
   }
 };
