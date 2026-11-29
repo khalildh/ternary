@@ -80,6 +80,19 @@ fn hashes(st: PState, rows, n) -> tensor[int64, 2] {
     return h
 }
 
+# The original full-matrix random stream, restricted to a row interval.
+fn hashes_from(st: PState, rows, n, offset) -> tensor[int64, 2] {
+    if offset == 0 { return hashes(st, rows, n) }
+    if len(st.seeds) == 1 {
+        let index = zeros("int64", [rows * n])
+        for i in 0..len(index) { index[i] = offset * n + i }
+        return rand32_at(reshape(index, [rows, n]), st.seeds[0], st.t)
+    }
+    let h = zeros("int64", [rows, n])
+    for r in 0..rows { h[r] = rand32([n], st.seeds[offset + r], st.t) }
+    return h
+}
+
 # The normalizer and the new values in Q16 LSBs: (state after the step, v, h). P, G: any integer dtypes
 # (|G| < 2^31). Each chain is one expression, i.e. one fused pass.
 fn update(st0: PState, P, G, L: tensor[int64, 2], lrwd, nolag, gmul) -> (PState, tensor[int64, 2], tensor[int64, 2]) {
@@ -149,8 +162,36 @@ fn embed16(st0: PState, E: tensor[int16, 2], e: tensor[int64, 1], G, lr, lrwd, n
 
 # embed16 with momentum (the "srm" rule): hp = [lr, lrwd, nolag, gmul], M the rows' momentum (updated in place)
 fn embed16m(st0: PState, E: tensor[int16, 2], e: tensor[int64, 1], G, hp: list[int], M: tensor[int16, 2]) -> (PState, tensor[int16, 2], tensor[int64, 1], int) {
+    if env("TERN_H2_LOW_MEMORY") == "1" & shape(E)[0] > 32 {
+        let rows = shape(E)[0]
+        let p2 = zeros("int16", [rows, shape(E)[1]])
+        let e2 = zeros("int64", [rows])
+        let r2 = zeros("int128", [rows])
+        let st = st0
+        let clips = 0
+        let start = 0
+        while start < rows {
+            let end = min(start + 32, rows)
+            let chunk = PState { r2: st0.r2[start..end], ..st0 }
+            let (sn, pn, en, cn) = embed16m_rows(chunk, E[start..end], e[start..end], G[start..end], hp, M[start..end], start)
+            assign(p2[start..end], pn)
+            assign(e2[start..end], en)
+            assign(r2[start..end], sn.r2)
+            st = sn
+            clips = clips + cn
+            start = end
+        }
+        return (PState { r2: r2, ..st }, p2, e2, clips)
+    }
     let l = min(floordiv(hp[0] * 16777216, e), 2147483647)
     let (st, v, h) = update_m(st0, E, G, col(l), hp[1], hp[2], hp[3], M)
+    let (p16, e2, clips) = finish16(v, h, e)
+    return (st, p16, e2, clips)
+}
+
+fn embed16m_rows(st0: PState, E: tensor[int16, 2], e: tensor[int64, 1], G, hp: list[int], M: tensor[int16, 2], offset) {
+    let l = min(floordiv(hp[0] * 16777216, e), 2147483647)
+    let (st, v, h) = update_m_at(st0, E, G, col(l), [hp[1], hp[2], hp[3]], M, offset)
     let (p16, e2, clips) = finish16(v, h, e)
     return (st, p16, e2, clips)
 }
@@ -180,6 +221,12 @@ fn finish16(v: tensor[int64, 2], h: tensor[int64, 2], e: tensor[int64, 1]) -> (t
 # stochastically rounded with 3 bits of the step's hash, independent of the value's rounding bits h mod 2^16), and
 # the step is floor(M L / 2^11) instead of floor(z L / 2^16)
 fn update_m(st0: PState, P, G, L: tensor[int64, 2], lrwd, nolag, gmul, M: tensor[int16, 2]) -> (PState, tensor[int64, 2], tensor[int64, 2]) {
+    return update_m_at(st0, P, G, L, [lrwd, nolag, gmul], M, 0)
+}
+fn update_m_at(st0: PState, P, G, L: tensor[int64, 2], hp: list[int], M: tensor[int16, 2], offset) -> (PState, tensor[int64, 2], tensor[int64, 2]) {
+    let lrwd = hp[0]
+    let nolag = hp[1]
+    let gmul = hp[2]
     let g = cast(G, "int32")
     if gmul != ONE { g = cast(rshr(cast(G, "int64") * gmul, 16), "int32") }
     let m = floordiv(shl(tsum(cast(cast(g, "int64") * cast(g, "int64"), "int128")), 8), shape(G)[1])
@@ -189,7 +236,7 @@ fn update_m(st0: PState, P, G, L: tensor[int64, 2], lrwd, nolag, gmul, M: tensor
     let (k, s) = mult(st)
     let sh = col(max(s, 1))
     let half = col(shl(s * 0 + 1, max(s, 1) - 1))
-    let h = hashes(st, shape(P)[0], shape(P)[1])
+    let h = hashes_from(st, shape(P)[0], shape(P)[1], offset)
     if env("TERN_H2_LOW_MEMORY") == "1" {
         # Keep the original global hash stream and row normalizers. Only the
         # elementwise momentum temporaries are bounded to 32 rows.

@@ -117,3 +117,87 @@ def test_compact_gradient_all_masked(monkeypatch, tmp_path, exe):
         return d
     monkeypatch.setattr(rows, "make_dir", masked)
     rows.test_trit_compiled(tmp_path, exe, "cpu", 1)
+
+
+@needs_metal
+def test_bounded_backward_partial_blocks(monkeypatch, tmp_path, exe):
+    monkeypatch.setenv("TERN_H2_LOW_MEMORY", "1")
+    monkeypatch.setenv("TERN_H2_COMPACT_GRAD", "1")
+    make = rows.make_dir
+    def partial(*args, **kwargs):
+        kwargs["cfg"] = [72, 48, 2, 2, 7, 1, 1, 19, 127, 0, 48, 24]
+        return make(*args, **kwargs)
+    monkeypatch.setattr(rows, "make_dir", partial)
+    rows.test_trit_compiled(tmp_path, exe, "cpu", 1)
+
+
+@needs_metal
+def test_streamed_trit_checkpoint_resume(monkeypatch, tmp_path, exe):
+    import shutil
+    import numpy as np
+    from test_hybrid_int import run
+    from test_hybrid_trit_e import ARGS
+    d = rows.make_dir(tmp_path / "initial", seed=3)
+    cpu = {"TERN_DEVICE": "cpu"}
+    run(rows.CAP + [str(exe), "steps", str(d), "2", "10", "2", "0", "8589935", *ARGS], cpu)
+    ck = d / "tern"
+    shutil.copy(d / "cfg.npy", ck / "cfg.npy")
+    # The trit optimizer leaves this unused SRM state unchanged, even if nonzero.
+    momentum = np.load(ck / "E.m.npy")
+    momentum.flat[0], momentum.flat[-1] = -1234, 5678
+    np.save(ck / "E.m.npy", momentum)
+    data = tmp_path / "data"
+    data.mkdir()
+    rng = np.random.default_rng(5)
+    rng.integers(0, 72, 1200).astype(np.uint16).tofile(data / "train.bin")
+    rng.integers(0, 72, 400).astype(np.uint16).tofile(data / "valid.bin")
+    opts = [f"from={ck}", "from_opt=1", "etrit=1", "head=two", f"data={data}",
+            "batch=2", "seq=20", "tokens=120", "ckpt_every=1", "eval_tokens=40"]
+    baseline, streamed = tmp_path / "baseline", tmp_path / "streamed"
+    run(rows.CAP + [str(exe), "train", str(baseline), *opts], cpu)
+    low = {**cpu, "TERN_H2_LOW_MEMORY": "1", "TERN_H2_COMPACT_GRAD": "1", "TERN_H2_STREAM_E": "1"}
+    out = run(rows.CAP + [str(exe), "train", str(streamed), *opts, "stop=1"], low)
+    assert "streamed checkpoint storage" in out
+    out = run(rows.CAP + [str(exe), "train", str(streamed), *opts], low)
+    assert "resumed" in out and "streamed checkpoint storage" in out
+    for step in ("step_00001", "step_00002", "step_00003"):
+        files = sorted((baseline / step).iterdir())
+        assert files
+        for f in files:
+            assert f.read_bytes() == (streamed / step / f.name).read_bytes(), (step, f.name)
+    np.testing.assert_array_equal(np.load(streamed / "step_00003/E.m.npy"), momentum)
+
+
+@needs_metal
+def test_streamed_trit_codec(monkeypatch, tmp_path):
+    from test_ptrit import compiled, interpret, ROOT
+    monkeypatch.setenv("TERN_PATH", str(ROOT / "examples"))
+    monkeypatch.setenv("TERN_GC_STRESS", "1")
+    trainer = (ROOT / "examples/hybrid_int_train.tern").read_text()
+    helpers = trainer[trainer.index("fn i16_matrix_header("):trainer.index("let FROZEN =")]
+    src = '''import hybrid_int_model as HM
+fn fdiv(a, b) { return HM.fdiv(a, b) }
+''' + helpers + '''
+let W = zeros("int8", [257, 257])
+for i in 0..257 { assign(W[i], i % 3) }
+let path = "''' + str(tmp_path / "stream.npy") + '''"
+save_streamed_trit(W, path)
+assert(load_streamed_trit(path, 257, 257) == W, "streamed chunk roundtrip")
+save_tensor(path + ".ref.npy", cast(shl(cast(W, "int64"), 8), "int16"))
+let a = read_bytes(path)
+let b = read_bytes(path + ".ref.npy")
+assert(len(a) == len(b), "serialized size")
+for i in 0..len(a) { assert(a[i] == b[i], "serialized byte") }
+print("streamed trit codec exact")
+'''
+    assert interpret(src) == ("streamed trit codec exact\n", 0)
+    assert compiled(src, tmp_path) == ("streamed trit codec exact\n", 0)
+    # Never silently round a non-ternary master while dropping its int16 copy.
+    invalid = src + '''
+let bytes = read_bytes(path)
+bytes[len(i16_matrix_header(257, 257))] = 1
+write_bytes(path, bytes)
+let bad = load_streamed_trit(path, 257, 257)
+'''
+    for result in (interpret(invalid), compiled(invalid, tmp_path)):
+        assert result[1] != 0 and "streamed master must already be ternary" in result[0]

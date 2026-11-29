@@ -416,3 +416,47 @@ Savings depend on how many vocabulary rows the batch touches. This does not yet
 qualify physical-iPhone training, larger batches, or execution of compiled actor
 and skill circuits. No new native Safari result is claimed. The same public
 origin and unchanged input hashes allow verified downloads to be reused.
+
+## Streamed embedding checkpoints and bounded backward/update work
+
+The physical phone reached product 80 with PR465 but still did not finish.
+The follow-up bounds the weight-gradient products themselves to 32 output rows,
+and processes the expanded code-backward reductions eight tokens at a time.
+Each output still sums over the complete reduction dimension, with identical
+quantization and random draws. More GPU dispatches are expected.
+
+`--stream-embedding --compact-gradient --low-memory --portable` additionally
+sets `TERN_H2_STREAM_E=1`. In resumed `train` mode, it validates a canonical
+int16 trit checkpoint, loads its int8 working weights in chunks, and omits the
+redundant in-memory int16 master and unused SRM momentum. For M5c each omitted
+tensor is 275,457,024 bytes. The trit optimizer still trains every embedding
+weight using its packed weights and accumulators. Checkpoint writes reconstruct
+the int16 master in chunks and copy unchanged SRM momentum from its source file,
+including nonzero momentum. This is storage management, not freezing or LoRA.
+Other modes and default runs keep their existing representation.
+
+The int16 matrix optimizer now finishes each 32-row block before moving on,
+bounding its hash, normalized-gradient, momentum and stochastic-rounding
+temporaries. Per-row normalizers, original full-matrix random indices, scalar
+step counts and clipping totals are preserved. Testing exposed an existing
+native `assign()` bug for int128 tensors: the ordinary copy path treated wide
+values as narrow values. Wide copies now use the existing int128 conversion
+path, matching the interpreter for strided views, overlap and broadcasting.
+
+Focused tests cover full-state stop/resume parity, nonzero legacy momentum,
+serialization across chunk boundaries, rejection of non-ternary masters,
+partial backward/optimizer blocks, both optimizer hash layouts, SRM and Lion,
+and wide-copy interpreter/native parity with GC stress.
+
+The complete M5c Chrome run passes **435/435 original checkpoint comparisons**
+with a 1792 MiB heap and 1,780 tiled GPU products. Sampled renderer peak falls
+from PR465's 2.93 to 2.18 GiB; WASM capacity falls from 2.38 to 1.88 GiB.
+Runtime increases from 16.75 to 29.69 seconds in these single runs. Nineteen
+focused tests pass. Intermediate smaller-heap attempts exposed allocation
+failures in attention backward and optimizer hashing; neither was published.
+See [sanitized evidence](verification/m5c_stream_embedding_20261129.json).
+
+Physical-iPhone completion and a new native Safari run remain pending. GPU
+product counts now differ because products are tiled; the same counter value
+does not generally identify the same amount of work across versions. Input
+files and native reference hashes are unchanged, preserving cached downloads.

@@ -2395,6 +2395,12 @@ static void copy_into(tensor_t *dst, const tensor_t *v, const char *what) {
     j.in[0] = operand(src, j.rank, j.shape);
     j.out = operand(dst, j.rank, j.shape);
     j.seg = seg_cast;
+    if (src->dtype == D_I128 || dst->dtype == D_I128) {
+        wide_check_cast(src->dtype, dst->dtype);
+        j.op = W_CAST;
+        j.chunk = 512;
+        j.seg = seg_wide;
+    }
     ew_run(&j);
     dst->buf->version++;
 }
