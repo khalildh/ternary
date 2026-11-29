@@ -23,8 +23,9 @@ import uuid
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
-from downloads import describe_file, serve_file
+from downloads import describe_file, serve_file, serve_compressed_chunk
 
 ROOT = Path(__file__).resolve().parents[2]
 RUN_FILES = ["cfg.npy", "rope.npy", "qlevels.npy", "window.npy", "diffusion.npy", "ropeint.npy", "rope_glob.npy",
@@ -165,7 +166,7 @@ def main():
         env["TERN_GPU_RESIDENT"] = "1"
     input_bytes = sum(routes['/' + url].stat().st_size for _, url in files)
     file_info = {path: describe_file(routes['/' + url]) for path, url in files}
-    manifest = json.dumps({"fileInfo": file_info, "files": files, "inputBytes": input_bytes, "args": args, "env": env, "out": f"/run/step_{s:05d}", "ref": ref, "refSizes": ref_sizes, "refInfo": ref_info,
+    manifest = json.dumps({"chunkCompression": "gzip", "fileInfo": file_info, "files": files, "inputBytes": input_bytes, "args": args, "env": env, "out": f"/run/step_{s:05d}", "ref": ref, "refSizes": ref_sizes, "refInfo": ref_info,
                            "steps": s, "seq": a.seq, "scratch": scratch,
                            "scratchBytes": sum(size for _, size in scratch)}).encode()
     print("generating the kernels' WGSL ...", flush=True)
@@ -198,7 +199,19 @@ def main():
             self.wfile.write(body)
 
         def do_GET(self):
-            path = self.path.split("?")[0]
+            parsed = urlsplit(self.path)
+            path = parsed.path
+            query = parse_qs(parsed.query, keep_blank_values=True)
+            if path == '/opfs_check.html' and 'auto' not in query:
+                # Human links use the resumable page; ?auto retains the harness.
+                serve_file(self, Path(__file__).parent / 'mobile_training_check.html')
+                return
+            if 'chunk' in query:
+                if path not in routes or not path.startswith(('/state/', '/job/')) or len(query['chunk']) != 1:
+                    self.send_error(400, 'Invalid checkpoint request')
+                    return
+                serve_compressed_chunk(self, routes[path], query['chunk'][0])
+                return
             if path == "/manifest.json":
                 body, ctype = manifest, "application/json"
             elif path == "/hit.wgsl":

@@ -1,0 +1,61 @@
+{
+  "date": "2026-11-29",
+  "scope": "Full M5c 1-step WebKit qualification on macOS; physical iPhone pending",
+  "baseline_commit": "f92f95f4d45f8edb45488980ddf4810544a1f3c7",
+  "build": "portable32-deferred-copy",
+  "training_numerics_changed": false,
+  "input_files": 459,
+  "raw_input_bytes": 1064117892,
+  "gzip_bytes": 468804259,
+  "payload_reduction_percent": 55.94433074338345,
+  "baseline": {
+    "ok": true,
+    "trainer_seconds": 32.289680000000004,
+    "parity": {
+      "same": 435,
+      "total": 435,
+      "different": [],
+      "method": "size-and-chunk-sha256"
+    },
+    "peak_webcontent_mib": 1841.0031356811523
+  },
+  "candidate": {
+    "ok": true,
+    "trainer_seconds": 32.17118,
+    "parity": {
+      "same": 435,
+      "total": 435,
+      "different": [],
+      "method": "size-and-chunk-sha256"
+    },
+    "gpu_matmuls": 1852,
+    "download": {
+      "verifiedBytes": 1064117892,
+      "reusedBytes": 0,
+      "transferBytes": 468804259,
+      "seconds": 19.142
+    },
+    "peak_webcontent_mib": 1727.6125106811523
+  },
+  "measurement_limits": [
+    "One run per variant; macOS WebKit, not physical iOS",
+    "Memory sampled at 250 ms; includes browser process allocations",
+    "Local compressed transfer timing does not predict phone/network speed",
+    "Earlier baseline sampled 1477 MiB; memory peaks vary between runs"
+  ],
+  "checks": [
+    "HTTP gzip chunks and cache invalidation: 2 pytest cases",
+    "Raw interrupted/corrupt download resume",
+    "Gzip interrupted/resumed original-byte verification",
+    "Chrome and WebKit real HTTP gzip Worker/OPFS resume",
+    "UI fake clock: 12 minutes progressing survives; 5-minute stall retains; separate 10-minute training budget"
+  ],
+  "phone_failure": {
+    "receipt": "d00f181bc4834b9f891be49de081e067",
+    "run": "tern-mobile-qualification-68611ef4-1bdd-4697-8bd9-ee85673e02b4",
+    "stage": "downloading",
+    "last_verified_mib": 716,
+    "cause": "UI absolute ten-minute timer; not a training result"
+  },
+  "resume_compatibility": "Original file order, names and chunk hashes unchanged"
+}

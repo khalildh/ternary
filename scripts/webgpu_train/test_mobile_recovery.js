@@ -11,7 +11,9 @@ const vm=require('node:vm');
   navigator:{userAgent:'mock worker',storage:{getDirectory:async()=>({getDirectoryHandle:async()=>({async *entries(){}}),removeEntry:async()=>{}}),estimate:async()=>({quota:1e9,usage:0})}},
   fetch:async(url,options)=>url==='/hit.wgsl'?{text:async()=>''}:url==='/manifest.json'?{json:async()=>({ref:{'output.npy':'reference'},files:[],env:{}})}:
    (receipts.push(JSON.parse(options.body)),{ok:true}),
-  Worker:class{constructor(){assert.equal(receipts.at(-1).stage,'trainer');throw Error('simulated worker allocation failure')}},
+  Worker:class{
+   constructor(){assert.equal(receipts.at(-1).stage,'trainer');throw Error('simulated worker allocation failure')}
+  },
   AbortController,setTimeout,clearTimeout,Date,Map,JSON,Error,String,
  };
  vm.createContext(context);
@@ -62,6 +64,30 @@ const vm=require('node:vm');
   await p.waitForFunction(()=>document.getElementById('status').textContent==='Stopped and cleared.');
   assert.equal(await p.locator('#run').isEnabled(),true);
   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-  console.log('PASS: pre-allocation receipt, caught allocation failure, reload recovery, legacy marker, cleanup, no automatic restart. Mocked execution; no training claim.');
+  await p.clock.install();
+  await p.locator('#run').click();
+  await p.evaluate(()=>{
+   workers.at(-1).onmessage({data:{type:'directory',name:'tern-mobile-qualification-timeout-test'}});
+   workers.at(-1).onmessage({data:{type:'phase',stage:'downloading',text:'Downloading checkpoint files.'}});
+  });
+  // A transfer making verified progress must survive the old ten-minute cap.
+  for(let minute=1;minute<=12;minute++){
+   await p.clock.fastForward(60000);
+   await p.evaluate(n=>workers.at(-1).onmessage({data:{type:'download-progress',verifiedBytes:n*1048576,totalBytes:1e9,reusedBytes:0,transferBytes:n*100000}}),minute);
+   assert.equal(await p.evaluate(()=>window.result),null);
+  }
+  await p.clock.fastForward(301000);
+  assert.equal(await p.evaluate(()=>window.result.timeoutKind),'download-stalled');
+  assert.equal(await p.evaluate(()=>window.result.retainedInputs),true);
+  assert.equal(await p.evaluate(()=>window.result.download.verifiedBytes),12*1048576);
+  assert.equal(await p.evaluate(()=>workers.at(-1).stopped),true);
+  await p.locator('#run').click();
+  assert.equal(await p.evaluate(()=>workers.at(-1).sent.resume),'tern-mobile-qualification-timeout-test');
+  await p.evaluate(()=>workers.at(-1).onmessage({data:{type:'phase',stage:'wasm-init',text:'Initializing trainer.'}}));
+  await p.clock.fastForward(599000);
+  assert.equal(await p.evaluate(()=>window.result),null);
+  await p.clock.fastForward(2000);
+  assert.equal(await p.evaluate(()=>window.result.timeoutKind),'training');
+  console.log('PASS: recovery and cleanup; active downloads exceed ten minutes; stalled downloads retain progress; separate training deadline. Mocked execution, no training claim.');
  }finally{await b.close()}
 })().catch(e=>{console.error(e);process.exit(1)});

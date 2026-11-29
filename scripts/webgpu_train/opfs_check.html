@@ -6,7 +6,7 @@ function run(){
  document.querySelector('#run').disabled=true;
  const worker=new Worker('/opfs_worker.js');
  worker.onmessage=e=>{
-   if(e.data.type==='directory'||e.data.type==='phase')return;
+   if(e.data.type==='directory'||e.data.type==='phase'||e.data.type==='download-progress')return;
    if(e.data.type==='result'){window.result=e.data.result;document.querySelector('#res').textContent=JSON.stringify(window.result);worker.terminate();}
    else {document.querySelector('#log').textContent+=e.data.text+'\n';console.log(e.data.text);}
  };
