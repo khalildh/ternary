@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from crowd import agent_package as P
-from scripts.webgpu_train.campaign_round import bound_curriculum, dataset, live
+from scripts.webgpu_train.campaign_round import bound_curriculum, dataset, live, check_config
 from test_agent_package import package, record, select, native_tools  # noqa: F401
 
 
@@ -66,3 +66,25 @@ def test_missing_process_identity_is_not_a_live_process(tmp_path):
     path = tmp_path / "pid.json"
     path.write_text(json.dumps(dict(pid=9999999, identity=None)))
     assert not live(path)
+
+
+def test_browser_profile_is_part_of_campaign_authority(tmp_path, monkeypatch):
+    config = dict(format="tern-volunteer-campaign-v1", inputs={})
+    config["campaign_id"] = P.digest(config)
+    (tmp_path / "campaign.json").write_text(json.dumps(config))
+    (tmp_path / "judge-dependencies.json").write_text("{}")
+    monkeypatch.setattr("scripts.webgpu_train.campaign_round.verify_dependencies", lambda *args: None)
+    assert check_config(tmp_path, config["campaign_id"]) == config
+    original = config["campaign_id"]
+    config["browser_profile"] = "portable-paged"
+    (tmp_path / "campaign.json").write_text(json.dumps(config))
+    with pytest.raises(ValueError, match="external pin"):
+        check_config(tmp_path, original)
+    config["campaign_id"] = P.digest({k:v for k,v in config.items() if k != "campaign_id"})
+    (tmp_path / "campaign.json").write_text(json.dumps(config))
+    assert check_config(tmp_path, config["campaign_id"])["browser_profile"] == "portable-paged"
+    config["browser_profile"] = "unknown"
+    config["campaign_id"] = P.digest({k:v for k,v in config.items() if k != "campaign_id"})
+    (tmp_path / "campaign.json").write_text(json.dumps(config))
+    with pytest.raises(ValueError, match="unsupported campaign browser profile"):
+        check_config(tmp_path, config["campaign_id"])

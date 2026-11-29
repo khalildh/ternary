@@ -552,3 +552,20 @@ At verification, the temporary public link was
 It depends on this Mac and its tunnel remaining online. The campaign is an
 experimental, serial volunteer-training pilot; browser qualification used
 Chrome/Metal on the 24 GB M4 Pro, not a broad device compatibility survey.
+
+## Selecting the storage-backed browser worker
+
+A newly prepared campaign may select `--browser-profile portable-paged` on
+`scripts.webgpu_train.campaign_round prepare`. The profile is part of the pinned
+campaign configuration. Its generated training link includes `storage=1`, selects
+the OPFS donor introduced in PR469, and displays its browser-storage requirement.
+Existing configurations without a profile continue to select the desktop path;
+unknown profiles fail validation. Changing the profile requires a new campaign
+identity rather than silently changing an existing campaign's execution mode.
+
+This selection requires the separately pinned 32-bit Asyncify paged trainer and
+an actual browser qualification with that build. It does not certify a phone,
+change the model, omit curriculum families, or relax native replay and the fixed
+skills/actors/language promotion gate. The public campaign is not repinned by
+this code change. Fourteen focused campaign, scheduling, judge, lifecycle and
+profile-routing tests pass, including rejection of an unpinned profile change.

@@ -1,13 +1,16 @@
 """Durable checkpoint decisions under failed guards and rejected candidates."""
 import copy
 import threading
+import urllib.request
+from http.server import ThreadingHTTPServer
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from crowd import agent_package as P
 from scripts.webgpu_train.campaign_round import atomic, read
-from scripts.webgpu_train.campaign_server import Campaign
+from scripts.webgpu_train.campaign_server import Campaign, handler, training_url
 from test_agent_package import package  # noqa: F401
 
 
@@ -45,3 +48,22 @@ def test_only_guarded_verified_approved_results_advance_checkpoint(package, tmp_
     assert not attempt.exists()
     assert read(campaign.state / "receipts/attempt-test/receipt.json")["next_state"] == saved
     if guard_ok and approve: P.check_package(campaign.state / "checkpoints" / saved["checkpoint"], saved["package_id"])
+
+
+@pytest.mark.parametrize("profile", ["desktop", "portable-paged"])
+def test_campaign_link_selects_the_pinned_browser_profile(profile):
+    status = dict(phase="ready", verified=0, promoted=0, browser_profile=profile,
+                  training_url=training_url(dict(browser_profile=profile), "b" * 64))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler(SimpleNamespace(status=lambda: status)))
+    thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+    try:
+        page = urllib.request.urlopen(f"http://127.0.0.1:{server.server_port}/").read().decode()
+        if profile == "portable-paged":
+            assert "&amp;storage=1" in page and "3 GB" in page
+            assert "Chrome with supported" not in page
+        else:
+            assert "storage=1" not in page and "Chrome with supported" in page
+        assert "Every update is replayed" in page
+    finally:
+        server.shutdown(); server.server_close(); thread.join(timeout=3)
+    assert "storage=1" not in training_url({}, "b" * 64)
