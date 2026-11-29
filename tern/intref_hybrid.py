@@ -229,10 +229,11 @@ class Cfg:
         self.CQ = CQ
         # the Llama block (cfg.npy's 15th and 16th entries; docs/smollm_conversion.md "Stage 3"): KV key / value heads
         # (0 or absent: H; GQA: query head h reads key / value head h // (H / KV)) and FK the FFN (0 or absent: the
-        # triadic codes and cube; 1: SwiGLU, xy = [gate; up] (2F x D), C = W_down (D x F)). glu_fwd / glu_bwd below.
+        # triadic codes and cube; 1: SwiGLU, xy = [gate; up] (2F x D), C = W_down (D x F);
+        # 2: experiment-only normalized elementwise bilinear codes, C = D x F.
         self.KV = KV or H
         assert H % self.KV == 0, f"KV = {KV}: the query heads H = {H} in groups of equal size"
-        assert FK in (0, 1)
+        assert FK in (0, 1, 2)  # 2: normalized elementwise bilinear, the cube's diagonal
         self.FK = FK
         # experts per layer (cfg.npy's 13th entry; 0 or absent: the dense FFN): a mixture of experts is the tern
         # trainer's (examples/hybrid_int_model.tern, moe/); the spec runs dense models only
@@ -259,12 +260,12 @@ class Cfg:
         self.DH = D // H
         assert D % H == 0 and self.DH % 2 == 0 and self.DH <= 128 and 1 <= KVQ <= 13
         # (SwiGLU, FK = 1: W_down's lin acc rshr(a e, 24) < 127^2 F 2^37 < 2^63, glu_fwd's notes)
-        assert T <= T_MAX and D <= 1024 and (F <= 90 if not FK else F <= 4160)
+        assert T <= T_MAX and D <= 1024 and (F <= 4160 if FK == 1 else F <= 90)
         assert self.N <= 1 << 15 and V <= (1 << 20 if NG else 1 << 17) and NL <= 31
         assert NG or self.N * V <= 1 << 31           # (the flat head's (N, V) logits)
         # the cube's row factor: a_xy <= 2^40 / CQ^2 (|code| <= 1), a' = rshr(a_xy sqd, 14), a' e < 2^63 (e < 2^29)
         assert 1 <= self.D0 <= D
-        assert 1 <= CQ <= 127 and (FK or ((((1 << 40) // (CQ * CQ) + 1) * sqd(self.D0)) >> 14) * E_MAX < 1 << 63)
+        assert 1 <= CQ <= 127 and (FK == 1 or ((((1 << 40) // (CQ * CQ) + 1) * sqd(self.D0)) >> 14) * E_MAX < 1 << 63)
         assert 0 <= DI <= 1024          # the projector is a lin of int8 rows like h (D <= 1024's bounds)
 
     @property
@@ -1424,6 +1425,12 @@ def pair(c8, ac, cfg):
     return xy, rshr(ac[:, 0] * ac[:, 1], 24)
 
 
+def pair_diag(c8, ac, cfg):
+    """The integer pair code restricted to matching x_i, y_i (FK=2)."""
+    F = cfg.F
+    return c8[:, :F] * c8[:, F:], rshr(ac[:, 0] * ac[:, 1], 24)
+
+
 def sparse_pairs(xy, axy, thr):
     """Activation sparsity of the cube (docs/integer_hybrid.md "Sparse pairs"): pair k of row n is kept iff
     |xy[n, k]| a_xy[n] >= thr[k] (int64: |xy| <= CQ^2, a_xy <= 2^40 / CQ^2), else xy[n, k] := 0. thr (F^2) int64, one
@@ -2388,7 +2395,7 @@ class Trainer:
             else:
                 mq, ma, _ = RT.inorm(xm, self.g(f"{l}.gm"), cfg.D0)
             L["mq"], L["ma"] = mq, ma
-            if getattr(cfg, "FK", 0):           # SwiGLU (glu_fwd): x' = satc(xm + lin(quant(h), W_down))
+            if getattr(cfg, "FK", 0) == 1:      # SwiGLU (glu_fwd): x' = satc(xm + lin(quant(h), W_down))
                 assert not self.has_lora(l, "xy") and not self.has_lora(l, "C") and self.codegate is None
                 p = lin(mq, ma, self.W8(f"{l}.xy"), self.e(f"{l}.xy"), 20, QKV_MAX)
                 h = glu_fwd(p, F)
@@ -2406,7 +2413,7 @@ class Trainer:
                 p = lin(mq, ma, self.W8(f"{l}.xy"), self.e(f"{l}.xy"), 16, P_MAX)
             p0 = p
             p, c8, ac, nn = gated_codes(p, cfg, getattr(self, "codegate", None))
-            xy, axy = pair(c8, ac, cfg)
+            xy, axy = (pair_diag if cfg.FK == 2 else pair)(c8, ac, cfg)
             L.update(p=p, p0=p0, c8=c8, ac=ac, n=nn, xy=xy, axy=axy)
             x = cube(xy, axy, self.W8(f"{l}.C"), self.e(f"{l}.C"), xm, cfg, None if self.thr is None else self.thr[l])
             if self.has_lora(l, "C"):
@@ -2474,7 +2481,7 @@ class Trainer:
                 dx = dx * L["latent_mask"]
                 f.setdefault("latent_grad", {})[l] = dx.copy()
             j = 4 * l
-            if getattr(cfg, "FK", 0):           # SwiGLU: dh through W_down, [dg | du] (glu_bwd), dhm through Wxy
+            if getattr(cfg, "FK", 0) == 1:      # SwiGLU: dh through W_down, [dg | du] (glu_bwd), dhm through Wxy
                 dh = lin_dx(dx, self.e(f"{l}.C"), self.W8(f"{l}.C"), se, ctr(j + 3, 0))
                 if tr:
                     G[f"{l}.C"] = lin_dw(dx, L["ah"], L["h8"], 24, se, ctr(j + 3, 1))
@@ -2554,12 +2561,19 @@ class Trainer:
         j = 4 * l
         # FFN: x' = xm + sqrt(D) xy C
         dxy = lin_dx(dx, self.e(f"{l}.C"), self.W8(f"{l}.C"), se, ctr(j + 3, 0), cube_sqd=S)
+        if cfg.FK == 2:
+            d3 = np.zeros((dxy.shape[0], cfg.F, cfg.F), I64)
+            ii = np.arange(cfg.F)
+            d3[:, ii, ii] = dxy
+            dxy_codes = d3.reshape(dxy.shape[0], cfg.F * cfg.F)
+        else:
+            dxy_codes = dxy
         if self.has_lora(l, "C"):
             xyl = L["xy"] if self.thr is None else sparse_pairs(L["xy"], L["axy"], self.thr[l])
             dxy = satc(dxy + self.lora_bwd(G, L, l, "C", dx, xyl, L["axy"], 40, sl, t))
         if tr:
             G[f"{l}.C"] = lin_dw(dx, L["axy"], L["xy"], 40, se, ctr(j + 3, 1), cube_sqd=S)
-        dp = codes_bwd(dxy, L["c8"], L["ac"], L["p"], L["n"], cfg, getattr(self, "codegate", None), L.get("p0"))
+        dp = codes_bwd(dxy_codes, L["c8"], L["ac"], L["p"], L["n"], cfg, getattr(self, "codegate", None), L.get("p0"))
         dhm = lin_dx(dp, self.e(f"{l}.xy"), self.W8(f"{l}.xy"), se, ctr(j + 2, 0))
         if self.has_lora(l, "xy"):
             dhm = satc(dhm + self.lora_bwd(G, L, l, "xy", dp, L["mq"], L["ma"], 24, sl, t))
