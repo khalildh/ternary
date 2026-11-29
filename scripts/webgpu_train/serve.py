@@ -51,6 +51,32 @@ def wgsl():
     return got["src"]
 
 
+def paging_files(state):
+    """Bounded OPFS slots for train's layer payloads; never MEMFS spill files."""
+    import io
+    import numpy as np
+    sys.path.insert(0, str(ROOT))
+    from tern.intref_hybrid import Cfg, mat_names
+    cfg = Cfg.load(state)
+    if getattr(cfg, "NE", 0) > 1:
+        raise ValueError("paged browser training does not yet support expert matrices")
+    slots = []
+    for i, (name, rows, cols) in enumerate(mat_names(cfg)):
+        if i == 0:
+            continue
+        for suffix, dtype in ((".npy", "<i2"), (".m.npy", "<i2"), (".grad.npy", "<i4")):
+            header = io.BytesIO()
+            np.lib.format.write_array_header_1_0(header, dict(descr=dtype, fortran_order=False, shape=(rows, cols)))
+            size = header.tell() + rows * cols * np.dtype(dtype).itemsize
+            if suffix != ".grad.npy":
+                source = state / (name + suffix)
+                a = np.load(source, mmap_mode="r")
+                if a.shape != (rows, cols) or a.dtype != np.dtype(dtype):
+                    raise ValueError(f"paged checkpoint shape/dtype mismatch: {source.name}")
+            slots.append([f"/run/pages/{i}{suffix}", size])
+    return slots
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--build", required=True)
@@ -72,6 +98,7 @@ def main():
     ap.add_argument("--low-memory", action="store_true", help="Reuse gathered-head halves and gradient storage")
     ap.add_argument("--compact-gradient", action="store_true", help="Compact vocabulary gradients for portable trit-E training")
     ap.add_argument("--stream-embedding", action="store_true", help="Stream redundant trit-E checkpoint tensors instead of retaining them")
+    ap.add_argument("--paged-training", action="store_true", help="Page layer tensors and gradients through OPFS; recompute layer activations")
     ap.add_argument("--portable", action="store_true", help="Tensor trainer with WebGPU integer matmuls, no subgroup kernels")
     ap.add_argument("--no-subgroups", action="store_true", help="Do not request WebGPU subgroups (device qualification)")
     ap.add_argument("--max-buffer-mb", type=int, default=0, help="Cap requested WebGPU buffer limits")
@@ -119,6 +146,11 @@ def main():
     if a.stream_embedding:
         if not a.compact_gradient: ap.error("--stream-embedding requires --compact-gradient")
         env["TERN_H2_STREAM_E"] = "1"
+    scratch = []
+    if a.paged_training:
+        if not a.stream_embedding: ap.error("--paged-training requires --stream-embedding")
+        env["TERN_H2_PAGED"] = "1"
+        scratch = paging_files(state)
     if a.gc_max_mb:
         env.update(TERN_GC_MAX_MB=str(a.gc_max_mb), TERN_GC_GROWTH="2", TERN_GC_STATS="1")
     if a.gpu_batch_mb: env["TERN_GPU_BATCH_MB"] = str(a.gpu_batch_mb)
@@ -128,7 +160,8 @@ def main():
     input_bytes = sum(routes['/' + url].stat().st_size for _, url in files)
     file_info = {path: describe_file(routes['/' + url]) for path, url in files}
     manifest = json.dumps({"fileInfo": file_info, "files": files, "inputBytes": input_bytes, "args": args, "env": env, "out": f"/run/step_{s:05d}", "ref": ref, "refSizes": ref_sizes, "refInfo": ref_info,
-                           "steps": s, "seq": a.seq}).encode()
+                           "steps": s, "seq": a.seq, "scratch": scratch,
+                           "scratchBytes": sum(size for _, size in scratch)}).encode()
     print("generating the kernels' WGSL ...", flush=True)
     kernels = wgsl().encode()
 

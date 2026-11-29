@@ -460,3 +460,49 @@ Physical-iPhone completion and a new native Safari run remain pending. GPU
 product counts now differ because products are tiled; the same counter value
 does not generally identify the same amount of work across versions. Input
 files and native reference hashes are unchanged, preserving cached downloads.
+
+## Layer-paged full training (2026-11-29)
+
+The PR466 phone run was interrupted after 96 GPU products, without a final
+result. The next candidate changes the lifetime of the entire training state:
+`TERN_H2_PAGED=1` retains the embedding and one layer's matrix payloads, rather
+than every layer's masters, working weights, momentum and gradients. Residual
+boundaries stay resident; layer-local activations share one workspace and are
+recomputed during backward. Replay preserves saturation counters and uses the
+same integer calculations. Stateful latent hooks are rejected because their
+replay semantics are not implemented.
+
+Backward writes each completed matrix gradient to storage and retains its exact
+contribution to the global clipping norm. Only after the complete backward pass
+does the unchanged optimizer update each matrix. Updated masters and momentum
+return to storage; scales and scalar rule state remain resident. Embedding
+weights still receive the full trit update, including rows with zero gradient.
+Checkpoint save and resume preserve the original file format and bytes.
+
+The qualification server's `--paged-training` option maps 150 scratch files to
+bounded slices of the same OPFS output handle: 716,397,312 bytes of additional
+disk capacity, not MEMFS buffers. It requires `--stream-embedding`, which also
+requires the compact-gradient/low-memory portable configuration. Paged mode is
+opt-in and currently excludes experts, teacher/cache, mixed objectives, adapters,
+freezing and non-embedding trit updates. Default and native GPU paths are unchanged.
+
+The initial 768 MiB build failed from heap fragmentation: 74 MiB remained free,
+but no free run could satisfy a 15 MiB tensor allocation. The allocator now
+chooses the smallest sufficient free run within its catch-all large-page bucket,
+preserving larger workspaces. An allocator regression constructs the bounded
+fragmented layout and verifies both medium and large tensors fit. Failure
+diagnostics now report live bytes, free bytes and the largest free run.
+
+With this allocation policy, the **full M5c browser step, validation and checkpoint
+verification pass all 435 original file comparisons** at a 768 MiB heap. The
+sampled Chrome renderer peak is **1.27 GiB**, down from PR466's **2.18 GiB**;
+WASM capacity is 900.8 MiB. The checked run takes 36.77 seconds versus 29.69
+seconds, with 1,852 GPU matrix products (including recomputation). These are
+single runs. Native tests also compare every checkpoint file over three steps,
+including stop/resume and nonzero preserved embedding momentum.
+
+See [sanitized evidence](verification/m5c_paged_training_20261129.json). Native
+Safari was playing video and was left undisturbed. Physical-phone completion is
+still required, followed by mobile donation/replay/promotion qualification before
+repinning the public volunteer campaign. Numerical training does not execute
+the protected compiled actor/skill circuits inside its forward pass.

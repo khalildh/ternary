@@ -30,7 +30,7 @@ onmessage=async event=>{
    else if(entry.startsWith('input-')&&handle.kind==='file')retainedBytes+=(await handle.getFile()).size;
   }
   const storage=await navigator.storage.estimate();
-  if(manifest.inputBytes && storage.quota-storage.usage < manifest.inputBytes*2.2-Math.min(retainedBytes,manifest.inputBytes))
+  if(manifest.inputBytes && storage.quota-storage.usage < manifest.inputBytes*2.2+(manifest.scratchBytes||0)-Math.min(retainedBytes,manifest.inputBytes))
    throw Error('Not enough browser storage for the checkpoint and its saved update.');
   if(event.data.trace)say('Browser storage estimate: '+JSON.stringify(storage));
   await phase('downloading','Downloading checkpoint files to browser storage.');
@@ -72,6 +72,14 @@ onmessage=async event=>{
    const slice=TernStorageSlice(outputHandle,outputOffset,capacity);
    outputs.set(path,{offset:outputOffset,slice});outputOffset+=capacity;
    TernStorageFile(mod,manifest.out+'/'+path,slice,true);
+  }
+  // Scratch shares the single output handle, but occupies disjoint bounded
+  // ranges. Reads/writes use the same 1 MiB staging buffer; no spill is MEMFS.
+  for(const [path,capacity] of manifest.scratch||[]){
+   if(!/^\/run\/pages\/[0-9]+(?:\.m|\.grad)?\.npy$/.test(path)||!Number.isSafeInteger(capacity)||capacity<0)
+    throw Error('Invalid paged training scratch slot');
+   const slice=TernStorageSlice(outputHandle,outputOffset,capacity);outputOffset+=capacity;
+   TernStorageFile(mod,path,slice,true);
   }
   say('Starting full trainer on '+mod.ternGPU.adapterInfo+'.');
   await phase('trainer','Loading model tensors, then running training and validation.');

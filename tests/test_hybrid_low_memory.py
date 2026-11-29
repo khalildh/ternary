@@ -132,7 +132,8 @@ def test_bounded_backward_partial_blocks(monkeypatch, tmp_path, exe):
 
 
 @needs_metal
-def test_streamed_trit_checkpoint_resume(monkeypatch, tmp_path, exe):
+@pytest.mark.parametrize("paged", [False, True])
+def test_streamed_trit_checkpoint_resume(monkeypatch, tmp_path, exe, paged):
     import shutil
     import numpy as np
     from test_hybrid_int import run
@@ -156,6 +157,7 @@ def test_streamed_trit_checkpoint_resume(monkeypatch, tmp_path, exe):
     baseline, streamed = tmp_path / "baseline", tmp_path / "streamed"
     run(rows.CAP + [str(exe), "train", str(baseline), *opts], cpu)
     low = {**cpu, "TERN_H2_LOW_MEMORY": "1", "TERN_H2_COMPACT_GRAD": "1", "TERN_H2_STREAM_E": "1"}
+    if paged: low["TERN_H2_PAGED"] = "1"
     out = run(rows.CAP + [str(exe), "train", str(streamed), *opts, "stop=1"], low)
     assert "streamed checkpoint storage" in out
     out = run(rows.CAP + [str(exe), "train", str(streamed), *opts], low)
