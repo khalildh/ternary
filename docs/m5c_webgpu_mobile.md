@@ -774,3 +774,35 @@ remains unverified. Browser memory reduction is still required before claiming
 mobile readiness.
 
 [Evidence](verification/m5c_mobile_https_handoff_20261129.json).
+
+### Browser compiler memory
+
+Process samples on November 29 found WebKit's optimizing WebAssembly compiler
+active at the memory peak. Trainer-worker teardown was waiting in
+`Wasm::Worklist::stopAllPlansForContext` while the parent assembled the checkpoint.
+Calling `terminate()` therefore did not establish immediate memory release.
+Disabling the optimizing tier in a test-owned desktop browser reduced memory but
+slowed training. This was a diagnostic, not a phone setting or a deployed fix.
+
+The optional `TERN_WASM_SPLIT_BYTES=32768` build splits large translated functions
+at labels, carries condition flags across local transitions, and uses compact
+resume lookup tables. The largest function in the full trainer shrank from
+329,161 to 30,107 WebAssembly bytes. Normal browser optimization stays enabled.
+
+| Full model, one update / 313 tokens | Trainer seconds | Peak WebContent MiB | Native checkpoint match |
+|---|---:|---:|---:|
+| Current deployment baseline | 32.04 | 1,520 | 435/435 |
+| Optimizing compiler disabled (diagnostic) | 48.73 | 1,191 | 435/435 |
+| Split generated functions | 33.42 | 1,242 | 435/435 |
+
+These are single runs on desktop WebKit 27.2, and process peaks vary. The split
+run executed all 1,852 GPU products. Eleven focused tests cover control-flow
+edges, branch flags, resume-table holes, recursion, callbacks, GC stress, tensors,
+and GPU suspension. The full 18-update / 2,304-token qualification also matched
+all 435 native files, with 9,720 GPU products, 276.07 seconds of training, and a
+1,523 MiB WebContent peak. That run checks training and checkpoint serialization;
+it does not repeat the HTTPS donation or held-out promotion. The earlier campaign
+included upload, so its overall memory peak is not a matched comparison. Physical
+iPhone completion is still required.
+
+[Evidence](verification/m5c_mobile_wasm_split_20261129.json).

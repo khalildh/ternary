@@ -1567,6 +1567,10 @@ def build(src, out, path=None, keep_c=False, env="node", bits=64):
     keep_c: the C files stay in out.tern-c/."""
     out = Path(out)
     files = translate(assembly(src, path))
+    split_bytes = int(os.environ.get("TERN_WASM_SPLIT_BYTES", "0"))
+    if split_bytes:
+        from .wasm_split import split_units
+        files = split_units(files, split_bytes)
     if keep_c:
         d = out.with_suffix(".tern-c")
         d.mkdir(parents=True, exist_ok=True)
