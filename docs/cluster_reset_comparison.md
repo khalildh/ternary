@@ -112,3 +112,8 @@ python -m triadic.cluster_reset_report --runs build/cluster-reset-final \
   --out docs/results/cluster_reset_comparison
 python -m pytest -q -n0 tests/test_cluster_reset_compare.py
 ```
+
+A subsequent [controlled geometry stress test](tiny_signal_reset.md) appends and
+mixes large independent distractors at the codec boundary. It finds a benefit
+for behavior supervision in that engineered setting, without changing the
+conclusion above for the original representation.
