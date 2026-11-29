@@ -88,9 +88,40 @@ a { color: var(--accent); }
 
   <div class="card"><div id="log"></div></div>
 </main>
+<main id="info-view" hidden>
+  <button id="back-training" type="button">Back to training</button>
+  <p id="background-training" role="status"></p>
+  <iframe id="info-frame" title="Campaign information" style="width:100%;height:75vh;border:1px solid var(--line);border-radius:10px"></iframe>
+</main>
 <script src="/static/opfs_store.js"></script>
 <script>
 const $ = id => document.getElementById(id);
+const trainingPath = location.pathname + location.search;
+const trainingQuery = new URLSearchParams(location.search);
+const protectedPage = location.pathname === '/train-agent';
+const trainingView = document.querySelector('main');
+function showView(path, push = true) {
+  const info = path === '/' || path === '/llm';
+  trainingView.hidden = info; $('info-view').hidden = !info;
+  if (info) {
+    const frame = $('info-frame');
+    if (frame.getAttribute('src') !== path) frame.src = path;
+  }
+  if (push) history.pushState({},'',info ? path : trainingPath);
+}
+$('back-training').onclick = () => showView(trainingPath);
+addEventListener('popstate',()=>showView(location.pathname,false));
+$('info-frame').addEventListener('load',()=>{
+  // Links inside information views return through this persistent shell too.
+  $('info-frame').contentDocument?.addEventListener('click',event=>{
+    const a = event.target.closest('a'); if (!a) return;
+    const url = new URL(a.href,location.origin);
+    if (url.origin !== location.origin) return;
+    if (['/','/llm','/train-agent'].includes(url.pathname)) {
+      event.preventDefault(); showView(url.pathname === '/train-agent' ? trainingPath : url.pathname);
+    }
+  });
+});
 let worker = null, jobs = 0, verified = 0, steps = 16, up = 0;
 let active = false, cleaning = false, terminal = false, stopping = false, scans = 0;
 let jobStarted = 0, stepStarted = 0, completed = 0, training = false;
@@ -136,6 +167,8 @@ $("clear-files").onclick = async () => {
 };
 refreshStorage();
 setInterval(() => {
+  $('background-training').textContent = active ?
+    `This device is still working: ${$('state').textContent}. ${$('training-detail').textContent}` : $('state').textContent;
   if (training) $("training-time").textContent = `${duration(Date.now() - jobStarted)} elapsed` +
     (completed < steps ? ` · Current step: ${duration(Date.now() - stepStarted)}` : ' · Finishing validation and checkpoint');
   if (training && remainingMs !== null && completed < steps) {
@@ -163,7 +196,7 @@ const log = (text, cls) => {
 };
 $("start").onclick = () => {
   if (active || cleaning) return;
-  if (location.pathname === "/train-agent" && !$("agent-consent").checked) {
+  if (protectedPage && !$("agent-consent").checked) {
     $("state").textContent = "Check the compute donation consent box before starting."; return;
   }
   const name = $("name").value.trim();
@@ -230,11 +263,11 @@ $("start").onclick = () => {
     }
     if (m.type === "error") { terminal = true; training = false; $("state").textContent = "error: " + m.text; log(m.text, "bad"); stop(); }
     if (m.type === "done") {
-      const submitted = new URLSearchParams(location.search).get("campaign") === "1" &&
+      const submitted = trainingQuery.get("campaign") === "1" &&
         window.events.some(e => e.type === "result" && e.reply.trim() === "staged (unverified)");
       const t = submitted ? "Your update was submitted. Return to the campaign for verification status and the next round." :
         m.text ? `the coordinator has no job for this worker: ${m.text}` : "training is finished";
-      terminal = true; training = false; $("state").textContent = t; log(t, m.text ? "bad" : "good"); stop();
+      terminal = true; training = false; $("state").textContent = t; log(t, m.text && !submitted ? "bad" : "good"); stop();
     }
     if (m.type === "idle") {
       active = false; training = false; controls(); refreshStorage();
@@ -250,11 +283,11 @@ $("start").onclick = () => {
   // (?token=...: what the coordinator's --name-check hook reads on a new name's first job, e.g. an invite token)
   worker.postMessage({type: "start", name, threads: $("threads").value, device: $("device").value,
                       optedIn: $("agent-consent").checked,
-                      requireProtectedAgent: location.pathname === "/train-agent",
-                      requireWebGPU: new URLSearchParams(location.search).get("campaign") === "1",
-                      storage: new URLSearchParams(location.search).get("storage") === "1",
-                      expectedPackageId: new URLSearchParams(location.search).get("package_id") || "",
-                      token: new URLSearchParams(location.search).get("token") || ""});
+                      requireProtectedAgent: protectedPage,
+                      requireWebGPU: trainingQuery.get("campaign") === "1",
+                      storage: trainingQuery.get("storage") === "1",
+                      expectedPackageId: trainingQuery.get("package_id") || "",
+                      token: trainingQuery.get("token") || ""});
   $("start").disabled = true;
   $("stop").disabled = false;
 };
@@ -267,7 +300,7 @@ function stop() {
 $("stop").onclick = stop;
 window.events = [];
 // ?name=NAME&auto=1 starts at once (&device=cpu: the CPU; &token=T: the coordinator's new-name check)
-const qp = new URLSearchParams(location.search);
+const qp = trainingQuery;
 if (qp.get("campaign") === "1") {
   document.querySelector("h1").textContent = "Train M5c in your browser";
   document.querySelector("main > p.sub").textContent = "Donate a GPU training round using skills, actor coordination and language examples. Each round downloads about 470 MB and uploads roughly 150–250 MB. The host replays your update and checks held-out skills, actors and language before keeping it. Keep this tab open until submission finishes, then return to the campaign for verification status. Chrome with supported WebGPU hardware is required; the full model has been tested on a Mac with 24 GB of unified memory.";
@@ -275,10 +308,16 @@ if (qp.get("campaign") === "1") {
     "Donate a GPU training round using skills, actor coordination and language examples. WebGPU and about 3 GB of free browser storage are required. Each round downloads about 470 MB and uploads roughly 150–250 MB. Keep this tab open until submission finishes, then return for verification status. The host replays your update and checks held-out skills, actors and language before keeping it.";
   const link = document.createElement("a");
   link.href = "/"; link.textContent = "← Campaign status and next round";
+  link.onclick = event => {event.preventDefault();showView('/')};
   link.style.display = "block"; link.style.marginBottom = "20px";
   document.querySelector("main").prepend(link);
+  const devices = document.createElement('a'); devices.href = '/llm'; devices.id = 'devices-link';
+  devices.textContent = 'Devices and shared-round progress'; devices.style.display = 'block'; devices.style.marginBottom = '16px';
+  devices.onclick = event => {event.preventDefault();showView('/llm')};
+  link.after(devices);
 }
-$("agent-consent-label").hidden = location.pathname !== "/train-agent";
+$("agent-consent-label").hidden = !protectedPage;
+addEventListener('beforeunload',event=>{if(active){event.preventDefault();event.returnValue=''}});
 if (qp.get("device")) $("device").value = qp.get("device");
 if (qp.get("threads")) $("threads").value = qp.get("threads");
 if (qp.get("name")) $("name").value = qp.get("name");

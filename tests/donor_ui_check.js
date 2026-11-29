@@ -10,7 +10,7 @@ const {chromium, webkit} = require('playwright');
 const root = path.resolve(__dirname, '..');
 (async () => {
   const messages = [];
-  const context = vm.createContext({importScripts(){}, postMessage:m=>messages.push(m)});
+  const context = vm.createContext({importScripts(){}, postMessage:m=>messages.push(m),setInterval(){}});
   vm.runInContext(fs.readFileSync(path.join(root,'crowd/static/llm_worker.js'),'utf8'),context);
   for (const line of ['paged forward layer 2/12', 'paged backward layer 9/12',
     'paged update matrix 11.C', 'step 10 | train 3.862 | 22s | 15 tok/s'])
@@ -52,6 +52,9 @@ const root = path.resolve(__dirname, '..');
 
   const server = http.createServer((req,res) => {
     const url = new URL(req.url,'http://localhost');
+    res.setHeader('Cross-Origin-Opener-Policy','same-origin');
+    res.setHeader('Cross-Origin-Embedder-Policy','require-corp');
+    if (url.pathname === '/llm') {res.setHeader('Content-Type','text/html');res.end('<h1>Devices</h1><a href="/train-agent">Open training</a>');return}
     const name = url.pathname === '/train-agent' ? 'train_llm.html' : url.pathname.slice('/static/'.length);
     if (!['train_llm.html','opfs_store.js'].includes(name)) {res.writeHead(404);res.end();return}
     res.setHeader('Content-Type', name.endsWith('.html') ? 'text/html' : 'text/javascript');
@@ -69,9 +72,9 @@ const root = path.resolve(__dirname, '..');
     const page = await browser.newPage();
     await page.addInitScript(() => {
       window.Worker = class {
-        constructor() {window.testWorker=this}
+        constructor() {window.testWorker=this;window.workerCount=(window.workerCount||0)+1}
         postMessage(m) {this.sent=m}
-        terminate() {}
+        terminate() {this.terminated=true}
       };
     });
     const url = `http://127.0.0.1:${server.address().port}/train-agent?campaign=1&storage=1`;
@@ -132,6 +135,15 @@ const root = path.resolve(__dirname, '..');
     await page.evaluate(()=>testWorker.onmessage({data:{type:'phase',text:'Forward pass — layer 2 of 12'}}));
     assert.match(await page.locator('#training-phase').innerText(),/Forward pass.*2 of 12/);
     await page.waitForFunction(()=>document.getElementById('training-time').textContent.includes('Current step'));
+    await page.locator('#devices-link').click();
+    await page.waitForURL('**/llm');
+    await page.evaluate(()=>testWorker.onmessage({data:{type:'step-progress',step:11,total:18,remainingMs:100000}}));
+    await page.waitForFunction(()=>document.getElementById('background-training').textContent.includes('11 of 18'));
+    await page.frameLocator('#info-frame').getByText('Open training').click();
+    await page.waitForURL('**/train-agent?campaign=1&storage=1');
+    assert.equal(await page.evaluate(()=>workerCount),1);
+    assert.equal(await page.evaluate(()=>Boolean(testWorker.terminated)),false);
+    assert.match(await page.locator('#training-detail').innerText(),/11 of 18/);
     if (process.env.DONOR_UI_SCREENSHOT) await page.screenshot({path:process.env.DONOR_UI_SCREENSHOT,fullPage:true});
     await page.locator('#stop').click();
     assert.equal(await page.locator('#start').isDisabled(),true);

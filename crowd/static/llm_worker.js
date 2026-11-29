@@ -15,7 +15,22 @@ importScripts("/static/llm_core.js");    // CrowdLLM
 
 let stopped = false, wasmModule = null, wgsl = "", env = null, device = null;
 let storageMode = false, running = false;
-const say = (type, extra) => postMessage({type, ...extra});
+let reportTarget = null, report = {}, reportBusy = false;
+const say = (type, extra) => {
+  postMessage({type, ...extra});
+  if (['status','phase','progress','step-progress'].includes(type)) {
+    if (typeof extra.text === 'string') report.text = extra.text.slice(0,240);
+    if (Number.isInteger(extra.step)) report.step = extra.step;
+    if (Number.isFinite(extra.loss)) report.loss = extra.loss;
+  }
+};
+setInterval(async()=>{
+  if (!reportTarget || reportBusy) return;
+  reportBusy = true;
+  try {await fetch(reportTarget,{method:'POST',body:JSON.stringify(report),signal:AbortSignal.timeout(3000)})}
+  catch (_) { /* Telemetry cannot block or authorize training. */ }
+  finally {reportBusy = false}
+},2000);
 
 // a WebGPU adapter the trainer's kernels can use: subgroups of exactly 32 lanes (the kernels' simdgroups)
 async function probeAdapter() {
@@ -151,6 +166,11 @@ async function start(name, threads, want, token, optedIn, expectedPackageId, req
   if (!requireProtectedAgent) await setup(threads, want);
   const deviceClaim = device || {device:"unknown", adapter:""};
   const io = {
+    setJob: ({id,ticket,progressUrl}) => {
+      report = {};
+      reportTarget = progressUrl === '/api/llm/agent/progress' ?
+        `${progressUrl}?worker=${encodeURIComponent(name)}&job=${encodeURIComponent(id)}&ticket=${encodeURIComponent(ticket)}` : null;
+    },
     device: deviceClaim,
     prepare: requireProtectedAgent ? async profile => {
       await setup(threads, want, profile);
@@ -211,6 +231,6 @@ onmessage = e => {
     start(e.data.name, threads, e.data.device || "auto", e.data.token || "", e.data.optedIn === true,
       e.data.expectedPackageId || "", e.data.requireProtectedAgent === true, e.data.requireWebGPU === true)
       .catch(err => say("error", {text: String(err && err.message || err)}))
-      .finally(()=>{running=false;wasmModule=null;env=null;device=null;say('idle',{});});
+      .finally(()=>{running=false;wasmModule=null;env=null;device=null;reportTarget=null;say('idle',{});});
   }
 };

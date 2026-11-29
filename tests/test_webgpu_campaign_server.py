@@ -96,3 +96,25 @@ def test_resource_interruption_retains_one_staged_update_and_retries(monkeypatch
     assert payload.exists()
     atomic(attempt / "guard/execution.json", {"stop_reason":None})
     assert not campaign.retry_verification(attempt)
+
+
+def test_device_dashboard_survives_receiver_shutdown(tmp_path):
+    campaign = Campaign.__new__(Campaign)
+    campaign.state = tmp_path
+    campaign.config = dict(workers_per_round=2,browser_profile='portable-paged')
+    campaign.lock = threading.RLock()
+    campaign.public = dict(phase='verifying',round=1,package_id='b'*64)
+    campaign.journal = dict(active='attempt-test')
+    (tmp_path/'receipts').mkdir()
+    attempt = tmp_path/'attempts/attempt-test'; attempt.mkdir(parents=True)
+    atomic(attempt/'device-status.json',dict(workers={'phone':dict(stage='submitted'),'mac':dict(stage='submitted')},
+        jobs=[dict(id='one'),dict(id='two')],events=[],traffic={},shards_submitted=2))
+    status = campaign.dashboard_status()
+    assert status['phase'] == 'verifying' and len(status['workers']) == len(status['jobs']) == 2
+    server = ThreadingHTTPServer(('127.0.0.1',0),handler(campaign))
+    thread = threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+    try:
+        with urllib.request.urlopen(f'http://127.0.0.1:{server.server_port}/llm') as response:
+            assert 'Volunteers' in response.read().decode()
+            assert response.headers['Cross-Origin-Embedder-Policy'] == 'require-corp'
+    finally: server.shutdown();server.server_close();thread.join(timeout=3)
