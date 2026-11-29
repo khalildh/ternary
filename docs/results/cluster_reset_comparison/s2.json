@@ -1,0 +1,1923 @@
+{
+  "seed": 2,
+  "results": {
+    "behavior": {
+      "1": {
+        "complete": 384,
+        "examples": 384,
+        "outputs_correct": 4608,
+        "outputs": 4608
+      },
+      "2": {
+        "complete": 384,
+        "examples": 384,
+        "outputs_correct": 4608,
+        "outputs": 4608
+      },
+      "4": {
+        "complete": 384,
+        "examples": 384,
+        "outputs_correct": 4608,
+        "outputs": 4608
+      }
+    },
+    "original_centroids8": {
+      "1": {
+        "complete": 288,
+        "examples": 384,
+        "outputs_correct": 4512,
+        "outputs": 4608
+      },
+      "2": {
+        "complete": 288,
+        "examples": 384,
+        "outputs_correct": 4512,
+        "outputs": 4608
+      },
+      "4": {
+        "complete": 320,
+        "examples": 384,
+        "outputs_correct": 4544,
+        "outputs": 4608
+      }
+    },
+    "lloyd_raw_sse": {
+      "1": {
+        "complete": 384,
+        "examples": 384,
+        "outputs_correct": 4608,
+        "outputs": 4608
+      },
+      "2": {
+        "complete": 384,
+        "examples": 384,
+        "outputs_correct": 4608,
+        "outputs": 4608
+      },
+      "4": {
+        "complete": 384,
+        "examples": 384,
+        "outputs_correct": 4608,
+        "outputs": 4608
+      }
+    },
+    "lloyd_raw_validation": {
+      "1": {
+        "complete": 384,
+        "examples": 384,
+        "outputs_correct": 4608,
+        "outputs": 4608
+      },
+      "2": {
+        "complete": 384,
+        "examples": 384,
+        "outputs_correct": 4608,
+        "outputs": 4608
+      },
+      "4": {
+        "complete": 384,
+        "examples": 384,
+        "outputs_correct": 4608,
+        "outputs": 4608
+      }
+    },
+    "lloyd_scaled_sse": {
+      "1": {
+        "complete": 74,
+        "examples": 384,
+        "outputs_correct": 4078,
+        "outputs": 4608
+      },
+      "2": {
+        "complete": 106,
+        "examples": 384,
+        "outputs_correct": 4188,
+        "outputs": 4608
+      },
+      "4": {
+        "complete": 97,
+        "examples": 384,
+        "outputs_correct": 4236,
+        "outputs": 4608
+      }
+    },
+    "lloyd_scaled_validation": {
+      "1": {
+        "complete": 85,
+        "examples": 384,
+        "outputs_correct": 4175,
+        "outputs": 4608
+      },
+      "2": {
+        "complete": 99,
+        "examples": 384,
+        "outputs_correct": 4234,
+        "outputs": 4608
+      },
+      "4": {
+        "complete": 99,
+        "examples": 384,
+        "outputs_correct": 4244,
+        "outputs": 4608
+      }
+    },
+    "emeans_raw_sse": {
+      "1": {
+        "complete": 384,
+        "examples": 384,
+        "outputs_correct": 4608,
+        "outputs": 4608
+      },
+      "2": {
+        "complete": 384,
+        "examples": 384,
+        "outputs_correct": 4608,
+        "outputs": 4608
+      },
+      "4": {
+        "complete": 384,
+        "examples": 384,
+        "outputs_correct": 4608,
+        "outputs": 4608
+      }
+    },
+    "emeans_raw_validation": {
+      "1": {
+        "complete": 384,
+        "examples": 384,
+        "outputs_correct": 4608,
+        "outputs": 4608
+      },
+      "2": {
+        "complete": 384,
+        "examples": 384,
+        "outputs_correct": 4608,
+        "outputs": 4608
+      },
+      "4": {
+        "complete": 384,
+        "examples": 384,
+        "outputs_correct": 4608,
+        "outputs": 4608
+      }
+    },
+    "emeans_scaled_sse": {
+      "1": {
+        "complete": 66,
+        "examples": 384,
+        "outputs_correct": 4072,
+        "outputs": 4608
+      },
+      "2": {
+        "complete": 122,
+        "examples": 384,
+        "outputs_correct": 4242,
+        "outputs": 4608
+      },
+      "4": {
+        "complete": 109,
+        "examples": 384,
+        "outputs_correct": 4253,
+        "outputs": 4608
+      }
+    },
+    "emeans_scaled_validation": {
+      "1": {
+        "complete": 74,
+        "examples": 384,
+        "outputs_correct": 4146,
+        "outputs": 4608
+      },
+      "2": {
+        "complete": 154,
+        "examples": 384,
+        "outputs_correct": 4342,
+        "outputs": 4608
+      },
+      "4": {
+        "complete": 96,
+        "examples": 384,
+        "outputs_correct": 4225,
+        "outputs": 4608
+      }
+    },
+    "lloyd_raw_sse_linear": {
+      "1": {
+        "complete": 384,
+        "examples": 384,
+        "outputs_correct": 4608,
+        "outputs": 4608
+      },
+      "2": {
+        "complete": 384,
+        "examples": 384,
+        "outputs_correct": 4608,
+        "outputs": 4608
+      },
+      "4": {
+        "complete": 384,
+        "examples": 384,
+        "outputs_correct": 4608,
+        "outputs": 4608
+      }
+    },
+    "emeans_raw_sse_linear": {
+      "1": {
+        "complete": 384,
+        "examples": 384,
+        "outputs_correct": 4608,
+        "outputs": 4608
+      },
+      "2": {
+        "complete": 384,
+        "examples": 384,
+        "outputs_correct": 4608,
+        "outputs": 4608
+      },
+      "4": {
+        "complete": 384,
+        "examples": 384,
+        "outputs_correct": 4608,
+        "outputs": 4608
+      }
+    }
+  },
+  "trials": [
+    {
+      "algorithm": "lloyd",
+      "standardize": false,
+      "seed": 23200,
+      "iterations": 7,
+      "sse": 240821,
+      "occupied": 8,
+      "validation": {
+        "complete": 168,
+        "examples": 192,
+        "outputs_correct": 2280,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "lloyd",
+      "standardize": false,
+      "seed": 23201,
+      "iterations": 3,
+      "sse": 248186,
+      "occupied": 8,
+      "validation": {
+        "complete": 168,
+        "examples": 192,
+        "outputs_correct": 2280,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "lloyd",
+      "standardize": false,
+      "seed": 23202,
+      "iterations": 4,
+      "sse": 83914,
+      "occupied": 8,
+      "validation": {
+        "complete": 192,
+        "examples": 192,
+        "outputs_correct": 2304,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "lloyd",
+      "standardize": false,
+      "seed": 23203,
+      "iterations": 10,
+      "sse": 244799,
+      "occupied": 8,
+      "validation": {
+        "complete": 168,
+        "examples": 192,
+        "outputs_correct": 2280,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "lloyd",
+      "standardize": false,
+      "seed": 23204,
+      "iterations": 3,
+      "sse": 239660,
+      "occupied": 8,
+      "validation": {
+        "complete": 168,
+        "examples": 192,
+        "outputs_correct": 2280,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "lloyd",
+      "standardize": false,
+      "seed": 23205,
+      "iterations": 3,
+      "sse": 246500,
+      "occupied": 8,
+      "validation": {
+        "complete": 168,
+        "examples": 192,
+        "outputs_correct": 2280,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "lloyd",
+      "standardize": false,
+      "seed": 23206,
+      "iterations": 2,
+      "sse": 83914,
+      "occupied": 8,
+      "validation": {
+        "complete": 192,
+        "examples": 192,
+        "outputs_correct": 2304,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "lloyd",
+      "standardize": false,
+      "seed": 23207,
+      "iterations": 2,
+      "sse": 83914,
+      "occupied": 8,
+      "validation": {
+        "complete": 192,
+        "examples": 192,
+        "outputs_correct": 2304,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "lloyd",
+      "standardize": false,
+      "seed": 23208,
+      "iterations": 2,
+      "sse": 83914,
+      "occupied": 8,
+      "validation": {
+        "complete": 192,
+        "examples": 192,
+        "outputs_correct": 2304,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "lloyd",
+      "standardize": false,
+      "seed": 23209,
+      "iterations": 2,
+      "sse": 83914,
+      "occupied": 8,
+      "validation": {
+        "complete": 192,
+        "examples": 192,
+        "outputs_correct": 2304,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "lloyd",
+      "standardize": false,
+      "seed": 23210,
+      "iterations": 3,
+      "sse": 83914,
+      "occupied": 8,
+      "validation": {
+        "complete": 192,
+        "examples": 192,
+        "outputs_correct": 2304,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "lloyd",
+      "standardize": false,
+      "seed": 23211,
+      "iterations": 5,
+      "sse": 227329,
+      "occupied": 8,
+      "validation": {
+        "complete": 168,
+        "examples": 192,
+        "outputs_correct": 2280,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "lloyd",
+      "standardize": false,
+      "seed": 23212,
+      "iterations": 3,
+      "sse": 83914,
+      "occupied": 8,
+      "validation": {
+        "complete": 192,
+        "examples": 192,
+        "outputs_correct": 2304,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "lloyd",
+      "standardize": false,
+      "seed": 23213,
+      "iterations": 2,
+      "sse": 83914,
+      "occupied": 8,
+      "validation": {
+        "complete": 192,
+        "examples": 192,
+        "outputs_correct": 2304,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "lloyd",
+      "standardize": false,
+      "seed": 23214,
+      "iterations": 6,
+      "sse": 229225,
+      "occupied": 8,
+      "validation": {
+        "complete": 168,
+        "examples": 192,
+        "outputs_correct": 2280,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "lloyd",
+      "standardize": false,
+      "seed": 23215,
+      "iterations": 2,
+      "sse": 83914,
+      "occupied": 8,
+      "validation": {
+        "complete": 192,
+        "examples": 192,
+        "outputs_correct": 2304,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "lloyd",
+      "standardize": true,
+      "seed": 23200,
+      "iterations": 10,
+      "sse": 350069161,
+      "occupied": 8,
+      "validation": {
+        "complete": 90,
+        "examples": 192,
+        "outputs_correct": 2189,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "lloyd",
+      "standardize": true,
+      "seed": 23201,
+      "iterations": 12,
+      "sse": 351031929,
+      "occupied": 8,
+      "validation": {
+        "complete": 87,
+        "examples": 192,
+        "outputs_correct": 2176,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "lloyd",
+      "standardize": true,
+      "seed": 23202,
+      "iterations": 18,
+      "sse": 342680430,
+      "occupied": 8,
+      "validation": {
+        "complete": 108,
+        "examples": 192,
+        "outputs_correct": 2212,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "lloyd",
+      "standardize": true,
+      "seed": 23203,
+      "iterations": 9,
+      "sse": 346107197,
+      "occupied": 8,
+      "validation": {
+        "complete": 96,
+        "examples": 192,
+        "outputs_correct": 2195,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "lloyd",
+      "standardize": true,
+      "seed": 23204,
+      "iterations": 19,
+      "sse": 338245618,
+      "occupied": 8,
+      "validation": {
+        "complete": 93,
+        "examples": 192,
+        "outputs_correct": 2192,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "lloyd",
+      "standardize": true,
+      "seed": 23205,
+      "iterations": 21,
+      "sse": 364044509,
+      "occupied": 8,
+      "validation": {
+        "complete": 77,
+        "examples": 192,
+        "outputs_correct": 2162,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "lloyd",
+      "standardize": true,
+      "seed": 23206,
+      "iterations": 9,
+      "sse": 334615010,
+      "occupied": 8,
+      "validation": {
+        "complete": 84,
+        "examples": 192,
+        "outputs_correct": 2179,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "lloyd",
+      "standardize": true,
+      "seed": 23207,
+      "iterations": 15,
+      "sse": 336360801,
+      "occupied": 8,
+      "validation": {
+        "complete": 84,
+        "examples": 192,
+        "outputs_correct": 2182,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "lloyd",
+      "standardize": true,
+      "seed": 23208,
+      "iterations": 14,
+      "sse": 350551461,
+      "occupied": 8,
+      "validation": {
+        "complete": 117,
+        "examples": 192,
+        "outputs_correct": 2217,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "lloyd",
+      "standardize": true,
+      "seed": 23209,
+      "iterations": 12,
+      "sse": 354998746,
+      "occupied": 8,
+      "validation": {
+        "complete": 96,
+        "examples": 192,
+        "outputs_correct": 2195,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "lloyd",
+      "standardize": true,
+      "seed": 23210,
+      "iterations": 9,
+      "sse": 363565642,
+      "occupied": 8,
+      "validation": {
+        "complete": 82,
+        "examples": 192,
+        "outputs_correct": 2172,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "lloyd",
+      "standardize": true,
+      "seed": 23211,
+      "iterations": 19,
+      "sse": 341498558,
+      "occupied": 8,
+      "validation": {
+        "complete": 89,
+        "examples": 192,
+        "outputs_correct": 2180,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "lloyd",
+      "standardize": true,
+      "seed": 23212,
+      "iterations": 16,
+      "sse": 351171100,
+      "occupied": 8,
+      "validation": {
+        "complete": 97,
+        "examples": 192,
+        "outputs_correct": 2203,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "lloyd",
+      "standardize": true,
+      "seed": 23213,
+      "iterations": 9,
+      "sse": 346964462,
+      "occupied": 8,
+      "validation": {
+        "complete": 100,
+        "examples": 192,
+        "outputs_correct": 2200,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "lloyd",
+      "standardize": true,
+      "seed": 23214,
+      "iterations": 22,
+      "sse": 342974673,
+      "occupied": 8,
+      "validation": {
+        "complete": 87,
+        "examples": 192,
+        "outputs_correct": 2180,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "lloyd",
+      "standardize": true,
+      "seed": 23215,
+      "iterations": 9,
+      "sse": 359928498,
+      "occupied": 8,
+      "validation": {
+        "complete": 77,
+        "examples": 192,
+        "outputs_correct": 2157,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "emeans",
+      "standardize": false,
+      "seed": 23200,
+      "iterations": 24,
+      "sse": 249643,
+      "occupied": 8,
+      "validation": {
+        "complete": 168,
+        "examples": 192,
+        "outputs_correct": 2280,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "emeans",
+      "standardize": false,
+      "seed": 23201,
+      "iterations": 24,
+      "sse": 249381,
+      "occupied": 8,
+      "validation": {
+        "complete": 168,
+        "examples": 192,
+        "outputs_correct": 2280,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "emeans",
+      "standardize": false,
+      "seed": 23202,
+      "iterations": 24,
+      "sse": 85520,
+      "occupied": 8,
+      "validation": {
+        "complete": 192,
+        "examples": 192,
+        "outputs_correct": 2304,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "emeans",
+      "standardize": false,
+      "seed": 23203,
+      "iterations": 24,
+      "sse": 254560,
+      "occupied": 8,
+      "validation": {
+        "complete": 168,
+        "examples": 192,
+        "outputs_correct": 2280,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "emeans",
+      "standardize": false,
+      "seed": 23204,
+      "iterations": 24,
+      "sse": 241206,
+      "occupied": 8,
+      "validation": {
+        "complete": 168,
+        "examples": 192,
+        "outputs_correct": 2280,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "emeans",
+      "standardize": false,
+      "seed": 23205,
+      "iterations": 24,
+      "sse": 247594,
+      "occupied": 8,
+      "validation": {
+        "complete": 168,
+        "examples": 192,
+        "outputs_correct": 2280,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "emeans",
+      "standardize": false,
+      "seed": 23206,
+      "iterations": 24,
+      "sse": 85556,
+      "occupied": 8,
+      "validation": {
+        "complete": 192,
+        "examples": 192,
+        "outputs_correct": 2304,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "emeans",
+      "standardize": false,
+      "seed": 23207,
+      "iterations": 24,
+      "sse": 86240,
+      "occupied": 8,
+      "validation": {
+        "complete": 192,
+        "examples": 192,
+        "outputs_correct": 2304,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "emeans",
+      "standardize": false,
+      "seed": 23208,
+      "iterations": 24,
+      "sse": 85558,
+      "occupied": 8,
+      "validation": {
+        "complete": 192,
+        "examples": 192,
+        "outputs_correct": 2304,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "emeans",
+      "standardize": false,
+      "seed": 23209,
+      "iterations": 24,
+      "sse": 85816,
+      "occupied": 8,
+      "validation": {
+        "complete": 192,
+        "examples": 192,
+        "outputs_correct": 2304,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "emeans",
+      "standardize": false,
+      "seed": 23210,
+      "iterations": 24,
+      "sse": 248195,
+      "occupied": 8,
+      "validation": {
+        "complete": 168,
+        "examples": 192,
+        "outputs_correct": 2280,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "emeans",
+      "standardize": false,
+      "seed": 23211,
+      "iterations": 24,
+      "sse": 229556,
+      "occupied": 8,
+      "validation": {
+        "complete": 168,
+        "examples": 192,
+        "outputs_correct": 2280,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "emeans",
+      "standardize": false,
+      "seed": 23212,
+      "iterations": 24,
+      "sse": 85404,
+      "occupied": 8,
+      "validation": {
+        "complete": 192,
+        "examples": 192,
+        "outputs_correct": 2304,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "emeans",
+      "standardize": false,
+      "seed": 23213,
+      "iterations": 24,
+      "sse": 85576,
+      "occupied": 8,
+      "validation": {
+        "complete": 192,
+        "examples": 192,
+        "outputs_correct": 2304,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "emeans",
+      "standardize": false,
+      "seed": 23214,
+      "iterations": 24,
+      "sse": 230624,
+      "occupied": 8,
+      "validation": {
+        "complete": 168,
+        "examples": 192,
+        "outputs_correct": 2280,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "emeans",
+      "standardize": false,
+      "seed": 23215,
+      "iterations": 24,
+      "sse": 85876,
+      "occupied": 8,
+      "validation": {
+        "complete": 192,
+        "examples": 192,
+        "outputs_correct": 2304,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "emeans",
+      "standardize": true,
+      "seed": 23200,
+      "iterations": 24,
+      "sse": 349320154,
+      "occupied": 8,
+      "validation": {
+        "complete": 106,
+        "examples": 192,
+        "outputs_correct": 2214,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "emeans",
+      "standardize": true,
+      "seed": 23201,
+      "iterations": 24,
+      "sse": 348308921,
+      "occupied": 8,
+      "validation": {
+        "complete": 84,
+        "examples": 192,
+        "outputs_correct": 2177,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "emeans",
+      "standardize": true,
+      "seed": 23202,
+      "iterations": 24,
+      "sse": 345166712,
+      "occupied": 8,
+      "validation": {
+        "complete": 121,
+        "examples": 192,
+        "outputs_correct": 2233,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "emeans",
+      "standardize": true,
+      "seed": 23203,
+      "iterations": 24,
+      "sse": 347972868,
+      "occupied": 8,
+      "validation": {
+        "complete": 106,
+        "examples": 192,
+        "outputs_correct": 2203,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "emeans",
+      "standardize": true,
+      "seed": 23204,
+      "iterations": 24,
+      "sse": 334712428,
+      "occupied": 8,
+      "validation": {
+        "complete": 96,
+        "examples": 192,
+        "outputs_correct": 2195,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "emeans",
+      "standardize": true,
+      "seed": 23205,
+      "iterations": 24,
+      "sse": 352945357,
+      "occupied": 8,
+      "validation": {
+        "complete": 101,
+        "examples": 192,
+        "outputs_correct": 2210,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "emeans",
+      "standardize": true,
+      "seed": 23206,
+      "iterations": 24,
+      "sse": 338781013,
+      "occupied": 8,
+      "validation": {
+        "complete": 91,
+        "examples": 192,
+        "outputs_correct": 2186,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "emeans",
+      "standardize": true,
+      "seed": 23207,
+      "iterations": 24,
+      "sse": 351638638,
+      "occupied": 8,
+      "validation": {
+        "complete": 94,
+        "examples": 192,
+        "outputs_correct": 2193,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "emeans",
+      "standardize": true,
+      "seed": 23208,
+      "iterations": 24,
+      "sse": 342432044,
+      "occupied": 8,
+      "validation": {
+        "complete": 105,
+        "examples": 192,
+        "outputs_correct": 2213,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "emeans",
+      "standardize": true,
+      "seed": 23209,
+      "iterations": 24,
+      "sse": 353396674,
+      "occupied": 8,
+      "validation": {
+        "complete": 82,
+        "examples": 192,
+        "outputs_correct": 2186,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "emeans",
+      "standardize": true,
+      "seed": 23210,
+      "iterations": 24,
+      "sse": 340378388,
+      "occupied": 8,
+      "validation": {
+        "complete": 93,
+        "examples": 192,
+        "outputs_correct": 2188,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "emeans",
+      "standardize": true,
+      "seed": 23211,
+      "iterations": 24,
+      "sse": 337500155,
+      "occupied": 8,
+      "validation": {
+        "complete": 103,
+        "examples": 192,
+        "outputs_correct": 2206,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "emeans",
+      "standardize": true,
+      "seed": 23212,
+      "iterations": 24,
+      "sse": 344075678,
+      "occupied": 8,
+      "validation": {
+        "complete": 88,
+        "examples": 192,
+        "outputs_correct": 2182,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "emeans",
+      "standardize": true,
+      "seed": 23213,
+      "iterations": 24,
+      "sse": 350245756,
+      "occupied": 8,
+      "validation": {
+        "complete": 101,
+        "examples": 192,
+        "outputs_correct": 2206,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "emeans",
+      "standardize": true,
+      "seed": 23214,
+      "iterations": 24,
+      "sse": 332200172,
+      "occupied": 8,
+      "validation": {
+        "complete": 104,
+        "examples": 192,
+        "outputs_correct": 2207,
+        "outputs": 2304
+      }
+    },
+    {
+      "algorithm": "emeans",
+      "standardize": true,
+      "seed": 23215,
+      "iterations": 24,
+      "sse": 352458457,
+      "occupied": 8,
+      "validation": {
+        "complete": 96,
+        "examples": 192,
+        "outputs_correct": 2197,
+        "outputs": 2304
+      }
+    }
+  ],
+  "selected": {
+    "lloyd_raw_sse": {
+      "algorithm": "lloyd",
+      "standardize": false,
+      "seed": 23202,
+      "iterations": 4,
+      "sse": 83914,
+      "occupied": 8
+    },
+    "lloyd_raw_validation": {
+      "algorithm": "lloyd",
+      "standardize": false,
+      "seed": 23202,
+      "iterations": 4,
+      "sse": 83914,
+      "occupied": 8
+    },
+    "lloyd_scaled_sse": {
+      "algorithm": "lloyd",
+      "standardize": true,
+      "seed": 23206,
+      "iterations": 9,
+      "sse": 334615010,
+      "occupied": 8
+    },
+    "lloyd_scaled_validation": {
+      "algorithm": "lloyd",
+      "standardize": true,
+      "seed": 23208,
+      "iterations": 14,
+      "sse": 350551461,
+      "occupied": 8
+    },
+    "emeans_raw_sse": {
+      "algorithm": "emeans",
+      "standardize": false,
+      "seed": 23212,
+      "iterations": 24,
+      "sse": 85404,
+      "occupied": 8
+    },
+    "emeans_raw_validation": {
+      "algorithm": "emeans",
+      "standardize": false,
+      "seed": 23212,
+      "iterations": 24,
+      "sse": 85404,
+      "occupied": 8
+    },
+    "emeans_scaled_sse": {
+      "algorithm": "emeans",
+      "standardize": true,
+      "seed": 23214,
+      "iterations": 24,
+      "sse": 332200172,
+      "occupied": 8
+    },
+    "emeans_scaled_validation": {
+      "algorithm": "emeans",
+      "standardize": true,
+      "seed": 23202,
+      "iterations": 24,
+      "sse": 345166712,
+      "occupied": 8
+    }
+  },
+  "benchmark": {
+    "behavior": {
+      "array_bytes": 2688,
+      "codec_ns": {
+        "1": [
+          9785,
+          10353,
+          9917,
+          10039,
+          9780,
+          10024,
+          9814,
+          10059,
+          10288,
+          10052,
+          10057
+        ],
+        "64": [
+          23189,
+          25518,
+          25790,
+          25422,
+          25992,
+          25603,
+          29979,
+          32302,
+          30272,
+          29742,
+          29642
+        ],
+        "384": [
+          99770,
+          100256,
+          116700,
+          116123,
+          117212,
+          122285,
+          114252,
+          100707,
+          100528,
+          113821,
+          117632
+        ]
+      },
+      "peak_traced_bytes": {
+        "1": 3752,
+        "64": 27384,
+        "384": 157944
+      },
+      "forward_ns": [
+        80269417,
+        105953750,
+        81069250,
+        72009500,
+        58487750,
+        68348459,
+        68334750
+      ]
+    },
+    "original_centroids8": {
+      "array_bytes": 2624,
+      "codec_ns": {
+        "1": [
+          10110,
+          10106,
+          10259,
+          10226,
+          10117,
+          10572,
+          10005,
+          10312,
+          10231,
+          10333,
+          10272
+        ],
+        "64": [
+          38716,
+          42110,
+          43884,
+          46669,
+          43540,
+          48055,
+          51063,
+          54516,
+          50933,
+          50067,
+          50337
+        ],
+        "384": [
+          180415,
+          178918,
+          182892,
+          183751,
+          183114,
+          178255,
+          182110,
+          154729,
+          156461,
+          180885,
+          185807
+        ]
+      },
+      "peak_traced_bytes": {
+        "1": 4024,
+        "64": 210608,
+        "384": 602288
+      },
+      "forward_ns": [
+        73109083,
+        111782667,
+        314011708,
+        62068750,
+        59014916,
+        68944708,
+        68071041
+      ]
+    },
+    "lloyd_raw_sse": {
+      "array_bytes": 2960,
+      "codec_ns": {
+        "1": [
+          13772,
+          13770,
+          14450,
+          14283,
+          13764,
+          14485,
+          14321,
+          13708,
+          13870,
+          13943,
+          13844
+        ],
+        "64": [
+          31883,
+          32327,
+          36431,
+          36040,
+          35811,
+          36946,
+          46325,
+          44819,
+          41814,
+          42520,
+          41682
+        ],
+        "384": [
+          168256,
+          143658,
+          169394,
+          171523,
+          169720,
+          170850,
+          171152,
+          148236,
+          144598,
+          170900,
+          167138
+        ]
+      },
+      "peak_traced_bytes": {
+        "1": 3752,
+        "64": 45416,
+        "384": 263016
+      },
+      "forward_ns": [
+        59761750,
+        102247084,
+        76172917,
+        70838000,
+        62922834,
+        68164250,
+        70767125
+      ]
+    },
+    "lloyd_raw_validation": {
+      "array_bytes": 2960,
+      "codec_ns": {
+        "1": [
+          13557,
+          13661,
+          13873,
+          14444,
+          13649,
+          13809,
+          13654,
+          13982,
+          13876,
+          13936,
+          13768
+        ],
+        "64": [
+          32636,
+          31634,
+          35549,
+          39069,
+          36514,
+          36721,
+          43131,
+          41786,
+          42332,
+          41583,
+          43416
+        ],
+        "384": [
+          169995,
+          150266,
+          170773,
+          171162,
+          176161,
+          167300,
+          167431,
+          144727,
+          144526,
+          169797,
+          167929
+        ]
+      },
+      "peak_traced_bytes": {
+        "1": 3752,
+        "64": 45416,
+        "384": 263016
+      },
+      "forward_ns": [
+        68590792,
+        109245417,
+        70841042,
+        68541792,
+        61727917,
+        58436334,
+        68254166
+      ]
+    },
+    "lloyd_scaled_sse": {
+      "array_bytes": 2960,
+      "codec_ns": {
+        "1": [
+          13546,
+          14680,
+          14240,
+          14139,
+          15199,
+          13619,
+          14030,
+          14000,
+          13791,
+          13837,
+          13934
+        ],
+        "64": [
+          31758,
+          31802,
+          36733,
+          36914,
+          37429,
+          38194,
+          41874,
+          47402,
+          41955,
+          41897,
+          42230
+        ],
+        "384": [
+          170103,
+          144117,
+          170277,
+          170931,
+          175380,
+          173362,
+          151486,
+          146699,
+          166639,
+          167479,
+          170014
+        ]
+      },
+      "peak_traced_bytes": {
+        "1": 3752,
+        "64": 45416,
+        "384": 263016
+      },
+      "forward_ns": [
+        68579250,
+        76015541,
+        85829000,
+        70435291,
+        58958292,
+        60227250,
+        67932542
+      ]
+    },
+    "lloyd_scaled_validation": {
+      "array_bytes": 2960,
+      "codec_ns": {
+        "1": [
+          13575,
+          13555,
+          14144,
+          14356,
+          13791,
+          13787,
+          13798,
+          13807,
+          13807,
+          13844,
+          13854
+        ],
+        "64": [
+          32504,
+          31696,
+          36077,
+          42049,
+          36927,
+          35707,
+          44826,
+          45123,
+          42204,
+          42500,
+          42072
+        ],
+        "384": [
+          154412,
+          143830,
+          169718,
+          172602,
+          172080,
+          182595,
+          168094,
+          147772,
+          168674,
+          167725,
+          165882
+        ]
+      },
+      "peak_traced_bytes": {
+        "1": 3752,
+        "64": 45416,
+        "384": 263016
+      },
+      "forward_ns": [
+        66183166,
+        88199583,
+        81389500,
+        58899500,
+        58827625,
+        69068042,
+        73322625
+      ]
+    },
+    "emeans_raw_sse": {
+      "array_bytes": 2960,
+      "codec_ns": {
+        "1": [
+          13886,
+          14144,
+          14623,
+          13632,
+          13688,
+          13991,
+          14090,
+          13865,
+          14030,
+          13833,
+          14297
+        ],
+        "64": [
+          32318,
+          35660,
+          36216,
+          37404,
+          38551,
+          35830,
+          41450,
+          41808,
+          44724,
+          42294,
+          41621
+        ],
+        "384": [
+          143911,
+          167980,
+          172332,
+          173159,
+          181142,
+          170515,
+          144603,
+          145717,
+          144743,
+          168049,
+          167563
+        ]
+      },
+      "peak_traced_bytes": {
+        "1": 3752,
+        "64": 45416,
+        "384": 263016
+      },
+      "forward_ns": [
+        59291625,
+        109502583,
+        179687708,
+        68803875,
+        58851917,
+        68035500,
+        69121750
+      ]
+    },
+    "emeans_raw_validation": {
+      "array_bytes": 2960,
+      "codec_ns": {
+        "1": [
+          13731,
+          14002,
+          13700,
+          13752,
+          13570,
+          13740,
+          13515,
+          13587,
+          13915,
+          14023,
+          14047
+        ],
+        "64": [
+          31591,
+          38489,
+          37377,
+          38423,
+          37435,
+          36185,
+          45303,
+          42299,
+          42663,
+          42014,
+          43127
+        ],
+        "384": [
+          167719,
+          143666,
+          170366,
+          171155,
+          174807,
+          168457,
+          146519,
+          147430,
+          144968,
+          176867,
+          167669
+        ]
+      },
+      "peak_traced_bytes": {
+        "1": 3752,
+        "64": 45416,
+        "384": 263016
+      },
+      "forward_ns": [
+        68335042,
+        130994750,
+        83155541,
+        69263000,
+        60257959,
+        58770542,
+        68634334
+      ]
+    },
+    "emeans_scaled_sse": {
+      "array_bytes": 2960,
+      "codec_ns": {
+        "1": [
+          13718,
+          13773,
+          14098,
+          13927,
+          13720,
+          13598,
+          13700,
+          14417,
+          13910,
+          14374,
+          13937
+        ],
+        "64": [
+          32486,
+          36318,
+          36448,
+          35965,
+          38063,
+          37465,
+          44615,
+          41278,
+          43516,
+          41847,
+          42061
+        ],
+        "384": [
+          157857,
+          152487,
+          169691,
+          176951,
+          172365,
+          182422,
+          170131,
+          148128,
+          170610,
+          167230,
+          169873
+        ]
+      },
+      "peak_traced_bytes": {
+        "1": 3752,
+        "64": 45416,
+        "384": 263016
+      },
+      "forward_ns": [
+        70358959,
+        92114625,
+        99683166,
+        69077750,
+        58394416,
+        61305250,
+        68561250
+      ]
+    },
+    "emeans_scaled_validation": {
+      "array_bytes": 2960,
+      "codec_ns": {
+        "1": [
+          13748,
+          14091,
+          14060,
+          13784,
+          13839,
+          14107,
+          13590,
+          14373,
+          14747,
+          14502,
+          13915
+        ],
+        "64": [
+          31461,
+          31816,
+          35892,
+          35940,
+          37669,
+          41163,
+          43687,
+          42748,
+          44319,
+          41827,
+          42726
+        ],
+        "384": [
+          152721,
+          175183,
+          172486,
+          171316,
+          174372,
+          175081,
+          167809,
+          147436,
+          144727,
+          167006,
+          167814
+        ]
+      },
+      "peak_traced_bytes": {
+        "1": 3752,
+        "64": 45416,
+        "384": 263016
+      },
+      "forward_ns": [
+        87737084,
+        243534833,
+        89913167,
+        71576542,
+        59715708,
+        67714291,
+        69234459
+      ]
+    },
+    "lloyd_raw_sse_linear": {
+      "array_bytes": 2688,
+      "codec_ns": {
+        "1": [
+          8802,
+          8945,
+          9355,
+          8881,
+          8900,
+          9191,
+          9282,
+          8856,
+          9151,
+          8956,
+          9183
+        ],
+        "64": [
+          21288,
+          21277,
+          24902,
+          23851,
+          24266,
+          24200,
+          30803,
+          34061,
+          27562,
+          28060,
+          27692
+        ],
+        "384": [
+          94700,
+          92195,
+          108914,
+          108707,
+          108466,
+          116932,
+          107160,
+          94745,
+          108367,
+          107011,
+          107879
+        ]
+      },
+      "peak_traced_bytes": {
+        "1": 3752,
+        "64": 27384,
+        "384": 157944
+      },
+      "forward_ns": [
+        62676125,
+        105612583,
+        88636959,
+        68239667,
+        58838667,
+        59722666,
+        70398542
+      ]
+    },
+    "emeans_raw_sse_linear": {
+      "array_bytes": 2688,
+      "codec_ns": {
+        "1": [
+          8777,
+          9740,
+          9029,
+          8952,
+          8779,
+          8808,
+          8804,
+          9177,
+          9060,
+          9108,
+          9425
+        ],
+        "64": [
+          21212,
+          21365,
+          23935,
+          24257,
+          23952,
+          24433,
+          27951,
+          28100,
+          28105,
+          27846,
+          27590
+        ],
+        "384": [
+          91412,
+          110013,
+          109469,
+          109972,
+          121372,
+          106823,
+          107813,
+          92596,
+          105178,
+          109622,
+          107395
+        ]
+      },
+      "peak_traced_bytes": {
+        "1": 3752,
+        "64": 27384,
+        "384": 157944
+      },
+      "forward_ns": [
+        58195459,
+        91428209,
+        81010750,
+        68964625,
+        58732083,
+        58174750,
+        74087042
+      ]
+    }
+  },
+  "timings": {
+    "behavior_fit_ns": 15942417,
+    "lloyd_raw_search_ns": 470924583,
+    "lloyd_scaled_search_ns": 517073833,
+    "emeans_raw_search_ns": 726329042,
+    "emeans_scaled_search_ns": 793932333
+  },
+  "arithmetic": "integer CPU",
+  "machine": "arm64",
+  "sources": {
+    "triadic/cluster_reset_compare.py": "7448d12c06b51ebce25a740f8c33cbf8b4c4478ab32af46ec0eacd5be8cca230",
+    "triadic/delayed_query_reset.py": "c4ff45a10135ffacd538a8b065939f2ffb202acdbb6db3110bff25080f9e8106",
+    "htm/core.py": "dad23affe04aa87cf4d8d9c44ce9d8169be9e47a8465eed6c55a3d12af1fbbf9"
+  },
+  "checkpoint_sha256": "4d0288a9d29270c36e45a29a45f3fed4241fa72a280d437d7dc9578da4e44fc0",
+  "protocol": "16 kmeans++ restarts per family; raw or integer coordinate standardization; Lloyd or repo-derived sum/count EMA; SSE and validation choices separately frozen before odd-parity evaluation; validation even-parity, alternate read timing and 3 orders"
+}

@@ -108,6 +108,11 @@ python -m pytest -q -n0 tests/test_delayed_query_reset.py
 
 ## Completed results
 
+**Follow-up correction:** [stronger eight-state clustering](cluster_reset_comparison.md)
+now matches 100% across all seeds and intervals. The original single-initialization
+clustering row below is retained as a historical control; it does not establish
+a state-efficiency advantage for behavior-derived coding.
+
 All three teachers are perfect on the evaluation set. At reset interval 2,
 pooled complete-trajectory accuracy on the odd-parity nuisance split is:
 
