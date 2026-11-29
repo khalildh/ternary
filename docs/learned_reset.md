@@ -102,3 +102,10 @@ for seed in 1 2; do
 done
 python -m pytest -q -n0 tests/test_learned_reset.py tests/test_behavior_reset.py
 ```
+
+## Shared-codec follow-up
+
+The [multi-task codec test](multitask_reset.md) trains one encoder across four
+memory requirements and holds out starting combinations from codec fitting.
+Three seeds reach 100% with resets every two/four steps; every-step resets reach
+97.2%. The report separates codec transfer from teacher task acquisition.
