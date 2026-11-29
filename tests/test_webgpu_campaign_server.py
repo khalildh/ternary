@@ -36,6 +36,7 @@ def test_only_guarded_verified_approved_results_advance_checkpoint(package, tmp_
     atomic(attempt / "request.json", dict(round=0))
     atomic(attempt / "guard/execution.json", dict(returncode=0 if guard_ok else -15,
         stop_reason=None if guard_ok else "memory_floor", leftover_owned_pids=[]))
+    if not guard_ok: atomic(attempt/'verification-handoff.json',dict(pending='fixture'))
     outcome = dict(native_replay_verified=True, promoted=approve, active_package_id=current["package_id"],
                    evaluation=dict(approved=approve, evaluation_pins=m["evaluation_pins"], candidate_package_id=current["package_id"]))
     atomic(attempt / "result.json", dict(campaign_id="c" * 64, request_sha256=P.J.file_sha(attempt / "request.json"),
@@ -46,6 +47,7 @@ def test_only_guarded_verified_approved_results_advance_checkpoint(package, tmp_
     assert saved["promoted"] == int(guard_ok and approve)
     assert saved["package_id"] == (current["package_id"] if guard_ok and approve else m["package_id"])
     assert not attempt.exists()
+    if not guard_ok: assert (campaign.state/'receipts/attempt-test/retained-attempt/verification-handoff.json').exists()
     assert read(campaign.state / "receipts/attempt-test/receipt.json")["next_state"] == saved
     if guard_ok and approve: P.check_package(campaign.state / "checkpoints" / saved["checkpoint"], saved["package_id"])
 
