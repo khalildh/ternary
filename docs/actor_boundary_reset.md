@@ -5,6 +5,56 @@ cache reset**. Both models use the shared-transition architecture, the same
 combined calculator/list/filesystem/VM bundle and the same graph-fuzzer roots
 and held-out cases as `actor_graph_curriculum.md`.
 
+## Completed results
+
+Both models finished 6,000 updates and **293,030 supervised tokens**. The final
+sampled action-batch losses were **0.485285 without reset** and **0.202755 with
+reset**. These are training losses, not held-out scores.
+
+| Calls | Length status | No-reset training/inference | Reset training/inference |
+|---|---|---:|---:|
+| 2 | Trained; held-out shapes | 3/64 | 45/64 |
+| 4 | Trained; held-out shapes | 0/64 | 18/64 |
+| 5 | Held out | 0/64 | 0/64 |
+| 7 | Held out | 0/64 | 0/64 |
+| 8 | Trained; held-out shapes | 0/64 | 0/64 |
+| 12 | Held out | 0/64 | 0/64 |
+| 16 | Held out | 0/64 | 0/64 |
+
+**Resets help the matched short-chain pilot, but do not solve length
+generalization or reliable eight-call execution.** This does not support
+replacing the earlier model: its original token-feedback protocol achieved
+60/64, 64/64 and 57/64 at lengths 2, 4 and 8, respectively. That earlier run
+used full-root supervision and 1,199,760 supervised tokens. The new explicit
+memo and step-document curriculum are shared changes in both present arms,
+so comparison against the earlier checkpoint is not an isolated reset effect.
+
+Differences also occur before any reset: the reset-trained model chooses the
+first request correctly in 64/64 cases at each trained length; the control
+does so in 40/64, 56/64 and 30/64 at lengths 2, 4 and 8. Thus the result includes
+effects on learned representations, not just removal of accumulated state at
+inference. The experiment does not establish latent-state drift as the cause.
+
+A supplementary crossover uses the fixed first 16 cases at each length,
+without selecting cases by success. On that same subset:
+
+| Trained context | Inference context | Two calls | Four calls | Each other length |
+|---|---|---:|---:|---:|
+| Full history | Full history | 0/16 | 0/16 | 0/16 |
+| Full history | Reset | 0/16 | 0/16 | 0/16 |
+| Reset | Reset | 11/16 | 6/16 | 0/16 |
+| Reset | Full history | 0/16 | 0/16 | 0/16 |
+
+The reset-trained model depends on its trained conditioning scheme. Applying
+resets to the full-history model does not rescue this subset. This crossover
+is small and includes a conditioning-distribution change; it is not a general
+claim that resets or full history are intrinsically superior.
+
+There are **896 primary free episodes and 224 supplementary crossover
+episodes**. All checkpoint hashes are unchanged. The full reports, compressed
+episodes, training logs, corpus hashes and paired subset summaries are in
+`docs/results/actor_boundary_reset/`.
+
 ## Treatment and matched control
 
 Both versions receive an explicit memo after the initial task and after every
@@ -86,6 +136,24 @@ The supplied traces test infrastructure and numerical equivalence, not learned
 success. Free-running success requires every ordered call, exact skill results,
 final filesystem state, correct public answer and halt.
 
+The completed checks include **15 targeted CPU tests**, the **29,760-case
+boundary transition table**, and supplied sixteen-call traces through each
+trained checkpoint. Both supplied traces execute all 16 tools, finish with the
+expected filesystem, and match fresh-decoder logits for the final retained
+context. The reset trace performs 16 resets and replays 880 token rows in
+addition to the 442-token actor trace. The no-reset trace replays zero rows.
+These supplied traces demonstrate infrastructure capability, not learned
+success or a speed benefit.
+
+The earlier [128-node graph-following result](results/step_supervised_loops/nodes128/README.md)
+uses a different reset contract: predict a node, re-encode that discrete node
+as the next query, and apply the shared transition to fixed graph memory again.
+Discrete feedback every step and hybrid resets every two steps reached 100%
+through 1,000 transitions in that task. This actor experiment instead compacts
+an autoregressive parent's cache while it still generates multi-token requests
+and publications. It does not reproduce that direct state-to-state transition
+contract for tools, and its failures do not overturn the graph-following result.
+
 ## Reproduction
 
 Set `TERN_DEVICE=cpu`, `TERN_NO_GPU=1`, and use the repository's NumPy-capable
@@ -113,3 +181,7 @@ python -m tfs.actor_boundary_reset evaluate --reset 1 \
   --data build/actor-boundary-data/reset --boundary build/actor-boundary-data/boundary \
   --out build/actor-boundary-reset-eval
 ```
+
+For the supplementary crossover, evaluate each checkpoint with the opposite
+`--reset` setting and `--count 16`; the case order is unchanged. Full-history
+replay equivalence is a separate numerical control in the unit tests.

@@ -1,0 +1,81 @@
+{
+  "reset": false,
+  "checkpoint_sha256": "445e0ab4408aee957ebd452b2a9bc320ade5dc637e622dc356023e76a0fafcc5",
+  "checkpoint_unchanged": true,
+  "summary": {
+    "2": {
+      "total": 64,
+      "complete": 3,
+      "answer_correct": 16,
+      "halted": 64,
+      "ordered_requests": 11,
+      "call_counts": {
+        "2": 62,
+        "3": 2
+      }
+    },
+    "4": {
+      "total": 64,
+      "complete": 0,
+      "answer_correct": 9,
+      "halted": 64,
+      "ordered_requests": 0,
+      "call_counts": {
+        "4": 64
+      }
+    },
+    "5": {
+      "total": 64,
+      "complete": 0,
+      "answer_correct": 9,
+      "halted": 64,
+      "ordered_requests": 0,
+      "call_counts": {
+        "4": 64
+      }
+    },
+    "7": {
+      "total": 64,
+      "complete": 0,
+      "answer_correct": 6,
+      "halted": 64,
+      "ordered_requests": 0,
+      "call_counts": {
+        "6": 39,
+        "8": 25
+      }
+    },
+    "8": {
+      "total": 64,
+      "complete": 0,
+      "answer_correct": 6,
+      "halted": 64,
+      "ordered_requests": 0,
+      "call_counts": {
+        "8": 64
+      }
+    },
+    "12": {
+      "total": 64,
+      "complete": 0,
+      "answer_correct": 6,
+      "halted": 64,
+      "ordered_requests": 0,
+      "call_counts": {
+        "7": 64
+      }
+    },
+    "16": {
+      "total": 64,
+      "complete": 0,
+      "answer_correct": 2,
+      "halted": 38,
+      "ordered_requests": 0,
+      "call_counts": {
+        "16": 8,
+        "17": 54,
+        "18": 2
+      }
+    }
+  }
+}

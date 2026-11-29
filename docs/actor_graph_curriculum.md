@@ -44,6 +44,11 @@ including the last filesystem read, then publishes the wrong encoded result.
 These examples support separating call selection, exact execution, and learned
 publication when evaluating the system.
 
+The [selective boundary-reset follow-up](actor_boundary_reset.md) compares two
+fresh shared models with matched explicit progress and action supervision.
+Resets improve short chains against that matched control, but do not solve
+held-out lengths or surpass this experiment's earlier best token-mode model.
+
 ## What is combined
 
 The controller, owner-local attention masks, mailboxes, explicit actor registers

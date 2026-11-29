@@ -16,7 +16,7 @@ from ternary.paths import ROOT
 from triadic.step_loops import integer_matmuls
 from . import actor_mid_data as D, region
 from .actor_mid import Clock as ActorClock, Skill
-from .actor_graph_curriculum import V, prompt, requests, BUCKETS
+from .actor_graph_curriculum import V, prompt, requests, leaf_doc, BUCKETS
 from .actor_graph_eval import outcome
 from .actor_long_chains import checkpoint_hash
 
@@ -108,6 +108,18 @@ def documents(case,reset):
             latest=[D.RESULT,D.encoded(case['steps'][i]['value'],book),D.DONE]
             history=history+target+latest+memo(i+1)
     return out
+
+
+def scripted_trace(case):
+    """Infrastructure-only trace; never supplied in free-running evaluation."""
+    out=prompt(case)+memo(0);value=case['start']
+    for i,step in enumerate(case['steps']):
+        book=case['book'] if i==case['length']-1 else 2
+        out += [D.ASK,*requests(case)[i],D.GO]
+        out += leaf_doc(value,step['token'],step['right'],book,step['value'],'token')[0]
+        out += [D.RESULT,D.encoded(step['value'],book),D.DONE]+memo(i+1)
+        value=step['value']
+    return out+[D.PUBLISH,D.encoded(value,case['book']),D.RET]
 
 
 def build(source,directory):

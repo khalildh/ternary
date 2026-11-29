@@ -11,16 +11,7 @@ from tfs.actor_mid import Clock as Original,Skill
 DATA=Path('build/actor-boundary-reset-v2')
 
 
-def tape(case):
-    out=prompt(case)+B.memo(0)
-    value=case['start']
-    for i,s in enumerate(case['steps']):
-        book=case['book'] if i==case['length']-1 else 2
-        out += [D.ASK,*requests(case)[i],D.GO]
-        out += leaf_doc(value,s['token'],s['right'],book,s['value'],'token')[0]
-        out += [D.RESULT,D.encoded(s['value'],book),D.DONE]+B.memo(i+1)
-        value=s['value']
-    return out+[D.PUBLISH,D.encoded(value,case['book']),D.RET]
+tape=B.scripted_trace
 
 
 @pytest.fixture(scope='module',autouse=True)
@@ -120,3 +111,22 @@ def test_rejected_request_keeps_latest_error(model):
         visible=np.asarray(c.tokens)[keep[0]].tolist()
         assert visible==request+[D.ERROR,D.DONE]+B.memo(1)
         assert not c.events and not c.skill_state.any()
+
+
+def test_bounded_boundary_truth_table(model):
+    import itertools
+    *_,boundary,_=model
+    rows=np.array(list(itertools.product(range(31),range(4),range(2),range(6),
+        (D.BOS,D.QEND,D.RESULT,D.DONE,D.ERROR),range(2),range(2))),np.int64)
+    progress,pending,owner,mode,token,started,enabled=rows.T
+    r=boundary(progress=progress,pending=pending,owner=owner,mode=mode,token=token,
+               started=started,enabled=enabled,at=40,latest=12)
+    boot=(owner==0)&(mode==0)&(token==D.QEND)&(started==0)
+    returned=(owner==0)&(mode==4)&(token==D.DONE)
+    payload=(owner==0)&(((mode==3)&(token==D.RESULT))|((mode==5)&(token==D.ERROR)))
+    expected=dict(next_started=started|boot,next_progress=progress+returned,
+        next_pending=np.where(boot|returned,1,(pending+1)%4*(pending>0)),
+        next_latest=np.where(payload,40,12),reset=returned&enabled.astype(bool),forced=pending>0,
+        literal=np.where(pending==1,D.DEEP,np.where(pending==2,D.NUM+progress,np.where(pending==3,D.QEND,0))))
+    for name,value in expected.items():assert np.array_equal(r[name],value),name
+    assert len(rows)==29760
