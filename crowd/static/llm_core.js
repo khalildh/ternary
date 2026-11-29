@@ -339,11 +339,24 @@
       if (await sha256hex(enc.encode(manifestText(h))) !== want) throw new Error(`round ${round}: the state fails its SHA-256`);
       return next;
     };
+    let waitStarted = null, lastWaitStatus = -Infinity;
     while (!opts.stopped || !opts.stopped()) {
+      if (waitStarted === null) io.say('status', {text:'Requesting a training job from the server…'});
       const job = await (await fetchOk(`${root}/api/llm/job?${who}${devq}`)).text();
       if (field(job, "done")) { io.say("done", {text: field(job, "reason")}); return jobs; }
       const wait = field(job, "wait");
-      if (wait) { await sleep(Number(wait)); continue; }
+      if (wait) {
+        const now = Date.now();
+        if (waitStarted === null) waitStarted = now;
+        if (now - lastWaitStatus >= 10000) {
+          io.say('status', {text:`Waiting for an available training round. The server has not assigned work to this device yet (${Math.floor((now - waitStarted) / 1000)}s waiting; checking every ${Number(wait) / 1000}s).`,
+            waitingForJob:true, elapsedMs:now - waitStarted});
+          lastWaitStatus = now;
+        }
+        await sleep(Number(wait)); continue;
+      }
+      waitStarted = null; lastWaitStatus = -Infinity;
+      io.say('status', {text:'Training job assigned; checking its instructions…'});
       const id = field(job, "job"), round = field(job, "state"), mode = field(job, "mode");
       if (io.storage && mode !== 'full') throw Error('storage donor currently requires full-weight jobs');
       if (opts.requireProtectedAgent === true && !field(job, "agent_contract"))

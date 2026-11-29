@@ -178,7 +178,7 @@ $("start").onclick = () => {
     const m = e.data;
     window.events.push(m);           // (for a driver: scripts/crowd_gpu/headless_worker.js)
     if (m.type === "status") { $("state").textContent = m.text; $("training-phase").textContent = ''; log(m.text); }
-    if (m.type === "device") { $("dev").textContent = m.text; log(m.text); }
+    if (m.type === "device") { $("dev").textContent = m.text; $("state").textContent = m.text; log(m.text); }
     if (m.type === "job") { $("state").textContent = m.text; $("bar").value = 0; log(m.text);
       const s = /training (\d+) steps/.exec(m.text); steps = m.steps || (s ? Number(s[1]) : steps);
       completed = 0; jobStarted = stepStarted = Date.now(); training = true;

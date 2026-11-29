@@ -178,6 +178,7 @@ async function start(name, threads, want, token, optedIn, expectedPackageId, req
   };
   let store;
   if (storageMode) {
+    say('status', {text:'GPU ready. Checking browser storage from previous runs…'});
     importScripts('/static/byte_sources.js','/static/opfs_store.js','/static/storage_fs.js');
     store=await AgentOPFS.create();
     Object.assign(io,store);
