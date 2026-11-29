@@ -49,6 +49,22 @@ streams are separate per seed, so validation losses can be compared, but
 wall-clock timings are excluded from the comparison. Seed 3 ran one mode at a
 time, in the order full outer, elementwise, hybrid.
 
+## Four-times-token run
+
+Seed 0 was also trained for 4,000 steps (1,024,000 byte tokens) per mode, one
+mode at a time in the order full outer, elementwise, hybrid. All other model,
+data, batch, context, and validation settings are unchanged. The longer run
+uses 400 warmup steps because the benchmark sets warmup to 10% of training,
+versus 100 warmup steps in the 1,000-step runs. Thus its final loss should not
+be interpreted as a continuation of the shorter run's exact trajectory.
+
+| Steps | Full outer loss | Elementwise loss | Hybrid loss |
+| ---: | ---: | ---: | ---: |
+| 4,000 | **1.50692** | 1.53376 | 1.51050 |
+
+The hybrid trails full outer by 0.00359 nats per byte and beats elementwise
+by 0.02325. This is a single seed on one held-out byte span.
+
 To reproduce a run, use the same `--text-path` for all modes and repeat for
 seeds 0, 1, 2, and 3:
 
