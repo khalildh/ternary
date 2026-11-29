@@ -75,28 +75,8 @@ class Campaign:
         with self.lock: return dict(self.public)
 
     def dashboard_status(self):
-        """Read durable receiver snapshots even while the receiver is offline."""
-        summary = self.status()
-        snapshots = []
-        for directory in sorted((self.state/'receipts').iterdir(),key=lambda p:p.stat().st_mtime)[-12:]:
-            path = directory/'device-status.json'
-            if path.exists():
-                item = read(path); receipt = read(directory/'receipt.json')
-                for worker in item['workers'].values():
-                    worker.update(stage='verified' if receipt['verified'] else 'interrupted',
-                                  verified=int(receipt['verified']),jobs=int(receipt['verified']))
-                snapshots.append(item)
-        active = self.journal.get('active')
-        path = self.state/'attempts'/active/'device-status.json' if active else None
-        if path and path.exists(): snapshots.append(read(path))
-        workers = {}
-        for snapshot in snapshots: workers.update(snapshot['workers'])
-        latest = snapshots[-1] if snapshots else dict(jobs=[],events=[],traffic=dict(state_full=0,state_delta=0,data=0,base=0,upload=0))
-        return dict(latest, workers=workers, phase=summary['phase'], round=summary['round'], rounds='ongoing',
-                    done=False,merging=summary['phase']=='verifying',mode='full',settings={},history=[],
-                    protected_agent=True,shared=self.config.get('workers_per_round',1)==2,
-                    contributors_required=self.config.get('workers_per_round',1),
-                    package_id=summary['package_id'],training_url=training_url(self.config,summary['package_id']))
+        from scripts.webgpu_train.campaign_dashboard import dashboard_status
+        return dashboard_status(self)
 
     def set_status(self, phase, **fields):
         with self.lock:

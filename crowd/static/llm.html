@@ -41,25 +41,31 @@ a { color: var(--accent); }
   <p class="sub" id="intro">Volunteers continue training the integer ternary LLM in rounds; the coordinator replays a share of
     their jobs natively, compares SHA-256 hashes, and merges each round's results by an integer average.
     <a href="/train-llm">Train in your browser</a></p>
+  <h2 id="current-heading">Current round</h2>
   <p id="phase" role="status"></p>
   <p id="phase-explanation" class="sub"></p>
-  <p id="last-decision" role="status"></p>
   <div class="tiles">
     <div class="card tile"><div class="k">round</div><div class="v" id="round">–</div></div>
     <div class="card tile"><div class="k">mode</div><div class="v" id="mode">–</div></div>
-    <div class="card tile"><div class="k">validation loss</div><div class="v" id="val">–</div></div>
-    <div class="card tile"><div class="k">volunteers</div><div class="v" id="nw">–</div></div>
-    <div class="card tile"><div class="k">GB down / up</div><div class="v" id="gb">–</div></div>
+    <div class="card tile"><div class="k" id="val-label">validation loss</div><div class="v" id="val">–</div></div>
+    <div class="card tile"><div class="k" id="nw-label">volunteers</div><div class="v" id="nw">–</div></div>
+    <div class="card tile"><div class="k" id="gb-label">GB down / up</div><div class="v" id="gb">–</div></div>
   </div>
-  <div class="card"><h2>Rounds</h2><table><thead><tr><th>round</th><th>val (nats/token)</th><th>time (s)</th>
+  <div class="card" id="legacy-rounds"><h2>Rounds</h2><table><thead><tr><th>round</th><th>val (nats/token)</th><th>time (s)</th>
     <th>contributors</th><th>MB up / job</th><th>MB down (delta)</th><th>state SHA-256</th></tr></thead><tbody id="rounds"></tbody></table></div>
   <div class="card"><h2>This round's jobs</h2><table><thead><tr><th>job</th><th>assigned</th><th>results</th>
     <th>accepted from</th><th>verified</th></tr></thead><tbody id="jobs"></tbody></table></div>
-  <div class="card"><h2>Volunteers</h2><table><thead id="worker-head"><tr><th>name</th><th>jobs</th><th>verified</th><th>rejected</th>
+  <div class="card"><h2 id="workers-heading">Volunteers</h2><table><thead id="worker-head"><tr><th>name</th><th>jobs</th><th>verified</th><th>rejected</th>
     <th>banned</th><th>device</th><th>shard</th><th>step</th><th>reported loss</th><th>stage / activity</th><th>last report</th></tr></thead><tbody id="workers"></tbody></table></div>
-  <div class="card"><h2>What’s happening</h2><div id="events"></div>
+  <div class="card"><h2>Current round events</h2><div id="events"></div>
     <details><summary>Technical event details</summary><pre id="event-details"></pre></details>
   </div>
+  <section id="past-rounds" hidden>
+    <h2>Previous rounds</h2>
+    <p class="sub">Saved host results. Device training losses are self-reported; held-out losses below are measured by the host. Lower loss is better.</p>
+    <p id="last-decision" role="status"></p>
+    <div id="round-history"></div>
+  </section>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -103,10 +109,12 @@ function readableEvent(e, worker) {
 }
 function renderEvents(s) {
   const groups = new Map(), owners = new Map();
+  const parts = [...new Set(s.events.filter(e=>e.kind === 'ready').map(e=>e.job_sha256))];
   for (const e of s.events) if (e.job_sha256 && e.worker) owners.set(e.job_sha256,e.worker);
   for (const e of s.events) {
     const owner = typeof e === 'object' ? e.worker || owners.get(e.job_sha256) : null;
-    const key = owner || 'Host';
+    const part = parts.indexOf(e.job_sha256);
+    const key = owner || (part >= 0 ? `Part ${part+1}` : 'Host');
     if (!groups.has(key)) groups.set(key,[]);
     const events = groups.get(key), text = readableEvent(e,owner);
     // Assignment retries are not new pieces of work.
@@ -125,23 +133,66 @@ function renderEvents(s) {
   if (!groups.size) $('events').textContent = 'No device has joined this round yet.';
   $('event-details').textContent = JSON.stringify(s.events,null,2);
 }
+const loss = value => Number.isFinite(value) ? value.toFixed(6) : 'Not recorded';
+function element(tag, text, parent) {
+  const node = document.createElement(tag); node.textContent = text; parent.append(node); return node;
+}
+function resultTable(parent, headings, rows) {
+  const table = document.createElement('table'); parent.append(table);
+  const head = document.createElement('thead'); table.append(head);
+  const tr = document.createElement('tr'); head.append(tr);
+  headings.forEach(h=>element('th', h, tr));
+  const body = document.createElement('tbody'); body.innerHTML = rows.map(row).join(''); table.append(body);
+}
+let historyKey;
+function renderHistory(s) {
+  $('past-rounds').hidden = !s.protected_agent;
+  if (!s.protected_agent) return;
+  const history = s.round_history || [];
+  const latest = [...history].reverse().find(r=>r.verified);
+  $('last-decision').textContent = latest ? `Last completed round ${latest.round}: native verification passed. ` +
+    (latest.promoted ? 'The checkpoint was approved.' : 'The candidate did not pass the quality gate. The previous model was kept.') : '';
+  const key = JSON.stringify(history);
+  if (key === historyKey) return; // Preserve expanded results during status polls.
+  historyKey = key;
+  const open = new Set([...$('round-history').querySelectorAll('details[open]')].map(d=>d.dataset.attempt));
+  $('round-history').replaceChildren();
+  if (!history.length) {
+    $('round-history').textContent = 'round_history' in s ? 'No rounds have finished yet.' : 'Saved round results are temporarily unavailable.';
+    return;
+  }
+  for (const h of [...history].reverse()) {
+    const card = document.createElement('article'); card.className = 'card'; $('round-history').append(card);
+    element('h3', `Round ${h.round} — ${h.verified ? 'completed' : 'verification incomplete'}`, card);
+    element('p', h.verified ? (h.promoted ? 'Exact replay passed. Quality gate passed; checkpoint approved.' :
+      'Exact replay passed. Quality gate did not pass; previous model kept.') :
+      'Host verification did not complete successfully. No checkpoint was approved from this attempt.', card);
+    if (h.regressed_families.length) element('p', `Regressed families: ${h.regressed_families.join(', ')}.`, card);
+    if (h.macro_base_loss != null && h.macro_candidate_loss != null) {
+      element('p', `Held-out mean across families: ${loss(h.macro_base_loss)} → ${loss(h.macro_candidate_loss)} nats/token.`, card);
+      element('p', `Each family has equal weight. ${h.macro_gain_passed ? 'The overall improvement requirement passed.' : 'The overall improvement requirement did not pass.'} Every family must also meet its regression limit.`, card).className='sub';
+    }
+    resultTable(card, ['device', 'part', 'steps', 'reported training loss', 'host replay', 'uploaded MB'],
+      Object.entries(h.workers).map(([name,w])=>[name, w.shard || '—', w.step == null ? 'Not recorded' : `${w.step} / ${w.steps}`,
+        loss(w.loss), w.native_replay_verified ? w.replay_file_count != null ? `${w.replay_file_count} files matched exactly` : 'Passed' : 'Not verified',
+        w.upload_bytes == null ? 'Not recorded' : (w.upload_bytes/1e6).toFixed(1)]));
+    if (h.traffic) {
+      const t=h.traffic, down=t.state_full+t.state_delta+t.data+t.base;
+      element('p', `Round traffic: ${(down/1e9).toFixed(2)} GB downloaded / ${(t.upload/1e9).toFixed(2)} GB uploaded.`, card);
+    }
+    if (h.families.length) {
+      const details=document.createElement('details'); details.dataset.attempt=h.attempt; details.open=open.has(h.attempt); card.append(details);
+      element('summary', 'Held-out results by skill and language', details);
+      element('p', 'Teacher-forced policy loss on fixed held-out examples; this is not a generated tool-use success rate.', details).className='sub';
+      resultTable(details, ['family', 'tokens', 'starting loss', 'candidate loss', 'gate regression check'],
+        h.families.map(f=>[f.name,f.tokens,loss(f.base_loss),loss(f.candidate_loss),f.regressed ? 'Failed' : 'Passed']));
+    }
+  }
+}
 async function refresh() {
   try {
     const s = await (await fetch("/api/llm/status")).json();
     $('last-decision').textContent = '';
-    if (s.protected_agent) {
-      try {
-        const response = await fetch('/api/campaign');
-        if (response.ok) {
-          const campaign = await response.json();
-          if (campaign.last_round_verified === true) $('last-decision').textContent = campaign.last_promoted ?
-            'Last completed round: native verification passed and the combined checkpoint was approved.' :
-            'Last completed round: native verification passed, but the combined checkpoint did not pass the quality gate. The previous model was kept.';
-          else if (campaign.last_round_verified === false) $('last-decision').textContent =
-            'Last attempt: verification did not complete successfully. No new checkpoint was approved.';
-        }
-      } catch (_) { /* Device status remains useful without the campaign summary. */ }
-    }
     if (s.protected_agent) {
       $('intro').textContent = s.shared ? 'Two devices train different shards from the same checkpoint. Both updates are replayed exactly, merged once, and checked by the quality gate. Device activity is self-reported; verification is recorded separately.' : 'Each protected update is replayed exactly and checked by the quality gate.';
       const a = document.createElement('a'); a.href = s.training_url || '/'; a.textContent = ' Open training'; $('intro').append(a);
@@ -151,8 +202,15 @@ async function refresh() {
     $('phase-explanation').textContent = explanation;
     $("round").textContent = `${s.round} / ${s.rounds}${s.done ? " (done)" : s.phase === 'verifying' ? ' (checking)' : s.merging ? " (merging)" : ""}`;
     $("mode").textContent = s.mode === "lora" ? `LoRA r${s.settings.lora}` : "full weights";
+    $('current-heading').textContent = `Current round ${s.round}`;
+    $('val-label').textContent = s.protected_agent ? 'parts submitted' : 'validation loss';
+    $('nw-label').textContent = s.protected_agent ? 'devices this round' : 'volunteers';
+    $('gb-label').textContent = s.protected_agent ? 'this round GB down / up' : 'GB down / up';
+    $('workers-heading').textContent = s.protected_agent ? 'Devices in the current round' : 'Volunteers';
+    $('legacy-rounds').hidden = !!s.protected_agent;
     const last = s.history[s.history.length - 1];
-    $("val").textContent = last ? last.val.toFixed(4) : "–";
+    $('val').textContent = s.protected_agent ? `${s.shards_submitted || 0} / ${s.contributors_required || 1}` : last ? last.val.toFixed(4) : '–';
+    renderHistory(s);
     $("nw").textContent = Object.keys(s.workers).length;
     $("rounds").innerHTML = s.history.slice().reverse().map(h =>
       row([h.round, h.val.toFixed(6), h.time, h.contributors.join(", "), h.traffic ? (h.traffic.upload_mean / 1e6).toFixed(1) : "",
@@ -163,7 +221,7 @@ async function refresh() {
       const checked = j.verified || (j.results > 0 && j.assigned.length > 0 && j.assigned.every(n=>s.workers[n]?.stage === 'verified'));
       return row([s.shared ? `Part ${i+1}` : j.id, j.assigned.join(", ") || 'Not assigned', j.results,
         j.accepted_by || '—', checked ? "yes" : j.results ? 'Awaiting host verification' : 'Not submitted']);
-    }).join("");
+    }).join("") || '<tr><td colspan="5">Jobs are being prepared for this round.</td></tr>';
     if (s.protected_agent) {
       $('worker-head').innerHTML = '<tr><th>name</th><th>device</th><th>part</th><th>steps</th><th>last reported loss</th><th>status</th><th>last activity</th></tr>';
       $('workers').innerHTML = Object.entries(s.workers).map(([n,w]) => {
@@ -173,7 +231,7 @@ async function refresh() {
           w.loss==null?'—':w.loss.toFixed(3),activity,
           saved ? 'Upload saved; no further device reports needed' : verified ? 'Host checked' :
           w.last_seen ? `${Math.max(0,Math.floor(Date.now()/1000-w.last_seen))}s ago` : 'Awaiting first report']);
-      }).join('');
+      }).join('') || '<tr><td colspan="7">No devices have joined this round yet.</td></tr>';
     } else $("workers").innerHTML = Object.entries(s.workers).map(([n, w]) => row([n, w.jobs, w.verified, w.rejected, w.banned ? "yes" : "",
                                                                          (w.device + " " + (w.device === "webgpu" ? w.adapter : "")).trim(),
                                                                          w.shard || '–',w.step == null ? '–' : `${w.step} / ${w.steps}`,
