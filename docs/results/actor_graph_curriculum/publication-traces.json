@@ -1,0 +1,835 @@
+[
+  {
+    "model": "shared",
+    "mode": "inline",
+    "case": {
+      "start": 2,
+      "book": 0,
+      "length": 2,
+      "steps": [
+        {
+          "skill": "calc",
+          "op": "add",
+          "token": 15,
+          "right": 7,
+          "value": 9,
+          "fs_before": []
+        },
+        {
+          "skill": "sort",
+          "op": "max",
+          "token": 88,
+          "right": 1,
+          "value": 9,
+          "fs_before": []
+        }
+      ],
+      "graph": [
+        {
+          "skill": "calc",
+          "op": "add",
+          "args": [
+            2,
+            7
+          ],
+          "value": 9
+        },
+        {
+          "skill": "sort",
+          "op": "max",
+          "args": [
+            [
+              [
+                "ref",
+                1,
+                1
+              ],
+              1
+            ]
+          ],
+          "value": [
+            9
+          ]
+        }
+      ],
+      "shape": "9bcf40cd72af96cdb536056691066f7537cee3f9145f14e640ab531a5ccdb2cf",
+      "shape_split": "heldout"
+    },
+    "expected_requests": [
+      [
+        0,
+        14,
+        25,
+        15,
+        30,
+        16
+      ],
+      [
+        0,
+        12,
+        32,
+        88,
+        24,
+        16
+      ]
+    ],
+    "events": [
+      {
+        "at": 24,
+        "owner": 1,
+        "depth": 1,
+        "result": 9,
+        "delivered": 9,
+        "after_block": 2,
+        "delivery": "inline"
+      },
+      {
+        "at": 44,
+        "owner": 2,
+        "depth": 1,
+        "result": 7,
+        "delivered": 7,
+        "after_block": 2,
+        "delivery": "inline"
+      }
+    ],
+    "owners": [
+      {
+        "owner": 0,
+        "tokens": [
+          0,
+          20,
+          12,
+          25,
+          15,
+          30,
+          21,
+          88,
+          24,
+          9,
+          1,
+          0,
+          14,
+          25,
+          15,
+          30,
+          16,
+          2,
+          5,
+          30,
+          6,
+          1,
+          0,
+          12,
+          30,
+          88,
+          24,
+          16,
+          2,
+          5,
+          72,
+          6,
+          3,
+          72,
+          4
+        ],
+        "publication": [
+          72
+        ]
+      },
+      {
+        "owner": 1,
+        "tokens": [
+          0,
+          14,
+          25,
+          15,
+          30,
+          16,
+          3,
+          30,
+          4
+        ],
+        "publication": [
+          30
+        ]
+      },
+      {
+        "owner": 2,
+        "tokens": [
+          0,
+          12,
+          30,
+          88,
+          24,
+          16,
+          3,
+          72,
+          4
+        ],
+        "publication": [
+          72
+        ]
+      }
+    ],
+    "standalone_first_child": {
+      "tokens": [
+        0,
+        14,
+        25,
+        15,
+        30,
+        16,
+        3,
+        30,
+        4
+      ],
+      "publication": [
+        30
+      ],
+      "events": [
+        {
+          "at": 6,
+          "owner": 0,
+          "depth": 0,
+          "result": 9,
+          "delivered": 9,
+          "after_block": 2,
+          "delivery": "inline"
+        }
+      ]
+    }
+  },
+  {
+    "model": "shared",
+    "mode": "token",
+    "case": {
+      "start": 3,
+      "book": 0,
+      "length": 8,
+      "steps": [
+        {
+          "skill": "vm",
+          "op": "sum",
+          "token": 92,
+          "right": 0,
+          "value": 6,
+          "fs_before": []
+        },
+        {
+          "skill": "sort",
+          "op": "min",
+          "token": 87,
+          "right": 9,
+          "value": 6,
+          "fs_before": []
+        },
+        {
+          "skill": "fs",
+          "op": "write",
+          "token": 89,
+          "right": 3,
+          "value": 3,
+          "fs_before": []
+        },
+        {
+          "skill": "sort",
+          "op": "max",
+          "token": 88,
+          "right": 4,
+          "value": 4,
+          "fs_before": [
+            [
+              3,
+              6
+            ]
+          ]
+        },
+        {
+          "skill": "calc",
+          "op": "mul",
+          "token": 86,
+          "right": 1,
+          "value": 4,
+          "fs_before": [
+            [
+              3,
+              6
+            ]
+          ]
+        },
+        {
+          "skill": "sort",
+          "op": "min",
+          "token": 87,
+          "right": 4,
+          "value": 4,
+          "fs_before": [
+            [
+              3,
+              6
+            ]
+          ]
+        },
+        {
+          "skill": "fs",
+          "op": "write",
+          "token": 89,
+          "right": 0,
+          "value": 0,
+          "fs_before": [
+            [
+              3,
+              6
+            ]
+          ]
+        },
+        {
+          "skill": "fs",
+          "op": "read",
+          "token": 90,
+          "right": 0,
+          "value": 4,
+          "fs_before": [
+            [
+              0,
+              4
+            ],
+            [
+              3,
+              6
+            ]
+          ]
+        }
+      ],
+      "graph": [
+        {
+          "skill": "vm",
+          "op": "sum",
+          "args": [
+            3
+          ],
+          "value": 6
+        },
+        {
+          "skill": "sort",
+          "op": "min",
+          "args": [
+            [
+              [
+                "ref",
+                1,
+                1
+              ],
+              9
+            ]
+          ],
+          "value": [
+            6
+          ]
+        },
+        {
+          "skill": "fs",
+          "op": "write",
+          "args": [
+            [
+              "ref",
+              2,
+              1
+            ],
+            3
+          ],
+          "value": 3
+        },
+        {
+          "skill": "sort",
+          "op": "max",
+          "args": [
+            [
+              [
+                "ref",
+                3,
+                1
+              ],
+              4
+            ]
+          ],
+          "value": [
+            4
+          ]
+        },
+        {
+          "skill": "calc",
+          "op": "mul",
+          "args": [
+            [
+              "ref",
+              4,
+              1
+            ],
+            1
+          ],
+          "value": 4
+        },
+        {
+          "skill": "sort",
+          "op": "min",
+          "args": [
+            [
+              [
+                "ref",
+                5,
+                1
+              ],
+              4
+            ]
+          ],
+          "value": [
+            4
+          ]
+        },
+        {
+          "skill": "fs",
+          "op": "write",
+          "args": [
+            [
+              "ref",
+              6,
+              1
+            ],
+            0
+          ],
+          "value": 0
+        },
+        {
+          "skill": "fs",
+          "op": "read",
+          "args": [
+            [
+              "ref",
+              7,
+              1
+            ],
+            0
+          ],
+          "value": 4
+        }
+      ],
+      "shape": "3ed93459b72d73b05fdfb1d03555d242b3ceecb61eb193afe9f3fd03ed31048f",
+      "shape_split": "heldout"
+    },
+    "expected_requests": [
+      [
+        0,
+        14,
+        26,
+        92,
+        23,
+        16
+      ],
+      [
+        0,
+        14,
+        29,
+        87,
+        32,
+        16
+      ],
+      [
+        0,
+        14,
+        29,
+        89,
+        26,
+        16
+      ],
+      [
+        0,
+        14,
+        26,
+        88,
+        27,
+        16
+      ],
+      [
+        0,
+        14,
+        27,
+        86,
+        24,
+        16
+      ],
+      [
+        0,
+        14,
+        27,
+        87,
+        27,
+        16
+      ],
+      [
+        0,
+        14,
+        27,
+        89,
+        23,
+        16
+      ],
+      [
+        0,
+        12,
+        23,
+        90,
+        23,
+        16
+      ]
+    ],
+    "events": [
+      {
+        "at": 41,
+        "owner": 1,
+        "depth": 1,
+        "result": 6,
+        "delivered": 6,
+        "after_block": null,
+        "delivery": "token"
+      },
+      {
+        "at": 62,
+        "owner": 2,
+        "depth": 1,
+        "result": 6,
+        "delivered": 6,
+        "after_block": null,
+        "delivery": "token"
+      },
+      {
+        "at": 83,
+        "owner": 3,
+        "depth": 1,
+        "result": 3,
+        "delivered": 3,
+        "after_block": null,
+        "delivery": "token"
+      },
+      {
+        "at": 104,
+        "owner": 4,
+        "depth": 1,
+        "result": 4,
+        "delivered": 4,
+        "after_block": null,
+        "delivery": "token"
+      },
+      {
+        "at": 125,
+        "owner": 5,
+        "depth": 1,
+        "result": 4,
+        "delivered": 4,
+        "after_block": null,
+        "delivery": "token"
+      },
+      {
+        "at": 146,
+        "owner": 6,
+        "depth": 1,
+        "result": 4,
+        "delivered": 4,
+        "after_block": null,
+        "delivery": "token"
+      },
+      {
+        "at": 167,
+        "owner": 7,
+        "depth": 1,
+        "result": 0,
+        "delivered": 0,
+        "after_block": null,
+        "delivery": "token"
+      },
+      {
+        "at": 188,
+        "owner": 8,
+        "depth": 1,
+        "result": 4,
+        "delivered": 4,
+        "after_block": null,
+        "delivery": "token"
+      }
+    ],
+    "owners": [
+      {
+        "owner": 0,
+        "tokens": [
+          0,
+          20,
+          12,
+          26,
+          92,
+          23,
+          21,
+          87,
+          32,
+          21,
+          89,
+          26,
+          21,
+          88,
+          27,
+          21,
+          86,
+          24,
+          21,
+          87,
+          27,
+          21,
+          89,
+          23,
+          21,
+          90,
+          23,
+          9,
+          1,
+          0,
+          14,
+          26,
+          92,
+          23,
+          16,
+          2,
+          5,
+          29,
+          6,
+          1,
+          0,
+          14,
+          29,
+          87,
+          32,
+          16,
+          2,
+          5,
+          29,
+          6,
+          1,
+          0,
+          14,
+          29,
+          89,
+          26,
+          16,
+          2,
+          5,
+          26,
+          6,
+          1,
+          0,
+          14,
+          26,
+          88,
+          27,
+          16,
+          2,
+          5,
+          27,
+          6,
+          1,
+          0,
+          14,
+          27,
+          86,
+          24,
+          16,
+          2,
+          5,
+          27,
+          6,
+          1,
+          0,
+          14,
+          27,
+          87,
+          27,
+          16,
+          2,
+          5,
+          27,
+          6,
+          1,
+          0,
+          14,
+          27,
+          89,
+          23,
+          16,
+          2,
+          5,
+          23,
+          6,
+          1,
+          0,
+          12,
+          23,
+          90,
+          23,
+          16,
+          2,
+          5,
+          82,
+          6,
+          3,
+          82,
+          4
+        ],
+        "publication": [
+          82
+        ]
+      },
+      {
+        "owner": 1,
+        "tokens": [
+          0,
+          14,
+          26,
+          92,
+          23,
+          16,
+          29,
+          3,
+          29,
+          4
+        ],
+        "publication": [
+          29
+        ]
+      },
+      {
+        "owner": 2,
+        "tokens": [
+          0,
+          14,
+          29,
+          87,
+          32,
+          16,
+          29,
+          3,
+          29,
+          4
+        ],
+        "publication": [
+          29
+        ]
+      },
+      {
+        "owner": 3,
+        "tokens": [
+          0,
+          14,
+          29,
+          89,
+          26,
+          16,
+          26,
+          3,
+          26,
+          4
+        ],
+        "publication": [
+          26
+        ]
+      },
+      {
+        "owner": 4,
+        "tokens": [
+          0,
+          14,
+          26,
+          88,
+          27,
+          16,
+          27,
+          3,
+          27,
+          4
+        ],
+        "publication": [
+          27
+        ]
+      },
+      {
+        "owner": 5,
+        "tokens": [
+          0,
+          14,
+          27,
+          86,
+          24,
+          16,
+          27,
+          3,
+          27,
+          4
+        ],
+        "publication": [
+          27
+        ]
+      },
+      {
+        "owner": 6,
+        "tokens": [
+          0,
+          14,
+          27,
+          87,
+          27,
+          16,
+          27,
+          3,
+          27,
+          4
+        ],
+        "publication": [
+          27
+        ]
+      },
+      {
+        "owner": 7,
+        "tokens": [
+          0,
+          14,
+          27,
+          89,
+          23,
+          16,
+          23,
+          3,
+          23,
+          4
+        ],
+        "publication": [
+          23
+        ]
+      },
+      {
+        "owner": 8,
+        "tokens": [
+          0,
+          12,
+          23,
+          90,
+          23,
+          16,
+          27,
+          3,
+          82,
+          4
+        ],
+        "publication": [
+          82
+        ]
+      }
+    ]
+  }
+]

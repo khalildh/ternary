@@ -1,5 +1,10 @@
 # Frozen actor models on longer call chains
 
+The [variable-length multi-skill follow-up](actor_graph_curriculum.md) now trains
+both architectures on graph-fuzzer chains with filesystem and VM operations.
+It improves trained-length execution, but neither model succeeds at held-out
+lengths in that matched-budget experiment.
+
 This follow-up evaluates the two completed checkpoints from
 [shared actor training](shared_actor_training.md), without training or edits to
 their learned parameters. It asks whether the learned two-call behavior extends

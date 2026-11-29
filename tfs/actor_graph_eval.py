@@ -105,9 +105,36 @@ def evaluate(checkpoint,data,out,shared,count=64,parity=True):
     (out/'report.json').write_text(json.dumps(result,indent=2)+'\n');return result
 
 
+def training_fit(checkpoint,data,out):
+    """Fixed training-set probe, deliberately separate from held-out success."""
+    import copy
+    from tern import intref_hybrid as H
+    data,out=Path(data),Path(out);out.mkdir(parents=True,exist_ok=True)
+    cfg,params=HD.load_params(checkpoint);result={}
+    with integer_matmuls():
+        for size in (16,32,64,128):
+            tokens=np.load(data/f'b{size}.tokens.npy',mmap_mode='r')
+            targets=np.load(data/f'b{size}.targets.npy',mmap_mode='r')
+            shifts=np.load(data/f'b{size}.shifts.npy',mmap_mode='r')
+            pairs=np.random.default_rng(919+size).choice(len(tokens)//2,16,replace=False)
+            ids=np.array([[2*i,2*i+1] for i in pairs]).reshape(-1)
+            c=copy.copy(cfg);c.B=len(ids);c.T=size;c.N=c.B*c.T
+            trainer=H.Trainer(c,params);tg=targets[ids].reshape(-1)
+            f=trainer.forward(tokens[ids].reshape(-1),tg,latent={1:shifts[ids].reshape(-1,c.D)})
+            loss=f['loss'].reshape(c.B,size);pred=f['logits'].argmax(-1).reshape(c.B,size)
+            tgt=tg.reshape(c.B,size);keep=tgt>=0
+            result[str(size)]={mode:dict(rows=16,loss=float(loss[j::2].sum())/65536/int(keep[j::2].sum()),
+                correct=int(((pred[j::2]==tgt[j::2])&keep[j::2]).sum()),targets=int(keep[j::2].sum()),
+                exact_rows=int(np.all((pred[j::2]==tgt[j::2])|~keep[j::2],axis=1).sum()))
+                for j,mode in enumerate(('inline','token'))}
+    (out/'training-fit.json').write_text(json.dumps(result,indent=2)+'\n');return result
+
+
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--checkpoint',required=True);p.add_argument('--data',required=True)
     p.add_argument('--out',required=True);p.add_argument('--shared',type=int,choices=[0,1],required=True)
-    p.add_argument('--count',type=int,default=64);p.add_argument('--no-parity',action='store_true');a=p.parse_args()
+    p.add_argument('--count',type=int,default=64);p.add_argument('--no-parity',action='store_true')
+    p.add_argument('--fit-only',action='store_true');a=p.parse_args()
     if not 1<=a.count<=64:p.error('count must be 1..64')
-    evaluate(a.checkpoint,a.data,a.out,bool(a.shared),a.count,not a.no_parity)
+    if a.fit_only:training_fit(a.checkpoint,a.data,a.out)
+    else:evaluate(a.checkpoint,a.data,a.out,bool(a.shared),a.count,not a.no_parity)
