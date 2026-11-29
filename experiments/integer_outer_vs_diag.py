@@ -25,11 +25,12 @@ def initial(mode, seed, batch, length):
     f = (int(mode.split('_')[1]) if mode.startswith('full4_') else
          {'outer': outer_f, 'diag': diag_f, 'hybrid': hybrid_f,
           'tri5': 5, 'tri6': 6, 'bi5match': 11, 'bi6match': 15, 'bi4fullmatch': 25,
+          'biquad': 23,
           'rank2': 60, 'rank3': 45, 'rank4': 36}[mode])
     cfg = H.Cfg(vocab, d, layers, 4, f, 1, batch, length,
                 FK=9 if mode.startswith('full4_') else
                 {'outer': 0, 'diag': 2, 'hybrid': 3, 'tri5': 4, 'tri6': 4,
-                 'bi5match': 5, 'bi6match': 5, 'bi4fullmatch': 5,
+                 'bi5match': 5, 'bi6match': 5, 'bi4fullmatch': 5, 'biquad': 10,
                  'rank2': 6, 'rank3': 7, 'rank4': 8}[mode])
     base_cfg = dict(V=vocab, D=d, NL=layers, H=4, F=outer_f, KVQ=1, B=batch, T=length)
     base = H.from_float(H.Cfg(vocab, d, layers, 4, outer_f, 1, batch, length),
@@ -42,17 +43,18 @@ def initial(mode, seed, batch, length):
     width = (f ** 4 if mode.startswith('full4_') else
              {'diag': diag_f, 'hybrid': 9 * 9 + hybrid_f - 9,
               'tri5': 5 ** 3, 'tri6': 6 ** 3,
-              'bi5match': 118, 'bi6match': 204, 'bi4fullmatch': 595,
+              'bi5match': 118, 'bi6match': 204, 'bi4fullmatch': 595, 'biquad': 506 + 81,
               'rank2': f, 'rank3': f, 'rank4': f}[mode])
     c_std = (out_std * math.sqrt(diag_f) if mode == 'diag' else
              out_std * f / math.sqrt(width) if mode in ('hybrid', 'bi5match', 'bi6match', 'bi4fullmatch') else
              out_std * f ** ((int(mode[-1]) - 1) / 2) if mode.startswith('rank') else out_std)
     if mode == 'rank4':
         c_std /= 8  # balance the extra 3 bits of feature scale in rank_product
+    if mode == 'biquad':
+        c_std /= math.sqrt(2)  # two contributions to one residual update
     for l in range(layers):
-        branches = (4 if mode.startswith('full4_') else int(mode[-1]) if mode.startswith('rank') else
-                    3 if mode.startswith('tri') else 2)
-        par[f'{l}.xy'], par[f'{l}.xy.e'] = H.quantize_rows(rng.normal(0, .02, (branches * f, d)))
+        code_rows = sum(H.code_widths(cfg))
+        par[f'{l}.xy'], par[f'{l}.xy.e'] = H.quantize_rows(rng.normal(0, .02, (code_rows, d)))
         par[f'{l}.C'], par[f'{l}.C.e'] = H.quantize_rows(
             rng.normal(0, c_std, (d, width)))
     return cfg, par
@@ -65,7 +67,7 @@ def params(cfg):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--mode', choices=['outer', 'diag', 'hybrid', 'tri5', 'tri6', 'bi5match', 'bi6match',
-                                      'rank2', 'rank3', 'rank4', 'bi4fullmatch', 'full4_5', 'full4_6', 'full4_7', 'full4_8',
+                                      'rank2', 'rank3', 'rank4', 'bi4fullmatch', 'biquad', 'full4_5', 'full4_6', 'full4_7', 'full4_8',
                                       'full4_10', 'full4_12'],
                     required=True)
     ap.add_argument('--seed', type=int, default=0)

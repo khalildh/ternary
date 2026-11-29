@@ -12,6 +12,7 @@ four-branch model uses the **full** outer product of all code tuples.
 | Factorized 4 | 36 | 36 | 11,520 | 72,512 |
 | Full outer 4 | 5 | 625 | 41,280 | 132,032 |
 | Matched bilinear outer | 25 | 595 of 625 | 41,280 | 132,032 |
+| Bilinear + small full outer 4 | 23 + 3 | 506 pairs + 81 quadruples | 41,280 | 132,032 |
 
 All runs use the integer reference trainer, two 64-wide layers, four attention
 heads, byte-level TinyStories data, a 90/10 training/validation split, batch
@@ -60,8 +61,33 @@ bilinear path matches a masked full bilinear tensor bit for bit. The full
 four-branch path has forward/backward, sign-dependence, and direct numerical
 output tests.
 
+## Bilinear core plus a small full four-way component
+
+The hybrid uses two 23-code branches for a bilinear core with 506 of 529
+cross-pairs, plus four independent 3-code branches for all 81 quadruples.
+The 23 excluded pairs form a fixed symmetric mask. The two components share
+the output projection and add their integer outputs to the residual. Their
+projection and output weights total `(2*23 + 4*3 + 506 + 81)*64 = 41,280`
+per layer, matching the two controls above. The four-way part uses 93 of the
+645 FFN weight units, about 14%. All three seeds were trained sequentially
+with the same setup and saved controls above; none of the controls was rerun.
+
+| Seed | Hybrid loss | Full outer 4 loss | Matched bilinear loss |
+| ---: | ---: | ---: | ---: |
+| 0 | **1.70671** | 1.82177 | 1.82437 |
+| 1 | 1.82263 | **1.64944** | 1.68368 |
+| 2 | 1.71232 | 1.67814 | **1.66391** |
+| **Mean** | 1.74722 | **1.71645** | 1.72399 |
+
+The hybrid wins seed 0 but has higher mean loss than either equal-parameter
+control. This three-seed, short byte-level run does not support a performance
+gain from adding a small four-way component to this bilinear core. It also
+does not rule out other splits, training lengths, or tasks. A focused test
+checks the parameter count, gradients through all six branches and both
+output blocks, component ablation, and direct quantized integer arithmetic.
+
 Reproduce a seed by changing `--mode` among `rank2`, `rank3`, `rank4`,
-`full4_5`, and `bi4fullmatch`, and `--seed` among 0, 1, and 2:
+`full4_5`, `bi4fullmatch`, and `biquad`, and `--seed` among 0, 1, and 2:
 
 ```sh
 uv run python experiments/integer_outer_vs_diag.py --mode rank2 \
