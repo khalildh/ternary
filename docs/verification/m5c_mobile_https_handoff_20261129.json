@@ -1,0 +1,60 @@
+{
+  "scope": "Desktop browser HTTPS donation and separate exact native replay; physical iPhone not qualified",
+  "browser_result": {
+    "type": "result",
+    "id": "protected-71b9ad1a4fb6404905064f1f",
+    "round": "0",
+    "ms": 284684,
+    "upload": 144439597,
+    "reply": "staged (unverified)",
+    "val": "val 18 | tokens 2304 | 4.655368328094482 | 272.81368s",
+    "tok_s": 8,
+    "down": 327046709,
+    "job_sha256": "9f0f98f16549f685bee65dce92b05591bd7ad7fd2b9963e54d5a29e1aef59335",
+    "update_sha256": "fc5f1dd3f262f8f4d2c629774a1540193f001ef8b4b7b410a09bed2c36f0f6eb"
+  },
+  "browser_gpu": {
+    "type": "gpu",
+    "launches": 0,
+    "up": 0,
+    "down": 0,
+    "readback_peak_bytes": 0,
+    "readback_waves": 0,
+    "memory_flushes": 0,
+    "device_working_peak_bytes": 0,
+    "matmuls": 9720,
+    "phase": "training",
+    "job_sha256": "9f0f98f16549f685bee65dce92b05591bd7ad7fd2b9963e54d5a29e1aef59335",
+    "package_id": "318fd182a8645109854bceac1893f408176242d83cafac871fc582c94a5a205c"
+  },
+  "browser_total_seconds": 509.23184754210524,
+  "original_campaign_verification": "Interrupted by 25-percent shared-host free-memory floor; no promotion",
+  "bounded_native_replay": {
+    "ok": true,
+    "files": 435,
+    "update_sha256": "fc5f1dd3f262f8f4d2c629774a1540193f001ef8b4b7b410a09bed2c36f0f6eb",
+    "expected_browser_update_sha256": "fc5f1dd3f262f8f4d2c629774a1540193f001ef8b4b7b410a09bed2c36f0f6eb",
+    "steps": 18,
+    "seq": 128,
+    "seconds": 7.297295093536377,
+    "job_sha256": "9f0f98f16549f685bee65dce92b05591bd7ad7fd2b9963e54d5a29e1aef59335",
+    "environment": {
+      "TERN_GPU_RESIDENT": "0",
+      "TERN_GPU_BATCH_MB": "256",
+      "TERN_GPU_POOL_MB": "32",
+      "TERN_THREADS": "1",
+      "TERN_GC_MAX_MB": "256",
+      "TERN_GC_GROWTH": "2"
+    }
+  },
+  "bounded_native_guard": {
+    "returncode": 0,
+    "seconds": 12.037310583982617,
+    "min_free_percent": 28,
+    "peak_group_rss_kib": 2720784,
+    "stop_reason": null,
+    "leftover_owned_pids": []
+  },
+  "recovery_tests": "23 focused tests passed across staged donor, campaign controller and round handling",
+  "revised_campaign_full_webkit_status": "pending"
+}
