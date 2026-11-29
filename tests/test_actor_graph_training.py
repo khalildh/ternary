@@ -39,12 +39,13 @@ def test_four_bucket_updates(tmp_path,shared,setup):
                 for name in list(trainer.st):trainer.st[name]=trainer.st[canonical(name)]
             tokens=np.load(data/f'b{size}.tokens.npy',mmap_mode='r')
             targets=np.load(data/f'b{size}.targets.npy',mmap_mode='r')
-            shifts=np.load(data/f'b{size}.shifts.npy',mmap_mode='r')
+            shifts=np.load(data/f'b{size}.shifts.npy',mmap_mode='r') if (data/f'b{size}.shifts.npy').exists() else None
+            cfg.T=tokens.shape[1];cfg.N=cfg.B*cfg.T
             ids=[]
             for draw in rand32([4],97,step).a:
                 q=int(draw%(len(tokens)//2));ids.extend([2*q,2*q+1])
             tok=tokens[ids].reshape(-1);tgt=targets[ids].reshape(-1)
-            ledger=shifts[ids].reshape(-1,cfg.D)
+            ledger=shifts[ids].reshape(-1,cfg.D) if shifts is not None else np.zeros((cfg.N,cfg.D),np.int32)
             tape=trainer.forward(tok,tgt,latent={1:ledger});grads=trainer.backward(tape,tok,step)
             if shared:
                 merged={}

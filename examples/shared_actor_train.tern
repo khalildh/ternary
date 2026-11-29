@@ -64,8 +64,8 @@ if bucketed {
         let path=data+"/b"+str(size)
         push(TS,load_tensor(path+".tokens.npy","int64",2))
         push(YS,load_tensor(path+".targets.npy","int64",2))
-        push(SS,load_tensor(path+".shifts.npy","int32",3))
-        let cv=HM.cfg_vec(c);cv[7]=size
+        if file_exists(path+".shifts.npy") { push(SS,load_tensor(path+".shifts.npy","int32",3)) } else { push(SS,zeros("int32",[0,0,0])) }
+        let cv=HM.cfg_vec(c);cv[7]=shape(TS[len(TS)-1])[1]
         let ctx=HM.with_gain_wd(HM.ctx(HM.cfg_of(cv),false),0)
         push(XS,ctx);push(BWS,HM.bwd_bufs(ctx))
 
@@ -91,7 +91,8 @@ for step in 0..steps {
     }
     let index=tensor(ids,"int64")
     let tk=reshape(take(tokens,index),[-1]);let tg=reshape(take(targets,index),[-1])
-    let ledger=reshape(take(shifts,index),[X.N,c.D])
+    let ledger=zeros("int32",[X.N,c.D])
+    if shape(shifts)[0]>0 { ledger=reshape(take(shifts,index),[X.N,c.D]) }
     HM.set_latent(X,1,ledger)
     HM.forward(X,P,tk,tg);HM.backward(X,P,Bw,tk,step+1,seed)
     if shared==1 { reduce(P,U) }

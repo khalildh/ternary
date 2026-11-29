@@ -1,0 +1,38 @@
+# Boundary memo/control and cache visibility. No tool result or next call is supplied.
+import wire
+import toolnet
+from wire import w_lin
+from toolnet import tok_feat, eqb, leb, geb, andb, gate_by
+fn choose(c: wire.Circuit, flag: int, yes: int, no: int) -> int {
+    return w_lin(c,[(no,1),(gate_by(c,w_lin(c,[(yes,1),(no,-1)],0),flag),1)],0)
+}
+let g=toolnet.new_graph(1,["owner","mode","token","at","started","progress","pending","latest","enabled",
+    "query_owner","key_owner","query_at","key_at","task_end","active"],[])
+let c=g.c
+let zero=w_lin(c,[],0);let one=w_lin(c,[],1)
+let owner=tok_feat(g,"owner");let mode=tok_feat(g,"mode");let t=tok_feat(g,"token")
+let progress=tok_feat(g,"progress");let pending=tok_feat(g,"pending");let started=tok_feat(g,"started")
+let root=eqb(c,owner,0)
+let boot=andb(c,[root,eqb(c,mode,0),eqb(c,t,9)],[started])
+let returned=andb(c,[root,eqb(c,mode,4),eqb(c,t,6)],[])
+let result=w_lin(c,[(andb(c,[root,eqb(c,mode,3),eqb(c,t,5)],[]),1),
+    (andb(c,[root,eqb(c,mode,5),eqb(c,t,7)],[]),1)],0)
+let begin=w_lin(c,[(boot,1),(returned,1)],0)
+let next_pending=choose(c,geb(c,pending,1),choose(c,eqb(c,pending,3),zero,w_lin(c,[(pending,1)],1)),pending)
+next_pending=choose(c,begin,one,next_pending)
+toolnet.name(g,"next_started",choose(c,boot,one,started))
+toolnet.name(g,"next_progress",w_lin(c,[(progress,1),(returned,1)],0))
+toolnet.name(g,"next_pending",next_pending)
+toolnet.name(g,"next_latest",choose(c,result,tok_feat(g,"at"),tok_feat(g,"latest")))
+toolnet.name(g,"forced",geb(c,pending,1))
+toolnet.name(g,"literal",w_lin(c,[(gate_by(c,w_lin(c,[],22),eqb(c,pending,1)),1),
+    (gate_by(c,w_lin(c,[(progress,1)],23),eqb(c,pending,2)),1),
+    (gate_by(c,w_lin(c,[],9),eqb(c,pending,3)),1)],0))
+toolnet.name(g,"reset",andb(c,[returned,tok_feat(g,"enabled")],[]))
+let same=eqb(c,w_lin(c,[(tok_feat(g,"query_owner"),1),(tok_feat(g,"key_owner"),-1)],0),0)
+let causal=leb(c,w_lin(c,[(tok_feat(g,"key_at"),1),(tok_feat(g,"query_at"),-1)],0),0)
+let hidden=andb(c,[tok_feat(g,"active"),eqb(c,tok_feat(g,"query_owner"),0),
+    geb(c,w_lin(c,[(tok_feat(g,"key_at"),1),(tok_feat(g,"task_end"),-1)],0),0),
+    leb(c,w_lin(c,[(tok_feat(g,"key_at"),1),(tok_feat(g,"latest"),-1)],0),-1)],[])
+toolnet.name(g,"keep",andb(c,[same,causal],[hidden]))
+toolnet.export(toolnet.built(g,"actor_boundary_reset",1,0,0,[zero],zero,zero),args()[0])
