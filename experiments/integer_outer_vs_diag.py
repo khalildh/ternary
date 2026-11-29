@@ -4,7 +4,8 @@ Example:
   uv run python experiments/integer_outer_vs_diag.py --mode outer \
     --text-path /path/to/TinyStoriesV2-GPT4-valid.txt --steps 1000 \
     --batch 4 --length 64 --eval-tokens 32768 --seed 0
-Run again with --mode diag, --mode hybrid, --mode tri5, or --mode tri6 at the same settings. Only initialization uses
+Run again with --mode diag, --mode hybrid, --mode tri5, --mode tri6,
+--mode bi5match, or --mode bi6match at the same settings. Only initialization uses
 floating point; both forwards, backwards, updates, and losses are integer.
 """
 import argparse
@@ -21,9 +22,11 @@ from triadic import hybrid_ref as HR
 
 def initial(mode, seed, batch, length):
     d, layers, outer_f, diag_f, hybrid_f, vocab = 64, 2, 12, 56, 32, 256
-    f = {'outer': outer_f, 'diag': diag_f, 'hybrid': hybrid_f, 'tri5': 5, 'tri6': 6}[mode]
+    f = {'outer': outer_f, 'diag': diag_f, 'hybrid': hybrid_f,
+         'tri5': 5, 'tri6': 6, 'bi5match': 11, 'bi6match': 15}[mode]
     cfg = H.Cfg(vocab, d, layers, 4, f, 1, batch, length,
-                FK={'outer': 0, 'diag': 2, 'hybrid': 3, 'tri5': 4, 'tri6': 4}[mode])
+                FK={'outer': 0, 'diag': 2, 'hybrid': 3, 'tri5': 4, 'tri6': 4,
+                    'bi5match': 5, 'bi6match': 5}[mode])
     base_cfg = dict(V=vocab, D=d, NL=layers, H=4, F=outer_f, KVQ=1, B=batch, T=length)
     base = H.from_float(H.Cfg(vocab, d, layers, 4, outer_f, 1, batch, length),
                         HR.flatten(base_cfg, HR.model(base_cfg, seed=seed).parameters()))
@@ -33,9 +36,10 @@ def initial(mode, seed, batch, length):
     rng = np.random.default_rng(seed + 7919)
     out_std = .02 / math.sqrt(2 * layers)
     width = {'diag': diag_f, 'hybrid': 9 * 9 + hybrid_f - 9,
-             'tri5': 5 ** 3, 'tri6': 6 ** 3}[mode]
+             'tri5': 5 ** 3, 'tri6': 6 ** 3,
+             'bi5match': 118, 'bi6match': 204}[mode]
     c_std = (out_std * math.sqrt(diag_f) if mode == 'diag' else
-             out_std * hybrid_f / math.sqrt(width) if mode == 'hybrid' else out_std)
+             out_std * f / math.sqrt(width) if mode in ('hybrid', 'bi5match', 'bi6match') else out_std)
     for l in range(layers):
         branches = 3 if mode.startswith('tri') else 2
         par[f'{l}.xy'], par[f'{l}.xy.e'] = H.quantize_rows(rng.normal(0, .02, (branches * f, d)))
@@ -50,7 +54,7 @@ def params(cfg):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--mode', choices=['outer', 'diag', 'hybrid', 'tri5', 'tri6'], required=True)
+    ap.add_argument('--mode', choices=['outer', 'diag', 'hybrid', 'tri5', 'tri6', 'bi5match', 'bi6match'], required=True)
     ap.add_argument('--seed', type=int, default=0)
     ap.add_argument('--steps', type=int, default=5)
     ap.add_argument('--batch', type=int, default=2)

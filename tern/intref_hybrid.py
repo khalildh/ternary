@@ -232,11 +232,13 @@ class Cfg:
         # triadic codes and cube; 1: SwiGLU, xy = [gate; up] (2F x D), C = W_down (D x F);
         # 2: experiment-only normalized elementwise bilinear codes, C = D x F;
         # 3: experiment-only 9x9 outer core plus 23 elementwise pairs (F = 32, C = D x 104);
-        # 4: experiment-only dense trilinear codes (3F x D, C = D x F^3).
+        # 4: experiment-only dense trilinear codes (3F x D, C = D x F^3);
+        # 5: experiment-only nearly dense bilinear control (F = 11 or 15, selected C columns).
         self.KV = KV or H
         assert H % self.KV == 0, f"KV = {KV}: the query heads H = {H} in groups of equal size"
-        assert FK in (0, 1, 2, 3, 4)
+        assert FK in (0, 1, 2, 3, 4, 5)
         assert FK != 3 or F == 32
+        assert FK != 5 or F in (11, 15)
         self.FK = FK
         # experts per layer (cfg.npy's 13th entry; 0 or absent: the dense FFN): a mixture of experts is the tern
         # trainer's (examples/hybrid_int_model.tern, moe/); the spec runs dense models only
@@ -330,7 +332,8 @@ def mat_names(cfg):
     out = [("E", cfg.V, D)]
     for l in range(cfg.NL):
         if getattr(cfg, "llama", False):    # (GQA: q | k | v of D + 2 KV DH rows; SwiGLU: C is W_down, D x F)
-            width = F if cfg.FK in (1, 2) else 9 * 9 + F - 9 if cfg.FK == 3 else F ** 3 if cfg.FK == 4 else F * F
+            width = (F if cfg.FK in (1, 2) else 9 * 9 + F - 9 if cfg.FK == 3 else
+                     F ** 3 if cfg.FK == 4 else len(pair_columns(cfg)) if cfg.FK == 5 else F * F)
             branches = 3 if cfg.FK == 4 else 2
             out += [(f"{l}.qkv", D + 2 * cfg.KVD, D), (f"{l}.o", D, D), (f"{l}.xy", branches * F, D),
                     (f"{l}.C", D, width)]
@@ -449,7 +452,8 @@ def from_float(cfg, flat, seed=0, groups=None):
         branches = 3 if cfg.FK == 4 else 2
         par[f"{l}.xy"], par[f"{l}.xy.e"] = quantize_rows(take(branches * F * D).reshape(branches * F, D))
         if getattr(cfg, "FK", 0):       # (SwiGLU / experimental structured bilinear: D x active pairs)
-            width = F if cfg.FK in (1, 2) else 9 * 9 + F - 9 if cfg.FK == 3 else F ** 3
+            width = (F if cfg.FK in (1, 2) else 9 * 9 + F - 9 if cfg.FK == 3 else
+                     F ** 3 if cfg.FK == 4 else len(pair_columns(cfg)))
             par[f"{l}.C"], par[f"{l}.C.e"] = quantize_rows(take(D * width).reshape(D, width))
         else:
             par[f"{l}.C"], par[f"{l}.C.e"] = quantize_rows(take(F * F * D).reshape(F * F, D).T)
@@ -1457,6 +1461,14 @@ def triple_dense(c8, ac, cfg):
     return xyz, axyz
 
 
+def pair_budget(c8, ac, cfg):
+    """Nearly dense bilinear features with an exact FFN parameter budget (FK=5)."""
+    F = cfg.F
+    columns = pair_columns(cfg)
+    xy = c8[:, columns // F] * c8[:, F + columns % F]
+    return xy, rshr(ac[:, 0] * ac[:, 1], 24)
+
+
 def pair_columns(cfg):
     """Locations of the structured pairs in the full F x F code matrix."""
     F = cfg.F
@@ -1465,6 +1477,17 @@ def pair_columns(cfg):
     if cfg.FK == 3:
         return np.array([i * F + j for i in range(9) for j in range(9)] +
                         [i * (F + 1) for i in range(9, F)])
+    if cfg.FK == 5:
+        keep = np.ones(F * F, dtype=bool)
+        if F == 11:
+            for i in (0, 5, 10):
+                keep[i * F + i] = False
+        else:
+            for i in range(0, 14, 2):
+                keep[i * F + i] = False
+                keep[i * F + i + 1] = False
+                keep[(i + 1) * F + i] = False
+        return np.flatnonzero(keep)
     raise ValueError(f"no structured pair layout for FK={cfg.FK}")
 
 
@@ -2466,7 +2489,8 @@ class Trainer:
                 p = lin(mq, ma, self.W8(f"{l}.xy"), self.e(f"{l}.xy"), 16, P_MAX)
             p0 = p
             p, c8, ac, nn = gated_codes(p, cfg, getattr(self, "codegate", None))
-            pair_fn = pair_diag if cfg.FK == 2 else pair_hybrid if cfg.FK == 3 else triple_dense if cfg.FK == 4 else pair
+            pair_fn = (pair_diag if cfg.FK == 2 else pair_hybrid if cfg.FK == 3 else
+                       triple_dense if cfg.FK == 4 else pair_budget if cfg.FK == 5 else pair)
             xy, axy = pair_fn(c8, ac, cfg)
             L.update(p=p, p0=p0, c8=c8, ac=ac, n=nn, xy=xy, axy=axy)
             x = cube(xy, axy, self.W8(f"{l}.C"), self.e(f"{l}.C"), xm, cfg, None if self.thr is None else self.thr[l])
@@ -2620,7 +2644,7 @@ class Trainer:
             dxy = satc(dxy + self.lora_bwd(G, L, l, "C", dx, xyl, L["axy"], 40, sl, t))
         if tr:
             G[f"{l}.C"] = lin_dw(dx, L["axy"], L["xy"], 40, se, ctr(j + 3, 1), cube_sqd=S)
-        if cfg.FK in (2, 3):
+        if cfg.FK in (2, 3, 5):
             dxy_codes = np.zeros((dxy.shape[0], cfg.F * cfg.F), I64)
             dxy_codes[:, pair_columns(cfg)] = dxy
         else:

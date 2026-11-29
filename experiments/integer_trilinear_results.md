@@ -35,8 +35,35 @@ bilinear outer, 0.08291 for trilinear 5, and 0.07715 for trilinear 6.
 These are single-seed results from a small model and one validation span.
 The dense trilinear variants are not equal-parameter comparisons: 5 codes is
 under the baseline budget and 6 codes is over it. CPU reference timings do
-not predict GPU performance. This test cannot establish whether a trilinear
-FFN is better than a bilinear one at matched parameters or compute.
+not predict GPU performance. This first comparison alone cannot establish
+whether a trilinear FFN is better at matched parameters or compute.
+
+## Exact-parameter bilinear controls
+
+Two nearly dense bilinear FFNs were added to match the trilinear models exactly.
+The 11-code control keeps 118 of 121 possible pairs, omitting three diagonal
+entries. The 15-code control keeps 204 of 225 pairs, omitting seven diagonal
+entries and seven symmetric off-diagonal pairs. The omitted columns are fixed
+before training. Each control uses the same initialization scale adjusted for
+its active pair count. Their first-layer FFN output RMS on the same byte window
+was 0.08039 and 0.07950, respectively, compared with 0.08291 and 0.07715 for
+their trilinear counterparts. Integer logits, loss, and gradients match a full
+bilinear tensor with omitted columns zero, bit for bit.
+
+Both controls used the same seed 0, 4,000-step integer training setup, one
+model at a time. The trilinear models and the earlier full outer baseline were
+not rerun.
+
+| Total parameters | Dense trilinear | Matched bilinear | Trilinear minus bilinear |
+| ---: | ---: | ---: | ---: |
+| 67,392 | 1.55282 (5 codes) | **1.52737** (11 codes) | +0.02545 |
+| 79,424 | **1.48339** (6 codes) | 1.51117 (15 codes) | -0.02778 |
+
+At the smaller budget bilinear wins; at the larger budget trilinear wins on
+this seed. This is not evidence of a general crossover: there is only one
+seed, the architectures differ in both polynomial order and code width, and
+the bilinear controls omit a small fixed set of interactions. Multiple seeds
+and a hardware compute comparison are needed for a broader conclusion.
 
 To reproduce either new run:
 
@@ -45,6 +72,12 @@ uv run python experiments/integer_outer_vs_diag.py --mode tri5 \
   --text-path /path/to/TinyStoriesV2-GPT4-valid.txt \
   --steps 4000 --batch 4 --length 64 --eval-tokens 32768 --seed 0
 uv run python experiments/integer_outer_vs_diag.py --mode tri6 \
+  --text-path /path/to/TinyStoriesV2-GPT4-valid.txt \
+  --steps 4000 --batch 4 --length 64 --eval-tokens 32768 --seed 0
+uv run python experiments/integer_outer_vs_diag.py --mode bi5match \
+  --text-path /path/to/TinyStoriesV2-GPT4-valid.txt \
+  --steps 4000 --batch 4 --length 64 --eval-tokens 32768 --seed 0
+uv run python experiments/integer_outer_vs_diag.py --mode bi6match \
   --text-path /path/to/TinyStoriesV2-GPT4-valid.txt \
   --steps 4000 --batch 4 --length 64 --eval-tokens 32768 --seed 0
 ```
