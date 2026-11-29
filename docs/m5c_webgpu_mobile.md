@@ -890,3 +890,13 @@ native replay and recovery qualification; it does not certify sustained phone
 donation or every mobile browser.
 
 [Release inventory and seed evidence](verification/m5c_mobile_release_20261129.json).
+
+### Download status in the donor page
+
+The donor page reports received MiB and elapsed time during the checkpoint
+stream. It includes a total when the response provides a usable content length;
+otherwise it shows bytes received without an invented total. After streaming to
+browser storage it reports file-verification progress separately. The observer
+forwards the same chunks without retaining a second checkpoint. State hashes
+remain mandatory before training. Focused transport tests cover both storage
+modes, absent or encoded content lengths, exact bytes and corrupt manifests.

@@ -276,15 +276,42 @@
     };
     const fetchState = async (round, from, want, url) => {
       const r = await fetchOk(url);
-      down += Number(r.headers.get("Content-Length") || 0);
+      // Observe the existing stream without buffering a second checkpoint.
+      // HTTP content decoding can make Content-Length differ from body bytes.
+      const length = Number(r.headers.get("Content-Length"));
+      const coding = (r.headers.get("Content-Encoding") || "identity").toLowerCase();
+      const total = coding === "identity" && Number.isSafeInteger(length) && length > 0 ? length : null;
+      const started = Date.now();
+      let received = 0, lastProgress = -Infinity;
+      const progress = force => {
+        const now = Date.now();
+        if (!force && now - lastProgress < 1000) return;
+        lastProgress = now;
+        const amount = (received / 1048576).toFixed(1) +
+          (total ? ` / ${(total / 1048576).toFixed(1)} MiB` : " MiB received");
+        io.say("status", {text: `round ${round}: downloading state: ${amount} (${Math.round((now - started) / 1000)}s)`,
+          download: {receivedBytes: received, totalBytes: total, elapsedMs: now - started}});
+      };
+      const body = r.body.pipeThrough(new TransformStream({
+        transform(chunk, controller) { received += chunk.byteLength; down += chunk.byteLength; progress(false); controller.enqueue(chunk); },
+        flush() { progress(true); },
+      }));
       let next = new Map();const h = {};
       await io.mkdir(dirs.state);
       if (io.storage) {
-        next = await transport().importState(r.body, from !== null ? state : null,
+        next = await transport().importState(body, from !== null ? state : null,
           (n,chunks)=>io.writeChunks(`${dirs.state}/${n}`,chunks),io.storageLimits);
-        for (const [n,b] of next) h[n]=[byteSize(b),await sha256hex(b)];
+        let checked = 0, lastChecked = -Infinity;
+        io.say("status", {text: `round ${round}: checking downloaded checkpoint: 0 / ${next.size} files`});
+        for (const [n,b] of next) {
+          h[n]=[byteSize(b),await sha256hex(b)];checked++;
+          if (checked === next.size || Date.now() - lastChecked >= 1000) {
+            lastChecked = Date.now();
+            io.say("status", {text: `round ${round}: checking downloaded checkpoint: ${checked} / ${next.size} files`});
+          }
+        }
       } else {
-        for await (const e of streamEntries(r.body)) {
+        for await (const e of streamEntries(body)) {
           const ob = from !== null ? state.get(e.name) : undefined;
           const nb = applyEntry(e, ob);
           if (nb !== ob) await io.writeFile(`${dirs.state}/${e.name}`, nb);
