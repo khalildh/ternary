@@ -761,7 +761,17 @@ staged donation, waits for 45% free memory, and retries up to three times. An
 outcome written before a failed guard is kept with the failed guard log and must
 be replayed again; it cannot authorize promotion. Further interruption stops
 advancement while retaining the donation. No unverified update advances the
-checkpoint. Full WebKit campaign qualification of this change is pending.
+checkpoint. The full WebKit campaign qualification passed: 18 updates / 2,304 tokens /
+9,720 GPU products, a 149,720,216-byte HTTPS upload, and exact native replay of all
+435 files. The held-out masked-loss gate approved promotion with no regressed
+families. The durable guard finished normally with a 25% minimum free-memory
+reading. This is teacher-forced loss evidence, not generated tool-chain accuracy.
+
+WebKit process peak was about 2,342 MiB. The physical iPhone subsequently
+completed a training update and validation but still interrupted near saving; a
+second resumed attempt interrupted late in validation. Its full saved result
+remains unverified. Browser memory reduction is still required before claiming
+mobile readiness.
 
 [Evidence](verification/m5c_mobile_https_handoff_20261129.json).
 
