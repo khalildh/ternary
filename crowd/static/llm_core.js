@@ -287,11 +287,26 @@
         const now = Date.now();
         if (!force && now - lastProgress < 1000) return;
         lastProgress = now;
+        const elapsedMs = Math.max(0, now - started);
+        const knownTotal = total && received <= total ? total : null;
+        const percent = knownTotal ? received / knownTotal * 100 : null;
+        // Average transfer rate avoids a jumpy estimate from individual chunks.
+        // Wait for a short sample before estimating; this covers download only.
+        const remainingSeconds = knownTotal && received === knownTotal ? 0 :
+          knownTotal && received > 0 && elapsedMs >= 2000 ?
+            Math.ceil((knownTotal - received) * elapsedMs / received / 1000) : null;
+        const duration = seconds => seconds < 60 ? `${seconds}s` :
+          seconds < 3600 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` :
+            `${Math.floor(seconds / 3600)}h ${Math.ceil(seconds % 3600 / 60)}m`;
         const amount = (received / 1048576).toFixed(1) +
-          (total ? ` / ${(total / 1048576).toFixed(1)} MiB` : " MiB received");
-        io.say("status", {text: `round ${round}: downloading state: ${amount} (${Math.round((now - started) / 1000)}s)`,
-          download: {receivedBytes: received, totalBytes: total, elapsedMs: now - started}});
+          (knownTotal ? ` / ${(knownTotal / 1048576).toFixed(1)} MiB (${percent.toFixed(1)}%)` : " MiB received");
+        const eta = remainingSeconds === 0 ? "download complete" : remainingSeconds !== null ?
+          `about ${duration(remainingSeconds)} left to download` :
+          knownTotal ? "estimating time left…" : "time left unavailable (total size unknown)";
+        io.say("status", {text: `round ${round}: downloading state: ${amount} — ${eta} (${Math.round(elapsedMs / 1000)}s elapsed)`,
+          download: {receivedBytes: received, totalBytes: knownTotal, elapsedMs, percent, remainingSeconds}});
       };
+      progress(true);
       const body = r.body.pipeThrough(new TransformStream({
         transform(chunk, controller) { received += chunk.byteLength; down += chunk.byteLength; progress(false); controller.enqueue(chunk); },
         flush() { progress(true); },

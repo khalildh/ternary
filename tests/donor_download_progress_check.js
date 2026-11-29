@@ -2,6 +2,10 @@ const assert = require('node:assert/strict');
 const C = require('../crowd/static/llm_core.js');
 const enc = new TextEncoder();
 (async () => {
+  const realNow = Date.now;
+  let clock = 0;
+  Date.now = () => clock;
+  try {
   const bytes = Uint8Array.from({length: 8193}, (_, i) => (i * 137 + (i >> 3)) & 255);
   const files = new Map([['weights', bytes], ['config', enc.encode('fixture')]]);
   const compressed = await C.gzip(C.bundle(files));
@@ -27,6 +31,7 @@ const enc = new TextEncoder();
           if (headerMode === 'encoded') headers['Content-Encoding'] = 'gzip';
           return new Response(new ReadableStream({pull(controller) {
             if (offset === compressed.length) return controller.close();
+            clock += 500;
             const end = Math.min(offset + 17, compressed.length);
             controller.enqueue(compressed.slice(offset, end)); offset = end;
           }}), {headers});
@@ -63,11 +68,33 @@ const enc = new TextEncoder();
           assert.equal(updates[i].type, 'status');
           assert.equal(updates[i].download.totalBytes, headerMode === 'length' ? compressed.length : null);
           assert.ok(updates[i].download.elapsedMs >= 0);
+          const d = updates[i].download;
+          if (headerMode === 'length') {
+            assert.equal(d.percent, d.receivedBytes / compressed.length * 100);
+            assert.ok(updates[i].text.includes(d.percent.toFixed(1) + '%'));
+            if (d.remainingSeconds !== null && d.receivedBytes < compressed.length) {
+              assert.equal(d.remainingSeconds,
+                Math.ceil((compressed.length - d.receivedBytes) * d.elapsedMs / d.receivedBytes / 1000));
+              assert.match(updates[i].text, /about .* left to download/);
+            }
+          } else {
+            assert.equal(d.percent, null);
+            assert.equal(d.remainingSeconds, null);
+            assert.match(updates[i].text, /total size unknown/);
+          }
           if (i) assert.ok(updates[i].download.receivedBytes >= updates[i-1].download.receivedBytes);
+        }
+        if (headerMode === 'length') {
+          assert.match(updates[0].text, /estimating time left/);
+          assert.ok(updates.some(e => e.download.remainingSeconds > 0));
+          assert.equal(updates.at(-1).download.percent, 100);
+          assert.equal(updates.at(-1).download.remainingSeconds, 0);
+          assert.match(updates.at(-1).text, /download complete/);
         }
         if (storage) assert.ok(events.some(e => e.text?.includes('checking downloaded checkpoint: 2 / 2 files')));
       }
     }
   }
   console.log('PASS: download progress preserves exact state bytes and rejects corrupt manifests, with known/unknown/encoded lengths in both storage modes.');
+  } finally { Date.now = realNow; }
 })().catch(error => {console.error(error); process.exitCode = 1});
