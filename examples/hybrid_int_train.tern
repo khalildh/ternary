@@ -675,6 +675,10 @@ fn save_state(c: HM.Cfg, X: HM.Ctx, P: HM.Params, dir) {
         let p = dir + "/" + mat_name(c, i)
         if HM.is_frozen(m) {
             save_frozen(i, p)
+        } else if i == 0 & shape(m.P)[0] == 0 & len(STREAM_E) > 0 {
+            save_streamed_trit(m.W, p + ".npy")
+            if STREAM_E[0] != p { copy_file(STREAM_E[0] + ".m.npy", p + ".m.npy") }
+            STREAM_E[0] = p
         } else {
             save_tensor(p + ".npy", m.P)
             save_tensor(p + ".m.npy", m.M)
@@ -702,6 +706,66 @@ fn load_state(c: HM.Cfg, dir, seed) -> HM.Params { return load_params(c, dir, se
 # from, then the last checkpoint written; FSRM[i] = 0: no momentum was loaded, from= with a fresh optimizer, so the
 # momentum written is 0, as a matrix kept in memory would have). The files are the ones a run that keeps the masters in
 # memory writes, byte for byte.
+# Opt-in resumed portable trit E: keep W and its packed update weights, stream
+# the redundant int16 master and unchanged SRM momentum at checkpoint time.
+let STREAM_E: list[str] = []
+fn i16_matrix_header(rows, cols) -> ints {
+    let s = "{'descr': '<i2', 'fortran_order': False, 'shape': (" + format("{}, {}", rows, cols) + "), }"
+    let total = fdiv(10 + len(s) + 64, 64) * 64
+    let b = ints_zeros(total)
+    let magic = [147, 78, 85, 77, 80, 89, 1, 0]
+    for i in 0..8 { b[i] = magic[i] }
+    let hl = total - 10
+    b[8] = bit_and(hl, 255)
+    b[9] = fdiv(hl, 256)
+    for i in 10..total { b[i] = 32 }
+    let body = str_bytes(s)
+    for i in 0..len(body) { b[10 + i] = body[i] }
+    b[total - 1] = 10
+    return b
+}
+fn require_i16_checkpoint(path, rows, cols) {
+    let expected = i16_matrix_header(rows, cols)
+    assert(file_size(path) == len(expected) + 2 * rows * cols, "streamed trit checkpoint size")
+    let actual = read_bytes_at(path, 0, len(expected))
+    for i in 0..len(expected) { assert(actual[i] == expected[i], "streamed trit requires canonical int16 checkpoint") }
+}
+fn load_streamed_trit(path, rows, cols) -> tensor[int8, 2] {
+    require_i16_checkpoint(path, rows, cols)
+    let hl = len(i16_matrix_header(rows, cols))
+    let W = zeros("int8", [rows, cols])
+    let step = max(1, fdiv(65536, cols))
+    let start = 0
+    while start < rows {
+        let end = min(start + step, rows)
+        load_trit_rows(path, hl, W, start, end)
+        start = end
+    }
+    return W
+}
+fn load_trit_rows(path, hl, W: tensor[int8, 2], start, end) {
+    let cols = shape(W)[1]
+    let b = transpose(reshape(tensor_of(read_bytes_at(path, hl + 2 * cols * start, 2 * cols * (end - start))), [-1, 2]))
+    assert(tmax(b[0]) == 0 & tmax(cast(ne(b[1], 0) * ne(b[1], 1) * ne(b[1], 255), "int64")) == 0, "streamed master must already be ternary")
+    assign(W[start..end], reshape(cast(where(eq(b[1], 255), -1, b[1]), "int8"), [end - start, cols]))
+}
+fn save_streamed_trit(W: tensor[int8, 2], path) {
+    write_bytes(path, i16_matrix_header(shape(W)[0], shape(W)[1]))
+    let step = max(1, fdiv(65536, shape(W)[1]))
+    let start = 0
+    while start < shape(W)[0] {
+        let end = min(start + step, shape(W)[0])
+        save_trit_rows(W[start..end], path)
+        start = end
+    }
+}
+fn save_trit_rows(W: tensor[int8, 2], path) {
+    let w = reshape(cast(W, "int64"), [-1])
+    let b = zeros("int64", [len(w), 2])
+    assign(transpose(b)[1], where(lt(w, 0), w + 256, w))
+    append_bytes(path, to_ints(reshape(b, [-1])))
+}
+
 let FROZEN = ints_zeros(1)
 let FSRC: list[str] = []
 let FSRM: list[int] = []
@@ -906,6 +970,18 @@ fn load_params(c: HM.Cfg, dir, seed, opt: logic) -> HM.Params {
             FSRC[i] = p
             if opt { FSRM[i] = 1 }
             push(mats, mf)
+            continue
+        }
+        if opt & i == 0 & arg(0, "steps") == "train" & -GPU & ETRIT & HM.gathered(c) & env("TERN_H2_LOW_MEMORY") == "1" &
+           env("TERN_H2_COMPACT_GRAD") == "1" & env("TERN_H2_STREAM_E") == "1" {
+            assert(file_exists(p + ".tacc.npy"), "streamed E requires a resumed trit checkpoint")
+            require_i16_checkpoint(p + ".m.npy", c.V, c.D)
+            let m = HM.mat_streamed_trit(load_streamed_trit(p + ".npy", c.V, c.D),
+                                        load_tensor(p + ".e.npy", "int64", 1), HM.rseed(seed, mat_k(c, i)))
+            while len(STREAM_E) > 0 { let old = pop(STREAM_E) }
+            push(STREAM_E, p)
+            push(mats, HM.mat_with(m, load_rule(p, HM.rseed(seed, mat_k(c, i)))))
+            print("embedding master and unchanged momentum: streamed checkpoint storage")
             continue
         }
         if opt & env("TERN_H2_LOW_MEMORY") == "1" {
