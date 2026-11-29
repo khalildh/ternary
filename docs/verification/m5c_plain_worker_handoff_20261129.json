@@ -1,0 +1,39 @@
+{
+  "scope": "Desktop qualification of primitive-only worker handoff; physical iPhone retry pending",
+  "trigger": {
+    "error": "DataCloneError: The object can not be cloned.",
+    "stage": "trainer worker postMessage",
+    "inputs_retained": true
+  },
+  "handoff": "plain virtual paths, backing file names, offsets and sizes; no module, directory handle or File objects",
+  "qualification": {
+    "ok": true,
+    "secs": 32.163794999837876,
+    "trainingMatmuls": 1852,
+    "parity": {
+      "same": 435,
+      "total": 435,
+      "different": [],
+      "method": "size-and-chunk-sha256"
+    },
+    "wasmMemoryBytes": 944570368,
+    "trainerReleasedBeforeVerification": true
+  },
+  "browser_worker_storage": {
+    "ok": true,
+    "hash": {
+      "size": 9437191,
+      "sha256": "8461691889434d8612698ecdc04cfe0ce63ef00d872f239d7e652b027e2bfda9"
+    },
+    "largest": 4194304,
+    "transported": {
+      "size": 9437191,
+      "sha256": "8461691889434d8612698ecdc04cfe0ce63ef00d872f239d7e652b027e2bfda9"
+    },
+    "largestWrite": 4194304,
+    "storeLifecycle": true,
+    "scope": "Chrome Worker + OPFS verification and streamed transport, no model training"
+  },
+  "reload_recovery_passed": true,
+  "wasm_binary_unchanged": true
+}

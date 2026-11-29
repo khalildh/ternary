@@ -1,6 +1,24 @@
 // Storage layout for the existing gathered-head, paged full-weight trainer.
 // No numerical work: derive bounded file slots from authenticated checkpoint
 // headers. The compiled trainer validates supported architecture/options too.
+self.AgentOpenTrainingFiles = async (name, references) => {
+  if (typeof name !== 'string' || !/^tern-(donor|mobile-qualification)-[a-f0-9-]+$/.test(name) ||
+      !Array.isArray(references) || references.length > 4096) throw Error('invalid training storage inventory');
+  const directory=await(await navigator.storage.getDirectory()).getDirectoryHandle(name),files=[],seen=new Set();
+  for(const [path,id,offset,size] of references) {
+    if (typeof path !== 'string' || !/^\/(state|data|job)\//.test(path) || /[\\\x00-\x1f]/.test(path) ||
+        path.slice(1).split('/').some(x=>!x||x==='.'||x==='..') || seen.has(path) ||
+        typeof id !== 'string' || !/^(file-[a-f0-9-]+|result-[a-f0-9-]+|input-[0-9]+)$/.test(id) ||
+        !Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(size) || size < 0)
+      throw Error('invalid training storage reference');
+    seen.add(path);
+    const file=await(await directory.getFileHandle(id)).getFile();
+    if (offset+size > file.size) throw Error('training storage reference exceeds file');
+    files.push([path,file.slice(offset,offset+size)]);
+  }
+  return {directory,files};
+};
+
 self.AgentPagedJob = async (files, args, job) => {
   const need = (ok, text) => {if (!ok) throw Error(text)};
   const state = args.find(x => x.startsWith('from='))?.slice(5);

@@ -9,19 +9,19 @@ const vm=require('node:vm');
  const context={
   importScripts(){},crypto:{randomUUID:()=> 'test'},postMessage:m=>messages.push(m),
   navigator:{userAgent:'mock worker',storage:{getDirectory:async()=>({getDirectoryHandle:async()=>({async *entries(){}}),removeEntry:async()=>{}}),estimate:async()=>({quota:1e9,usage:0})}},
-  fetch:async(url,options)=>url==='/hybrid_int_train.wasm'?{}:url==='/manifest.json'?{json:async()=>({ref:{'output.npy':'reference'},files:[],env:{}})}:
+  fetch:async(url,options)=>url==='/hit.wgsl'?{text:async()=>''}:url==='/manifest.json'?{json:async()=>({ref:{'output.npy':'reference'},files:[],env:{}})}:
    (receipts.push(JSON.parse(options.body)),{ok:true}),
-  WebAssembly:{compileStreaming:async()=>{assert.equal(receipts.at(-1).stage,'wasm-init');throw Error('simulated allocation failure')}},
+  Worker:class{constructor(){assert.equal(receipts.at(-1).stage,'trainer');throw Error('simulated worker allocation failure')}},
   AbortController,setTimeout,clearTimeout,Date,Map,JSON,Error,String,
  };
  vm.createContext(context);
  vm.runInContext(fs.readFileSync(__dirname+'/opfs_worker.js','utf8'),context);
  await context.onmessage({data:{type:'start',diagnostics:true}});
- assert.deepEqual(receipts.map(r=>r.stage),['downloading','wasm-init']);
+ assert.deepEqual(receipts.map(r=>r.stage),['downloading','wasm-init','trainer']);
  assert.equal(messages.at(-1).result.ok,false);
  assert.equal(messages.at(-1).result.retainedInputs,true);
- assert.match(messages.at(-1).result.error,/simulated allocation failure/);
- assert.equal(messages.at(-1).result.lastPhase.stage,'wasm-init');
+ assert.match(messages.at(-1).result.error,/simulated worker allocation failure/);
+ assert.equal(messages.at(-1).result.lastPhase.stage,'trainer');
  const b=await chromium.launch({channel:'chrome'});
  try{
   const p=await b.newPage({viewport:{width:390,height:844}});

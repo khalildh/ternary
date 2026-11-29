@@ -55,7 +55,6 @@ onmessage=async event=>{
   // The training worker owns the WASM heap and GPU. It closes its OPFS
   // backing handle before returning file slices; terminate it BEFORE hashing.
   // Verification therefore cannot overlap the model's peak memory residency.
-  const module=await WebAssembly.compileStreaming(fetch('/hybrid_int_train.wasm'));
   const wgsl=await(await fetch('/hit.wgsl')).text();
   await phase('trainer','Running the full model in the paged training worker.');
   const resultRun=await new Promise((resolve,reject)=>{
@@ -72,8 +71,9 @@ onmessage=async event=>{
     trainer.terminate();trainer=null;resolve(m);
    };
    trainer.onerror=e=>{trainer.terminate();trainer=null;reject(Error('Training worker failed: '+e.message))};
-   trainer.postMessage({module,env:manifest.env,wgsl,files:[...stored],args:manifest.args,probe:false,
-    storage:true,directory:dir,job:{steps:manifest.steps,allowed_files:Object.keys(manifest.ref)}});
+   const fileRefs=[...stored].map(([path,file],index)=>[path,'input-'+index,0,file.size]);
+   trainer.postMessage({env:manifest.env,wgsl,fileRefs,args:manifest.args,probe:false,
+    storage:true,directoryName:name,job:{steps:manifest.steps,allowed_files:Object.keys(manifest.ref)}});
   });
   if(resultRun.code!==0)throw Error('Trainer exited with '+resultRun.code+': '+resultRun.lines.slice(-5).join(' | '));
   const outputName=resultRun.backing;outputNames.push(outputName);

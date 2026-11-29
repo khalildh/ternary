@@ -2,8 +2,14 @@
 const {chromium} = require('playwright');
 const http = require('node:http'), fs = require('node:fs'), path = require('node:path');
 const assert = require('node:assert/strict'), {createHash} = require('node:crypto');
-const routes = new Map(['agent_package.js','byte_sources.js','storage_transport.js','opfs_store.js','vendor/hash-wasm/sha256.umd.min.js']
+const routes = new Map(['agent_package.js','byte_sources.js','storage_transport.js','opfs_store.js','paged_job.js','vendor/hash-wasm/sha256.umd.min.js']
   .map(n=>['/static/'+n,fs.readFileSync(path.join(__dirname,'../../crowd/static',n))]));
+routes.set('/open-files.js',`importScripts('/static/byte_sources.js','/static/paged_job.js');
+ onmessage=async e=>{try{
+  const {files}=await AgentOpenTrainingFiles(e.data.directoryName,e.data.fileRefs);
+  const hashes=[];for(const [p,b] of files)hashes.push([p,await AgentBytes.sha256(b)]);
+  postMessage({ok:true,hashes});
+ }catch(e){postMessage({ok:false,error:String(e)})}};`);
 routes.set('/worker.js',`importScripts('/static/agent_package.js');
         onmessage=async e=>{
           const root=await navigator.storage.getDirectory(),name='storage-verify-'+crypto.randomUUID();
@@ -39,6 +45,22 @@ routes.set('/worker.js',`importScripts('/static/agent_package.js');
             try {
               await store.writeFile('/state/x',file);
               const old=await store.readFile('/state/x');
+              const message={directoryName:store.directoryName,fileRefs:store.references()};
+              if(JSON.stringify(message)!==JSON.stringify(structuredClone(message)))throw Error('non-plain worker handoff');
+              const opened=await new Promise((resolve,reject)=>{
+                const w=new Worker('/open-files.js');w.onmessage=e=>{w.terminate();resolve(e.data)};
+                w.onerror=e=>{w.terminate();reject(Error(e.message))};w.postMessage(message);
+              });
+              if(!opened.ok||opened.hashes[0][1]!==hashes['data.bin'].sha256)throw Error('worker failed to reopen storage');
+              importScripts('/static/paged_job.js');
+              let denied=0;
+              for(const bad of [
+                [['/state/../x','input-0',0,0]],
+                [['/state/x','../file',0,0]],
+                [['/state/x',message.fileRefs[0][1],0,e.data+1]],
+                [message.fileRefs[0],message.fileRefs[0]]
+              ])try{await AgentOpenTrainingFiles(store.directoryName,bad)}catch(e){denied++}
+              if(denied!==4)throw Error('malformed references accepted');
               await store.writeFile('/state/x',new Uint8Array([3,4]));
               if(await AgentBytes.sha256(old)!==hashes['data.bin'].sha256)throw Error('replacement invalidated old snapshot');
               const other=await AgentOPFS.create();
