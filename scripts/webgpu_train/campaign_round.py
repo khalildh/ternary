@@ -68,6 +68,8 @@ def check_config(root, expected_id):
     P._require(config["format"] == "tern-volunteer-campaign-v1" and
                P.digest({k: v for k, v in config.items() if k != "campaign_id"}) == expected_id == config["campaign_id"],
                "campaign differs from external pin")
+    P._require(config.get("browser_profile", "desktop") in ("desktop", "portable-paged"),
+               "unsupported campaign browser profile")
     for name, pin in config["inputs"].items():
         P._relative(name)
         P._require(evaluation_file_pin(root / name) == pin, "campaign input changed: " + name)
@@ -75,7 +77,9 @@ def check_config(root, expected_id):
     return config
 
 
-def prepare(source, curriculum, heldout, trainer, tool, web, output, *, curriculum_sha256, heldout_sha256):
+def prepare(source, curriculum, heldout, trainer, tool, web, output, *, curriculum_sha256, heldout_sha256,
+            browser_profile="desktop"):
+    P._require(browser_profile in ("desktop", "portable-paged"), "unsupported campaign browser profile")
     source, curriculum, heldout, trainer, tool, web, output = map(Path, (source, curriculum, heldout, trainer, tool, web, output))
     original = P.check_package(source)
     P._require(P.J.file_sha(curriculum) == curriculum_sha256, "curriculum pin differs")
@@ -115,6 +119,7 @@ def prepare(source, curriculum, heldout, trainer, tool, web, output, *, curricul
                   opts=OPTIONS, upload_chunk_bytes=8 << 20, verification_grace_seconds=5,
                   inputs={n: evaluation_file_pin(output / n) for n in
                           ("curriculum.json", "source-package.json", "judge-config.json", "judge-dependencies.json", "heldout")})
+    config["browser_profile"] = browser_profile
     config["campaign_id"] = P.digest(config)
     atomic(output / "campaign.json", config)
     return config
@@ -225,12 +230,14 @@ def main():
     make = sub.add_parser("prepare")
     for name in ("source", "curriculum", "heldout", "trainer", "tool", "web", "output", "curriculum_sha256", "heldout_sha256"):
         make.add_argument(name)
+    make.add_argument("--browser-profile", choices=("desktop", "portable-paged"), default="desktop")
     for mode in ("run", "guard"):
         p = sub.add_parser(mode); p.add_argument("request"); p.add_argument("expected_request")
     args = parser.parse_args()
     if args.command == "prepare":
         print(json.dumps(prepare(args.source, args.curriculum, args.heldout, args.trainer, args.tool, args.web, args.output,
-            curriculum_sha256=args.curriculum_sha256, heldout_sha256=args.heldout_sha256), indent=2))
+            curriculum_sha256=args.curriculum_sha256, heldout_sha256=args.heldout_sha256,
+            browser_profile=args.browser_profile), indent=2))
     elif args.command == "run": run_round(args.request, args.expected_request)
     else:
         attempt = Path(args.request).resolve().parent

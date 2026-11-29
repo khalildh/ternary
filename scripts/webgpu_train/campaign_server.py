@@ -32,6 +32,11 @@ def free_port():
         return s.getsockname()[1]
 
 
+def training_url(config, package_id):
+    suffix = "&storage=1" if config.get("browser_profile", "desktop") == "portable-paged" else ""
+    return f"/train-agent?package_id={package_id}&campaign=1" + suffix
+
+
 class Campaign:
     def __init__(self, root, campaign_id, state):
         self.root, self.state = Path(root).resolve(), Path(state).resolve()
@@ -54,6 +59,7 @@ class Campaign:
         P.check_package(self.checkpoint(), self.journal["package_id"])
         atomic(path, self.journal)
         self.public = dict(phase="starting", campaign_id=campaign_id, round=self.journal["round"],
+                           browser_profile=self.config.get("browser_profile", "desktop"),
                            package_id=self.journal["package_id"], verified=self.journal["verified"], promoted=self.journal["promoted"])
         self.backend = None
 
@@ -178,7 +184,7 @@ class Campaign:
                     self.backend = ready["port"]
                     phase = read(attempt / "phase.json")["phase"] if (attempt / "phase.json").exists() else "ready"
                     self.set_status(phase, steps=ready["steps"], seq=ready["seq"],
-                                    training_url=f"/train-agent?package_id={ready['package_id']}&campaign=1")
+                                    training_url=training_url(self.config, ready['package_id']))
                 self.stop.wait(1)
         except Exception as error:
             self.backend = None
@@ -204,11 +210,14 @@ def handler(campaign):
             if path == "/api/campaign": return self.send(200, json.dumps(status), "application/json")
             if path == "/":
                 link = '<a class="button" href="' + html.escape(status["training_url"], quote=True) + '">Donate a training round</a>' if status.get("training_url") else "<p>The next round is being prepared. This page refreshes automatically.</p>"
+                requirement = ("WebGPU and browser storage are required. Allow about 3 GB of free browser storage."
+                               if status.get("browser_profile") == "portable-paged" else
+                               "Chrome with supported WebGPU hardware is required.")
                 page = '''<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <meta http-equiv="refresh" content="10"><title>M5c volunteer training</title>
 <style>body{font:18px/1.6 system-ui;max-width:760px;margin:8vh auto;padding:24px;background:#10141c;color:#eef2fa}a{color:#9ed8ff}.button{display:inline-block;padding:12px 20px;border:1px solid #9ed8ff;border-radius:8px}small{color:#adb8c9}</style>
 <h1>Train M5c in your browser</h1><p>Donate a short GPU training round to a model with compiled skills and actors.</p>
-<p>Chrome with supported WebGPU hardware is required. Each round downloads about 470 MB and uploads roughly 150–250 MB. Keep the training tab open until its update is submitted. You can stop at any time.</p>
+<p>''' + requirement + ''' Each round downloads about 470 MB and uploads roughly 150–250 MB. Keep the training tab open until its update is submitted. You can stop at any time.</p>
 ''' + link + '<p>Status: <strong>' + html.escape(status["phase"]) + '</strong><br>Verified rounds: ' + str(status["verified"]) + '; approved checkpoints: ' + str(status["promoted"]) + '''</p>
 <p>Every update is replayed on the host GPU. A fixed skills, actors and language loss gate decides whether to keep it. Submission alone does not mean a checkpoint was approved.</p>
 <small>Experimental training, temporarily hosted from a Mac. After submitting, return here for verification status and the next round. Browser training uses masked skill/actor transcripts; the fixed compiled circuits are preserved.</small>'''
