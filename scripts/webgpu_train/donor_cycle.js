@@ -4,8 +4,10 @@ const fs = require("fs");
 let browser;
 (async () => {
   fs.writeFileSync(process.argv[3], "[]\n");
-  browser = await chromium.launch({channel:"chrome", args:["--enable-unsafe-webgpu", "--headless=new"]});
-  const page = await browser.newPage();
+  const options={channel:"chrome", args:["--enable-unsafe-webgpu", "--headless=new"]};
+  const context=process.env.PERSISTENT_PROFILE ? await chromium.launchPersistentContext(process.env.PERSISTENT_PROFILE,options) : null;
+  browser = context ? context.browser() : await chromium.launch(options);
+  const page = context ? await context.newPage() : await browser.newPage();
   await page.exposeFunction("saveQualificationEvents", events => {
     fs.writeFileSync(process.argv[3], JSON.stringify(events, null, 2) + "\n");
   });
@@ -47,7 +49,7 @@ let browser;
   await browser.close(); browser = null;
   const result = events.find(e => e.type === "result");
   if (!result || result.reply.trim() !== "staged (unverified)" ||
-      !events.some(e => e.type === "gpu" && e.phase === "training" && e.launches > 0))
+      !events.some(e => e.type === "gpu" && e.phase === "training" && (e.launches > 0 || e.matmuls > 0)))
     throw new Error("browser did not stage a real WebGPU training update: " + JSON.stringify(events));
   console.log(JSON.stringify(result));
 })().catch(async e => { console.error(e); if (browser) await browser.close(); process.exitCode = 1; });

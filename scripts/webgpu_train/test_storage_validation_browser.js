@@ -2,7 +2,7 @@
 const {chromium} = require('playwright');
 const http = require('node:http'), fs = require('node:fs'), path = require('node:path');
 const assert = require('node:assert/strict'), {createHash} = require('node:crypto');
-const routes = new Map(['agent_package.js','byte_sources.js','vendor/hash-wasm/sha256.umd.min.js']
+const routes = new Map(['agent_package.js','byte_sources.js','storage_transport.js','opfs_store.js','vendor/hash-wasm/sha256.umd.min.js']
   .map(n=>['/static/'+n,fs.readFileSync(path.join(__dirname,'../../crowd/static',n))]));
 routes.set('/worker.js',`importScripts('/static/agent_package.js');
         onmessage=async e=>{
@@ -20,7 +20,48 @@ routes.set('/worker.js',`importScripts('/static/agent_package.js');
             file.arrayBuffer=()=>{throw Error('whole-file read prohibited')};
             file.slice=(a,b)=>{largest=Math.max(largest,b-a);return slice(a,b)};
             const hashes=await AgentPackage.files(new Map([['data.bin',file]]));
-            result={ok:true,hash:hashes['data.bin'],largest};
+            importScripts('/static/storage_transport.js');
+            let largestWrite=0;
+            const write=async(chunks)=>{
+              const target=await dir.getFileHandle('part-'+crypto.randomUUID(),{create:true}),out=await target.createSyncAccessHandle();
+              let offset=0;
+              try{for await(const chunk of chunks){largestWrite=Math.max(largestWrite,chunk.length);
+                if(out.write(chunk,{at:offset})!==chunk.length)throw Error('short write');offset+=chunk.length;}}
+              finally{out.close()}
+              return target.getFile();
+            };
+            const wire=await write(AgentTransport.chunksOf(AgentTransport.readable(AgentTransport.delta('data.bin',file))
+              .pipeThrough(new CompressionStream('gzip'))));
+            const restored=await AgentTransport.importState(wire.stream(),null,(n,chunks)=>write(chunks));
+            const transported=await AgentPackage.files(restored);
+            importScripts('/static/opfs_store.js');
+            const store=await AgentOPFS.create();
+            try {
+              await store.writeFile('/state/x',file);
+              const old=await store.readFile('/state/x');
+              await store.writeFile('/state/x',new Uint8Array([3,4]));
+              if(await AgentBytes.sha256(old)!==hashes['data.bin'].sha256)throw Error('replacement invalidated old snapshot');
+              const other=await AgentOPFS.create();
+              await other.close(); // must not delete the live first store
+              if((await store.readFile('/state/x')).size!==2)throw Error('another worker removed live state');
+              await store.collect();
+              let count=0;for await(const _ of store.directory.entries())count++;
+              if(count!==1)throw Error('orphan versions not collected');
+              const id='result-'+crypto.randomUUID(),target=await store.directory.getFileHandle(id,{create:true});
+              const access=await target.createSyncAccessHandle();access.write(new Uint8Array([8,9,10,11]),{at:0});access.close();
+              await store.adopt(id,[['/run/a',0,2],['/run/b',2,2]]);
+              if((await AgentBytes.small(await store.readFile('/run/b')))[0]!==10)throw Error('bad result slice');
+              let refused=false;try{await store.adopt(id,[['/run/a',0,3],['/run/b',2,2]])}catch(e){refused=true}
+              if(!refused)throw Error('overlapping slices accepted');
+              await store.rmrf('/run');await store.collect();
+              count=0;for await(const _ of store.directory.entries())count++;
+              if(count!==1)throw Error('result backing file leaked');
+            } finally {await store.close()}
+            const stale='tern-donor-'+crypto.randomUUID();await root.getDirectoryHandle(stale,{create:true});
+            const cleanup=await AgentOPFS.create();await cleanup.close();
+            let staleFound=false;for await(const [n] of root.entries())if(n===stale)staleFound=true;
+            if(staleFound)throw Error('abandoned donor directory leaked');
+            result={ok:true,hash:hashes['data.bin'],largest,transported:transported['data.bin'],largestWrite,storeLifecycle:true};
           }catch(e){result={ok:false,error:String(e)}}
           finally{h?.close();await root.removeEntry(name,{recursive:true})}
           postMessage(result);
@@ -47,7 +88,8 @@ routes.set('/worker.js',`importScripts('/static/agent_package.js');
     }),n);
     const hash=createHash('sha256');
     for(let start=0;start<n;start+=65536)hash.update(Uint8Array.from({length:Math.min(65536,n-start)},(_,i)=>(start+i)%251));
-    assert.deepEqual(result,{ok:true,hash:{size:n,sha256:hash.digest('hex')},largest:4*1024*1024});
-    console.log(JSON.stringify({ok:true,...result,scope:'Chrome Worker + OPFS, no model training'}));
+    const expected={size:n,sha256:hash.digest('hex')};
+    assert.deepEqual(result,{ok:true,hash:expected,largest:4*1024*1024,transported:expected,largestWrite:4*1024*1024,storeLifecycle:true});
+    console.log(JSON.stringify({ok:true,...result,scope:'Chrome Worker + OPFS verification and streamed transport, no model training'}));
   }finally{await browser?.close();await new Promise(resolve=>server.close(resolve))}
 })().catch(e=>{console.error(e);process.exitCode=1});

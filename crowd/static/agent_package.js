@@ -301,7 +301,8 @@
       "sched=wsd", "warmup_tokens=0", `ckpt_every=${job.steps}`, `eval_tokens=${job.seq}`, "resume_dir=0",
       `seed=${job.seed}`, ...opts];
   }
-  const api = {canonical, digest, files, checkManifest, checkPackage, validateJob, validateUpdate, trainingArgs, trainingFiles};
+  const api = {canonical, digest, files, checkManifest, checkPackage, validateJob, validateUpdate, trainingArgs, trainingFiles,
+    tensorFormat:npySource};
   g.AgentPackage = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof self !== "undefined" ? self : globalThis);

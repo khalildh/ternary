@@ -107,8 +107,14 @@ def main():
     build, state, job = Path(a.build), Path(a.state), Path(a.job)
     js = next(build.glob("*.js"))   # (the build's script, and its .wasm under the name the script asks for)
     routes = {"/": Path(__file__).parent / ("mobile_training_check.html" if a.portable else "index.html"), "/hit.js": js, "/" + js.stem + ".wasm": js.with_suffix(".wasm")}
-    for name in ("opfs_check.html", "opfs_worker.js", "opfs.js", "downloads.js", "mobile_training_check.html"):
+    for name in ("opfs_check.html", "opfs_worker.js", "downloads.js", "mobile_training_check.html"):
         routes["/" + name] = Path(__file__).parent / name
+    routes["/opfs.js"] = ROOT / "crowd/static/storage_fs.js"
+    routes["/web/hybrid_int_train.js"] = js
+    routes["/hybrid_int_train.wasm"] = js.with_suffix(".wasm")
+    routes["/web/hybrid_int_train.wasm"] = js.with_suffix(".wasm")
+    for name in ("llm_trainer.js", "storage_fs.js", "paged_job.js", "agent_package.js", "byte_sources.js"):
+        routes["/static/" + name] = ROOT / "crowd/static" / name
     files = []
     for p in sorted(state.iterdir()):
         if p.is_file():

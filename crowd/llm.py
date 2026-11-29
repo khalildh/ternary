@@ -792,7 +792,7 @@ class LLMCoordinator:
 
 
 STATIC_SCRIPTS = {"/static/" + name for name in (
-    "llm_worker.js", "llm_core.js", "llm_trainer.js", "agent_package.js", "byte_sources.js",
+    "llm_worker.js", "llm_core.js", "llm_trainer.js", "agent_package.js", "byte_sources.js", "storage_transport.js", "opfs_store.js", "storage_fs.js", "paged_job.js",
     "vendor/hash-wasm/sha256.umd.min.js")}
 ISOLATED = {"/train-llm", "/train-agent"} | STATIC_SCRIPTS
 

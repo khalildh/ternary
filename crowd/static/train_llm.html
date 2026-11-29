@@ -138,6 +138,7 @@ $("start").onclick = () => {
                       optedIn: $("agent-consent").checked,
                       requireProtectedAgent: location.pathname === "/train-agent",
                       requireWebGPU: new URLSearchParams(location.search).get("campaign") === "1",
+                      storage: new URLSearchParams(location.search).get("storage") === "1",
                       expectedPackageId: new URLSearchParams(location.search).get("package_id") || "",
                       token: new URLSearchParams(location.search).get("token") || ""});
   $("start").disabled = true;

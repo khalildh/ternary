@@ -68,9 +68,10 @@ def coordinator(tmp_path, native_tools, evaluator, web=None, verification_schedu
                              upload_chunk_bytes=upload_chunk_bytes)
 
 
-def test_chunked_real_worker_upload_then_native_replay(tmp_path, native_tools):
+@pytest.mark.parametrize("storage", [False, True])
+def test_chunked_real_worker_upload_then_native_replay(tmp_path, native_tools, storage):
     co = coordinator(tmp_path, native_tools, reject_fixture, verification_schedule="staged", upload_chunk_bytes=1024)
-    output = run_worker(co, tmp_path)
+    output = run_worker(co, tmp_path, storage=storage)
     assert "staged (unverified)" in output and co.pending
     assert "uploaded " in output
     assert co.chunk_upload.received > 1024
@@ -83,7 +84,7 @@ def test_chunked_real_worker_upload_then_native_replay(tmp_path, native_tools):
     assert co.outcome["native_replay_verified"] and not co.outcome["promoted"]
 
 
-def run_worker(co, tmp_path):
+def run_worker(co, tmp_path, storage=False):
     node = shutil.which("node")
     if not node:
         pytest.skip("Node unavailable")
@@ -96,12 +97,13 @@ def run_worker(co, tmp_path):
         assert "explicit compute donation consent" in denied and "unconsented" not in co.assigned
         page = urllib.request.urlopen(url + "/train-agent").read().decode()
         assert 'id="agent-consent" type="checkbox"' in page and "checked)" in page
-        for script in ("agent_package.js", "byte_sources.js", "vendor/hash-wasm/sha256.umd.min.js"):
+        for script in ("agent_package.js", "byte_sources.js", "storage_transport.js", "vendor/hash-wasm/sha256.umd.min.js"):
             with urllib.request.urlopen(url + "/static/" + script) as response:
                 assert response.headers["Cross-Origin-Embedder-Policy"] == "require-corp"
                 assert response.headers["Content-Type"].startswith("text/javascript")
         result = subprocess.run([node, str(P.J.ROOT / "crowd/llm_node_worker.js"), url, "same-host-native",
-                                 str(co.trainer), str(tmp_path / "worker"), "--jobs", "1", "--agent-opt-in"],
+                                 str(co.trainer), str(tmp_path / "worker"), "--jobs", "1", "--agent-opt-in",
+                                 *(["--storage-transport"] if storage else [])],
                                 capture_output=True, text=True, timeout=45,
                                 env={**os.environ, "TERN_NO_GPU": "1", "TERN_DEVICE": "cpu", "TERN_THREADS": "1"})
         assert result.returncode == 0, result.stdout + result.stderr
@@ -113,10 +115,11 @@ def run_worker(co, tmp_path):
 
 
 @pytest.mark.parametrize("evaluator,promoted", [(approve_fixture, True), (reject_fixture, False)])
-def test_real_worker_http_replay_pinned_evaluate_promote_or_rollback(tmp_path, native_tools, evaluator, promoted):
+@pytest.mark.parametrize("storage", [False, True])
+def test_real_worker_http_replay_pinned_evaluate_promote_or_rollback(tmp_path, native_tools, evaluator, promoted, storage):
     co = coordinator(tmp_path, native_tools, evaluator)
     baseline = {n: (co.saved / n).read_bytes() for n in P._files(co.saved)}
-    output = run_worker(co, tmp_path)
+    output = run_worker(co, tmp_path, storage=storage)
     assert "protected package, curriculum and mutable allowlist verified" in output
     assert "accepted (verified; " + ("promoted" if promoted else "rolled back") + ")" in output
     assert co.done and co.outcome["promoted"] is promoted

@@ -9,9 +9,9 @@ const vm=require('node:vm');
  const context={
   importScripts(){},crypto:{randomUUID:()=> 'test'},postMessage:m=>messages.push(m),
   navigator:{userAgent:'mock worker',storage:{getDirectory:async()=>({getDirectoryHandle:async()=>({async *entries(){}}),removeEntry:async()=>{}}),estimate:async()=>({quota:1e9,usage:0})}},
-  fetch:async(url,options)=>url==='/manifest.json'?{json:async()=>({ref:{'output.npy':'reference'},files:[],env:{}})}:
+  fetch:async(url,options)=>url==='/hybrid_int_train.wasm'?{}:url==='/manifest.json'?{json:async()=>({ref:{'output.npy':'reference'},files:[],env:{}})}:
    (receipts.push(JSON.parse(options.body)),{ok:true}),
-  TernProgram:async()=>{assert.equal(receipts.at(-1).stage,'wasm-init');throw Error('simulated allocation failure')},
+  WebAssembly:{compileStreaming:async()=>{assert.equal(receipts.at(-1).stage,'wasm-init');throw Error('simulated allocation failure')}},
   AbortController,setTimeout,clearTimeout,Date,Map,JSON,Error,String,
  };
  vm.createContext(context);

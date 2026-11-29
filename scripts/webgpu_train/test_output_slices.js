@@ -1,6 +1,6 @@
 const vm=require('node:vm'),fs=require('node:fs'),assert=require('node:assert/strict');
 const c={crypto:require("node:crypto").webcrypto,self:{},FileReaderSync:class{},Uint8Array,Number,Math,RangeError,Error};vm.createContext(c);
-vm.runInContext(fs.readFileSync(__dirname+'/opfs.js','utf8'),c);
+vm.runInContext(fs.readFileSync(__dirname+'/../../crowd/static/storage_fs.js','utf8'),c);
 const bytes=new Uint8Array(20);
 const handle={write:(src,{at})=>{bytes.set(src,at);return src.length},read:(dst,{at})=>{dst.set(bytes.slice(at,at+dst.length));return dst.length},flush(){}};
 const a=c.self.TernStorageSlice(handle,0,10),b=c.self.TernStorageSlice(handle,10,10);

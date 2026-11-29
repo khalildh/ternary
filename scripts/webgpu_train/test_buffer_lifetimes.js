@@ -3,7 +3,7 @@
 // memory growth while awaiting the GPU, EOF, missing transfer(), and errors.
 const vm=require('node:vm'),fs=require('node:fs'),assert=require('node:assert/strict');
 const gpuSource=fs.readFileSync(__dirname+'/../../tern/wasm_webgpu.js','utf8');
-const storageSource=fs.readFileSync(__dirname+'/opfs.js','utf8');
+const storageSource=fs.readFileSync(__dirname+'/../../crowd/static/storage_fs.js','utf8');
 
 function storage(transfer) {
  const buffers=[],source=Uint8Array.from({length:2*1048576+7},(_,i)=>i%251);

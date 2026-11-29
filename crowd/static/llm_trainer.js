@@ -41,11 +41,17 @@ function walk(FS, d, out) {
 }
 
 onmessage = async e => {
-  const {module, env, wgsl, files, args, probe, job = {}} = e.data;
+  const {module, env, wgsl, files, args, probe, job = {}, storage = false, directory} = e.data;
   const lines = [], out = {type: "done", code: 1, lines, files: [], gpu: null, stats: null};
   const say = t => { lines.push(t); postMessage({type: "line", text: t}); };
-  let mod = null, written = false;
+  let mod = null, written = false, backingHandle = null;
+  const mappedOutputs = new Map();
+  let layout, outputEnd = 0;
   try {
+    if (storage) {
+      importScripts('/static/byte_sources.js','/static/agent_package.js','/static/storage_fs.js','/static/paged_job.js');
+      if (!probe) layout = await AgentPagedJob(files,args,job);
+    }
     mod = await TernProgram({
       noInitialRun: true, mainScriptUrlOrBlob: "/web/hybrid_int_train.js", locateFile: f => "/web/" + f,
       instantiateWasm: (imports, done) => {
@@ -54,7 +60,7 @@ onmessage = async e => {
       },
       tern_env: env, print: say, printErr: say,
     });
-    if (env.TERN_DEVICE === "gpu") {
+    if (env.TERN_DEVICE === "gpu" || storage) {
       if (wgsl) mod.ternWGSL = wgsl;
       if (!(await mod.ternGPU.init())) throw new Error("WebGPU: " + mod.ternGPU.reason);
       out.gpu = {adapter: mod.ternGPU.adapterInfo, subgroups: mod.ternGPU.subgroupSizes};
@@ -62,17 +68,38 @@ onmessage = async e => {
     if (probe) {
       out.code = 0;
     } else {
-      for (const [p, b] of files) {
-        mkdirs(mod.FS, p.slice(0, p.lastIndexOf("/")));
-        mod.FS.writeFile(p, b, {canOwn: true});      // (no copy: the file system keeps b)
-        written = true;
+      if (storage) {
+        mod.ternStorageWriteTrace=(path,memory)=>{
+          if (!path.startsWith('/run/pages/')) postMessage({type:'memory',stage:'checkpoint',file:path,wasmMemoryBytes:memory});
+        };
+        for (const [path,file] of files) TernStorageFile(mod,path,file);
+        out.backing='result-'+crypto.randomUUID();
+        const f=await directory.getFileHandle(out.backing,{create:true});
+        backingHandle=await f.createSyncAccessHandle();
+        let offset=0;
+        for (const [path,capacity] of layout.outputs) {
+          const slice=TernStorageSlice(backingHandle,offset,capacity);
+          mappedOutputs.set(path,{offset,slice});offset+=capacity;
+          TernStorageFile(mod,path,slice,true);
+        }
+        outputEnd=offset;
+        for (const [path,capacity] of layout.scratch) {
+          TernStorageFile(mod,path,TernStorageSlice(backingHandle,offset,capacity),true);offset+=capacity;
+        }
+      } else {
+        for (const [p, b] of files) {
+          mkdirs(mod.FS, p.slice(0, p.lastIndexOf("/")));
+          mod.FS.writeFile(p, b, {canOwn: true});      // (no copy: the file system keeps b)
+          written = true;
+        }
       }
       const t0 = performance.now();
       // Snapshot after device initialization/self-tests, immediately before the
       // actual job. Adapter availability and startup dispatches are not learning.
       const beforeGPU = mod.ternGPU.device ? {...mod.ternGPU.stats} : null;
+      const beforeMM = mod.ternGPU.calls || 0;
       const memoryTimer = setInterval(() => postMessage({type:"memory",
-        launches:mod.ternGPU.stats.launches,
+        launches:mod.ternGPU.stats.launches, matmuls:mod.ternGPU.calls || 0, wasmMemoryBytes:mod.ternMemoryBytes?.(),
         memory_flushes:mod.ternGPU.stats.memoryFlushes || 0,
         device_working_peak_bytes:mod.ternGPU.stats.deviceWorkingPeakBytes || 0}), 2000);
       try { out.code = (await mod.callMain(args)) || 0; }   // (JSPI: a promise)
@@ -83,13 +110,38 @@ onmessage = async e => {
         out.stats = {launches: s.launches - beforeGPU.launches, up: s.up - beforeGPU.up, down: s.down - beforeGPU.down,
           readback_peak_bytes: s.readbackPeakBytes || 0, readback_waves: (s.readbackWaves || 0) - (beforeGPU.readbackWaves || 0),
           memory_flushes: (s.memoryFlushes || 0) - (beforeGPU.memoryFlushes || 0), device_working_peak_bytes: s.deviceWorkingPeakBytes || 0,
+          matmuls:(mod.ternGPU.calls || 0)-beforeMM,
           phase: "training", job_sha256: job.job_sha256, package_id: job.package_id};
+      }
+      if (storage && out.code === 0) {
+        out.records=[];
+        for (const [path,{offset,slice}] of mappedOutputs)
+          if(slice.getSize()) out.records.push([path,offset,slice.getSize()]);
+        // Scratch is no longer needed. Retain the sparse output slots, then
+        // append only small ordinary trainer metadata/logs from MEMFS.
+        backingHandle.truncate(outputEnd);
+        let smallBytes=0;
+        for (const path of walk(mod.FS,'/run',[])) {
+          if (mappedOutputs.has(path) || path.startsWith('/run/pages/')) continue;
+          const size=mod.FS.stat(path).size;smallBytes+=size;
+          if(smallBytes>16*1048576) throw Error('unmapped trainer output exceeds metadata budget');
+          const bytes=view(mod.FS,path);let n=0;
+          while(n<bytes.length){const wrote=backingHandle.write(bytes.subarray(n),{at:outputEnd+n});
+            if(wrote<=0)throw Error('short metadata write');n+=wrote;}
+          out.records.push([path,outputEnd,bytes.length]);outputEnd+=bytes.length;
+        }
+        backingHandle.flush();
       }
     }
   } catch (err) {
     say(String(err && err.message || err));
     out.code = out.code || 1;
   }
+  finally {
+    try {backingHandle?.close()} catch(err) {say('Output handle close failed: '+err);out.code=1}
+    if (storage) {try {mod?.ternGPU.device?.destroy()} catch(err) {say('GPU cleanup failed: '+err);out.code=1}}
+  }
+  if (storage) {postMessage(out); return}
   // back: the files we were given (their bytes, as the file system holds them) and what the job wrote under /run
   const seen = new Set(), transfer = [];
   const give = (p, b) => {
