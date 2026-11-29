@@ -926,3 +926,17 @@ loading, alongside the existing bounded GPU residency/batch/pool settings.
 The phone donation used the pre-progress UI. The subsequent progress-only change
 has separate exact-stream and corrupt-manifest tests; model and checkpoint bytes
 are unchanged. [Phone donation and recovery evidence](verification/m5c_phone_donation_20261129.json).
+
+### Final phone-qualified release
+
+The updated `build/webgpu-mobile/mobile-release-pr478` bundle verified both during
+construction and from its own copied source: 1,998 files, 3,675,492,105 bytes,
+manifest SHA-256
+`837a42d1037a511df8de6ae5cab51643f487ed8ee5d7c297c78ecf252d426d59`.
+Its runtime seed resumes round 2 with two verified donations and no active job.
+The launch instructions preserve `TERN_H2_LOW_MEMORY=1` for the native host.
+The live public origin serves the download-progress code and the same qualified
+WebAssembly trainer. The fixed actor/skill assets remain protected; this is a
+training qualification, not browser execution of those tools.
+
+[Final release and live asset pins](verification/m5c_phone_release_20261129.json).

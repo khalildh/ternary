@@ -1,0 +1,52 @@
+{
+  "manifest_sha256": "837a42d1037a511df8de6ae5cab51643f487ed8ee5d7c297c78ecf252d426d59",
+  "verified": true,
+  "package_id": "909336310265e39cdb2bef2860719b06de87a0f459c7004c310faf6ed10ff966",
+  "files": 1998,
+  "bytes": 3675492105,
+  "platform": {
+    "machine": "arm64",
+    "system": "Darwin"
+  },
+  "campaign_ready": true,
+  "campaign_id": "14e9ee9442113b3cb17201f0e956ea17168e0d5335bfe37b9fb2211cd594107f",
+  "artifact": "build/webgpu-mobile/mobile-release-pr478",
+  "verified_from_packaged_source": true,
+  "qualification_sha256": "ed33e4c6ab8099eae1581b43024b2c32fbed4f83ad453a4b4f698d58f2e1e447",
+  "runtime_seed": {
+    "active": null,
+    "attempts": 3,
+    "campaign_id": "14e9ee9442113b3cb17201f0e956ea17168e0d5335bfe37b9fb2211cd594107f",
+    "checkpoint": "initial",
+    "package_id": "909336310265e39cdb2bef2860719b06de87a0f459c7004c310faf6ed10ff966",
+    "promoted": 0,
+    "round": 2,
+    "verified": 2
+  },
+  "host_environment": {
+    "TERN_H2_LOW_MEMORY": "1"
+  },
+  "public_deployment": {
+    "status": {
+      "phase": "ready",
+      "campaign_id": "14e9ee9442113b3cb17201f0e956ea17168e0d5335bfe37b9fb2211cd594107f",
+      "round": 2,
+      "browser_profile": "portable-paged",
+      "package_id": "909336310265e39cdb2bef2860719b06de87a0f459c7004c310faf6ed10ff966",
+      "verified": 2,
+      "promoted": 0,
+      "last_round_verified": true,
+      "last_promoted": false,
+      "steps": 18,
+      "seq": 128,
+      "training_url": "/train-agent?package_id=909336310265e39cdb2bef2860719b06de87a0f459c7004c310faf6ed10ff966&campaign=1&storage=1"
+    },
+    "progress_js_sha256": "0988ae61e86d25f3a2a01b00d30fb9f8d0fa1388dff9ae466d1729328a6e1eea",
+    "progress_ui_live": true,
+    "cache_control": null,
+    "numeric_assets_unchanged": true,
+    "source_commit": "931f2822f5abc0368f9a45d47cbc98ddfa9e59e3",
+    "wasm_sha256": "4c226ae5eb6c584aaa6d484eba1e2958888c39c9515936998b73b0140fccaf69"
+  },
+  "scope": "Complete phone training/upload/native replay and retention-gate result, with recoverable deployment bundle; runtime actor/skill inference is not executed by the browser trainer."
+}
