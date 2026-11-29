@@ -69,7 +69,25 @@
   },
   "limitations": [
     "Single-run peaks vary; desktop evidence does not establish phone completion.",
-    "18-update qualification pending.",
-    "No failed experimental variant deployed to phone."
-  ]
+    "No failed experimental variant deployed to phone.",
+    "The earlier18-update campaign included upload; its whole-process peak is not an identical-flow baseline for this local qualification."
+  ],
+  "split_18_updates": {
+    "evidence": "split-18-v2-webkit",
+    "updates": 18,
+    "tokens": 2304,
+    "seq": 128,
+    "seed": 2,
+    "trainer_seconds": 276.06754000000006,
+    "peak_webcontent_mib": 1522.8930053710938,
+    "parity": {
+      "same": 435,
+      "total": 435,
+      "different": [],
+      "method": "size-and-chunk-sha256"
+    },
+    "gpu_products": 9720,
+    "native_reference_update_sha256": "fc5f1dd3f262f8f4d2c629774a1540193f001ef8b4b7b410a09bed2c36f0f6eb",
+    "scope": "Local browser training/checkpoint qualification; does not repeat HTTPS upload or heldout promotion."
+  }
 }

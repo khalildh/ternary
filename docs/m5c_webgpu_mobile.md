@@ -798,7 +798,11 @@ resume lookup tables. The largest function in the full trainer shrank from
 These are single runs on desktop WebKit 27.2, and process peaks vary. The split
 run executed all 1,852 GPU products. Eleven focused tests cover control-flow
 edges, branch flags, resume-table holes, recursion, callbacks, GC stress, tensors,
-and GPU suspension. The 18-update check is pending, and physical iPhone completion
-is still required. The phone link has not been changed for this experiment.
+and GPU suspension. The full 18-update / 2,304-token qualification also matched
+all 435 native files, with 9,720 GPU products, 276.07 seconds of training, and a
+1,523 MiB WebContent peak. That run checks training and checkpoint serialization;
+it does not repeat the HTTPS donation or held-out promotion. The earlier campaign
+included upload, so its overall memory peak is not a matched comparison. Physical
+iPhone completion is still required.
 
 [Evidence](verification/m5c_mobile_wasm_split_20261129.json).
