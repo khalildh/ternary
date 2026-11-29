@@ -56,7 +56,7 @@ def actor_digest(clock):
 
 
 def run(tr, cfg, params, actors, skill, case, layout_seed, interval,
-        *, override_node=None, exact_child=False, override_result=None):
+        *, override_node=None, exact_child=False, override_result=None, request_policy=None):
     p = program(case, layout_seed, tr.cfg.V)
     clock = Clock(cfg, params, actors, skill, 'token', capacity=1024, registry=False,
                   override=override_result)
@@ -64,7 +64,7 @@ def run(tr, cfg, params, actors, skill, case, layout_seed, interval,
     # No target nodes, target skill results, or oracle files enter this stream.
     stream = query_steps(tr, p['tok'], p['anchor'], depth=33, interval=interval)
     value = case['start']; selected = []; latent_hashes = []; error = None
-    preserved = 0; resets = 0
+    preserved = 0; resets = 0; root_generations = []
     try:
         for index in range(33):
             before = actor_digest(clock)
@@ -78,16 +78,28 @@ def run(tr, cfg, params, actors, skill, case, layout_seed, interval,
                 node = int(override_node(index, node, p))
             selected.append(node)
             latent_hashes.append(hashlib.sha256(latent.tobytes()).hexdigest())
-            if node == p['stop']:
-                clock.feed([D.PUBLISH, D.encoded(value, case['book']), D.RET])
-                break
-            if node not in p['instructions']:
-                raise ValueError('predicted node is not an executable instruction')
-            op, right = p['instructions'][node]
-            # All intermediate child replies are numeric. Final codebook
-            # publication is a fixed serializer rather than another policy.
-            clock.feed([D.ASK, *leaf(value, op, right, 2), D.GO])
+            if request_policy is None:
+                if node == p['stop']:
+                    clock.feed([D.PUBLISH, D.encoded(value, case['book']), D.RET])
+                    break
+                if node not in p['instructions']:
+                    raise ValueError('predicted node is not an executable instruction')
+                op, right = p['instructions'][node]
+                clock.feed([D.ASK, *leaf(value, op, right, 2), D.GO])
+            else:
+                # Learned mode never indexes the instruction payload, checks
+                # the marked terminal, or formats a request/final answer here.
+                before = actor_digest(clock)
+                emitted = request_policy(node, value, case['book'])
+                assert actor_digest(clock) == before
+                root_generations.append(list(emitted))
+                for token in emitted:
+                    clock.append(token)
+                    if clock.state['halt']: break
+                if clock.state['halt']: break
             clock.drain()
+            if clock.state['owner'] == 0:
+                raise ValueError('neural request did not spawn a child or halt')
             if exact_child:
                 # Infrastructure control: publishes the actual circuit result,
                 # never a dataset target. Main results use learned publication.
@@ -132,7 +144,8 @@ def run(tr, cfg, params, actors, skill, case, layout_seed, interval,
     row.update(selected_nodes=selected, expected_nodes=p['expected_nodes'],
                transition_correct=selected == p['expected_nodes'],
                latent_hashes=latent_hashes, explicit_state_checks=preserved,
-               query_resets=resets, reset_interval=interval, exact_child=exact_child)
+               query_resets=resets, reset_interval=interval, exact_child=exact_child,
+               neural_requests=request_policy is not None, root_generations=root_generations)
     return row
 
 
@@ -145,6 +158,11 @@ def evaluate(args):
     actors.control.fast = actors.permission.fast = True
     child_hash = checkpoint_hash(Path(args.child)); rows = []; summaries = []
     sources = {}
+    request_hash = None
+    if getattr(args, 'request', None):
+        from . import neural_request_head as NR
+        request_cfg, request_params = HD.load_params(args.request)
+        request_hash = checkpoint_hash(Path(args.request))
     with sparse_integer_matmuls() as counts, (out / 'episodes.jsonl').open('w') as f:
         for seed in args.seeds:
             path = Path(args.checkpoints) / f'block-s{seed}.npz'
@@ -156,10 +174,25 @@ def evaluate(args):
                 for length, group in groups.items():
                     start = time.perf_counter(); batch = []
                     for i, case in enumerate(group[:args.count]):
+                        layout = 880000 + 1000 * int(length) + i
+                        policy = None; reads = []
+                        if request_hash:
+                            if getattr(args,'payload_reader',False):
+                                memory=NR.payload_memory(program(case,layout))
+                                policy=lambda node,value,book:NR.payload_generate(
+                                    request_cfg,request_params,tr,memory,node,value,book,trace=reads)
+                            else:
+                                memory = NR.table(program(case, layout), layout ^ 713)
+                                policy = lambda node, value, book: NR.generate(
+                                    request_cfg, request_params, memory, node, value, book)
                         row = run(tr, cfg, params, actors, skill, case,
-                                  880000 + 1000 * int(length) + i, interval,
-                                  exact_child=args.exact_child)
+                                  layout, interval, exact_child=args.exact_child,
+                                  request_policy=policy)
                         row.update(seed=seed, index=i)
+                        if getattr(args,'payload_reader',False):
+                            row['neural_reads']=reads
+                            row['all_fields_correct']=reads==[
+                                *[[s['token'],s['right']] for s in case['steps']], [D.RET,0]]
                         rows.append(row); batch.append(row)
                         f.write(json.dumps(row) + '\n'); f.flush()
                     summary = dict(seed=seed, interval=interval, calls=int(length),
@@ -170,8 +203,12 @@ def evaluate(args):
                     summaries.append(summary); print(json.dumps(summary), flush=True)
             assert hashlib.sha256(path.read_bytes()).hexdigest() == sources[str(seed)]
         assert checkpoint_hash(Path(args.child)) == child_hash
+        if request_hash: assert checkpoint_hash(Path(args.request)) == request_hash
         result = dict(summary=summaries, checkpoint_hashes=sources,
             child_checkpoint_sha256=child_hash, checkpoints_unchanged=True,
+            request_checkpoint_sha256=request_hash,
+            request_mode=('neural_payload_reader' if getattr(args,'payload_reader',False)
+                          else 'neural_token_table' if request_hash else 'fixed_serializer'),
             arithmetic='integer CPU', integer_operations=dict(counts),
             exact_child=args.exact_child, training_updates=0,
             explicit_state_checks=sum(r['explicit_state_checks'] for r in rows),

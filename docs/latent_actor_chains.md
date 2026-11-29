@@ -1,5 +1,9 @@
 # Latent/discrete graph recurrence with compiled actors and tools
 
+The [neural instruction/request follow-up](neural_actor_requests.md) replaces
+this experiment's fixed serializer with neural field reads and a trained request
+decoder. This document records the original supplied-program baseline.
+
 This experiment connects the **actual query-vector hybrid** from the
 [128-node experiment](results/step_supervised_loops/nodes128/README.md) to the
 existing compiled actor controller and combined skill bundle. It does not reset

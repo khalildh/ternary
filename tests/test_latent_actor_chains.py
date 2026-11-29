@@ -124,3 +124,37 @@ def test_poisoned_judge_targets_do_not_change_execution(setup):
     for key in ('actual_requests', 'events', 'filesystem', 'answer', 'latent_hashes'):
         assert rows[0][key] == rows[1][key]
     assert rows[0]['complete_chain'] and not rows[1]['complete_chain']
+
+
+def test_neural_policy_can_halt_without_host_terminal_check(setup):
+    cfg, par, actors, skill, meta = setup
+    tr = HybridTrainer(0, names=128, batch=1, steps=10)
+    case = meta['test_tasks']['4'][0]
+    with integer_matmuls():
+        row = L.run(tr,cfg,par,actors,skill,case,33,2,
+            override_node=lambda i,n,p:p['expected_nodes'][0],
+            request_policy=lambda node,value,book:[D.PUBLISH,D.NUM+value,D.RET])
+    assert row['halted'] and row['children']==0 and not row['complete_chain']
+    assert row['neural_requests'] and row['selected_nodes'][0]!=row['expected_nodes'][-1]
+
+
+def test_neural_request_is_not_repaired_from_instruction(setup):
+    cfg, par, actors, skill, meta = setup
+    tr = HybridTrainer(0, names=128, batch=1, steps=10)
+    case = meta['test_tasks']['4'][0]
+    emitted=[D.ASK,D.BOS,D.BOOK_RAW,D.NUM+30,D.PLUS,D.NUM+30,D.EQ,D.GO]
+    with integer_matmuls():
+        row=L.run(tr,cfg,par,actors,skill,case,33,2,
+            override_node=lambda i,n,p:p['expected_nodes'][0],
+            request_policy=lambda node,value,book:emitted)
+    assert row['actual_requests'][0]==emitted[1:-1]
+    assert row['root_generations'][0]==emitted and not row['complete_chain']
+
+
+def test_neural_out_of_vocabulary_is_rejected_not_remapped(setup):
+    cfg, par, actors, skill, meta = setup
+    tr = HybridTrainer(0,names=128,batch=1,steps=10)
+    with integer_matmuls():
+        row=L.run(tr,cfg,par,actors,skill,meta['test_tasks']['4'][0],33,2,
+            request_policy=lambda node,value,book:[127])
+    assert row['error']=='token outside vocabulary' and not row['complete_chain']

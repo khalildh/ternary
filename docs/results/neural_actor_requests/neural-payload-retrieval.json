@@ -1,0 +1,20 @@
+[
+  {
+    "seed": 0,
+    "correct": 330,
+    "total": 330,
+    "failures": []
+  },
+  {
+    "seed": 1,
+    "correct": 330,
+    "total": 330,
+    "failures": []
+  },
+  {
+    "seed": 2,
+    "correct": 330,
+    "total": 330,
+    "failures": []
+  }
+]
