@@ -188,3 +188,18 @@ python -m triadic.hybrid_step_loops --checkpoints build/step-loops-main \
 The suite saves local checkpoints and records their hashes; weights are not added
 to git. Output paths must be fresh. Resumption requires an unchanged protocol and
 source hashes. Results retain all seeds, including failed learning runs.
+
+## Larger graphs and learned reset state
+
+The [128-node, 1,000-step comparison](results/step_supervised_loops/nodes128/README.md)
+is complete across three seeds and 512 graphs per seed. Discrete feedback and
+hybrid resets every two steps achieve 100% complete trajectories. Internal-only
+and reset intervals four/eight achieve 0% complete trajectories at 1,000 steps;
+internal-only is already imperfect at four steps. These are separately retrained
+128-node models, not size transfer from the 16-node checkpoints.
+
+The [learned-reset experiment](learned_reset.md) diagnoses the failed hard-bit
+surrogate and learns a replacement codec from future behavior. All three seeds
+reach 100% on the exhaustive marker task without giving codec discovery color
+labels. The report includes failed trials, the changed decoder, and code-swap
+controls.

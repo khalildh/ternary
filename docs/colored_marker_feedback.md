@@ -112,3 +112,8 @@ for seed in 0 1 2; do
     --seed "$seed" --out "build/marker-memory/s${seed}.json"
 done
 ```
+# Follow-up: learned preservation
+
+[Learning what a reset must preserve](learned_reset.md) removes explicit cue
+supervision, records failed STE trials, and learns a one-bit codec from future
+node behavior. All three seeds reach 100% with the new codec.

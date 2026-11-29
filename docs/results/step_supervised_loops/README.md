@@ -64,3 +64,6 @@ The separate one-hop-trained control also has 512/512 completely correct 50-step
 | onehop-trace | 13920 | 9504 | 14400 | 28.15 ± 2.03 | 3.74 ± 0.21 | 54.60 ± 1.29 |
 
 Timings are Python/NumPy integer reference measurements on a shared Mac, not compiled-kernel benchmarks. The wider FFN approximately matches matrix compute, not wall time. Raw JSON records all individual scores, trajectories, histories, hashes, counters, timings and platform metadata. Model checkpoints are reproducible local outputs and are not committed.
+
+The completed larger-graph follow-up is in [nodes128/README.md](nodes128/README.md).
+The learned reset follow-up is documented in [../../learned_reset.md](../../learned_reset.md).
