@@ -130,6 +130,25 @@ nodes. Final-node accuracy alone can hide an earlier error; complete-trajectory
 accuracy is reported separately. This is evidence about long-execution stability
 within the trained vocabulary and graph format, not arbitrary reasoning depth.
 
+### Longer execution: 100 and 1,000 steps
+
+The [long-execution follow-up](results/step_supervised_loops/long_execution/README.md)
+compares uninterrupted internal recurrence, discrete-only feedback every step,
+and hybrid resets every 2/4/8 steps using the same four-step-trained checkpoints.
+It also retains the separately trained one-hop discrete control. Each condition
+uses 512 cases per seed, all three seeds, unchanged trained residual scales and
+integer CPU execution. Complete-trajectory scores accompany final-node accuracy;
+the first 100 per-step counts are checked against the separate 100-step run.
+These remain repeated traversals of 16-node cycles, with no further training.
+
+All three hybrid intervals and same-checkpoint discrete-only feedback achieved
+100% correct complete trajectories at both depths in all seeds. Internal-only
+recurrence completed 0/103/30 of 512 trajectories at 100 steps and 0/3/0 at 1,000
+steps (seeds 0/1/2). Periodic resets therefore extend reliable execution for these
+checkpoints, but show no accuracy advantage over resetting every step on this
+task. The intervention establishes the benefit of resetting; it does not directly
+identify which latent-state components cause uninterrupted recurrence to fail.
+
 ## Integer execution and validation
 
 The reference normally uses float64 BLAS for some exact integer products. #485's

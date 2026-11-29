@@ -79,6 +79,7 @@ def main():
     p.add_argument('--out',type=Path,required=True)
     p.add_argument('--depth',type=int,default=50)
     p.add_argument('--batches',type=int,default=64)
+    p.add_argument('--seeds',type=int,nargs='+',default=[0,1,2])
     p.add_argument('--intervals',type=int,nargs='+',default=[0,1,2,4,8])
     p.add_argument('--execution',choices=['internal','chunked'],default='internal')
     p.add_argument('--pattern',choices=['block-trace','onehop-trace'],default='block-trace')
@@ -93,6 +94,7 @@ def main():
         for path in sorted(a.checkpoints.glob(a.pattern+'-s*.npz')):
             with np.load(path) as f:params={n:f[n].copy() for n in f.files}
             seed=int(path.stem.rsplit('s',1)[1])
+            if seed not in a.seeds:continue
             tr=HybridTrainer(seed,iterations=1 if a.pattern=='onehop-trace' else 4,params=params,trace=False)
             before=state_hash(tr)
             for interval in a.intervals:

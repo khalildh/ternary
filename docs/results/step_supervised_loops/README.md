@@ -2,6 +2,9 @@
 
 [Protocol, architecture and limitations](../../step_supervised_loops.md). All three seeds are included. Values are mean ± sample standard deviation, not confidence intervals.
 
+The [100- and 1,000-step follow-up](long_execution/README.md) extends the same
+checkpoints and includes internal-only, hybrid, and both discrete-only controls.
+
 ## Held-out node accuracy (%)
 
 | Condition | 1 hop | 2 hops | 4 hops | 8 hops | 12 hops |
