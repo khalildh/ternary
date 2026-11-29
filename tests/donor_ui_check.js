@@ -54,7 +54,11 @@ const root = path.resolve(__dirname, '..');
     const url = new URL(req.url,'http://localhost');
     res.setHeader('Cross-Origin-Opener-Policy','same-origin');
     res.setHeader('Cross-Origin-Embedder-Policy','require-corp');
-    if (url.pathname === '/llm') {res.setHeader('Content-Type','text/html');res.end('<h1>Devices</h1><a href="/train-agent">Open training</a>');return}
+    if (url.pathname === '/api/campaign') {
+      res.setHeader('Content-Type','application/json');
+      res.end(JSON.stringify({package_id:'b'.repeat(64),phase:'ready',browser_profile:'portable-paged'}));return;
+    }
+    if (url.pathname === '/llm') {res.setHeader('Content-Type','text/html');res.end('<h1>Devices</h1><a href="/train-agent?package_id='+ 'b'.repeat(64) +'&campaign=1&storage=1&name=different-device">Open training</a>');return}
     const name = url.pathname === '/train-agent' ? 'train_llm.html' : url.pathname.slice('/static/'.length);
     if (!['train_llm.html','opfs_store.js'].includes(name)) {res.writeHead(404);res.end();return}
     res.setHeader('Content-Type', name.endsWith('.html') ? 'text/html' : 'text/javascript');
@@ -157,6 +161,20 @@ const root = path.resolve(__dirname, '..');
     await page.waitForFunction(()=>document.getElementById('storage-status').textContent.startsWith('Removed 1'));
     assert.match(await page.locator('#saved-runs').innerText(),/No saved training runs/);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),true);
+    // Stale links must not instantiate/claim a worker or silently replace a pin.
+    await page.goto(url+'&package_id='+'a'.repeat(64)+'&name=original-device');
+    await page.locator('#agent-consent').check();
+    await page.locator('#start').click();
+    await page.locator('#campaign-recovery').waitFor({state:'visible'});
+    assert.equal(await page.evaluate(()=>window.workerCount||0),0);
+    assert.equal(new URL(page.url()).searchParams.get('package_id'),'a'.repeat(64));
+    await page.locator('#use-current-campaign').click();
+    assert.equal(new URL(page.url()).searchParams.get('package_id'),'b'.repeat(64));
+    assert.equal(await page.locator('#name').inputValue(),'original-device');
+    await page.locator('#start').click();
+    await page.waitForFunction(()=>window.workerCount===1);
+    assert.equal(await page.evaluate(()=>testWorker.sent.expectedPackageId),'b'.repeat(64));
+    await page.evaluate(()=>testWorker.onmessage({data:{type:'idle'}}));
     console.log('PASS: real OPFS cleanup protects active and unrelated files; inventory, step/loss/phase updates and idle controls work at phone width.');
   } finally {await browser?.close();await new Promise(resolve=>server.close(resolve));fs.rmSync(profile,{recursive:true,force:true})}
 })().catch(error=>{console.error(error);process.exitCode=1});
