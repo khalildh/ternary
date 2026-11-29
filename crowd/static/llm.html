@@ -38,9 +38,10 @@ a { color: var(--accent); }
 <body>
 <main>
   <h1>Crowd training: the language model</h1>
-  <p class="sub">Volunteers continue training the integer ternary LLM in rounds; the coordinator replays a share of
+  <p class="sub" id="intro">Volunteers continue training the integer ternary LLM in rounds; the coordinator replays a share of
     their jobs natively, compares SHA-256 hashes, and merges each round's results by an integer average.
     <a href="/train-llm">Train in your browser</a></p>
+  <p id="phase" role="status"></p>
   <div class="tiles">
     <div class="card tile"><div class="k">round</div><div class="v" id="round">–</div></div>
     <div class="card tile"><div class="k">mode</div><div class="v" id="mode">–</div></div>
@@ -53,7 +54,7 @@ a { color: var(--accent); }
   <div class="card"><h2>This round's jobs</h2><table><thead><tr><th>job</th><th>assigned</th><th>results</th>
     <th>accepted from</th><th>verified</th></tr></thead><tbody id="jobs"></tbody></table></div>
   <div class="card"><h2>Volunteers</h2><table><thead><tr><th>name</th><th>jobs</th><th>verified</th><th>rejected</th>
-    <th>banned</th><th>device</th><th>last job (s)</th><th>tokens/s</th></tr></thead><tbody id="workers"></tbody></table></div>
+    <th>banned</th><th>device</th><th>shard</th><th>step</th><th>reported loss</th><th>stage / activity</th><th>last report</th></tr></thead><tbody id="workers"></tbody></table></div>
   <div class="card"><h2>Events</h2><div id="events"></div></div>
 </main>
 <script>
@@ -62,6 +63,11 @@ const row = cells => "<tr>" + cells.map(c => `<td>${String(c).replace(/[&<>]/g, 
 async function refresh() {
   try {
     const s = await (await fetch("/api/llm/status")).json();
+    if (s.protected_agent) {
+      $('intro').textContent = s.shared ? 'Two devices train different shards from the same checkpoint. Both updates are replayed exactly, merged once, and checked by the quality gate. Device activity is self-reported; verification is recorded separately.' : 'Each protected update is replayed exactly and checked by the quality gate.';
+      const a = document.createElement('a'); a.href = s.training_url || '/'; a.textContent = ' Open training'; $('intro').append(a);
+    }
+    $('phase').textContent = `Round status: ${s.phase || 'running'}` + (s.shared ? ` · ${s.shards_submitted || 0} of 2 shards submitted` : '');
     $("round").textContent = `${s.round} / ${s.rounds}${s.done ? " (done)" : s.merging ? " (merging)" : ""}`;
     $("mode").textContent = s.mode === "lora" ? `LoRA r${s.settings.lora}` : "full weights";
     const last = s.history[s.history.length - 1];
@@ -75,11 +81,14 @@ async function refresh() {
     $("jobs").innerHTML = s.jobs.map(j => row([j.id, j.assigned.join(", "), j.results, j.accepted_by || "", j.verified ? "yes" : ""])).join("");
     $("workers").innerHTML = Object.entries(s.workers).map(([n, w]) => row([n, w.jobs, w.verified, w.rejected, w.banned ? "yes" : "",
                                                                          (w.device + " " + (w.device === "webgpu" ? w.adapter : "")).trim(),
-                                                                         w.job_s || "", w.tok_s || ""])).join("");
+                                                                         w.shard || '–',w.step == null ? '–' : `${w.step} / ${w.steps}`,
+                                                                         w.loss == null ? '–' : w.loss.toFixed(3),
+                                                                         `${w.stage || ''}: ${w.text || ''}`,
+                                                                         w.last_seen ? `${Math.max(0,Math.floor(Date.now()/1000-w.last_seen))}s ago` : '–'])).join("");
     $("events").textContent = "";
     for (const e of s.events.slice().reverse()) { const d = document.createElement("div");
       d.textContent = typeof e === "string" ? e : JSON.stringify(e); $("events").append(d); }
-  } catch (e) { /* the next refresh */ }
+  } catch (e) { $('phase').textContent = 'Status temporarily unavailable; retrying…'; }
 }
 refresh();
 setInterval(refresh, 3000);

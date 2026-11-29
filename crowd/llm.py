@@ -889,6 +889,14 @@ def make_handler(co):
         def do_POST(self):
             u = urlparse(self.path)
             q = parse_qs(u.query)
+            if u.path == '/api/llm/agent/progress' and hasattr(co,'report_progress'):
+                try:
+                    n = self.name(q)
+                    size = int(self.headers.get('Content-Length','0'))
+                    if not n or not 0 < size <= 4096: return self.send(400,'invalid progress report')
+                    if not co.allow('progress',self.addr()): return self.send(429,'progress rate limited')
+                    return self.send(200,co.report_progress(q,n,self.rfile.read(size)))
+                except (ValueError, OSError) as error: return self.send(400,str(error))
             chunked = u.path in ("/api/llm/agent/chunk", "/api/llm/agent/finish") and getattr(co, "chunk_upload", None)
             if u.path != "/api/llm/result" and not chunked:
                 return self.send(404, "not found\n")

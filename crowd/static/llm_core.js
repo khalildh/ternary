@@ -376,6 +376,7 @@
       }
       // Protected browser setup is deferred until the required contract is
       // present/pinned, before any model state or data is downloaded.
+      if (io.setJob) io.setJob({id, ticket:field(job,'upload_ticket'), progressUrl:field(job,'progress_url')});
       if (io.prepare) await io.prepare(agentManifest);
       if (mode === "lora" && !base) {
         io.say("status", {text: "downloading the base checkpoint (once)"});

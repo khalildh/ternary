@@ -70,6 +70,8 @@ def check_config(root, expected_id):
                "campaign differs from external pin")
     P._require(config.get("browser_profile", "desktop") in ("desktop", "portable-paged"),
                "unsupported campaign browser profile")
+    P._require(type(config.get('workers_per_round',1)) is int and config.get('workers_per_round',1) in (1,2),
+               'campaign supports one or two donor shards')
     for name, pin in config["inputs"].items():
         P._relative(name)
         P._require(evaluation_file_pin(root / name) == pin, "campaign input changed: " + name)
@@ -187,6 +189,14 @@ def dataset(tool, curriculum, output, seed):
     return len(train), seq
 
 
+def split_curriculum(curriculum):
+    train = [x for x in curriculum['examples'] if x['record']['split'] == 'train']
+    valid = [x for x in curriculum['examples'] if x['record']['split'] == 'valid']
+    P._require(len(train) >= 2 and len(train) % 2 == 0, 'shared schedule must split into equal nonempty shards')
+    n = len(train)//2
+    return [{**curriculum,'examples':train[i*n:(i+1)*n]+valid} for i in range(2)]
+
+
 def run_round(request_path, expected_request):
     request_path = Path(request_path).resolve(); attempt = request_path.parent
     pid_record(attempt / "worker-pid.json")
@@ -198,27 +208,45 @@ def run_round(request_path, expected_request):
     P._require(current["replay_pins"] == initial["replay_pins"] and current["evaluation_pins"] == initial["evaluation_pins"],
                "campaign replay/evaluator changed")
     curriculum = bound_curriculum(read(root / "source-package.json"), current, read(root / "curriculum.json"), request["round"])
-    steps, seq = dataset(root / "native/crowd_llm_tool", curriculum, attempt / "data", request["round"] + 1)
     os.environ["TERN_AGENT_CAMPAIGN_JUDGE_CONFIG"] = str(root / "judge-config.json")
-    co = AgentCoordinator(request["checkpoint"], attempt / "data", attempt / "round",
+    options = dict(
         expected_package_id=current["package_id"], trainer=root / "native/hybrid_int_train", tool=root / "native/crowd_llm_tool",
         evaluator=judge.evaluate, evaluator_path=inspect.getsourcefile(judge.evaluate),
         evaluation_files={"judge_dependencies_sha256": root / "judge-dependencies.json", "judge_config_sha256": root / "judge-config.json",
-                          "heldout_sha256": root / "heldout"}, steps=steps, seq=seq, seed=request["round"] + 1,
+                          "heldout_sha256": root / "heldout"},
         opts=config["opts"], ttl=config["ttl"], web=str(root / "web"), max_package_bytes=4096 << 20,
         verification_schedule="staged", replay_device="gpu", upload_chunk_bytes=config["upload_chunk_bytes"])
+    shared = config.get('workers_per_round',1) == 2
+    if shared:
+        from crowd.agent_shared import SharedCoordinator
+        (attempt/'round').mkdir()
+        children = []
+        for i, shard in enumerate(split_curriculum(curriculum)):
+            seed = request['round']*2+i+1
+            data = attempt/('data-'+str(i))
+            steps, seq = dataset(root/'native/crowd_llm_tool',shard,data,seed)
+            children.append(AgentCoordinator(request['checkpoint'],data,attempt/'round'/('shard-'+str(i)),
+                steps=steps,seq=seq,seed=seed,**options))
+        co = SharedCoordinator(attempt/'round',children)
+    else:
+        steps, seq = dataset(root/'native/crowd_llm_tool',curriculum,attempt/'data',request['round']+1)
+        co = AgentCoordinator(request['checkpoint'],attempt/'data',attempt/'round',
+            steps=steps,seq=seq,seed=request['round']+1,**options)
     server = ThreadingHTTPServer(("127.0.0.1", request["port"]), L.make_handler(co))
     thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
     atomic(attempt / "ready.json", dict(port=request["port"], package_id=current["package_id"], steps=steps, seq=seq,
-                                      job_sha256=co.contract["job_sha256"], expires_at=co.contract["expires_at"]))
+                                      job_sha256=co.contract["job_sha256"], expires_at=co.contract["expires_at"],
+                                      workers_per_round=config.get('workers_per_round',1)))
     handoff = None
     try:
         while not co.done and co.verification_failure is None and time.time() < co.contract["expires_at"]:
+            atomic(attempt/'device-status.json',co.status())
             if co.pending:
                 atomic(attempt / "phase.json", dict(phase="verifying"))
                 time.sleep(config["verification_grace_seconds"])
                 handoff = dict(request_sha256=expected_request, package_id=current["package_id"],
-                               job_sha256=co.contract["job_sha256"], pending_sha256=co.pending_pin)
+                               **(dict(shards=co.handoff()) if shared else
+                                  dict(job_sha256=co.contract['job_sha256'],pending_sha256=co.pending_pin)))
                 atomic(attempt / "verification-handoff.json", handoff)
                 atomic(attempt / "phase.json", dict(phase="verifying", handoff_sha256=P.digest(handoff)))
                 break
@@ -246,6 +274,23 @@ def verify_handoff(request_path, expected_request, expected_handoff):
                handoff["package_id"] == request["package_id"], "verification handoff differs")
     os.environ["TERN_AGENT_CAMPAIGN_JUDGE_CONFIG"] = str(root / "judge-config.json")
     os.environ.update(TERN_GPU_RESIDENT="0", TERN_GPU_BATCH_MB="256", TERN_GPU_POOL_MB="32")
+    if 'shards' in handoff:
+        from crowd.agent_shared import verify_shared
+        P._require(config.get('workers_per_round') == 2 and len(handoff['shards']) == 2 and
+                   [s['directory'] for s in handoff['shards']] == ['shard-0','shard-1'], 'shared handoff inventory differs')
+        children = [AgentCoordinator.resume_staged(attempt/'round'/s['directory'],
+            expected_job_sha256=s['job_sha256'],expected_pending_sha256=s['pending_sha256'],
+            expected_package_id=request['package_id'],trainer=root/'native/hybrid_int_train',tool=root/'native/crowd_llm_tool',
+            evaluator=judge.evaluate,evaluator_path=inspect.getsourcefile(judge.evaluate),
+            evaluation_files={'judge_dependencies_sha256':root/'judge-dependencies.json',
+                              'judge_config_sha256':root/'judge-config.json','heldout_sha256':root/'heldout'})
+            for s in handoff['shards']]
+        output = attempt/'round/current'
+        if output.exists(): shutil.rmtree(output)
+        outcome = verify_shared(children,output)
+        atomic(attempt/'result.json',dict(campaign_id=config['campaign_id'],request_sha256=expected_request,
+            source_package_id=request['package_id'],completed=True,outcome=outcome,verification_failure=None,expired=False))
+        return
     co = AgentCoordinator.resume_staged(attempt / "round", expected_job_sha256=handoff["job_sha256"],
         expected_pending_sha256=handoff["pending_sha256"], expected_package_id=request["package_id"],
         trainer=root / "native/hybrid_int_train", tool=root / "native/crowd_llm_tool",

@@ -129,12 +129,17 @@ class AgentCoordinator:
         self = cls.__new__(cls)
         self.dir = Path(directory)
         self.contract = json.loads((self.dir / "job.json").read_text())
+        pending = json.loads((self.dir/'pending.json').read_text())
+        P._require(P.digest(pending) == expected_pending_sha256, 'staged handoff pin changed')
+        admitted_at = pending.get('admitted_at')
+        P._require(admitted_at is None or type(admitted_at) is int and 0 < admitted_at < self.contract['expires_at'],
+                   'invalid staged admission time')
         self.job_id = self.contract["job_id"]
         P._require(re.fullmatch(r"protected-[0-9a-f]{24}", self.job_id), "invalid staged job directory")
         self.saved, self.current = self.dir / "saved", self.dir / "current"
         self.data = self.dir / "jobs" / self.job_id
         self.manifest = P.validate_job(self.contract, self.saved, self.data, opted_in=True,
-            expected_job_sha256=expected_job_sha256, current_package_id=expected_package_id)
+            expected_job_sha256=expected_job_sha256, current_package_id=expected_package_id, now=admitted_at)
         P._require(self.contract.get("verification_schedule") == "staged", "job is not staged")
         self.trainer, self.tool = Path(trainer), Path(tool)
         pins = self.manifest["evaluation_pins"]
@@ -318,7 +323,8 @@ class AgentCoordinator:
                                   current_package_id=self.manifest["package_id"])
                 pending = dict(format="tern-agent-staged-update-v1", job_sha256=self.contract["job_sha256"],
                                package_id=self.manifest["package_id"], provenance=provenance,
-                               upload_sha256=J.sha256_bytes(body))
+                               upload_sha256=J.sha256_bytes(body), admitted_at=int(time.time()))
+                P._require(pending['admitted_at'] < self.contract['expires_at'], 'upload admission expired')
                 with (self.dir / "staged-upload.bundle.gz").open("xb") as stream:
                     stream.write(body)
                 with (self.dir / "pending.json").open("xb") as stream:
@@ -337,10 +343,11 @@ class AgentCoordinator:
             self._cleanup(update, candidate)
 
     def _verify_and_decide(self, update, candidate, provenance, body):
+        admitted_at = json.loads((self.dir/'pending.json').read_text()).get('admitted_at') if self.pending_pin else None
         result = P.verify_and_merge(self.contract, self.saved, self.data, update, provenance, candidate,
                                     trainer=self.trainer, tool=self.tool,
                                     expected_job_sha256=self.contract["job_sha256"],
-                                    current_package_id=self.manifest["package_id"])
+                                    current_package_id=self.manifest["package_id"], now=admitted_at)
         self._event("native-replay-merged", **result)
         P._require(J.file_sha(self.evaluator_path) == self.manifest["evaluation_pins"].get("judge_sha256"),
                    "pinned external evaluator changed")

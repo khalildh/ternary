@@ -36,6 +36,7 @@ def test_only_guarded_verified_approved_results_advance_checkpoint(package, tmp_
     atomic(attempt / "request.json", dict(round=0))
     atomic(attempt / "guard/execution.json", dict(returncode=0 if guard_ok else -15,
         stop_reason=None if guard_ok else "memory_floor", leftover_owned_pids=[]))
+    if not guard_ok: atomic(attempt/'verification-handoff.json',dict(pending='fixture'))
     outcome = dict(native_replay_verified=True, promoted=approve, active_package_id=current["package_id"],
                    evaluation=dict(approved=approve, evaluation_pins=m["evaluation_pins"], candidate_package_id=current["package_id"]))
     atomic(attempt / "result.json", dict(campaign_id="c" * 64, request_sha256=P.J.file_sha(attempt / "request.json"),
@@ -46,6 +47,7 @@ def test_only_guarded_verified_approved_results_advance_checkpoint(package, tmp_
     assert saved["promoted"] == int(guard_ok and approve)
     assert saved["package_id"] == (current["package_id"] if guard_ok and approve else m["package_id"])
     assert not attempt.exists()
+    if not guard_ok: assert (campaign.state/'receipts/attempt-test/retained-attempt/verification-handoff.json').exists()
     assert read(campaign.state / "receipts/attempt-test/receipt.json")["next_state"] == saved
     if guard_ok and approve: P.check_package(campaign.state / "checkpoints" / saved["checkpoint"], saved["package_id"])
 
@@ -96,3 +98,25 @@ def test_resource_interruption_retains_one_staged_update_and_retries(monkeypatch
     assert payload.exists()
     atomic(attempt / "guard/execution.json", {"stop_reason":None})
     assert not campaign.retry_verification(attempt)
+
+
+def test_device_dashboard_survives_receiver_shutdown(tmp_path):
+    campaign = Campaign.__new__(Campaign)
+    campaign.state = tmp_path
+    campaign.config = dict(workers_per_round=2,browser_profile='portable-paged')
+    campaign.lock = threading.RLock()
+    campaign.public = dict(phase='verifying',round=1,package_id='b'*64)
+    campaign.journal = dict(active='attempt-test')
+    (tmp_path/'receipts').mkdir()
+    attempt = tmp_path/'attempts/attempt-test'; attempt.mkdir(parents=True)
+    atomic(attempt/'device-status.json',dict(workers={'phone':dict(stage='submitted'),'mac':dict(stage='submitted')},
+        jobs=[dict(id='one'),dict(id='two')],events=[],traffic={},shards_submitted=2))
+    status = campaign.dashboard_status()
+    assert status['phase'] == 'verifying' and len(status['workers']) == len(status['jobs']) == 2
+    server = ThreadingHTTPServer(('127.0.0.1',0),handler(campaign))
+    thread = threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+    try:
+        with urllib.request.urlopen(f'http://127.0.0.1:{server.server_port}/llm') as response:
+            assert 'Volunteers' in response.read().decode()
+            assert response.headers['Cross-Origin-Embedder-Policy'] == 'require-corp'
+    finally: server.shutdown();server.server_close();thread.join(timeout=3)
