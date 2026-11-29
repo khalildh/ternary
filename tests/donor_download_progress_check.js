@@ -17,8 +17,10 @@ const enc = new TextEncoder();
       for (const corrupt of [false, true]) {
         const disk = new Map(), events = [];
         let trained = false;
+        let requests = 0;
         const stop = new Error('stop after verified state reaches trainer');
         global.fetch = async url => {
+          if (url.includes('/api/llm/job') && requests++ < 2) return new Response('wait 1\n');
           if (url.includes('/api/llm/job')) return new Response([
             'job fixture', 'mode full', 'state 0', 'steps 1',
             'state_sha ' + (corrupt ? '0'.repeat(64) : stateHash),
@@ -60,6 +62,9 @@ const enc = new TextEncoder();
           {state:'/state', data:'/data', run:'/run', base:'/base'}),
           error => corrupt ? /state fails its SHA-256/.test(error.message) : error === stop);
         assert.equal(trained, !corrupt);
+        assert.equal(events.filter(e => e.waitingForJob).length, 1);
+        assert.match(events.find(e => e.waitingForJob).text, /has not assigned work/);
+        assert.ok(events.some(e => e.text === 'Training job assigned; checking its instructions…'));
         const updates = events.filter(e => e.download);
         assert.ok(updates.length >= 2);
         assert.ok(updates[0].download.receivedBytes < compressed.length);
