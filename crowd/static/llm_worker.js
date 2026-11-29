@@ -14,6 +14,7 @@
 importScripts("/static/llm_core.js");    // CrowdLLM
 
 let stopped = false, wasmModule = null, wgsl = "", env = null, device = null;
+let storageMode = false, running = false;
 const say = (type, extra) => postMessage({type, ...extra});
 
 // a WebGPU adapter the trainer's kernels can use: subgroups of exactly 32 lanes (the kernels' simdgroups)
@@ -57,6 +58,17 @@ async function setup(threads, want, profile = null) {
     const r = await fetch("/web/kernels.wgsl");
     if (r.ok) wgsl = await r.text();
   } catch (e) { /* the build's */ }
+  if (storageMode) {
+    if (want === 'cpu') throw Error('The paged donor requires WebGPU.');
+    const genv = {TERN_DEVICE:'cpu', TERN_THREADS:'1', TERN_WEBGPU_SUBGROUPS:'0', TERN_WEBGPU_MAX_BUFFER_MB:'1024',
+      TERN_H2_LOW_MEMORY:'1', TERN_TENSOR_STREAM_LOAD:'1', TERN_H2_COMPACT_GRAD:'1', TERN_H2_STREAM_E:'1',
+      TERN_H2_PAGED:'1', TERN_GC_MAX_MB:'128', TERN_GC_GROWTH:'2', TERN_GPU_RESIDENT:'0'};
+    const r = await runTrainer({module:wasmModule,env:genv,wgsl,files:[],args:[],probe:true,storage:true},[]);
+    if (r.code || !r.gpu) throw Error(r.lines.slice(-1)[0] || 'Portable WebGPU initialization failed');
+    env=genv; device={device:'webgpu',adapter:r.gpu.adapter};
+    say('device',{...device,environment:genv,text:'WebGPU with paged browser storage: '+device.adapter});
+    return;
+  }
   let p = want === "cpu" ? {ok: false, reason: "the CPU was chosen"} : await probeAdapter();
   if (p.ok) {
     const bounded = profile && profile.format === "tern-agent-session2-package-v1";
@@ -92,6 +104,7 @@ const under = (p, d) => p === d || p.startsWith(d + "/");
 async function start(name, threads, want, token, optedIn, expectedPackageId, requireProtectedAgent, requireWebGPU) {
   if (!self.crossOriginIsolated) throw new Error("this page is not cross-origin isolated: WebAssembly threads need it");
   if (requireProtectedAgent && !optedIn) throw new Error("protected jobs require explicit compute donation consent");
+  if (storageMode && (!requireProtectedAgent || !requireWebGPU)) throw Error('Paged storage requires a protected WebGPU campaign');
   if (optedIn && !self.AgentPackage) importScripts("/static/agent_package.js");
   // Probe before claiming the campaign's single job, so unsupported visitors
   // cannot reserve its lease while falling back to CPU.
@@ -128,19 +141,37 @@ async function start(name, threads, want, token, optedIn, expectedPackageId, req
     },
     say,
   };
+  let store;
+  if (storageMode) {
+    importScripts('/static/byte_sources.js','/static/opfs_store.js');
+    store=await AgentOPFS.create();
+    Object.assign(io,store);
+    io.train=async(args,job)=>{
+      const r=await runTrainer({module:wasmModule,env,wgsl,files:store.entries(),args,job,
+        probe:false,storage:true,directory:store.directory},[]);
+      if (r.code === 0 && r.backing) await store.adopt(r.backing,r.records);
+      if (r.stats) say('gpu',r.stats);
+      return {code:r.code,lines:r.lines};
+    };
+  }
   const dirs = {base: "/base", state: "/state", data: "/data", run: "/run"};
-  await CrowdLLM.run("", name, io, dirs, {
-    stopped: () => stopped, token, optedIn, expectedPackageId, requireProtectedAgent});
+  try {await CrowdLLM.run("", name, io, dirs, {
+    stopped: () => stopped, token, optedIn, expectedPackageId, requireProtectedAgent});}
+  finally {await store?.close()}
   say("status", {text: "stopped"});
 }
 
 onmessage = e => {
   if (e.data.type === "stop") { stopped = true; return; }
   if (e.data.type === "start") {
+    if (running) {say('error',{text:'A training session is already running.'}); return}
+    running=true;
+    storageMode=e.data.storage === true;
     stopped = false;
     const threads = Math.max(1, Math.min(8, Number(e.data.threads) || 2));
     start(e.data.name, threads, e.data.device || "auto", e.data.token || "", e.data.optedIn === true,
       e.data.expectedPackageId || "", e.data.requireProtectedAgent === true, e.data.requireWebGPU === true)
-      .catch(err => say("error", {text: String(err && err.message || err)}));
+      .catch(err => say("error", {text: String(err && err.message || err)}))
+      .finally(()=>{running=false;wasmModule=null;env=null;device=null});
   }
 };

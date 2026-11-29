@@ -545,3 +545,51 @@ See [the validation receipt](verification/m5c_storage_validation_20261129.json).
 The volunteer job loop, streaming transfer/delta operations and trainer handoff
 still need to use storage-backed files before mobile donation is qualified.
 The public phone numerical test remains pinned to PR467 during this work.
+
+## OPFS donor transport and trainer handoff (2026-11-29)
+
+The full-weight donor can now keep immutable checkpoint files in OPFS throughout
+state download, delta application, package validation, training, output hashing,
+compression and chunked upload. `storage_transport.js` retains the existing raw,
+`same`, d8/d16/d32/d64 wire format and wrapping arithmetic. Reads and writes are
+bounded to 4 MiB. `opfs_store.js` writes replacements to fresh physical files;
+previous-round snapshots stay readable until the new state is committed. Web
+Locks protect active donor directories while allowing abandoned sessions to be
+reclaimed. Qualification downloads live in a separate directory namespace.
+
+The optional `storage=1&campaign=1` protected donor page requires the pinned
+32-bit portable/paged build. It probes WebGPU before claiming a job. This is
+full-weight gathered-head training with the same supported paging restrictions,
+not a CPU fallback or adapter-only update. Plain desktop jobs retain the existing
+in-memory path; the Node worker can select the shared streaming transport with
+`--storage-transport` for native protocol qualification.
+
+`llm_trainer.js` maps immutable input snapshots and bounded writable output/scratch
+slots. It returns file offsets and sizes, closes its storage handle, and is
+terminated before validation or upload reads the saved checkpoint. The phone
+qualification now uses this same trainer worker and performs reference comparison
+in its lightweight parent after releasing the WASM heap. `storage_fs.js` contains
+the shared host I/O adapter (served as `/opfs.js` by the qualification server).
+
+A full M5c Chrome donation completed 1,852 GPU products, saved the original 435
+mutable files, and uploaded 149,055,283 compressed bytes. Native replay verified
+all 435 files with update SHA-256
+`063df4c43c06f299aa55e78310e52c7108683beb7d0269e32cde0286eca9276a`.
+The numerical run took 31.367 seconds in this single measurement. The pinned
+transport-only evaluator correctly rolled it back; this is not promotion or a
+behavioral skill benchmark. A separate run of the updated phone qualification
+worker passed 435/435 original reference comparisons in 31.113 seconds.
+
+The physical iPhone running the prior candidate reached
+`val 1 | tokens 313 | 2.0461861746651784 | 36.77116s`, matching the desktop loss,
+but reloaded before a trainer-return or verification receipt. Checkpoint saving
+follows that validation line. Its exact interruption cause remains unknown;
+there is no final phone pass. The new handoff is desktop-qualified and adds
+checkpoint-file progress receipts. Public mobile donation and campaign repinning
+remain blocked on actual phone completion and campaign qualification.
+
+Validation also covers 97 focused pytest cases (including two-round HTTP delta
+reuse and native replay), real Worker/OPFS replacement and cleanup, corrupted
+streams, exact wrapped integer deltas, libc storage I/O, and reload recovery.
+
+See [the sanitized evidence](verification/m5c_stored_donor_20261129.json).

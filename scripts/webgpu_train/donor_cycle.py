@@ -26,6 +26,7 @@ def main():
     parser.add_argument("--port", type=int, default=8790)
     parser.add_argument("--round", default="round")
     parser.add_argument("--chunk-mb", type=int, default=0)
+    parser.add_argument("--storage", action="store_true", help="qualify the paged 32-bit WebGPU donor with OPFS transport")
     parser.add_argument("--tunnel", action="store_true", help="temporary public HTTPS qualification; stops when this test exits")
     args = parser.parse_args()
     campaign = args.campaign.resolve()
@@ -65,6 +66,8 @@ def main():
             else:
                 raise TimeoutError("tunnel did not become ready")
         url = f"{origin}/train-agent?package_id={manifest['package_id']}"
+        if args.storage:
+            url += "&campaign=1&storage=1"
         (campaign / "qualification-url.txt").write_text(url + "\n")
         print("browser", url, flush=True)
         subprocess.run(["node", str(Path(__file__).with_suffix(".js")), url,

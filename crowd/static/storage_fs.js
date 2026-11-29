@@ -8,7 +8,7 @@ self.TernStorageFile = (() => {
   FS.writeFile(path,new Uint8Array());
   const node=FS.lookupPath(path).node, original=node.node_ops;
   const size=()=>writable?source.getSize():source.size;
-  let readStarted=false;
+  let readStarted=false, writeStarted=false;
   const read=(buffer,offset,length,position)=>{
     if(!readStarted){readStarted=true;mod.ternStorageTrace?.(path,length,mod.ternMemoryBytes());}
     let done=0;
@@ -30,6 +30,7 @@ self.TernStorageFile = (() => {
   };
   const write=(buffer,offset,length,position)=>{
     if(!writable)throw new FS.ErrnoError(69);
+    if(!writeStarted){writeStarted=true;mod.ternStorageWriteTrace?.(path,mod.ternMemoryBytes());}
     let done=0;
     while(done<length) {
       const n=Math.min(staging.length,length-done);

@@ -1,16 +1,18 @@
-importScripts('/hit.js','/opfs.js','/downloads.js');
+importScripts('/opfs.js','/downloads.js');
 onmessage=async event=>{
  const say=text=>postMessage({type:'line',text});
  const resume=event.data.resume;
  const name=typeof resume==='string'&&/^tern-mobile-qualification-[a-z0-9-]+$/.test(resume)?resume:'tern-mobile-qualification-'+crypto.randomUUID();
- let root,dir,mod;const opened=[],lines=[],outputNames=[];
+ let root,dir,trainer,wasmMemoryBytes;const opened=[],lines=[],outputNames=[];
  let result={ok:false},lastPhase;
  // Persist a receipt before each large allocation stage. If the browser process
  // disappears, an ordinary catch/onerror handler cannot report the failure.
+ let lastCheckpointReceipt=0;
  const phase=async(stage,text)=>{
-  lastPhase={stage,text,time:new Date().toISOString(),wasmMemoryBytes:mod?.ternMemoryBytes()};
+  lastPhase={stage,text,time:new Date().toISOString(),wasmMemoryBytes};
   postMessage({type:'phase',...lastPhase});
   if(!event.data.diagnostics)return;
+  if(stage==='checkpoint'){if(Date.now()-lastCheckpointReceipt<1000)return;lastCheckpointReceipt=Date.now()}
   const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),3000);
   try{
    const response=await fetch('/report',{method:'POST',headers:{'Content-Type':'application/json'},
@@ -26,7 +28,7 @@ onmessage=async event=>{
   // An interrupted run can leave outputs; only verified input chunks are reused.
   let retainedBytes=0;
   for await(const [entry,handle] of dir.entries()){
-   if(entry.startsWith('output-'))await dir.removeEntry(entry);
+   if(entry.startsWith('output-')||entry.startsWith('result-'))await dir.removeEntry(entry);
    else if(entry.startsWith('input-')&&handle.kind==='file')retainedBytes+=(await handle.getFile()).size;
   }
   const storage=await navigator.storage.estimate();
@@ -50,72 +52,53 @@ onmessage=async event=>{
   say('Checkpoint staged in browser storage ('+stored.size+' files).');
   if(event.data.trace)say('Browser storage after staging: '+JSON.stringify(await navigator.storage.estimate()));
   await phase('wasm-init','Download complete. Initializing the WebAssembly trainer.');
-  const log=x=>{
-   lines.push(x);say(x);
-   if(event.data.diagnostics&&lastPhase?.stage==='trainer')void phase('trainer',x);
-  };
-  mod=await TernProgram({noInitialRun:true,mainScriptUrlOrBlob:'/hit.js',locateFile:p=>'/'+p,
-   tern_env:manifest.env,print:log,printErr:log});
-  await phase('gpu-init','WebAssembly initialized. Preparing the GPU.');
-  mod.ternWGSL=await(await fetch('/hit.wgsl')).text();
-  if(!await mod.ternGPU.init())throw Error(mod.ternGPU.reason);
-  if(event.data.trace)mod.ternStorageTrace=(path,length,memory)=>say('Read '+path+' ('+length+' bytes; WASM '+memory+' bytes).');
-  await phase('storage-mapping','GPU ready. Mapping model and checkpoint files.');
-  for(const [path,file] of stored)TernStorageFile(mod,path,file);
-  const outputs=new Map(),outputName='output-store.bin';outputNames.push(outputName);
-  const outputFile=await dir.getFileHandle(outputName,{create:true});
-  const outputHandle=await outputFile.createSyncAccessHandle();opened.push(outputHandle);outputHandle.truncate(0);
-  let outputOffset=0;
-  for(const path of Object.keys(manifest.ref)){
-   const capacity=manifest.refSizes?.[path];
-   if(!Number.isSafeInteger(capacity)||capacity<0)throw Error('Missing reference output size: '+path);
-   const slice=TernStorageSlice(outputHandle,outputOffset,capacity);
-   outputs.set(path,{offset:outputOffset,slice});outputOffset+=capacity;
-   TernStorageFile(mod,manifest.out+'/'+path,slice,true);
-  }
-  // Scratch shares the single output handle, but occupies disjoint bounded
-  // ranges. Reads/writes use the same 1 MiB staging buffer; no spill is MEMFS.
-  for(const [path,capacity] of manifest.scratch||[]){
-   if(!/^\/run\/pages\/[0-9]+(?:\.m|\.grad)?\.npy$/.test(path)||!Number.isSafeInteger(capacity)||capacity<0)
-    throw Error('Invalid paged training scratch slot');
-   const slice=TernStorageSlice(outputHandle,outputOffset,capacity);outputOffset+=capacity;
-   TernStorageFile(mod,path,slice,true);
-  }
-  say('Starting full trainer on '+mod.ternGPU.adapterInfo+'.');
-  await phase('trainer','Loading model tensors, then running training and validation.');
-  const before=mod.ternGPU.stats.launches,beforeMM=mod.ternGPU.calls,started=performance.now();
-  if(event.data.diagnostics){
-   const mm=mod.ternGPU.mm;
-   mod.ternGPU.mm=async(...args)=>{
-    const next=mod.ternGPU.calls-beforeMM+1;
-    if(next>=60&&next<=84)await phase('trainer','Starting GPU product '+next+' (batch,M,N,K4,limbs: '+args.slice(2,8).map(Number).join(',')+').');
-    if(event.data.trace)say('GPU product '+(mod.ternGPU.calls-beforeMM+1)+' shape '+args.slice(2,8).map(Number).join(','));
-    const value=await mm(...args),done=mod.ternGPU.calls-beforeMM;
-    if(value===1&&(done%16===0||(done>=60&&done<=84)))await phase('trainer','Completed '+done+' GPU matrix multiplications.');
-    return value;
+  // The training worker owns the WASM heap and GPU. It closes its OPFS
+  // backing handle before returning file slices; terminate it BEFORE hashing.
+  // Verification therefore cannot overlap the model's peak memory residency.
+  const module=await WebAssembly.compileStreaming(fetch('/hybrid_int_train.wasm'));
+  const wgsl=await(await fetch('/hit.wgsl')).text();
+  await phase('trainer','Running the full model in the paged training worker.');
+  const resultRun=await new Promise((resolve,reject)=>{
+   trainer=new Worker('/static/llm_trainer.js');
+   trainer.onmessage=e=>{
+    const m=e.data;
+    if(m.type==='line'){lines.push(m.text);say(m.text);void phase('trainer',m.text);return}
+    if(m.type==='memory'){
+     if(m.wasmMemoryBytes)wasmMemoryBytes=m.wasmMemoryBytes;
+     if(m.stage==='checkpoint')void phase('checkpoint','Saving checkpoint: '+m.file.split('/').pop());
+     else if(m.matmuls)void phase('trainer','Completed '+m.matmuls+' GPU matrix multiplications.');
+     return;
+    }
+    trainer.terminate();trainer=null;resolve(m);
    };
-  }
-  const code=await mod.callMain([...manifest.args]);
-  const secs=(performance.now()-started)/1000;
-  outputHandle.flush();
-  mod.ternGPU.device.destroy();
-  await phase('verifying','Trainer returned. Comparing saved checkpoint files.');
-  let same=0;const different=[];
-  const verifyBuffer=new Uint8Array(4*1048576);
-  for(const [path,{slice}] of outputs){
-   const matches=await TernVerifyStorage(slice,manifest.refInfo?.[path],verifyBuffer);
+   trainer.onerror=e=>{trainer.terminate();trainer=null;reject(Error('Training worker failed: '+e.message))};
+   trainer.postMessage({module,env:manifest.env,wgsl,files:[...stored],args:manifest.args,probe:false,
+    storage:true,directory:dir,job:{steps:manifest.steps,allowed_files:Object.keys(manifest.ref)}});
+  });
+  if(resultRun.code!==0)throw Error('Trainer exited with '+resultRun.code+': '+resultRun.lines.slice(-5).join(' | '));
+  const outputName=resultRun.backing;outputNames.push(outputName);
+  const outputFile=await dir.getFileHandle(outputName);
+  const outputHandle=await outputFile.createSyncAccessHandle();opened.push(outputHandle);
+  const outputs=new Map(resultRun.records.filter(([p])=>p.startsWith(manifest.out+'/'))
+    .map(([p,offset,size])=>[p.slice(manifest.out.length+1),{offset,size}]));
+  await phase('verifying','Trainer released. Comparing saved checkpoint files.');
+  let same=0;const different=[],verifyBuffer=new Uint8Array(4*1048576);
+  for(const path of Object.keys(manifest.ref)){
+   const item=outputs.get(path);
+   const source=item&&{getSize:()=>item.size,read:(bytes,{at})=>outputHandle.read(bytes,{at:item.offset+at})};
+   const matches=source&&await TernVerifyStorage(source,manifest.refInfo?.[path],verifyBuffer);
    if(matches)same++;else different.push(path);
   }
   outputHandle.close();opened.length=0;
-  const trainingLaunches=mod.ternGPU.stats.launches-before,trainingMatmuls=mod.ternGPU.calls-beforeMM;
-  result={ok:code===0&&different.length===0&&(trainingLaunches>0||trainingMatmuls>0),code,secs,
-   trainingLaunches,trainingMatmuls,subgroups:mod.ternGPU.subgroupSizes,maxBinding:mod.ternGPU.maxBinding,
-   matmulDevicePeakBytes:mod.ternGPU.matmulDevicePeakBytes,
-   parity:{same,total:outputs.size,different,method:'size-and-chunk-sha256'},wasmMemoryBytes:mod.ternMemoryBytes(),stats:mod.ternGPU.stats,out:lines.join('\n')};
- }catch(e){result={ok:false,error:String(e),download:e.download,out:lines.join('\n'),wasmMemoryBytes:mod?.ternMemoryBytes()};say(result.error)}
+  const trainingLaunches=resultRun.stats?.launches||0,trainingMatmuls=resultRun.stats?.matmuls||0;
+  result={ok:different.length===0&&(trainingLaunches>0||trainingMatmuls>0),code:resultRun.code,secs:resultRun.ms/1000,
+   trainingLaunches,trainingMatmuls,subgroups:resultRun.gpu.subgroups,
+   parity:{same,total:Object.keys(manifest.ref).length,different,method:'size-and-chunk-sha256'},
+   wasmMemoryBytes,stats:resultRun.stats,trainerReleasedBeforeVerification:true,out:lines.join('\n')};
+ }catch(e){result={ok:false,error:String(e),download:e.download,out:lines.join('\n'),wasmMemoryBytes};say(result.error)}
  finally{
   for(const h of opened){try{h.close()}catch(e){}}
-  mod?.ternGPU.device?.destroy();
+  trainer?.terminate();
   if(root&&dir){
    if(result.ok){try{await root.removeEntry(name,{recursive:true})}catch(e){result.cleanupError=String(e)}}
    else{

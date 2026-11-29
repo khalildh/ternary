@@ -110,7 +110,7 @@ def test_worker_storage_libc_roundtrip(monkeypatch, tmp_path):
     monkeypatch.setenv("TERN_WASM_ASYNC", "asyncify")
     monkeypatch.setenv("TERN_WASM_HEAP_MB", "256")
     wasm.link(["tests/wasm_storage_smoke.c"], tmp_path / "storage.js", bits=32, env="web")
-    shutil.copy("scripts/webgpu_train/opfs.js", tmp_path / "opfs.js")
+    shutil.copy("crowd/static/storage_fs.js", tmp_path / "opfs.js")
     (tmp_path / "empty.js").write_text("")
     (tmp_path / "worker.js").write_text('''
 importScripts('storage.js','opfs.js');
