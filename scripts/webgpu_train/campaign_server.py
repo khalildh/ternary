@@ -96,6 +96,32 @@ class Campaign:
                 str(attempt / "request.json"), P.J.file_sha(attempt / "request.json")], cwd=SOURCE,
                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
+    def retry_verification(self, attempt):
+        """Keep one staged donation through a resource-guard interruption."""
+        if not (attempt / "verification-handoff.json").is_file():
+            return False
+        guard_path = attempt / "guard/execution.json"
+        if not guard_path.is_file(): return False
+        guard = read(guard_path)
+        if guard.get("stop_reason") not in ("memory_floor", "time_cap", "guard_observation_or_execution_error"):
+            return False
+        retries = len(list(attempt.glob("guard-retry-*")))
+        self.backend = None
+        if retries >= 3:
+            self.set_status("verification_interrupted", retained_update=True)
+            return True
+        self.set_status("waiting_for_verification_memory", retained_update=True)
+        # Leave headroom for the native verifier as well as the global 25% floor.
+        if P.J.free_memory_percent() < 45: return True
+        # An outcome written before a guard failure has not been accepted.
+        # Replay it again, keeping that uncommitted outcome with the failed guard.
+        if (attempt / "result.json").exists():
+            os.replace(attempt / "result.json", attempt / "guard/uncommitted-result.json")
+        os.replace(attempt / "guard", attempt / ("guard-retry-" + str(retries + 1)))
+        self.spawn(attempt)
+        self.set_status("verifying", retained_update=True)
+        return True
+
     def finish(self, attempt):
         self.backend = None
         request = read(attempt / "request.json")
@@ -178,6 +204,8 @@ class Campaign:
                     if not (attempt / "guard-pid.json").exists() and not (attempt / "guard").exists():
                         # Parent may have stopped between journaling and spawning.
                         self.spawn(attempt); self.stop.wait(1); continue
+                    if self.retry_verification(attempt):
+                        self.stop.wait(5); continue
                     self.finish(attempt); self.child = None; self.stop.wait(2); continue
                 if (attempt / "ready.json").exists():
                     ready = read(attempt / "ready.json")

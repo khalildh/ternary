@@ -36,7 +36,7 @@ def control(state, *, stop=False):
     attempt = state / "attempts" / active if active else None
     if stop:
         if attempt:
-            stop_owned(attempt / "worker-pid.json", "scripts.webgpu_train.campaign_round run", group=True)
+            stop_owned(attempt / "worker-pid.json", "scripts.webgpu_train.campaign_round", group=True)
             stop_owned(attempt / "guard-pid.json", "scripts.webgpu_train.campaign_round guard")
         stop_owned(state / "tunnel-pid.json", "cloudflared tunnel")
     return dict(campaign_id=journal["campaign_id"], round=journal["round"], verified=journal["verified"],

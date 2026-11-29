@@ -211,18 +211,51 @@ def run_round(request_path, expected_request):
     thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
     atomic(attempt / "ready.json", dict(port=request["port"], package_id=current["package_id"], steps=steps, seq=seq,
                                       job_sha256=co.contract["job_sha256"], expires_at=co.contract["expires_at"]))
+    handoff = None
     try:
         while not co.done and co.verification_failure is None and time.time() < co.contract["expires_at"]:
             if co.pending:
                 atomic(attempt / "phase.json", dict(phase="verifying"))
                 time.sleep(config["verification_grace_seconds"])
-                co.verify_staged()
+                handoff = dict(request_sha256=expected_request, package_id=current["package_id"],
+                               job_sha256=co.contract["job_sha256"], pending_sha256=co.pending_pin)
+                atomic(attempt / "verification-handoff.json", handoff)
+                atomic(attempt / "phase.json", dict(phase="verifying", handoff_sha256=P.digest(handoff)))
+                break
             else: time.sleep(0.5)
-        atomic(attempt / "result.json", dict(campaign_id=config["campaign_id"], request_sha256=expected_request,
+        if handoff is None: atomic(attempt / "result.json", dict(campaign_id=config["campaign_id"], request_sha256=expected_request,
             source_package_id=current["package_id"], completed=co.done, outcome=co.outcome,
             verification_failure=co.verification_failure, expired=not co.done and co.verification_failure is None))
     finally:
         server.shutdown(); server.server_close(); thread.join(timeout=5)
+
+    if handoff is not None:
+        # Drop the upload receiver's Python heap before native replay starts.
+        os.execv(sys.executable, [sys.executable, "-m", __spec__.name, "verify",
+                                 str(request_path), expected_request, "--handoff", P.digest(handoff)])
+
+
+def verify_handoff(request_path, expected_request, expected_handoff):
+    request_path = Path(request_path).resolve(); attempt = request_path.parent
+    pid_record(attempt / "worker-pid.json")
+    P._require(P.J.file_sha(request_path) == expected_request, "round request changed")
+    request = read(request_path); root = Path(request["campaign"])
+    config = check_config(root, request["campaign_id"])
+    handoff = read(attempt / "verification-handoff.json")
+    P._require(P.digest(handoff) == expected_handoff and handoff["request_sha256"] == expected_request and
+               handoff["package_id"] == request["package_id"], "verification handoff differs")
+    os.environ["TERN_AGENT_CAMPAIGN_JUDGE_CONFIG"] = str(root / "judge-config.json")
+    os.environ.update(TERN_GPU_RESIDENT="0", TERN_GPU_BATCH_MB="256", TERN_GPU_POOL_MB="32")
+    co = AgentCoordinator.resume_staged(attempt / "round", expected_job_sha256=handoff["job_sha256"],
+        expected_pending_sha256=handoff["pending_sha256"], expected_package_id=request["package_id"],
+        trainer=root / "native/hybrid_int_train", tool=root / "native/crowd_llm_tool",
+        evaluator=judge.evaluate, evaluator_path=inspect.getsourcefile(judge.evaluate),
+        evaluation_files={"judge_dependencies_sha256": root / "judge-dependencies.json",
+                          "judge_config_sha256": root / "judge-config.json", "heldout_sha256": root / "heldout"})
+    co.verify_staged()
+    atomic(attempt / "result.json", dict(campaign_id=config["campaign_id"], request_sha256=expected_request,
+        source_package_id=request["package_id"], completed=co.done, outcome=co.outcome,
+        verification_failure=co.verification_failure, expired=False))
 
 
 def main():
@@ -231,14 +264,15 @@ def main():
     for name in ("source", "curriculum", "heldout", "trainer", "tool", "web", "output", "curriculum_sha256", "heldout_sha256"):
         make.add_argument(name)
     make.add_argument("--browser-profile", choices=("desktop", "portable-paged"), default="desktop")
-    for mode in ("run", "guard"):
-        p = sub.add_parser(mode); p.add_argument("request"); p.add_argument("expected_request")
+    for mode in ("run", "guard", "verify"):
+        p = sub.add_parser(mode); p.add_argument("request"); p.add_argument("expected_request"); p.add_argument("--handoff")
     args = parser.parse_args()
     if args.command == "prepare":
         print(json.dumps(prepare(args.source, args.curriculum, args.heldout, args.trainer, args.tool, args.web, args.output,
             curriculum_sha256=args.curriculum_sha256, heldout_sha256=args.heldout_sha256,
             browser_profile=args.browser_profile), indent=2))
     elif args.command == "run": run_round(args.request, args.expected_request)
+    elif args.command == "verify": verify_handoff(args.request, args.expected_request, args.handoff)
     else:
         attempt = Path(args.request).resolve().parent
         pid_record(attempt / "guard-pid.json")
@@ -248,7 +282,12 @@ def main():
         sys.path.insert(0, str(SOURCE / "scripts"))
         from native_qualification_guard import run
         env = {**os.environ, "TERN_THREADS":"1", "TERN_GC_MAX_MB":"256", "TERN_GC_GROWTH":"2"}
-        result = run([sys.executable, "-m", __spec__.name, "run", args.request, args.expected_request], attempt / "guard",
+        command = [sys.executable, "-m", __spec__.name, "run", args.request, args.expected_request]
+        if (attempt / "verification-handoff.json").exists():
+            pin = read(attempt / "phase.json").get("handoff_sha256")
+            P._require(pin and P.SHA.fullmatch(pin), "missing verification handoff pin")
+            command = [sys.executable, "-m", __spec__.name, "verify", args.request, args.expected_request, "--handoff", pin]
+        result = run(command, attempt / "guard",
             seconds=config["ttl"] + 600, rss_mib=16384, environment=env,
             lease="user-authorized public M5c campaign; one bounded donation and serial native verification")
         sys.exit(result)

@@ -431,3 +431,21 @@ def test_upload_expansion_budget_excludes_fixed_assets(tmp_path, native_tools):
     assert reply.startswith("rejected:") and "budget" in reply
     assert not co.pending and not co.done
     assert not any(e["kind"] == "received" for e in co.events)
+
+
+def test_staged_verifier_reopens_pinned_disk_state(tmp_path, native_tools):
+    co = coordinator(tmp_path, native_tools, reject_fixture, verification_schedule="staged")
+    assert "staged (unverified)" in run_worker(co, tmp_path)
+    kwargs = dict(expected_job_sha256=co.contract["job_sha256"], expected_pending_sha256=co.pending_pin,
+                  expected_package_id=co.package_id, trainer=co.trainer, tool=co.tool,
+                  evaluator=co.evaluator, evaluator_path=co.evaluator_path, evaluation_files=co.evaluation_files)
+    with pytest.raises(ValueError, match="handoff pin changed"):
+        AgentCoordinator.resume_staged(co.dir, **{**kwargs, "expected_pending_sha256":"0"*64})
+    # Simulate artifacts left by an interrupted replay/evaluation.
+    (co.dir / "candidate").mkdir(); (co.dir / "campaign-judge-base").mkdir()
+    resumed = AgentCoordinator.resume_staged(co.dir, **kwargs)
+    assert not (co.dir / "candidate").exists() and not (co.dir / "campaign-judge-base").exists()
+    assert resumed.pending and not resumed.done
+    assert resumed.verify_staged() == "accepted (verified; rolled back)"
+    assert resumed.outcome["native_replay_verified"] and not resumed.outcome["promoted"]
+    assert (resumed.dir / "accepted-upload.bundle.gz").read_bytes() == (co.dir / "staged-upload.bundle.gz").read_bytes()

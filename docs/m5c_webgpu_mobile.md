@@ -735,3 +735,42 @@ staging took 19.142 seconds; the intended network benefit is fewer transferred
 bytes, not faster localhost staging. See
 [the evidence](verification/m5c_download_progress_20261129.json). Physical-phone
 completion remains pending.
+
+## Public HTTPS donation and verifier handoff
+
+The portable campaign completed an 18-update Chrome donation through a public
+HTTPS tunnel: 2,304 tokens, 9,720 GPU products, 284.684 seconds in the training
+worker and a 144,439,597-byte staged upload. Total browser qualification time was
+509.232 seconds. Its original coordinator hit the shared Mac's 25% free-memory
+floor during native verification and did not promote the update.
+
+A separate replay of that exact job, with GPU residency disabled and 256 MiB batch /
+32 MiB pool limits, reproduced the browser's complete 435-file update digest:
+`fc5f1dd3f262f8f4d2c629774a1540193f001ef8b4b7b410a09bed2c36f0f6eb`.
+The guarded replay completed with 28% minimum free memory and about 2,657 MiB
+peak process-tree RSS. This establishes update equality, not held-out improvement.
+
+The campaign now writes a pinned staged-verification handoff, closes its HTTP
+receiver, and replaces that process before native replay. The new process rechecks
+the package, job, pending receipt, mutable update, native executables and evaluator
+pins. Replay and the held-out gate are still mandatory. The smaller GPU limits
+apply to native replay and evaluation, without changing signed training options.
+
+If a resource guard interrupts verification, the controller retains that one
+staged donation, waits for 45% free memory, and retries up to three times. An
+outcome written before a failed guard is kept with the failed guard log and must
+be replayed again; it cannot authorize promotion. Further interruption stops
+advancement while retaining the donation. No unverified update advances the
+checkpoint. The full WebKit campaign qualification passed: 18 updates / 2,304 tokens /
+9,720 GPU products, a 149,720,216-byte HTTPS upload, and exact native replay of all
+435 files. The held-out masked-loss gate approved promotion with no regressed
+families. The durable guard finished normally with a 25% minimum free-memory
+reading. This is teacher-forced loss evidence, not generated tool-chain accuracy.
+
+WebKit process peak was about 2,342 MiB. The physical iPhone subsequently
+completed a training update and validation but still interrupted near saving; a
+second resumed attempt interrupted late in validation. Its full saved result
+remains unverified. Browser memory reduction is still required before claiming
+mobile readiness.
+
+[Evidence](verification/m5c_mobile_https_handoff_20261129.json).

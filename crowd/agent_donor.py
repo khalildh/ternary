@@ -10,6 +10,7 @@ import gzip
 import importlib
 import inspect
 import json
+import re
 import secrets
 import shutil
 import threading
@@ -115,6 +116,62 @@ class AgentCoordinator:
         self.data_bundle = J.bundle(self.data)
         (self.jobs / (self.job_id + ".bundle")).write_bytes(self.data_bundle)
         self._event("ready", package_id=self.package_id, job_sha256=self.contract["job_sha256"])
+
+    @classmethod
+    def resume_staged(cls, directory, *, expected_job_sha256, expected_pending_sha256,
+                      expected_package_id, trainer, tool, evaluator, evaluator_path, evaluation_files):
+        """Reopen one operator-pinned handoff in a fresh process, without unpacking it again.
+
+        The caller supplies pins recorded by the original trusted coordinator.
+        No HTTP endpoint may select those pins or invoke this entry point.
+        Native replay, mutable-file validation and the external judge remain mandatory.
+        """
+        self = cls.__new__(cls)
+        self.dir = Path(directory)
+        self.contract = json.loads((self.dir / "job.json").read_text())
+        self.job_id = self.contract["job_id"]
+        P._require(re.fullmatch(r"protected-[0-9a-f]{24}", self.job_id), "invalid staged job directory")
+        self.saved, self.current = self.dir / "saved", self.dir / "current"
+        self.data = self.dir / "jobs" / self.job_id
+        self.manifest = P.validate_job(self.contract, self.saved, self.data, opted_in=True,
+            expected_job_sha256=expected_job_sha256, current_package_id=expected_package_id)
+        P._require(self.contract.get("verification_schedule") == "staged", "job is not staged")
+        self.trainer, self.tool = Path(trainer), Path(tool)
+        pins = self.manifest["evaluation_pins"]
+        P._require(J.file_sha(self.trainer) == self.manifest["replay_pins"]["trainer_sha256"] and
+                   J.file_sha(self.tool) == self.manifest["replay_pins"]["tool_sha256"], "native executable pins differ")
+        self.evaluator, self.evaluator_path = evaluator, Path(evaluator_path)
+        source = inspect.getsourcefile(evaluator)
+        P._require(source and Path(source).resolve() == self.evaluator_path.resolve() and
+                   J.file_sha(self.evaluator_path) == pins["judge_sha256"] and
+                   P.digest(dict(module=evaluator.__module__, qualname=evaluator.__qualname__)) ==
+                   pins["judge_entrypoint_sha256"], "staged evaluator differs")
+        self.evaluation_files = {k: Path(p) for k, p in evaluation_files.items()}
+        P._require({"judge_dependencies_sha256", "judge_config_sha256", "heldout_sha256"} <=
+                   self.evaluation_files.keys(), "external evaluation inputs missing")
+        self._check_evaluation_files(pins)
+        P._require(P.SHA.fullmatch(expected_pending_sha256), "invalid staged handoff pin")
+        self.pending_pin = expected_pending_sha256
+        pending = self.dir / "pending.json"
+        P._require(pending.stat().st_size <= 1 << 20 and
+                   P.digest(json.loads(pending.read_text())) == self.pending_pin, "staged handoff pin changed")
+        self.verification_schedule, self.package_id = "staged", expected_package_id
+        self.pending, self.busy, self.done = True, False, False
+        self.verification_failure, self.outcome = None, None
+        self.lock = threading.RLock()
+        self.max_expanded_upload = sum(e["size"] for e in self.manifest["files"].values()
+                                      if e["role"] in ("learned", "optimizer")) + (8 << 20)
+        self.a = SimpleNamespace(max_upload=min(512 << 20, self.max_expanded_upload + (1 << 20)))
+        events = self.dir / "agent-events.jsonl"
+        P._require(events.stat().st_size <= 16 << 20, "staged event log exceeds budget")
+        self.events = [json.loads(line) for line in events.read_text().splitlines()]
+        # A killed verifier may have left an incomplete candidate or judge logs.
+        # They have no authority; only the guarded outcome can advance the journal.
+        P.restore(self.saved, self.current, expected_id=expected_package_id)
+        for name in ("candidate", "campaign-judge-base", "campaign-judge-candidate"):
+            path = self.dir / name
+            if path.exists(): shutil.rmtree(path)
+        return self
 
     def _check_evaluation_files(self, pins):
         for key, path in self.evaluation_files.items():

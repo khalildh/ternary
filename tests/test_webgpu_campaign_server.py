@@ -67,3 +67,32 @@ def test_campaign_link_selects_the_pinned_browser_profile(profile):
     finally:
         server.shutdown(); server.server_close(); thread.join(timeout=3)
     assert "storage=1" not in training_url({}, "b" * 64)
+
+
+def test_resource_interruption_retains_one_staged_update_and_retries(monkeypatch, tmp_path):
+    campaign = Campaign.__new__(Campaign)
+    campaign.backend = 1234
+    states, spawned = [], []
+    campaign.set_status = lambda phase, **fields: states.append((phase, fields))
+    campaign.spawn = lambda path: spawned.append(path)
+    attempt = tmp_path / "attempt"; attempt.mkdir(); (attempt / "guard").mkdir()
+    atomic(attempt / "verification-handoff.json", {"pin":"fixture"})
+    atomic(attempt / "guard/execution.json", {"stop_reason":"memory_floor"})
+    payload = attempt / "staged-upload.fixture"; payload.write_bytes(b"retain this donation")
+    monkeypatch.setattr(P.J, "free_memory_percent", lambda: 44)
+    assert campaign.retry_verification(attempt)
+    assert not spawned and payload.read_bytes() == b"retain this donation"
+    assert states[-1][0] == "waiting_for_verification_memory"
+    atomic(attempt / "result.json", {"completed": True, "unguarded": True})
+    monkeypatch.setattr(P.J, "free_memory_percent", lambda: 45)
+    assert campaign.retry_verification(attempt)
+    assert spawned == [attempt] and (attempt / "guard-retry-1/execution.json").exists()
+    assert not (attempt / "result.json").exists()
+    assert read(attempt / "guard-retry-1/uncommitted-result.json")["unguarded"]
+    for n in (2,3): (attempt / f"guard-retry-{n}").mkdir()
+    (attempt / "guard").mkdir(); atomic(attempt / "guard/execution.json", {"stop_reason":"memory_floor"})
+    assert campaign.retry_verification(attempt)
+    assert len(spawned) == 1 and states[-1][0] == "verification_interrupted"
+    assert payload.exists()
+    atomic(attempt / "guard/execution.json", {"stop_reason":None})
+    assert not campaign.retry_verification(attempt)
