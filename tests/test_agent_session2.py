@@ -161,7 +161,8 @@ def test_session_job_preserves_abi_and_requires_autoregressive_tapes(inputs, tmp
                           current_package_id=manifest["package_id"], now=1) == manifest
 
 
-def test_browser_verifies_training_view_and_rejects_stale_or_missing_metadata(inputs, tmp_path):
+@pytest.mark.parametrize("storage", [False, True])
+def test_browser_verifies_training_view_and_rejects_stale_or_missing_metadata(inputs, tmp_path, storage):
     node = shutil.which("node")
     if not node:
         pytest.skip("Node unavailable")
@@ -171,7 +172,8 @@ def test_browser_verifies_training_view_and_rejects_stale_or_missing_metadata(in
 const fs=require('fs'),path=require('path'),A=require('./crowd/static/agent_package.js');
 (async()=>{
   const root=process.argv[1],m=JSON.parse(fs.readFileSync(path.join(root,'agent-package.json')));
-  const assets=new Map(Object.keys(m.files).map(n=>[n,new Uint8Array(fs.readFileSync(path.join(root,n)))]));
+  const stored=process.argv[2]==='blob',source=b=>stored?new Blob([b]):b;
+  const assets=new Map(Object.keys(m.files).map(n=>[n,source(new Uint8Array(fs.readFileSync(path.join(root,n))))]));
   await A.checkPackage(m,assets,m.package_id);
   const names=A.trainingFiles(m),view=new Map(names.map(n=>[n,assets.get(n)]));
   await A.checkPackage(m,view,m.package_id,{forTraining:true});
@@ -181,15 +183,15 @@ const fs=require('fs'),path=require('path'),A=require('./crowd/static/agent_pack
   const legacy=structuredClone(m);legacy.format='tern-agent-package-v1';legacy.training_state_abi='integer-hybrid-full-v1';
   delete legacy.package_id;legacy.package_id=await A.digest(legacy);
   try {await A.checkPackage(legacy,assets,legacy.package_id);} catch(e) {rejected++;}
-  const changed=structuredClone(m),bad=new Map(view),tools=JSON.parse(new TextDecoder().decode(bad.get('tools.json')));
-  tools.native_runtime.bundle_dir='missing_old_runtime';bad.set('tools.json',new TextEncoder().encode(JSON.stringify(tools)));
+  const changed=structuredClone(m),bad=new Map(view),tools=JSON.parse(fs.readFileSync(path.join(root,'tools.json'),'utf8'));
+  tools.native_runtime.bundle_dir='missing_old_runtime';bad.set('tools.json',source(new TextEncoder().encode(JSON.stringify(tools))));
   changed.files['tools.json']={...(await A.files(new Map([['tools.json',bad.get('tools.json')]])))['tools.json'],role:'protected'};
   delete changed.package_id;changed.package_id=await A.digest(changed);
   try {await A.checkPackage(changed,bad,changed.package_id,{forTraining:true});} catch(e) {rejected++;}
   console.log(JSON.stringify({full:assets.size,view:view.size,rejected}));
 })().catch(e=>{console.error(e.stack);process.exitCode=1});
 """
-    result = subprocess.run([node, "-e", script, str(target)], cwd=P.J.ROOT, capture_output=True,
+    result = subprocess.run([node, "-e", script, str(target), "blob" if storage else "memory"], cwd=P.J.ROOT, capture_output=True,
                             text=True, timeout=30)
     assert result.returncode == 0, result.stderr
     receipt = json.loads(result.stdout)

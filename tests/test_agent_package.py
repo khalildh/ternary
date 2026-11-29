@@ -625,7 +625,8 @@ const io={say:()=>{},prepare:async()=>{prepared++;},rmrf:async()=>{touched++;thr
 
 
 @pytest.mark.parametrize("schedule", [None, "staged"])
-def test_browser_contract_matches_python_and_rejects_unconsented_tamper(package, job, tmp_path, schedule):
+@pytest.mark.parametrize("storage", [False, True])
+def test_browser_contract_matches_python_and_rejects_unconsented_tamper(package, job, tmp_path, schedule, storage):
     """Run browser-compatible JS in Node; this is explicitly not a browser GPU run."""
     node = shutil.which("node")
     if not node:
@@ -643,7 +644,7 @@ def test_browser_contract_matches_python_and_rejects_unconsented_tamper(package,
     u, _ = update(tmp_path, p, j)
     def encoded(directory):
         return {n: base64.b64encode((directory / n).read_bytes()).decode() for n in A._files(directory)}
-    payload = dict(m=m, job=j, assets=encoded(p), data=encoded(d), update=encoded(u),
+    payload = dict(m=m, job=j, assets=encoded(p), data=encoded(d), update=encoded(u), storage=storage,
                    unicode={"/": "slash / vocabulary", "😀": 1, "\ue000": [2], "10": 10, "2": 2,
                             "__proto__": {"literal": "must remain in the canonical digest"}})
     script = r"""
@@ -653,7 +654,8 @@ process.stdin.on('data', b => input += b);
 process.stdin.on('end', async () => {
   try {
     const x = JSON.parse(input);
-    const map = o => new Map(Object.entries(o).map(([n,b]) => [n, new Uint8Array(Buffer.from(b,'base64'))]));
+    const source = b => x.storage ? new Blob([b]) : b;
+    const map = o => new Map(Object.entries(o).map(([n,b]) => [n, source(new Uint8Array(Buffer.from(b,'base64')))]));
     const assets=map(x.assets), data=map(x.data), update=map(x.update);
     const options={optedIn:true,expectedJobSha256:x.job.job_sha256,currentPackageId:x.m.package_id,now:5};
     const checked=await A.validateJob(x.job,x.m,assets,data,options);
@@ -673,7 +675,8 @@ process.stdin.on('end', async () => {
     try {await A.validateJob(invalid,x.m,assets,data,{...options,expectedJobSha256:invalid.job_sha256});}
     catch(e) {rejected++;}
     try {await A.validateJob(x.job,x.m,assets,data,{...options,optedIn:false});} catch(e) {rejected++;}
-    data.get('train.bin')[0] ^= 1;
+    const corrupt = new Uint8Array(Buffer.from(x.data['train.bin'],'base64')); corrupt[0] ^= 1;
+    data.set('train.bin',source(corrupt));
     try {await A.validateJob(x.job,x.m,assets,data,options);} catch(e) {rejected++;}
     update.set('act.json',new Uint8Array([1]));
     try {await A.validateUpdate(x.job,assets,update);} catch(e) {rejected++;}

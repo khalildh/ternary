@@ -506,3 +506,42 @@ Safari was playing video and was left undisturbed. Physical-phone completion is
 still required, followed by mobile donation/replay/promotion qualification before
 repinning the public volunteer campaign. Numerical training does not execute
 the protected compiled actor/skill circuits inside its forward pass.
+
+## Storage-backed package validation (2026-11-29)
+
+The volunteer worker still needs storage integration beyond the paged numerical
+trainer. Its package validator now accepts immutable `Blob`/`File` snapshots as
+well as the original `Uint8Array` values. Package inventories, consent, job and
+dataset hashes, Session2 actor/skill declarations, mutable allowlists and update
+tensor formats retain their existing checks. Hashes are recomputed from file
+bytes, not trusted from cached metadata.
+
+`crowd/static/byte_sources.js` hashes stored files in 4 MiB slices and limits
+metadata reads to 16 MiB. Numpy format checks read only a bounded header (64 KiB
+maximum) and validate its declared payload against the full file size. The
+streaming SHA-256 implementation is the vendored MIT-licensed
+[hash-wasm 4.12.0](https://github.com/Daninet/hash-wasm), with npm tarball integrity,
+file hashes and license retained under `crowd/static/vendor/hash-wasm/`. Donors
+load it from the coordinator's origin; no third-party request is made. Static
+route allowlists and transfer packaging include the required scripts.
+
+Validation against the real M5c training view checks **455 files / 1,067,649,311
+bytes**, plus the 435-file saved update. Its update digest matches an independent
+Python calculation. The Node run uses disk-backed Blob snapshots, prohibits
+whole-file reads, has a largest read of 4 MiB and a sampled RSS peak of 253,152,024
+bytes. This is validator evidence, not a browser training result. A real Chrome
+Worker/OPFS check also hashes a file across multiple chunk boundaries while
+whole-file reads are prohibited. The existing contract and Session2 tamper tests
+run against both memory and Blob inputs; 97 focused tests pass.
+
+Reproduce with:
+
+```sh
+node scripts/webgpu_train/validate_storage_package.js PACKAGE UPDATE_DIRECTORY
+node scripts/webgpu_train/test_storage_validation_browser.js
+```
+
+See [the validation receipt](verification/m5c_storage_validation_20261129.json).
+The volunteer job loop, streaming transfer/delta operations and trainer handoff
+still need to use storage-backed files before mobile donation is qualified.
+The public phone numerical test remains pinned to PR467 during this work.

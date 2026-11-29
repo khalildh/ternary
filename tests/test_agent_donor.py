@@ -96,8 +96,10 @@ def run_worker(co, tmp_path):
         assert "explicit compute donation consent" in denied and "unconsented" not in co.assigned
         page = urllib.request.urlopen(url + "/train-agent").read().decode()
         assert 'id="agent-consent" type="checkbox"' in page and "checked)" in page
-        with urllib.request.urlopen(url + "/static/agent_package.js") as response:
-            assert response.headers["Cross-Origin-Embedder-Policy"] == "require-corp"
+        for script in ("agent_package.js", "byte_sources.js", "vendor/hash-wasm/sha256.umd.min.js"):
+            with urllib.request.urlopen(url + "/static/" + script) as response:
+                assert response.headers["Cross-Origin-Embedder-Policy"] == "require-corp"
+                assert response.headers["Content-Type"].startswith("text/javascript")
         result = subprocess.run([node, str(P.J.ROOT / "crowd/llm_node_worker.js"), url, "same-host-native",
                                  str(co.trainer), str(tmp_path / "worker"), "--jobs", "1", "--agent-opt-in"],
                                 capture_output=True, text=True, timeout=45,
