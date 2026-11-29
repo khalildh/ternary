@@ -19,6 +19,36 @@ const root = path.resolve(__dirname, '..');
   assert.equal(messages[1].text,'Backward pass — layer 9 of 12');
   assert.equal(messages[2].text,'Applying weight updates — 11.C');
   assert.equal(messages[3].step,10);
+  messages.length = 0;
+  let now = 0;
+  context.Date = {now:()=>now};
+  vm.runInContext('var track = pagedStepProgress(18)',context);
+  const line = text => vm.runInContext(`track(${JSON.stringify(text)})`,context);
+  line('paged forward layer 1/12');
+  assert.equal(messages.at(-1).type,'training-active');
+  for (let step=1; step<=18; step++) {
+    line('paged backward layer 12/12');
+    line('paged update matrix 11.C');
+    line('paged update matrix grp');
+    assert.equal(messages.filter(m=>m.type==='step-progress').length,step-1);
+    now += 15000;
+    if (step === 10 || step === 18) line(`step ${step} | train 3.862 | 22s | 15 tok/s`);
+    line('paged forward layer 1/12');
+    const updates = messages.filter(m=>m.type==='step-progress');
+    assert.equal(updates.length,step);
+    assert.equal(updates.at(-1).step,step);
+    assert.equal(updates.at(-1).remainingMs,step===1?null:(18-step)*15000);
+  }
+  line('paged forward layer 1/12');
+  line('val 18 | tokens 2304 | 2.04 | 300s');
+  assert.equal(messages.filter(m=>m.type==='step-progress').length,18);
+  if (process.env.DONOR_TRAINING_LOG) {
+    messages.length = 0;
+    vm.runInContext('track = pagedStepProgress(18)',context);
+    for (const text of JSON.parse(fs.readFileSync(process.env.DONOR_TRAINING_LOG,'utf8')).out.split('\n')) line(text);
+    assert.deepEqual(messages.filter(m=>m.type==='step-progress').map(m=>m.step),
+      Array.from({length:18},(_,i)=>i+1));
+  }
 
   const server = http.createServer((req,res) => {
     const url = new URL(req.url,'http://localhost');
@@ -85,6 +115,12 @@ const root = path.resolve(__dirname, '..');
     await page.locator('#start').click();
     assert.equal(await page.locator('#clear-files').isDisabled(),true);
     await page.evaluate(()=>testWorker.onmessage({data:{type:'job',steps:18,text:'job protected: training 18 steps'}}));
+    await page.evaluate(()=>testWorker.onmessage({data:{type:'training-active',step:1,validating:false}}));
+    assert.match(await page.locator('#training-detail').innerText(),/Step 1 is running/);
+    await page.evaluate(()=>testWorker.onmessage({data:{type:'step-progress',step:2,total:18,remainingMs:240000}}));
+    assert.match(await page.locator('#training-detail').innerText(),/2 of 18 steps complete/);
+    await page.waitForFunction(()=>document.getElementById('training-estimate').textContent.includes('left for training steps'));
+    assert.doesNotMatch(await page.locator('#training-detail').innerText(),/Last reported loss/);
     await page.evaluate(()=>testWorker.onmessage({data:{type:'progress',kind:'step',step:10,loss:3.862,text:'step 10 | train 3.862 | 22s | 15 tok/s'}}));
     assert.match(await page.locator('#state').innerText(),/Training — step 11 of 18/);
     assert.match(await page.locator('#training-detail').innerText(),/10 of 18 steps complete \(56%\).*3.862/);

@@ -66,6 +66,7 @@ a { color: var(--accent); }
     <div id="training-detail" aria-live="polite"></div>
     <div id="training-phase" class="sub" style="margin:4px 0"></div>
     <small id="training-time"></small>
+    <div id="training-estimate" class="sub" style="margin:4px 0"></div>
   </div>
 
   <div class="tiles">
@@ -93,6 +94,7 @@ const $ = id => document.getElementById(id);
 let worker = null, jobs = 0, verified = 0, steps = 16, up = 0;
 let active = false, cleaning = false, terminal = false, stopping = false, scans = 0;
 let jobStarted = 0, stepStarted = 0, completed = 0, training = false;
+let lastLoss = null, remainingMs = null, estimateAt = 0;
 const duration = ms => {const s = Math.floor(ms / 1000); return `${Math.floor(s / 60)}m ${s % 60}s`};
 const storageSize = bytes => bytes < 1048576 ? `${(bytes / 1024).toFixed(1)} KiB` :
   bytes < 1073741824 ? `${(bytes / 1048576).toFixed(1)} MiB` : `${(bytes / 1073741824).toFixed(2)} GiB`;
@@ -136,7 +138,22 @@ refreshStorage();
 setInterval(() => {
   if (training) $("training-time").textContent = `${duration(Date.now() - jobStarted)} elapsed` +
     (completed < steps ? ` · Current step: ${duration(Date.now() - stepStarted)}` : ' · Finishing validation and checkpoint');
+  if (training && remainingMs !== null && completed < steps) {
+    const left = remainingMs - (Date.now() - estimateAt);
+    $("training-estimate").textContent = left > 0 ?
+      `About ${duration(Math.ceil(left / 1000) * 1000)} left for training steps; validation and upload follow.` :
+      'This step is taking longer than estimated; the estimate updates when it finishes.';
+  }
 }, 1000);
+function showSteps(step) {
+  if (step !== completed) stepStarted = Date.now();
+  completed = step;
+  $("bar").value = Math.min(1, step / steps);
+  $("state").textContent = step < steps ? `Training — step ${step + 1} of ${steps}` : 'Training steps complete';
+  $("training-detail").textContent = `${step} of ${steps} steps complete (${Math.min(100, step / steps * 100).toFixed(0)}%)` +
+    (lastLoss ? ` · Last reported loss ${lastLoss.loss.toFixed(3)} (step ${lastLoss.step})` : ' · Loss is reported every 10 steps and at the final step');
+  if (step >= steps) $("training-estimate").textContent = 'Training steps complete; validation, checkpoint checks and upload still follow.';
+}
 try { $("name").value = localStorage.getItem("crowd-name") || ""; } catch (e) {}
 const log = (text, cls) => {
   const d = document.createElement("div");
@@ -155,6 +172,7 @@ $("start").onclick = () => {
   active = true; terminal = false; stopping = false; training = false; controls();
   window.workerStopped = false;
   $("training-detail").textContent = ''; $("training-phase").textContent = ''; $("training-time").textContent = '';
+  $("training-estimate").textContent = '';
   worker = worker || new Worker("/static/llm_worker.js");   // (one: its program and GPU device stay)
   worker.onmessage = e => {
     const m = e.data;
@@ -164,18 +182,31 @@ $("start").onclick = () => {
     if (m.type === "job") { $("state").textContent = m.text; $("bar").value = 0; log(m.text);
       const s = /training (\d+) steps/.exec(m.text); steps = m.steps || (s ? Number(s[1]) : steps);
       completed = 0; jobStarted = stepStarted = Date.now(); training = true;
+      lastLoss = null; remainingMs = null; estimateAt = 0;
       $("training-detail").textContent = `0 of ${steps} steps complete · Preparing step 1`;
+      $("training-estimate").textContent = 'Preparing the trainer. A time estimate will appear after two completed steps.';
       $("loss").textContent = '–';
       refreshStorage();
     }
     if (m.type === "phase") $("training-phase").textContent = m.text;
+    if (m.type === "training-active") {
+      if (!m.validating) {
+        $("state").textContent = `Training — step ${m.step} of ${steps}`;
+        if (!completed) {
+          $("training-detail").textContent = `0 of ${steps} steps complete · Step 1 is running`;
+          $("training-estimate").textContent = 'Measuring training speed; time estimate available after two completed steps.';
+        }
+      } else $("state").textContent = 'Training steps complete — validating';
+    }
+    if (m.type === "step-progress") {
+      remainingMs = Number.isFinite(m.remainingMs) ? m.remainingMs : null; estimateAt = Date.now();
+      showSteps(m.step);
+      log(`Training step ${m.step} of ${steps} complete`);
+    }
     if (m.type === "progress") {
       if (m.kind === "step") {
-        completed = m.step; stepStarted = Date.now();
-        $("bar").value = Math.min(1, m.step / steps); $("loss").textContent = `${m.step} / ${m.loss.toFixed(3)}`;
-        const text = `${m.step} of ${steps} steps complete (${Math.min(100, m.step / steps * 100).toFixed(0)}%) · Training loss ${m.loss.toFixed(3)}`;
-        $("state").textContent = m.step < steps ? `Training — step ${m.step + 1} of ${steps}` : 'Training steps complete';
-        $("training-detail").textContent = text;
+        lastLoss = {step:m.step, loss:m.loss}; showSteps(m.step);
+        $("loss").textContent = `${m.step} / ${m.loss.toFixed(3)}`;
         $("training-phase").textContent = m.step < steps ? `Starting step ${m.step + 1}` : 'Finishing validation and saving checkpoint…';
         const tps = /\| (\d+) tok\/s/.exec(m.text); if (tps) $("tps").textContent = tps[1];
         log(m.text);
@@ -184,6 +215,7 @@ $("start").onclick = () => {
     }
     if (m.type === "result") {
       training = false;
+      $("training-estimate").textContent = 'Training and upload finished.';
       jobs++;
       if (/^accepted \(verified(?:; (?:promoted|rolled back))?\)$/.test(m.reply.trim())) verified++;
       $("jobs").textContent = jobs;

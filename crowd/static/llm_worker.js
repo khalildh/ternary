@@ -35,9 +35,10 @@ function runTrainer(msg, transfer) {
   return new Promise(resolve => {
     const w = new Worker("/static/llm_trainer.js");
     const lines = [];
+    const track = pagedStepProgress(msg.storage && !msg.probe ? msg.job?.steps : 0);
     w.onmessage = e => {
       const m = e.data;
-      if (m.type === "line") { lines.push(m.text); progress(m.text); return; }
+      if (m.type === "line") { lines.push(m.text); track(m.text); progress(m.text); return; }
       if (m.type === "memory") { say("memory", m); return; }
       w.terminate();          // (its heap and its GPU device go at once)
       resolve(m);
@@ -48,6 +49,33 @@ function runTrainer(msg, transfer) {
     };
     w.postMessage(msg, transfer);
   });
+}
+
+// Paged batch=1 jobs log every layer/update, but loss only every ten steps.
+// The next forward pass proves the preceding update cycle has finished.
+// Never count a matrix's start as a completed update, or validation as a step.
+function pagedStepProgress(total) {
+  let completed = 0, updating = false, firstCompletedAt = null;
+  return text => {
+    if (!Number.isSafeInteger(total) || total <= 0) return;
+    const report = /^(step) (\d+) \| train /.exec(text);
+    let next = completed;
+    if (report) {next = Number(report[2]); updating = false}
+    else if (/^paged update matrix /.test(text)) {updating = true; return}
+    else if (/^paged forward layer 1\//.test(text)) {
+      if (updating) {next++; updating = false}
+      say('training-active', {step:Math.min(total, next + 1), validating:next >= total});
+    } else return;
+    if (next <= completed || next > total) return;
+    const now = Date.now();
+    // Only use a consecutive sample beginning at step 1. Older/nonpaged logs
+    // that jump straight to step 10 must not imply nine observed intervals.
+    if (next === 1) firstCompletedAt = now;
+    const remainingMs = next === total ? 0 : firstCompletedAt !== null && next > 1 ?
+      (now - firstCompletedAt) / (next - 1) * (total - next) : null;
+    completed = next;
+    say('step-progress', {step:completed, total, remainingMs});
+  };
 }
 
 async function setup(threads, want, profile = null) {
@@ -99,6 +127,9 @@ function progress(t) {
   if (layer) say('phase', {text:`${layer[1] === 'forward' ? 'Forward pass' : 'Backward pass'} — layer ${layer[2]} of ${layer[3]}`});
   const update = /^paged update matrix (.+)$/.exec(t);
   if (update) say('phase', {text:`Applying weight updates — ${update[1]}`});
+  const loading = /^loading parameters (.+)$/.exec(t);
+  if (loading) say('phase', {text:`Loading model parameters — ${loading[1]}`});
+  if (/^allocating (training context|backward buffers)$/.test(t)) say('phase', {text:t});
 }
 
 // the job's files in memory: path -> bytes (llm_core.js's io over it)
