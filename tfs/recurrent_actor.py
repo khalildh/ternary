@@ -2,8 +2,9 @@
 
 Compilation may inspect decoder parameters/tables. The exported graph contains
 no decoder object or callbacks and loads without the source checkpoint/circuits.
-Six microticks execute one token: begin, blocks 0..3, finish. A shared block's
-weights and cache bank are selected by one-hot outputs of a ReGLU phase net.
+Six microticks execute one token: begin, blocks 0..3, finish. The ReGLU phase
+net selects the cache bank and, by default, the layer parameter bank. Optional
+shared_layer uses one fixed attention/FFN bank for all four iterations.
 """
 from pathlib import Path
 import subprocess
@@ -17,10 +18,16 @@ from .compiled_clock import Ports, SIGNALS
 from .tensor_recurrence import Graph
 
 
-def compile_graph(cfg,params,actors,skill,clock,phase_directory,mode='inline',toy_only=True):
+def compile_graph(cfg,params,actors,skill,clock,phase_directory,mode='inline',toy_only=True,shared_layer=None):
     """toy_only=False lifts the d128 / L4 / V85 shape check, for measuring how the circuit grows
     (scripts/research_reglu_scaling/, docs/reglu_scaling.md): the actor rules still name the toy's token ids, so a
-    graph of another shape is a sizing artifact, not a trained or tested system."""
+    graph of another shape is a sizing artifact, not a trained or tested system.
+
+    shared_layer selects one checkpoint block as a reusable attention + FFN
+    transition. Its weights, scales and gains are stored once; iteration-specific
+    K/V banks, actor registers and the mid-pass skill boundary remain unchanged.
+    This is an architecture conversion, not training a shared-weight policy.
+    """
     if mode not in ('inline','token','zero'):raise ValueError('mode')
     if toy_only and (cfg.NL!=4 or cfg.V!=D.V or cfg.D!=D.WIDTH):raise ValueError('bounded four-block actor toy only')
     if skill.projection.shape[1]!=cfg.D:raise ValueError('skill projection width differs from the model')
@@ -28,6 +35,8 @@ def compile_graph(cfg,params,actors,skill,clock,phase_directory,mode='inline',to
         raise ValueError('gated/grouped/alternate blocks are not supported')
     if skill.inline_stage!='publish':raise ValueError('publish-stage toy required')
     N,V,L,W=clock.capacity,cfg.V,cfg.NL,cfg.D
+    if shared_layer is not None and (type(shared_layer) is not int or not 0<=shared_layer<L):
+        raise ValueError('shared_layer must name an existing block')
     result_port=region.NumericCircuit(Path(phase_directory)/'result',2)
     phase=Ports(phase_directory,2,
         {k:[k] for k in ('phase','active','address','local','token','fault')},
@@ -103,6 +112,7 @@ def compile_graph(cfg,params,actors,skill,clock,phase_directory,mode='inline',to
     reference=HD.Decoder(cfg,params,tmax=N)
     if reference.gate or reference.gtab is not None:raise ValueError('special head gates/RoPE not supported')
     def selected(items):
+        if shared_layer is not None:return c(items[shared_layer])
         shape=items[0].shape
         return reshape(op('matmul',ph['layer'],c(np.stack(items).reshape(L,-1))),*shape)
     weight={k:selected([reference.W8[f'{i}.{k}'] for i in range(L)]) for k in ('qkv','o','xy','C')}
@@ -165,6 +175,9 @@ def compile_graph(cfg,params,actors,skill,clock,phase_directory,mode='inline',to
     g.observers={**ph,'block_residual':block,'probabilities':probs,'mask':ctx['k'],'skill':skillvec}
     g.meta=dict(capacity=N,vocabulary=V,width=W,layers=L,heads=cfg.H,mode=mode,ticks_per_token=L+2,
         inline_stage=skill.inline_stage,format='integer-tensor-recurrence-v1')
+    if shared_layer is not None:
+        g.meta.update(shared_layer=shared_layer,transition_parameter_banks=1,
+            cache_banks=L,transition='shared-attention-triadic')
     assert set(g.initial)==set(g.outputs)
     return g
 
