@@ -103,3 +103,14 @@ Research informing this design: [Huginn](https://arxiv.org/abs/2502.05171),
 [Retrofitted Recurrence](https://arxiv.org/abs/2511.07384), and
 [LoopRes](https://github.com/NUS-HPC-AI-Lab/LoopRes). These motivate hypotheses;
 their results do not establish that this integer actor architecture will improve.
+
+## Continuation
+
+The seed-zero recurrent checkpoint scored 350/448 complete hybrid chains on
+ordinary programs with adaptive depth. A further 4,000-update continuation uses
+`--initial build/recurrent-actor-full-s0/model.npz`, retaining the final
+{1,2,4} depth curriculum throughout. Only this model is trained further. The
+first run did not save optimizer state, so this continuation restores its
+weights but initializes a fresh optimizer and learning-rate schedule. New
+500-update snapshots also save integer optimizer state and data-generator state.
+The original checkpoint is preserved. Continued held-out results are pending.
