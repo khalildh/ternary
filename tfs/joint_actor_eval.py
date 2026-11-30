@@ -55,8 +55,8 @@ def predict(tr,memory,state,value,book,mode):
     return int(logits[0].argmax())-J.NODE,logits[1:].argmax(-1),f['x'].reshape(1,J.T,J.DIM)[:,J.NAMES].copy()
 
 
-def run(tr,nets,skill,case,layout_seed,interval,predictor=predict):
-    memory,order=J.encode_program(case,layout_seed)
+def run(tr,nets,skill,case,layout_seed,interval,predictor=predict,encoder=J.encode_program):
+    memory,order=encoder(case,layout_seed)
     states={0:J.node_state([order[0]])};value=case['start'];error=None
     clock=ProtocolClock(nets,skill);clock.feed(prompt(case))
     pcs=[];frames=[];latents=[];checks=0;resets=0;child_frames=[]
