@@ -260,7 +260,7 @@ $("start").onclick = async () => {
       if (campaign.package_id !== trainingQuery.get('package_id')) {
         active = false; checkingCampaign = false; controls(); showCampaignRecovery(); return;
       }
-      if (campaign.phase !== 'ready') throw Error('The campaign is not ready for another donor yet. Check campaign status.');
+      if (!['ready','preparing'].includes(campaign.phase)) throw Error('The campaign is not ready for another donor yet. Check campaign status.');
     } catch(error) {active = false; checkingCampaign = false; controls(); $('state').textContent = error.message; return}
     active = false; checkingCampaign = false;
   }

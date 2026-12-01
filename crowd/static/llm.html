@@ -81,7 +81,11 @@ function phaseDescription(s) {
     verification_interrupted: ['Host verification was interrupted',
       'The uploads are retained for recovery. This round has not been approved; the host needs attention before verification can finish.'],
     waiting_for_memory: ['Waiting for host memory', 'The host needs more free memory before it can prepare the next round.'],
-    preparing: ['Preparing the next round', 'The host is building the training jobs and downloads for the next round.'],
+    preparing: ['Preparing the next round', s.preparation_stage ? `${s.preparation_stage}. ${s.preparation_elapsed_seconds || 0}s elapsed. Your browser has not started training yet.` : 'The host is building the training jobs and downloads for the next round.'],
+    preparation_failed: ['Round preparation needs attention', 'The host could not prepare this round. No new training job has been assigned.'],
+    waiting_for_verification: ['Uploads saved — waiting for cloud verification', 'The cloud verifier has not started. Your uploads are retained; do not upload again.'],
+    complete: ['Pilot finished', 'The free pilot has reached its time or round limit. Completed results remain available below.'],
+    partial_round_expired: ['Partial round saved', 'One part was submitted, but the other assignment expired. The host needs attention before this round can continue.'],
     starting: ['Starting the campaign', 'The host is checking the saved campaign before making jobs available.'],
     error: ['The host needs attention', 'Training or verification cannot advance until the host issue is resolved.'],
     merging: ['Combining verified updates', 'The host is merging the verified device updates into a candidate checkpoint.']
@@ -172,7 +176,7 @@ function renderHistory(s) {
       element('p', `Held-out mean across families: ${loss(h.macro_base_loss)} → ${loss(h.macro_candidate_loss)} nats/token.`, card);
       element('p', `Each family has equal weight. ${h.macro_gain_passed ? 'The overall improvement requirement passed.' : 'The overall improvement requirement did not pass.'} Every family must also meet its regression limit.`, card).className='sub';
     }
-    resultTable(card, ['device', 'part', 'steps', 'reported training loss', 'host replay', 'uploaded MB'],
+    resultTable(card, ['device', 'part', 'steps', 'last reported loss', 'host replay', 'uploaded MB'],
       Object.entries(h.workers).map(([name,w])=>[name, w.shard || '—', w.step == null ? 'Not recorded' : `${w.step} / ${w.steps}`,
         loss(w.loss), w.native_replay_verified ? w.replay_file_count != null ? `${w.replay_file_count} files matched exactly` : 'Passed' : 'Not verified',
         w.upload_bytes == null ? 'Not recorded' : (w.upload_bytes/1e6).toFixed(1)]));

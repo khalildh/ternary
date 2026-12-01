@@ -8,6 +8,7 @@ docs/crowd_training.md "Training the LLM" has the design.
 
 import hashlib
 import os
+import json
 import shutil
 import subprocess
 import sys
@@ -104,6 +105,13 @@ def run(cmd, log=None, threads=2, timeout=None, env=None, device="cpu"):
                        cwd=ROOT)
     if log:
         Path(log).write_text(p.stdout + p.stderr)
+    evidence = e.get('TERN_GPU_EVIDENCE_LOG')
+    if evidence and device == 'gpu':
+        # Optional private qualification evidence. run() normally returns only
+        # stdout, so its caller otherwise loses the native CUDA launch log.
+        with Path(evidence).open('a') as stream:
+            stream.write(json.dumps(dict(executable=str(cmd[0]), operation=str(cmd[1]),
+                returncode=p.returncode, kernel_launches=p.stderr.count('gpu: kernel '))) + '\n')
     if p.returncode != 0:
         raise RuntimeError(f"{cmd[0]} {cmd[1] if len(cmd) > 1 else ''}: exit {p.returncode}: "
                            f"{(p.stderr or p.stdout).strip()[-600:]}")

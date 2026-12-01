@@ -17,6 +17,39 @@ from scripts.webgpu_train.dependencies import manifest as dependencies
 from scripts.webgpu_train.modal_qualification import inventory, sha
 
 
+def model_content_pin(model):
+    return P.digest({k:v for k,v in model.items() if k not in ('package_id','replay_pins','evaluation_pins')})
+
+
+def rebind_idle_journal(journal, old, new):
+    """Operator-only redeploy of identical model bytes after a finished round.
+
+    Stop the old receiver first and archive the original journal. Active jobs
+    and approved checkpoints require a separate migration; never discard them.
+    ``old`` and ``new`` are authenticated inspect_campaign results.
+    """
+    if (journal['campaign_id'] != old['config']['campaign_id'] or
+            journal['package_id'] != old['config']['package_id'] or
+            journal['phase'] != 'ready' or journal['verification'] or journal['receiver'] or
+            journal['checkpoint'] or not journal['history'] or
+            any(row['outcome']['promoted'] for row in journal['history'])):
+        raise ValueError('campaign is not an idle, unpromoted checkpoint')
+    if old['model_content_sha256'] != new['model_content_sha256']:
+        raise ValueError('model bytes or runtime metadata changed')
+    def policy(config):
+        value=copy.deepcopy(config)
+        for name in ('campaign_id','package_id'): value.pop(name)
+        value['inputs'].pop('judge-dependencies.json')
+        return value
+    if policy(old['config']) != policy(new['config']):
+        raise ValueError('training data or quality policy changed')
+    updated=copy.deepcopy(journal)
+    updated.setdefault('deployments',[]).append(dict(campaign_id=journal['campaign_id'],
+        package_id=journal['package_id'],completed_rounds=journal['round']))
+    updated.update(campaign_id=new['config']['campaign_id'],package_id=new['config']['package_id'])
+    return updated
+
+
 def stage(campaign, output):
     campaign, output = Path(campaign), Path(output)
     config = json.loads((campaign / 'campaign.json').read_text())
@@ -55,7 +88,8 @@ def build(inputs, expected_pin, output):
     shutil.copytree(inputs, output, ignore=shutil.ignore_patterns('inputs.json'))
     shutil.copytree(binaries, output / 'native')
     deps = dependencies(output, source)
-    for name in ('campaign_round.py', 'campaign_server.py', 'campaign_judge.py', 'cloud_campaign.py'):
+    for name in ('campaign_round.py', 'campaign_server.py', 'campaign_judge.py', 'cloud_campaign.py',
+                 'cloud_service.py', 'cloud_verify.py', 'cloud_artifacts.py', 'cloud_receiver.py'):
         deps['source/scripts/webgpu_train/' + name] = sha(source / 'scripts/webgpu_train' / name)
     for name in ('native_qualification_guard.py', 'local_native_archive_guard.py'):
         deps['source/scripts/' + name] = sha(source / 'scripts' / name)

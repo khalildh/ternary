@@ -44,6 +44,7 @@ class Artifacts:
         if type(max_bytes) is not int or not 0 < max_bytes <= MAX_BYTES:
             raise ValueError('invalid artifact budget')
         self.store, self.prefix, self.max_bytes = store, prefix, max_bytes
+        self.written = set()
 
     def key(self, kind, sha):
         return self.prefix + '/' + kind + '/' + pin(sha)
@@ -52,7 +53,9 @@ class Artifacts:
         if not isinstance(data, bytes) or len(data) > CHUNK_BYTES:
             raise ValueError('artifact chunk exceeds budget')
         sha = digest(data)
-        self.store[self.key('chunk', sha)] = data
+        if sha not in self.written:
+            self.store[self.key('chunk', sha)] = data
+            self.written.add(sha)
         return sha
 
     def save(self, root):

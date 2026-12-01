@@ -35,11 +35,13 @@ app = modal.App('tern-m5c-campaign-build')
 def inspect_campaign():
     from scripts.webgpu_train.campaign_round import check_config
     from crowd import agent_package as P
+    from scripts.webgpu_train.cloud_campaign import model_content_pin
     root = Path('/campaign')
     config = json.loads((root / 'campaign.json').read_text())
     check_config(root, config['campaign_id'])
     model = P.check_package(root / 'package', config['package_id'])
     return dict(config=config, replay_pins=model['replay_pins'], evaluation_pins=model['evaluation_pins'],
+                model_content_sha256=model_content_pin(model),
                 files=len(model['files']), bytes=sum(f['size'] for f in model['files'].values()),
                 scope='Linux campaign build and immutable input validation; no browser donation or promotion')
 

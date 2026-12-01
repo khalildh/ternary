@@ -1,0 +1,121 @@
+import copy
+import threading
+import time
+
+import pytest
+
+from crowd import agent_package as P
+from scripts.webgpu_train.cloud_service import Service, accept_result
+
+
+def receipt():
+    request = dict(campaign_id='campaign',package_id='base',shards=[{'job_sha256':'a'},{'job_sha256':'b'}])
+    pins = {'heldout_sha256':'heldout'}
+    outcome = dict(native_replay_verified=True,promoted=False,active_package_id='base',
+        shard_receipts=[dict(job_sha256=s['job_sha256'],native_replay_verified=True) for s in request['shards']],
+        evaluation=dict(approved=False,evaluation_pins=pins,source_package_id='base',candidate_package_id='candidate'))
+    result = dict(guard=dict(returncode=0,stop_reason=None,leftover_owned_pids=[]),checkpoint=None,kernel_launches=10,
+        result=dict(completed=True,request_sha256=P.digest(request),source_package_id='base',campaign_id='campaign',outcome=outcome))
+    return request,pins,result
+
+
+@pytest.mark.parametrize('mutation', ['guard','pin','source','missing-shard','approval','candidate'])
+def test_failures_cannot_authorize_promotion(mutation):
+    request,pins,result = receipt()
+    assert not accept_result(result,request,pins)['promoted']
+    if mutation=='guard': result['guard']['stop_reason']='memory_floor'
+    if mutation=='pin': result['result']['request_sha256']='another'
+    if mutation=='source': result['result']['source_package_id']='another'
+    if mutation=='missing-shard': result['result']['outcome']['shard_receipts'].pop()
+    if mutation=='approval': result['result']['outcome']['promoted']=True
+    if mutation=='candidate': result['result']['outcome']['active_package_id']='candidate'
+    with pytest.raises(ValueError): accept_result(result,request,pins)
+
+
+def test_rejected_round_advances_once_and_keeps_existing_checkpoint():
+    request,pins,result = receipt(); token=P.digest(request)
+    service=Service.__new__(Service)
+    service.failed=False; service.namespace='pilot'; service.initial={'evaluation_pins':pins}
+    service.co=None; service.package='original'
+    service.journal=dict(verification=token,history=[],round=0,checkpoint=None,package_id='base',submitted_status={})
+    service.store={'pilot/request/'+token:request,'pilot/result/'+token:result}
+    service.refresh()
+    service.refresh()  # Duplicate delivery/poll cannot apply the round twice.
+    assert service.journal['round']==1 and len(service.journal['history'])==1
+    assert service.package=='original' and service.journal['package_id']=='base'
+    assert service.journal['checkpoint'] is None
+    assert service.store['pilot/journal']['verification'] is None
+
+
+def test_failed_persistence_closes_receiver():
+    class Broken(dict):
+        def __setitem__(self,key,value): raise OSError('store unavailable')
+    service=Service.__new__(Service)
+    service.failed=False; service.namespace='pilot'; service.store=Broken(); service.journal={}
+    with pytest.raises(OSError): service.commit()
+    assert service.failed
+    with pytest.raises(RuntimeError): service.refresh()
+
+
+def test_gpu_evidence_preserves_captured_native_launch_counts(tmp_path,monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from crowd import llm_jobs as J
+    path=tmp_path/'gpu.jsonl'
+    monkeypatch.setattr(J.subprocess,'run',lambda *a,**k:SimpleNamespace(
+        stdout='train result',stderr='gpu: kernel first\ngpu: kernel second\n',returncode=0))
+    assert J.run(['trainer','train'],device='gpu',env={'TERN_GPU_EVIDENCE_LOG':str(path)})=='train result'
+    assert json.loads(path.read_text())['kernel_launches']==2
+    J.run(['tool','merge'],device='cpu',env={'TERN_GPU_EVIDENCE_LOG':str(path)})
+    assert len(path.read_text().splitlines())==1
+
+
+def test_preparation_keeps_status_and_wait_replies_responsive():
+    service=Service.__new__(Service)
+    service.lock=threading.RLock(); service.failed=False; service.co=None
+    service.preparing=False; service.namespace='pilot'; service.store={}
+    service.journal=dict(verification=None,history=[],round=0,attempts=0,phase='ready',
+        package_id='base',expires_at=time.time()+600)
+    entered=threading.Event(); release=threading.Event(); finished=threading.Event()
+    def ensure():
+        entered.set()
+        assert release.wait(5)
+        service.co=object()
+        finished.set()
+    service.ensure=ensure
+    try:
+        reply=service.next_job('worker',opted_in=True)
+        assert 'wait 1000' in reply and 'not started training' in reply
+        assert entered.wait(1)
+        # The preparation worker holds the coordinator lock. These responses
+        # must still return without waiting for package hashing or compression.
+        assert service.status()['phase']=='preparing'
+        assert 'wait 1000' in service.next_job('second',opted_in=True)
+        assert 'not recorded' in service.report_progress({},'second',b'')
+    finally:
+        release.set()
+    assert finished.wait(1)
+    with service.lock:
+        assert not service.preparing and service.journal['phase']=='ready'
+
+
+def test_redeploy_preserves_completed_history_but_rejects_active_or_changed_model():
+    from scripts.webgpu_train.cloud_campaign import rebind_idle_journal
+    old=dict(model_content_sha256='same',config=dict(campaign_id='old',package_id='base',
+        inputs={'heldout':'fixed','judge-dependencies.json':'old-code'},opts='same-training'))
+    new=copy.deepcopy(old)
+    new['config'].update(campaign_id='new',package_id='repinned-base')
+    new['config']['inputs']['judge-dependencies.json']='new-code'
+    journal=dict(campaign_id='old',package_id='base',phase='ready',round=1,attempts=1,
+        checkpoint=None,verification=None,receiver=None,history=[{'outcome':{'promoted':False}}],expires_at=123)
+    migrated=rebind_idle_journal(journal,old,new)
+    assert migrated['history']==journal['history'] and migrated['round']==1
+    assert migrated['expires_at']==123 and migrated['package_id']=='repinned-base'
+    assert journal['campaign_id']=='old'
+    for field,value in [('receiver','unacknowledged'),('verification','pending'),('checkpoint','learned')]:
+        changed=copy.deepcopy(journal); changed[field]=value
+        with pytest.raises(ValueError): rebind_idle_journal(changed,old,new)
+    changed=copy.deepcopy(new); changed['model_content_sha256']='different'
+    with pytest.raises(ValueError): rebind_idle_journal(journal,old,changed)
+    changed=copy.deepcopy(new); changed['config']['inputs']['heldout']='different'
+    with pytest.raises(ValueError): rebind_idle_journal(journal,old,changed)
