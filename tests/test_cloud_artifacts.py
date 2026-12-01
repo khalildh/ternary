@@ -51,3 +51,18 @@ def test_source_symlink_and_existing_destination_rejected(tmp_path):
     with pytest.raises(FileExistsError): artifacts.restore(sha, source)
     (source / 'link').symlink_to('data')
     with pytest.raises(ValueError, match='links'): artifacts.save(source)
+
+
+def test_long_running_writer_refreshes_previously_cached_chunks(tmp_path,monkeypatch):
+    from scripts.webgpu_train import cloud_artifacts as module
+    clock=[0]
+    monkeypatch.setattr(module.time,'monotonic',lambda:clock[0])
+    source=tmp_path/'source';source.mkdir();(source/'data').write_bytes(b'reused upload')
+    store={};writer=Artifacts(store,'pilot');sha=writer.save(source)
+    # Simulate expiration during a long idle period in the same process.
+    for key in list(store):
+        if '/chunk/' in key: del store[key]
+    clock[0]=8*86400
+    assert writer.save(source)==sha
+    Artifacts(store,'pilot').restore(sha,tmp_path/'restored')
+    assert (tmp_path/'restored/data').read_bytes()==b'reused upload'

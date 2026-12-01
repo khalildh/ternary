@@ -7,6 +7,7 @@ It does not decide whether any model update is valid or approved.
 """
 import hashlib
 import json
+import time
 from pathlib import Path, PurePosixPath
 
 CHUNK_BYTES = 4 << 20
@@ -45,6 +46,7 @@ class Artifacts:
             raise ValueError('invalid artifact budget')
         self.store, self.prefix, self.max_bytes = store, prefix, max_bytes
         self.written = set()
+        self.refresh_at = time.monotonic() + 3600
 
     def key(self, kind, sha):
         return self.prefix + '/' + kind + '/' + pin(sha)
@@ -53,6 +55,12 @@ class Artifacts:
         if not isinstance(data, bytes) or len(data) > CHUNK_BYTES:
             raise ValueError('artifact chunk exceeds budget')
         sha = digest(data)
+        # The service can outlive the store's seven-day inactivity retention.
+        # Periodically rewrite reused chunks and bound the in-process cache.
+        now = time.monotonic()
+        if now >= self.refresh_at:
+            self.written.clear()
+            self.refresh_at = now + 3600
         if sha not in self.written:
             self.store[self.key('chunk', sha)] = data
             self.written.add(sha)
