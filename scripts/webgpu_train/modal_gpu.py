@@ -11,18 +11,22 @@ from pathlib import Path
 
 import modal
 
-SOURCE = Path(__file__).resolve().parents[2]
-BUNDLE = Path(os.environ['TERN_MODAL_BUNDLE']).resolve()
 image = modal.Image.debian_slim(python_version='3.11').apt_install(
-    'clang', 'libomp-dev', 'procps', 'perl').pip_install('numpy==1.26.4')
+    'clang', 'libomp-dev', 'libsimde-dev', 'procps', 'perl').pip_install('numpy==1.26.4')
 # Explicit source directories exclude checkpoints, credentials, worktrees and
 # unrelated experiments. No local model kernels run while staging the image.
-for directory in ('tern', 'ternary', 'crowd', 'tfs', 'grow', 'scripts'):
-    image = image.add_local_dir(SOURCE / directory, '/opt/ternary/' + directory,
-                                ignore=['**/__pycache__/**', '**/*.pyc'], copy=True)
-image = image.add_local_dir(SOURCE / 'examples', '/opt/ternary/examples',
-                            ignore=lambda p: p.is_file() and p.suffix != '.tern', copy=True)
-image = image.add_local_dir(BUNDLE, '/qualification', copy=True).env({'PYTHONPATH': '/opt/ternary'})
+if modal.is_local():
+    # Modal imports this module from /root/modal_gpu.py inside its worker.
+    # Only the client has the checkout layout and local bundle environment.
+    source = Path(os.environ.get('TERN_MODAL_SOURCE', Path(__file__).resolve().parents[2])).resolve()
+    bundle = Path(os.environ['TERN_MODAL_BUNDLE']).resolve()
+    for directory in ('tern', 'ternary', 'crowd', 'tfs', 'grow', 'scripts'):
+        image = image.add_local_dir(source / directory, '/opt/ternary/' + directory,
+                                    ignore=['**/__pycache__/**', '**/*.pyc'], copy=True)
+    image = image.add_local_dir(source / 'examples', '/opt/ternary/examples',
+                                ignore=lambda p: p.is_file() and p.suffix != '.tern', copy=True)
+    image = image.add_local_dir(bundle, '/qualification', copy=True)
+image = image.env({'PYTHONPATH': '/opt/ternary'})
 app = modal.App('tern-m5c-gpu-qualification')
 
 

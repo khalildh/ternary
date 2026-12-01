@@ -75,6 +75,20 @@ def compare_checkpoint(directory, expected):
                 mismatched=sorted(n for n in set(actual) & set(expected) if actual[n] != expected[n]))
 
 
+def check_native_references(checkpoint, run, state):
+    """Check the two relocatable source pointers; never exempt tensor bytes."""
+    checkpoint, run, state = map(Path, (checkpoint, run, state))
+    references = {}
+    for directory, target in ((checkpoint, run), (run, state)):
+        reference = json.loads((directory / 'native_bundle.json').read_text())
+        if reference != dict(version=1, tool_weights=str(target.resolve())):
+            raise ValueError('native skill reference does not resolve to pinned source')
+        if sha(directory / 'tools.json') != sha(state / 'tools.json'):
+            raise ValueError('native tool schema differs from pinned source')
+        references[str(directory)] = reference
+    return references
+
+
 def execute(bundle, expected_pin, output):
     bundle, output = Path(bundle), Path(output)
     if sha(bundle / 'qualification.json') != expected_pin:
@@ -110,13 +124,19 @@ def execute(bundle, expected_pin, output):
                environment=environment, lease='remote public-pilot qualification; bounded full-model replay')
     gpu_log = (output / 'guard/stderr.log').read_text()
     launches = gpu_log.count('gpu: kernel ')
-    comparison = compare_checkpoint(output / 'run' / f'step_{config["steps"]:05d}', config['expected'])
-    result = dict(passed=code == 0 and launches > 0 and
-                  comparison['exact_files'] == len(config['expected']) and not comparison['extra'],
+    checkpoint = output / 'run' / f'step_{config["steps"]:05d}'
+    comparison = compare_checkpoint(checkpoint, config['expected'])
+    references = check_native_references(checkpoint, output / 'run', bundle / 'state') if code == 0 else None
+    # native_bundle.json embeds absolute run paths, unlike the tensor/schema
+    # files. Require its exact expected relocation chain instead of its Mac hash.
+    numerical_match = (not comparison['missing'] and not comparison['extra'] and
+                       set(comparison['mismatched']) <= {'native_bundle.json'})
+    result = dict(passed=code == 0 and launches > 0 and numerical_match and references is not None,
                   gpu=gpu, architecture=architecture, kernel_launches=launches,
                   manifest_sha256=expected_pin, trainer_sha256=sha(trainer),
                   steps=config['steps'], seconds=time.monotonic()-started, **comparison,
                   browser_reference_files=config['reference_files'],
+                  native_references=references,
                   guard=json.loads((output / 'guard/execution.json').read_text()), scope=config['scope'])
     (output / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
     return result

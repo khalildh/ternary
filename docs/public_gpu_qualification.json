@@ -1,0 +1,45 @@
+{
+  "passed": true,
+  "gpu": "Tesla T4, 7.5, 620.70.06",
+  "architecture": "sm_75",
+  "kernel_launches": 2976,
+  "manifest_sha256": "0825845ac9318f19ad25ba028dfbdaebcc7ad3809b1e8cf7e0a23e65422e460f",
+  "trainer_sha256": "f4bdca8acd5b87e2ceb1ee19f6306b24033f021c105ddfd8fe6dadaea600eed2",
+  "steps": 1,
+  "seconds": 72.383856696,
+  "exact_files": 441,
+  "missing": [],
+  "extra": [],
+  "mismatched": [
+    "native_bundle.json"
+  ],
+  "browser_reference_files": 435,
+  "native_references": {
+    "/tmp/qualification-output/run/step_00001": {
+      "version": 1,
+      "tool_weights": "/tmp/qualification-output/run"
+    },
+    "/tmp/qualification-output/run": {
+      "version": 1,
+      "tool_weights": "/qualification/state"
+    }
+  },
+  "guard": {
+    "returncode": 0,
+    "seconds": 16.690156439999996,
+    "min_free_percent": 98,
+    "peak_group_rss_kib": 3816820,
+    "stop_reason": null,
+    "leftover_owned_pids": [],
+    "observed_processes": {
+      "36": {
+        "rss_kib": 0,
+        "identity": "Tue Dec 1 20:45:03 2026"
+      }
+    }
+  },
+  "scope": "full-model recorded training replay; not campaign merge or quality-gate qualification",
+  "modal_app_id": "ap-cJHYvJJJn9Ih0CZJD6DfFl",
+  "recorded_at": "2026-12-01",
+  "comparison_note": "435 browser-reference files plus six additional schema/configuration files matched byte-for-byte. native_bundle.json stores an absolute path; its exact two-link relocation chain was checked against the pinned input state."
+}
