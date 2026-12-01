@@ -7,7 +7,10 @@ required before promotion. A successful replay is not evidence of model improvem
 
 ## Current deployment status
 
-Not deployed. The previous temporary Mac-hosted link is not the new deployment.
+The bounded pilot is deployed at https://khalildh--tern-m5c-public-pilot-web.us-east.modal.run.
+The previous temporary Mac-hosted link is not this deployment. The first two-donor public round completed exact replay, merge and quality
+validation entirely on Modal. The revised startup/progress flow is being
+checked on the final public deployment.
 On December 1, 2026, the signed-in Modal workspace showed $30 in free credits
 and its net spend limit was set to $0. The full-model qualification passed as
 `ap-cJHYvJJJn9Ih0CZJD6DfFl` on a Tesla T4. No persistent
@@ -68,7 +71,7 @@ reported loss 3.250449209502249 and validation loss 2.0461861746651784,
 matching the recorded reference. See `public_gpu_qualification.json`.
 
 This proves one recorded full-model training replay on a remote NVIDIA GPU.
-It does not yet prove the new public campaign's upload, merge or family gate.
+The separate public-round evidence below covers upload, merge and the family gate.
 The initial attempts found a relocated-module import issue and missing SIMDe
 headers; both are fixed in the Modal image. Frozen source staging prevents
 ongoing checkout edits from invalidating an image build.
@@ -77,10 +80,10 @@ ongoing checkout edits from invalidating an image build.
 
 `cloud_artifacts.py` stores bounded files in 4 MiB content-addressed chunks,
 publishing a pinned manifest only after the chunks are durable. It rejects
-corrupt chunks, traversal, links and oversize inventories. Its planned Modal
+corrupt chunks, traversal, links and oversize inventories. Its private Modal
 Dict backend has seven-day inactivity expiration, so it is suitable for the
-temporary pilot, not permanent archival storage. No public storage route or
-private Dict has been deployed yet.
+temporary pilot, not permanent archival storage. There is no public storage route. A private Dict stores the journal, upload
+chunks and verifier receipts; no persistent Volume is used.
 
 `cloud_receiver.py` snapshots explicit receiver fields and acknowledged upload
 chunks without pickle. Recovery rechecks package, executable, evaluator, job
@@ -110,9 +113,9 @@ the container. Invalid readings fail closed. The macOS pressure check is retaine
 1. Completed: recorded full-model GPU qualification and exact result inspection.
 2. Completed: first fresh Linux campaign binaries and regenerated campaign,
    replay and evaluator pins. Original Mac campaign files were not modified.
-3. Deploy a durable coordinator and authenticated remote verifier. Keep uploads,
+3. Completed: durable coordinator and authenticated remote verifier. Keep uploads,
    receipts, budget exhaustion, and restart recovery durable across workers.
-4. Complete a two-shard browser donation through public HTTPS, remote replay,
+4. Completed: a two-shard browser donation through public HTTPS, remote replay,
    one merge, and the unchanged held-out quality gate. Test interrupted uploads
    and duplicate verifier delivery without duplicate promotion.
 5. Verify desktop and mobile navigation/progress/storage controls, publish the
@@ -122,3 +125,69 @@ The first full-model replay is a prerequisite, not completion of these gates.
 If free compute runs out, the service must retain submissions and show that
 verification is waiting; it must not charge, promote unchecked updates, or
 silently fall back to the owner's Mac.
+
+## Public service and operation
+
+`modal_public.py` deploys one CPU HTTP receiver and one private T4 verifier.
+The receiver acknowledges job/upload mutations only after saving a pinned
+transport snapshot. It closes on persistence failure. The verifier accepts
+only an authenticated private request pin, atomically claims it, and runs the
+existing `verify_shared` replay/merge/gate under the native resource guard.
+Only the verifier can publish receipts or candidate checkpoint artifacts.
+The public routes cannot submit verification decisions or promote a model.
+
+The pilot admits at most eight completed rounds, twelve attempts, or three
+days from its journal creation. The free-credit spend cap remains zero.
+A failed or unavailable verifier retains the submissions and does not
+fallback to the owner's Mac. Dict artifacts expire after seven inactive
+days; this is a short-lived pilot, not permanent checkpoint archival.
+
+Freeze source before building: model inputs and the compiler/evaluator
+dependencies are pinned. Deploy from the frozen directory using the same
+`TERN_MODAL_SOURCE`, `TERN_MODAL_CAMPAIGN_INPUTS`, and
+`TERN_MODAL_CAMPAIGN_PIN` variables as `modal_campaign.py`. Stop the old
+HTTP deployment before replacing it; overlapping writers are unsupported.
+
+A code rebuild creates new campaign/package identities even if learned
+weights are unchanged. `model_content_pin` compares all model content and
+runtime metadata independently of replay/evaluator identities.
+`rebind_idle_journal` permits an operator to retain completed history only
+when no jobs, verification, or promoted checkpoint are pending and all
+model bytes, curriculum, heldout data and quality policy are unchanged.
+Archive the original journal before applying it. Never use it to discard
+a promoted checkpoint or active submissions.
+
+Round preparation happens in a background thread; status and waiting-job
+responses remain responsive while model files are checked and downloads are
+built. The download response carries `X-Tern-Body-Bytes`, letting browser
+progress retain percentages and ETA when a reverse proxy changes standard
+HTTP length headers. Internal dashboard navigation preserves the training
+worker. Completed-round rows distinguish exact replay from quality approval.
+
+## First public round (December 1)
+
+Two Chrome WebGPU clients on one Mac each completed nine updates through the
+public HTTPS endpoint. Both uploaded their updates. The private Modal T4
+verifier matched all 435 mutable files from each client exactly, merged once,
+and evaluated the unchanged eleven-family heldout gate. There were 146,881
+CUDA kernel launches across two training replays and 22 evaluations. The
+guard finished successfully in 719.54 seconds, peaking at 3,904,416 KiB
+process-group RSS, with no guard stop or surviving owned process. No replay
+or quality evaluation ran on the donor Mac. See `public_gpu_round.json`.
+
+The mean family loss improved from 3.088648 to 3.041219 nats/token, but
+`dictionary_varied` and `language.replay` regressed. The gate rejected the
+candidate and retained the previous checkpoint. This demonstrates the
+training/verification service; it does not demonstrate an approved model
+improvement or a generated tool-chain success rate.
+
+After verification, the old deployment was stopped. A checked journal rebind
+preserved round 0, all receipts, the unchanged model contents and the original
+pilot limits across the UI/receiver update. The public dashboard displays
+round 1 separately from completed round 0. Model content pin:
+`f18c409b6b5826bdf5bc6125f1b3db963265e9bbce702d1c3f9b28e5ff009dd4`.
+
+For dashboard-only HTML changes, `TERN_MODAL_CAMPAIGN_IMAGE` can reference the
+already pinned campaign image. This overlays only `crowd/static/llm.html`; it
+does not rebuild or replace binaries, Python, trainer JS/Wasm, model files or
+gate inputs, and does not change the campaign identity.
