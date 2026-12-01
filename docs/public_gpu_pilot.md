@@ -7,7 +7,7 @@ required before promotion. A successful replay is not evidence of model improvem
 
 ## Current deployment status
 
-The bounded pilot is deployed at https://khalildh--tern-m5c-public-pilot-web.us-east.modal.run.
+The service is deployed at https://khalildh--tern-m5c-public-pilot-web.us-east.modal.run.
 The previous temporary Mac-hosted link is not this deployment. The first two-donor public round completed exact replay, merge and quality
 validation entirely on Modal. The revised startup/progress flow also completed a second public round,
 including an actual HTTP coordinator restart after both uploads.
@@ -138,8 +138,10 @@ existing `verify_shared` replay/merge/gate under the native resource guard.
 Only the verifier can publish receipts or candidate checkpoint artifacts.
 The public routes cannot submit verification decisions or promote a model.
 
-The pilot admits at most eight completed rounds, twelve attempts, or three
-days from its journal creation. The free-credit spend cap remains zero.
+The initial eight-round, twelve-attempt and three-day campaign cutoffs were
+removed at the owner's request on December 1. Training is ongoing, subject to
+available free credits; the paid-spend cap remains zero. Per-job expiry,
+resource guards, replay checks and quality gates still apply.
 A failed or unavailable verifier retains the submissions and does not
 fallback to the owner's Mac. Dict artifacts expire after seven inactive
 days; this is a short-lived pilot, not permanent checkpoint archival.
@@ -223,3 +225,7 @@ Deployment: `ap-9vpzceeEmsdaympKqNRdP9`, campaign image
 `im-sLVOQNYaan09Z0FvIWochd`. The paid-spend cap remains zero; no persistent
 Modal Volume was created. The two donor pairs were Chrome tabs on one Mac,
 not four independent hardware devices.
+
+The campaign-limit change preserves model contents and completed-round history.
+Old journals may contain an obsolete campaign `expires_at`; admission no longer
+consults it. Job-level expiry still prevents stale assignments from being reused.

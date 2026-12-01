@@ -1,4 +1,4 @@
-"""Bounded cloud pilot coordinator; GPU execution is a private callback.
+"""Cloud training coordinator; GPU execution is a private callback.
 
 Run exactly one HTTP coordinator container. Stop it before redeploying; hot
 overlapping deployments are not supported. All acknowledged mutations are
@@ -22,11 +22,6 @@ from scripts.webgpu_train import cloud_receiver
 from scripts.webgpu_train.cloud_artifacts import Artifacts
 from scripts.webgpu_train.cloud_verify import options
 from scripts.webgpu_train.campaign_round import check_config, bound_curriculum, split_curriculum, dataset
-
-MAX_ROUNDS = 8
-MAX_ATTEMPTS = 12
-PILOT_SECONDS = 3 * 86400
-
 
 def accept_result(result, request, evaluation_pins):
     """A process exit or an upload receipt alone never authorizes promotion."""
@@ -71,7 +66,7 @@ class Service:
         if self.journal is None:
             self.journal = dict(campaign_id=self.config['campaign_id'], round=0, attempts=0,
                 package_id=self.initial['package_id'], checkpoint=None, receiver=None,
-                verification=None, history=[], phase='ready', expires_at=int(time.time())+PILOT_SECONDS)
+                verification=None, history=[], phase='ready')
             self.commit()
         if self.journal['campaign_id'] != self.config['campaign_id']:
             raise ValueError('cloud journal belongs to a different campaign')
@@ -195,16 +190,11 @@ class Service:
     def training_url(self):
         return '/train-agent?package_id=' + self.journal['package_id'] + '&campaign=1&storage=1'
 
-    def stopped(self):
-        return (self.journal['round'] >= MAX_ROUNDS or self.journal['attempts'] >= MAX_ATTEMPTS or
-                time.time() >= self.journal['expires_at'])
-
     def next_job(self, *args, **kwargs):
         if self.preparing: return self.preparation_reply()
         with self.lock:
             self.refresh()
             if not kwargs.get('opted_in'): return 'done 1\nreason explicit compute donation consent required\n'
-            if self.stopped(): return 'done 1\nreason free pilot donation limit reached\n'
             name = args[0] if args else kwargs.get('name')
             if self.co and any(name in c.assigned and c.pending for c in self.co.children):
                 return 'done 1\nreason Your update was submitted. Open Devices and results for cloud verification.\n'
@@ -312,8 +302,8 @@ class Service:
                     macro_gain_passed=evaluation['macro_gain_passed'],
                     macro_base_loss=sum(f['base_loss'] for f in families)/len(families),
                     macro_candidate_loss=sum(f['candidate_loss'] for f in families)/len(families)))
-            return dict(current, phase='complete' if self.stopped() else self.journal['phase'],
-                round=self.journal['round'],rounds=MAX_ROUNDS,done=self.stopped(),mode='full',settings={},history=[],
+            return dict(current, phase=self.journal['phase'],
+                round=self.journal['round'],rounds='ongoing',done=False,mode='full',settings={},history=[],
                 round_history=history,protected_agent=True,shared=True,contributors_required=2,
                 package_id=self.journal['package_id'],training_url=self.training_url(),
                 verified=len(history),promoted=sum(h['promoted'] for h in history),
@@ -337,7 +327,7 @@ def handler(service):
 <p>WebGPU and about 3 GB of free browser storage are required. Expect roughly 470 MB of downloads and 150–250 MB uploaded per donation. Keep the tab open; you can stop at any time.</p>
 <a class="button" href="'''+link+'''">Donate a training round</a> <a href="/llm">Devices and results</a>
 <p>Status: '''+html.escape(status['phase'])+''' · Verified rounds: '''+str(status['verified'])+''' · Approved checkpoints: '''+str(status['promoted'])+'''</p>
-<small>Experimental, limited free pilot. Device reports are self-reported; native verification is recorded separately. Training on skill/actor transcripts preserves the fixed compiled circuits. Submitted files expire after seven inactive days. No donation requires the owner's computer to stay online.</small></html>'''
+<small>Experimental free training. No round-count or campaign-duration cutoff; cloud compute depends on available free credits. The paid-spend cap is $0. Device reports are self-reported; native verification is recorded separately. Training on skill/actor transcripts preserves the fixed compiled circuits. Submitted files expire after seven inactive days. No donation requires the owner's computer to stay online.</small></html>'''
                 return self.send(200,page,'text/html; charset=utf-8')
             return super().do_GET()
 

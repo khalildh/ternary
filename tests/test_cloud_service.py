@@ -70,12 +70,15 @@ def test_gpu_evidence_preserves_captured_native_launch_counts(tmp_path,monkeypat
     assert len(path.read_text().splitlines())==1
 
 
-def test_preparation_keeps_status_and_wait_replies_responsive():
+@pytest.mark.parametrize('round_number,attempts,expires_at', [(0,0,None),(8,12,1),(100,200,1)])
+def test_preparation_keeps_status_and_wait_replies_responsive(round_number,attempts,expires_at):
     service=Service.__new__(Service)
     service.lock=threading.RLock(); service.failed=False; service.co=None
     service.preparing=False; service.namespace='pilot'; service.store={}
-    service.journal=dict(verification=None,history=[],round=0,attempts=0,phase='ready',
-        package_id='base',expires_at=time.time()+600)
+    service.journal=dict(verification=None,history=[],round=round_number,attempts=attempts,phase='ready',
+        package_id='base',expires_at=expires_at)
+    assert service.status()['rounds']=='ongoing'
+    assert service.status()['done'] is False
     entered=threading.Event(); release=threading.Event(); finished=threading.Event()
     def ensure():
         entered.set()
