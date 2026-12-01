@@ -16,6 +16,13 @@ import modal
 
 from scripts.webgpu_train.modal_campaign import image
 
+# A dashboard-only release can reuse the already qualified campaign image.
+# Never overlay Python, binaries, trainer JS/Wasm, model files or gate inputs.
+if modal.is_local() and os.environ.get('TERN_MODAL_CAMPAIGN_IMAGE'):
+    image = modal.Image.from_id(os.environ['TERN_MODAL_CAMPAIGN_IMAGE']).add_local_file(
+        Path(os.environ['TERN_MODAL_SOURCE']) / 'crowd/static/llm.html',
+        '/opt/ternary/crowd/static/llm.html', copy=True)
+
 app = modal.App('tern-m5c-public-pilot')
 state = modal.Dict.from_name('tern-m5c-public-pilot-dec01', create_if_missing=True)
 NAMESPACE = 'm5c-dec01-pilot-v1'
