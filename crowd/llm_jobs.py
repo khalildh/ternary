@@ -10,6 +10,7 @@ import hashlib
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 from ternary.paths import BUILD, ROOT
@@ -234,6 +235,9 @@ def manifest_sha(d, names):
 
 
 def free_memory_percent():
+    if sys.platform == "linux":
+        from scripts.local_native_archive_guard import linux_free_percent
+        return linux_free_percent()
     try:
         out = subprocess.run(["memory_pressure"], capture_output=True, text=True, timeout=30).stdout
         for ln in out.splitlines():
