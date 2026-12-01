@@ -8,9 +8,11 @@ required before promotion. A successful replay is not evidence of model improvem
 ## Current deployment status
 
 Not deployed. The previous temporary Mac-hosted link is not the new deployment.
-Modal authentication is available locally, but the workspace's free credit
-balance and zero out-of-pocket spend limit must be confirmed before compute is
-started. No GPU or image build has been launched by this implementation.
+On December 1, 2026, the signed-in Modal workspace showed $30 in free credits
+and its net spend limit was set to $0. The first qualification was launched as
+`ap-yDCZtgIlK00TyLK3u29WWH`; its result is not yet established. No persistent
+Modal volume was created (volume storage is excluded from its spend cap).
+The local resumable launch record is `build/public-gpu-pilot/launch.json`.
 
 Sites hosting cannot directly execute the current Python coordinator or native
 CUDA verifier: its server runtime is a Cloudflare Worker. Keep the native
