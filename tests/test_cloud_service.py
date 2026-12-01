@@ -119,3 +119,21 @@ def test_redeploy_preserves_completed_history_but_rejects_active_or_changed_mode
     with pytest.raises(ValueError): rebind_idle_journal(journal,old,changed)
     changed=copy.deepcopy(new); changed['config']['inputs']['heldout']='different'
     with pytest.raises(ValueError): rebind_idle_journal(journal,old,changed)
+
+
+def test_public_history_uses_verified_receipts_not_device_claims():
+    _,_,result=receipt(); outcome=result['result']['outcome']
+    outcome['evaluation'].update(macro_gain_passed=True,regressed_families=['language'],
+        scores={'base':{'language':{'tokens':2,'loss_sum_q16':131072}},
+                'candidate':{'language':{'tokens':2,'loss_sum_q16':262144}}})
+    for i,shard in enumerate(outcome['shard_receipts']):
+        shard.update(worker=str(i),replay_files={'weights':{'sha256':'exact'}})
+    service=Service.__new__(Service)
+    service.preparing=False; service.failed=False; service.co=None; service.lock=threading.RLock()
+    service.journal=dict(verification=None,round=1,attempts=1,expires_at=time.time()+600,phase='ready',package_id='base',
+        history=[dict(request_sha256='request',round=0,outcome=outcome,snapshot={'workers':{'0':{},'1':{}}})])
+    status=service.status()
+    assert status['workers']=={} and status['round']==1
+    previous=status['round_history'][0]
+    assert previous['verified'] and not previous['promoted'] and previous['macro_gain_passed']
+    assert all(w['native_replay_verified'] and w['replay_file_count']==1 for w in previous['workers'].values())
