@@ -9,8 +9,8 @@ required before promotion. A successful replay is not evidence of model improvem
 
 The bounded pilot is deployed at https://khalildh--tern-m5c-public-pilot-web.us-east.modal.run.
 The previous temporary Mac-hosted link is not this deployment. The first two-donor public round completed exact replay, merge and quality
-validation entirely on Modal. The revised startup/progress flow is being
-checked on the final public deployment.
+validation entirely on Modal. The revised startup/progress flow also completed a second public round,
+including an actual HTTP coordinator restart after both uploads.
 On December 1, 2026, the signed-in Modal workspace showed $30 in free credits
 and its net spend limit was set to $0. The full-model qualification passed as
 `ap-cJHYvJJJn9Ih0CZJD6DfFl` on a Tesla T4. No persistent
@@ -108,7 +108,7 @@ Linux guards observe `/proc/meminfo` and visible cgroup v1/v2 limits, including
 ancestor limits, rather than assuming that the host's total RAM is available to
 the container. Invalid readings fail closed. The macOS pressure check is retained.
 
-## Remaining launch gates
+## Launch validation
 
 1. Completed: recorded full-model GPU qualification and exact result inspection.
 2. Completed: first fresh Linux campaign binaries and regenerated campaign,
@@ -118,8 +118,10 @@ the container. Invalid readings fail closed. The macOS pressure check is retaine
 4. Completed: a two-shard browser donation through public HTTPS, remote replay,
    one merge, and the unchanged held-out quality gate. Test interrupted uploads
    and duplicate verifier delivery without duplicate promotion.
-5. Verify desktop and mobile navigation/progress/storage controls, publish the
-   share link, and describe the demonstrated result accurately for Twitter.
+5. Completed: final Chrome donation flow, progress/ETA, internal navigation,
+   durable restart and public completed-round history. The portable mobile
+   trainer is retained, but this new cloud endpoint was not tested on a physical
+   phone during this launch. Do not claim universal phone compatibility.
 
 The first full-model replay is a prerequisite, not completion of these gates.
 If free compute runs out, the service must retain submissions and show that
@@ -191,3 +193,33 @@ For dashboard-only HTML changes, `TERN_MODAL_CAMPAIGN_IMAGE` can reference the
 already pinned campaign image. This overlays only `crowd/static/llm.html`; it
 does not rebuild or replace binaries, Python, trainer JS/Wasm, model files or
 gate inputs, and does not change the campaign identity.
+
+## Final deployment round and restart
+
+The final deployment completed another two-donor round with 435 exact output
+files per donor, 145,468 CUDA launches, and all eleven quality families. The
+native guard completed in 716.25 seconds with no stop or remaining child
+process. Average family loss changed from 3.088648 to
+3.024332; `language.replay` regressed, so the candidate was not
+promoted. The site advanced to round 2 with two verified historical rounds
+and the unchanged active model. See `public_gpu_final_round.json`.
+
+During this final test, the CPU coordinator was stopped after both uploads
+were durably acknowledged. Its replacement restored the submissions, prior
+round history and same private verification call; the GPU worker continued
+independently. No duplicate verification or promotion occurred.
+`public_gpu_restart.json` records the observed identities. This live test
+covers post-upload restart; the partial-upload recovery test uses a CPU fixture.
+
+Both final browser clients saw preparation updates throughout the 121.73-second
+job setup, completed downloads with percentages and time estimates, trained
+nine steps, uploaded, and stopped automatically. Seventeen focused tests cover
+transport persistence/recovery, guarded result admission, preserved history
+and responsive preparation. Download-stream checks cover proxy-encoded lengths
+and corrupt manifests in memory and browser-storage modes.
+
+Deployment: `ap-9vpzceeEmsdaympKqNRdP9`, campaign image
+`im-KnJ2TAPItCjvWd0XDBaGSS`, dashboard overlay image
+`im-sLVOQNYaan09Z0FvIWochd`. The paid-spend cap remains zero; no persistent
+Modal Volume was created. The two donor pairs were Chrome tabs on one Mac,
+not four independent hardware devices.
