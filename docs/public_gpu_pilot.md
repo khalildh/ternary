@@ -229,3 +229,20 @@ not four independent hardware devices.
 The campaign-limit change preserves model contents and completed-round history.
 Old journals may contain an obsolete campaign `expires_at`; admission no longer
 consults it. Job-level expiry still prevents stale assignments from being reused.
+
+### Ongoing deployment (December 1 follow-up)
+
+At the owner's request, round-count, campaign-age and attempt-count cutoffs
+are removed. The public API reports `rounds: ongoing`, `done: false`, round 2
+and both completed verification receipts. The obsolete campaign expiry was
+removed from the live journal, whose previous version was archived. Model
+contents, curriculum and quality policy remain unchanged. The $0 paid-spend
+cap was not modified.
+
+Active deployment: `ap-oVncL3jpQTIIBNy6cgt4qA`, image
+`im-FEztVWSj0BE4ruSboJzROz`, campaign
+`25fcf9f8d0df7aa429c10ccc850fec6655b70a8a08707492c7ffddfaf963c929`.
+Twenty focused tests pass, including job admission past the former cutoffs
+and recovery of reused artifact chunks after an eight-day simulated idle
+period. In-process chunk deduplication now refreshes hourly so a long-lived
+receiver does not permanently assume old store entries still exist.
