@@ -287,11 +287,26 @@
         const now = Date.now();
         if (!force && now - lastProgress < 1000) return;
         lastProgress = now;
+        const elapsedMs = Math.max(0, now - started);
+        const knownTotal = total && received <= total ? total : null;
+        const percent = knownTotal ? received / knownTotal * 100 : null;
+        // Average transfer rate avoids a jumpy estimate from individual chunks.
+        // Wait for a short sample before estimating; this covers download only.
+        const remainingSeconds = knownTotal && received === knownTotal ? 0 :
+          knownTotal && received > 0 && elapsedMs >= 2000 ?
+            Math.ceil((knownTotal - received) * elapsedMs / received / 1000) : null;
+        const duration = seconds => seconds < 60 ? `${seconds}s` :
+          seconds < 3600 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` :
+            `${Math.floor(seconds / 3600)}h ${Math.ceil(seconds % 3600 / 60)}m`;
         const amount = (received / 1048576).toFixed(1) +
-          (total ? ` / ${(total / 1048576).toFixed(1)} MiB` : " MiB received");
-        io.say("status", {text: `round ${round}: downloading state: ${amount} (${Math.round((now - started) / 1000)}s)`,
-          download: {receivedBytes: received, totalBytes: total, elapsedMs: now - started}});
+          (knownTotal ? ` / ${(knownTotal / 1048576).toFixed(1)} MiB (${percent.toFixed(1)}%)` : " MiB received");
+        const eta = remainingSeconds === 0 ? "download complete" : remainingSeconds !== null ?
+          `about ${duration(remainingSeconds)} left to download` :
+          knownTotal ? "estimating time left…" : "time left unavailable (total size unknown)";
+        io.say("status", {text: `round ${round}: downloading state: ${amount} — ${eta} (${Math.round(elapsedMs / 1000)}s elapsed)`,
+          download: {receivedBytes: received, totalBytes: knownTotal, elapsedMs, percent, remainingSeconds}});
       };
+      progress(true);
       const body = r.body.pipeThrough(new TransformStream({
         transform(chunk, controller) { received += chunk.byteLength; down += chunk.byteLength; progress(false); controller.enqueue(chunk); },
         flush() { progress(true); },
@@ -324,11 +339,24 @@
       if (await sha256hex(enc.encode(manifestText(h))) !== want) throw new Error(`round ${round}: the state fails its SHA-256`);
       return next;
     };
+    let waitStarted = null, lastWaitStatus = -Infinity;
     while (!opts.stopped || !opts.stopped()) {
+      if (waitStarted === null) io.say('status', {text:'Requesting a training job from the server…'});
       const job = await (await fetchOk(`${root}/api/llm/job?${who}${devq}`)).text();
       if (field(job, "done")) { io.say("done", {text: field(job, "reason")}); return jobs; }
       const wait = field(job, "wait");
-      if (wait) { await sleep(Number(wait)); continue; }
+      if (wait) {
+        const now = Date.now();
+        if (waitStarted === null) waitStarted = now;
+        if (now - lastWaitStatus >= 10000) {
+          io.say('status', {text:`Waiting for an available training round. The server has not assigned work to this device yet (${Math.floor((now - waitStarted) / 1000)}s waiting; checking every ${Number(wait) / 1000}s).`,
+            waitingForJob:true, elapsedMs:now - waitStarted});
+          lastWaitStatus = now;
+        }
+        await sleep(Number(wait)); continue;
+      }
+      waitStarted = null; lastWaitStatus = -Infinity;
+      io.say('status', {text:'Training job assigned; checking its instructions…'});
       const id = field(job, "job"), round = field(job, "state"), mode = field(job, "mode");
       if (io.storage && mode !== 'full') throw Error('storage donor currently requires full-weight jobs');
       if (opts.requireProtectedAgent === true && !field(job, "agent_contract"))
@@ -348,6 +376,7 @@
       }
       // Protected browser setup is deferred until the required contract is
       // present/pinned, before any model state or data is downloaded.
+      if (io.setJob) io.setJob({id, ticket:field(job,'upload_ticket'), progressUrl:field(job,'progress_url')});
       if (io.prepare) await io.prepare(agentManifest);
       if (mode === "lora" && !base) {
         io.say("status", {text: "downloading the base checkpoint (once)"});
@@ -407,6 +436,7 @@
         field(job, "args").split(" ").map(x => x.replace("{run}", dirs.run).replace("{state}", dirs.state)
         .replace("{data}", dirs.data).replace("{base}", dirs.base));
       io.say("job", {id, round, job_sha256: agent ? agent.job_sha256 : null,
+        steps: Number(field(job, "steps")),
         package_id: agent ? agent.package_id : null, text: `job ${id}: training ${field(job, "steps")} steps`});
       const t0 = Date.now();
       const r = await io.train(args, agent ? {job_sha256: agent.job_sha256, package_id: agent.package_id,
@@ -421,6 +451,7 @@
         state = new Map(), stateRound = null;
       }
       if (r.code) throw new Error(`the trainer exited with ${r.code}: ${r.lines.slice(-5).join(" | ")}`);
+      io.say('status', {text:'Checking the trained checkpoint and preparing the upload…'});
       // the result: its manifest (every file's hash), then the files the job asks for, as a delta from the round's
       const out = `${dirs.run}/step_${String(field(job, "steps")).padStart(5, "0")}`;
       const skip = field(job, "skip").split(" ").filter(Boolean);

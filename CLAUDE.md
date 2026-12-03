@@ -60,6 +60,8 @@ Two main goals; prefer work that moves them, and connect side experiments to the
   `scripts/mcp_tern.sh`). `lens/tern/`: the tools in tern: the hookable forward of the integer hybrid
   (`hybrid_forward.tern`, `hooks.tern`; Python wrapper `lens/tern_forward.py` `TernHybridRef`, bit-exact with
   `lens/patching.py` `HybridRef`; `docs/lens_tern.md`), the MCP server.
+  Neuron-ID fingerprints as a memory index (top / bottom neuron IDs of the prefill, matched by overlap) on the HF
+  95M model vs BM25 / MiniLM: `scripts/research_fingerprint/`, `docs/neuron_fingerprints.md`.
   `chat/<module>.py` are shims for the old paths (`python -m chat.<module>` still works).
 - `docs/LANGUAGE.md` — the language reference (executable: tested by `tests/test_docs.py`).
   `llms.txt` indexes the docs for agents. `docs/integer_*.md`, `docs/data_parallel.md`: integer
@@ -134,6 +136,9 @@ Two main goals; prefer work that moves them, and connect side experiments to the
   strided windows, top-1 routing scaled by its probability, loss-free balancing, FiLM per depth, growing, path forcing)
   integer-only in tern `examples/lol_int.tern`, numpy spec `lol/intref.py`, backward vs JAX autodiff `lol/gradcheck.py`
   (`docs/lol.md`).
+  `hit/` — Hierarchical Diffusion Transformer (Wu, Wang, Guo et al. 2026: pixel diffusion whose middle blocks run on learned
+  groups of tokens: average-linkage merge tree, soft pooling / ungrouping, ratio loss) integer-only in tern
+  `examples/hit_int.tern`, numpy spec `hit/intref.py`, grouping backward vs JAX autodiff `hit/gradcheck.py` (`docs/hit.md`).
   The always-on loop (awake / reflect / sleep on a merged toy, gates on a pinned judge, a hash-chained ledger): `tfs/loop.py`,
   `tfs/loop_judge.py`, `examples/tfs_loop_gate.tern`, `examples/tfs_loop_day.tern` (`docs/tfs_loop.md`).
   `edit/` — fact editing: writing facts into the triadic FFN cubes of the integer hybrid (`python -m edit`;
@@ -236,7 +241,7 @@ uv run python -m tern.ternc prog.tern --run      # ternc itself (built once per 
 uv run python -m tern.check prog.tern [--json]   # type-check with fix hints
 uv run pytest -q tests                           # tests; TERN_GC_STRESS=1 for the GC stress run;
                                                  # TERN_NO_GPU=1: off the GPU (no Metal, no MLX; tests needing them skip)
-uv run python scripts/check.py --no-history      # pre-merge check, tiered by what the branch changes: tern/
+uv run python scripts/check.py --no-history      # the merge check (CI runs it, on request; not on this Mac), tiered by what the branch changes: tern/
                                                  # (or --full) runs everything (a 5% GC-stress sample;
                                                  # --stress-all for runtime / codegen changes), other changes
                                                  # only the tests they reach (scripts/affected.py --why);
@@ -261,20 +266,21 @@ in `docs/LANGUAGE.md` first; the syntax is not Python's.
   (locally: a git worktree under `.claude/worktrees/`), commit with clear messages, and **push it**
   (`git push -u origin <branch>`) after committing: cloud containers are discarded and worktrees get
   cleaned up, and unpushed commits are lost. Then:
-  1. Open a PR (`gh pr create`) when the work is ready, and keep committing and pushing to its
-     branch for fixes.
-  2. Merge the latest `main` into the PR branch and resolve conflicts yourself, keeping both sides'
-     features.
-  3. Run the merge check as fully as your environment allows: `uv run python scripts/check.py
-     --no-history` on the PR branch. On this Mac that runs everything. Elsewhere (cloud
-     containers, Linux, x86) run it anyway: steps that need Apple Silicon or Metal skip. Fix
-     what fails. A failure that `main` already has is not yours: show that it fails on `main` too.
-  4. Write in the PR what you ran, the `RESULT:` line, and what couldn't run here and why.
-  5. Then merge the PR into `main` yourself (`gh pr merge --merge`). Never push to `main` directly,
-     and don't merge with failures you caused.
+  1. Open a PR (`gh pr create`; a draft while iterating is fine). While iterating, run only quick targeted tests
+     locally (`uv run pytest -q -n 4 tests/test_x.py`); never the full `scripts/check.py` on this shared Mac.
+  2. When the work is finished, merge the latest `main` into the PR branch, resolve conflicts yourself, keeping
+     both sides' features, and push.
+  3. Run CI once on that final commit: `gh workflow run ci.yml --ref <branch>`, then `gh pr checks <n> --watch`.
+     CI runs only on request (`.github/workflows/ci.yml`: `scripts/check.py`'s tiers on Linux ARM64, and on macOS
+     the test files that need the Mac). Fix what fails; every push needs a new run. A failure that `main` already
+     has is not yours: show that it fails on `main` too.
+  4. Write in the PR anything CI couldn't cover (data/, checkpoints).
+  5. Merge the PR into `main` yourself (`gh pr merge --merge`) only when that run's `ci-ok` is green and its
+     commit is the PR's head commit. Never push to `main` directly.
 - In a worktree without `data/`: `ln -s /Volumes/PRO-G40/Code/ternary/data data` (don't commit).
-- For a change to `tern/` (check.py's full tier), both `uv run pytest -q tests` and `TERN_GC_STRESS=1 uv run
-  pytest -q tests` must pass; other changes need the tests check.py selects for them.
+- A change to `tern/` (check.py's full tier) must pass CI's full tier; for the runtime, the collector or code
+  generation also run the full check on the Mac: `gh workflow run full.yml --ref <branch>`. Other changes
+  need the tests check.py selects for them (CI does this).
 - The interpreter defines semantics; the compiler must produce identical output (differential
   tests, compiled with ternc by default; `compiler.compile_source` stays compiler.py's: ternc is checked against it). Language changes update `docs/LANGUAGE.md` (its examples are tests) and, for new
   error messages, the hint table in `tern/diagnostics.py`.

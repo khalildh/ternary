@@ -74,6 +74,10 @@ class Campaign:
     def status(self):
         with self.lock: return dict(self.public)
 
+    def dashboard_status(self):
+        from scripts.webgpu_train.campaign_dashboard import dashboard_status
+        return dashboard_status(self)
+
     def set_status(self, phase, **fields):
         with self.lock:
             self.public.update(phase=phase, round=self.journal["round"], package_id=self.journal["package_id"],
@@ -157,7 +161,7 @@ class Campaign:
         dest = self.state / "receipts" / attempt.name
         dest.mkdir(exist_ok=True)
         atomic(dest / "receipt.json", receipt)
-        for name in ("ready.json", "phase.json", "supervisor.log"):
+        for name in ("ready.json", "phase.json", "supervisor.log", "device-status.json"):
             if (attempt / name).is_file(): shutil.copy2(attempt / name, dest / name)
         if (attempt / "round").exists():
             for name in ("job.json", "agent-events.jsonl"):
@@ -166,7 +170,10 @@ class Campaign:
                 logs = attempt / "round" / ("campaign-judge-" + label)
                 if logs.is_dir() and not (dest / logs.name).exists(): shutil.copytree(logs, dest / logs.name)
         self.journal["active"] = None; self.save()
-        shutil.rmtree(attempt)
+        if not verified and ((attempt/'verification-handoff.json').exists() or list((attempt/'round').glob('*/pending.json'))):
+            # Keep failed/partial shared submissions for operator recovery.
+            shutil.move(str(attempt),str(dest/'retained-attempt'))
+        else: shutil.rmtree(attempt)
         # Checkpoints no longer referenced by the durable journal can be removed.
         for path in (self.state / "checkpoints").iterdir():
             if path.is_dir() and path.name != self.journal["checkpoint"] and (
@@ -212,6 +219,7 @@ class Campaign:
                     self.backend = ready["port"]
                     phase = read(attempt / "phase.json")["phase"] if (attempt / "phase.json").exists() else "ready"
                     self.set_status(phase, steps=ready["steps"], seq=ready["seq"],
+                                    workers_per_round=ready.get('workers_per_round',1),
                                     training_url=training_url(self.config, ready['package_id']))
                 self.stop.wait(1)
         except Exception as error:
@@ -236,8 +244,15 @@ def handler(campaign):
             path = urlsplit(self.path).path
             status = campaign.status()
             if path == "/api/campaign": return self.send(200, json.dumps(status), "application/json")
+            if path == '/api/llm/status': return self.send(200,json.dumps(campaign.dashboard_status()),'application/json')
+            if path == '/llm': return self.send(200,(SOURCE/'crowd/static/llm.html').read_text())
             if path == "/":
                 link = '<a class="button" href="' + html.escape(status["training_url"], quote=True) + '">Donate a training round</a>' if status.get("training_url") else "<p>The next round is being prepared. This page refreshes automatically.</p>"
+                if status.get('workers_per_round') == 2 and status.get('training_url'):
+                    url = html.escape(status['training_url'],quote=True)
+                    link = '<p>Shared round: two devices, '+str(status['steps'])+' steps each. Use a different name on each device.</p>' + \
+                        '<a class="button" href="'+url+'&amp;name=macbook">Join as MacBook</a> '+ \
+                        '<a class="button" href="'+url+'&amp;name=phone">Join as phone</a>'
                 requirement = ("WebGPU and browser storage are required. Allow about 3 GB of free browser storage."
                                if status.get("browser_profile") == "portable-paged" else
                                "Chrome with supported WebGPU hardware is required.")
@@ -246,7 +261,7 @@ def handler(campaign):
 <style>body{font:18px/1.6 system-ui;max-width:760px;margin:8vh auto;padding:24px;background:#10141c;color:#eef2fa}a{color:#9ed8ff}.button{display:inline-block;padding:12px 20px;border:1px solid #9ed8ff;border-radius:8px}small{color:#adb8c9}</style>
 <h1>Train M5c in your browser</h1><p>Donate a short GPU training round to a model with compiled skills and actors.</p>
 <p>''' + requirement + ''' Each round downloads about 470 MB and uploads roughly 150–250 MB. Keep the training tab open until its update is submitted. You can stop at any time.</p>
-''' + link + '<p>Status: <strong>' + html.escape(status["phase"]) + '</strong><br>Verified rounds: ' + str(status["verified"]) + '; approved checkpoints: ' + str(status["promoted"]) + '''</p>
+''' + link + '<p><a href="/llm">Devices and shared-round progress</a></p><p>Status: <strong>' + html.escape(status["phase"]) + '</strong><br>Verified rounds: ' + str(status["verified"]) + '; approved checkpoints: ' + str(status["promoted"]) + '''</p>
 <p>Every update is replayed on the host GPU. A fixed skills, actors and language loss gate decides whether to keep it. Submission alone does not mean a checkpoint was approved.</p>
 <small>Experimental training, temporarily hosted from a Mac. After submitting, return here for verification status and the next round. Browser training uses masked skill/actor transcripts; the fixed compiled circuits are preserved.</small>'''
                 return self.send(200, page)
@@ -256,7 +271,7 @@ def handler(campaign):
 
         def proxy(self):
             path = urlsplit(self.path).path
-            allowed = (path in ("/train-agent", "/api/llm/job", "/api/llm/status", "/api/llm/agent/chunk", "/api/llm/agent/finish") or
+            allowed = (path in ("/train-agent", "/api/llm/job", "/api/llm/status", "/api/llm/agent/chunk", "/api/llm/agent/finish", '/api/llm/agent/progress') or
                        path.startswith(("/static/", "/web/", "/api/llm/agent/job/", "/llm/state/", "/llm/data/", "/llm/agent/package/")))
             if not allowed: return self.send(404, "Not found", "text/plain")
             port = campaign.backend
@@ -265,7 +280,7 @@ def handler(campaign):
             except ValueError: return self.send(400, "Invalid length", "text/plain")
             if length < 0 or length > 8 << 20 or self.headers.get("Transfer-Encoding"):
                 return self.send(413, "Use bounded upload chunks", "text/plain")
-            if self.command == "POST" and path not in ("/api/llm/agent/chunk", "/api/llm/agent/finish"):
+            if self.command == "POST" and path not in ("/api/llm/agent/chunk", "/api/llm/agent/finish", '/api/llm/agent/progress'):
                 return self.send(404, "Not found", "text/plain")
             connection = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
             sent = False

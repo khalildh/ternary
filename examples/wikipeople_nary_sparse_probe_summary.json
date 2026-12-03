@@ -1,0 +1,494 @@
+{
+  "dataset": {
+    "source": "https://github.com/gsp2014/WikiPeople",
+    "source_commit": "c8549734a774365000b92ed3b22a3b411572f4d1",
+    "dataset": "WikiPeople-n",
+    "source_sha256": {
+      "train": "f5378c4d8240a5a2a51016262f5320441ec3f26d716d5dd3d272bc941a6d6214",
+      "valid": "72531ca5cce7a968140aa4c7eb5333cec5dc0c1fe21e982db1c968993855ad8a",
+      "test": "5b67670e5039b5777b7611ab4f64ab6055eb79191747278d501bdc9b67e96c30"
+    },
+    "minimum_arity": 3,
+    "target": "tail entity",
+    "counts": {
+      "train": 35546,
+      "valid": 4248,
+      "test": 4264
+    },
+    "roles": 240,
+    "values": 19456
+  },
+  "evaluation": {
+    "valid": {
+      "unseen_target": 214,
+      "mean_candidates_with_any_overlap": 136.25564971751413,
+      "mean_query_ms_timed_tern": 0.3886610169491525,
+      "groups": {
+        "all": {
+          "base": {
+            "n": 4248,
+            "hits1": 0.08451035781544255,
+            "hits10": 0.2787193973634652,
+            "mrr_average_tie": 0.15348531745652838
+          },
+          "head": {
+            "n": 4248,
+            "hits1": 0.1765536723163842,
+            "hits10": 0.3912429378531073,
+            "mrr_average_tie": 0.2537894719766977
+          },
+          "sparse": {
+            "n": 4248,
+            "hits1": 0.12429378531073447,
+            "hits10": 0.371939736346516,
+            "mrr_average_tie": 0.2087020998586424
+          },
+          "joint": {
+            "n": 4248,
+            "hits1": 0.1678436911487759,
+            "hits10": 0.3971280602636535,
+            "mrr_average_tie": 0.25383803032101004
+          },
+          "joint_minus_head": {
+            "mean_delta_mrr": 4.855834431211917e-05,
+            "paired_bootstrap_95_percent": [
+              -0.003556083932993983,
+              0.0037788674243883678
+            ],
+            "resamples": 2000,
+            "seed": 20261124
+          }
+        },
+        "arity_3": {
+          "base": {
+            "n": 2597,
+            "hits1": 0.10204081632653061,
+            "hits10": 0.366191759722757,
+            "mrr_average_tie": 0.19628338703598497
+          },
+          "head": {
+            "n": 2597,
+            "hits1": 0.22641509433962265,
+            "hits10": 0.43357720446669235,
+            "mrr_average_tie": 0.3086235086467309
+          },
+          "sparse": {
+            "n": 2597,
+            "hits1": 0.13785136696187908,
+            "hits10": 0.47362341162880245,
+            "mrr_average_tie": 0.25012031466894796
+          },
+          "joint": {
+            "n": 2597,
+            "hits1": 0.20100115517905276,
+            "hits10": 0.43357720446669235,
+            "mrr_average_tie": 0.291973829993323
+          },
+          "joint_minus_head": {
+            "mean_delta_mrr": -0.01664967865340766,
+            "paired_bootstrap_95_percent": [
+              -0.02037321340363311,
+              -0.013160429486453446
+            ],
+            "resamples": 2000,
+            "seed": 20261124
+          }
+        },
+        "arity_4": {
+          "base": {
+            "n": 1379,
+            "hits1": 0.06018854242204496,
+            "hits10": 0.14430746918056564,
+            "mrr_average_tie": 0.08851445127292472
+          },
+          "head": {
+            "n": 1379,
+            "hits1": 0.10297316896301668,
+            "hits10": 0.3357505438723713,
+            "mrr_average_tie": 0.17334923638998706
+          },
+          "sparse": {
+            "n": 1379,
+            "hits1": 0.10079767947788253,
+            "hits10": 0.2001450326323423,
+            "mrr_average_tie": 0.1379488420080971
+          },
+          "joint": {
+            "n": 1379,
+            "hits1": 0.12037708484408992,
+            "hits10": 0.350253807106599,
+            "mrr_average_tie": 0.1979775533916571
+          },
+          "joint_minus_head": {
+            "mean_delta_mrr": 0.02462831700167037,
+            "paired_bootstrap_95_percent": [
+              0.016535682692516495,
+              0.03265954298724652
+            ],
+            "resamples": 2000,
+            "seed": 20261124
+          }
+        },
+        "arity_5": {
+          "base": {
+            "n": 222,
+            "hits1": 0.04504504504504504,
+            "hits10": 0.11711711711711711,
+            "mrr_average_tie": 0.0743900417770569
+          },
+          "head": {
+            "n": 222,
+            "hits1": 0.07657657657657657,
+            "hits10": 0.2927927927927928,
+            "mrr_average_tie": 0.14351232239542597
+          },
+          "sparse": {
+            "n": 222,
+            "hits1": 0.10810810810810811,
+            "hits10": 0.26126126126126126,
+            "mrr_average_tie": 0.16023588199213176
+          },
+          "joint": {
+            "n": 222,
+            "hits1": 0.0990990990990991,
+            "hits10": 0.3153153153153153,
+            "mrr_average_tie": 0.1862287285406246
+          },
+          "joint_minus_head": {
+            "mean_delta_mrr": 0.04271640614519872,
+            "paired_bootstrap_95_percent": [
+              0.018142156570949145,
+              0.06758188468714782
+            ],
+            "resamples": 2000,
+            "seed": 20261124
+          }
+        },
+        "arity_6": {
+          "base": {
+            "n": 49,
+            "hits1": 0.02040816326530612,
+            "hits10": 0.16326530612244897,
+            "mrr_average_tie": 0.07507406376318211
+          },
+          "head": {
+            "n": 49,
+            "hits1": 0.061224489795918366,
+            "hits10": 0.16326530612244897,
+            "mrr_average_tie": 0.11614421896471346
+          },
+          "sparse": {
+            "n": 49,
+            "hits1": 0.14285714285714285,
+            "hits10": 0.32653061224489793,
+            "mrr_average_tie": 0.22851699723847044
+          },
+          "joint": {
+            "n": 49,
+            "hits1": 0.061224489795918366,
+            "hits10": 0.16326530612244897,
+            "mrr_average_tie": 0.11614421896471346
+          },
+          "joint_minus_head": {
+            "mean_delta_mrr": 0.0,
+            "paired_bootstrap_95_percent": [
+              0.0,
+              0.0
+            ],
+            "resamples": 2000,
+            "seed": 20261124
+          }
+        },
+        "arity_7": {
+          "base": {
+            "n": 1,
+            "hits1": 0.0,
+            "hits10": 0.0,
+            "mrr_average_tie": 0.0030257186081694403
+          },
+          "head": {
+            "n": 1,
+            "hits1": 0.0,
+            "hits10": 0.0,
+            "mrr_average_tie": 0.0030257186081694403
+          },
+          "sparse": {
+            "n": 1,
+            "hits1": 0.0,
+            "hits10": 0.0,
+            "mrr_average_tie": 0.002911208151382824
+          },
+          "joint": {
+            "n": 1,
+            "hits1": 0.0,
+            "hits10": 0.0,
+            "mrr_average_tie": 0.0030257186081694403
+          },
+          "joint_minus_head": {
+            "mean_delta_mrr": 0.0,
+            "paired_bootstrap_95_percent": [
+              0.0,
+              0.0
+            ],
+            "resamples": 2000,
+            "seed": 20261124
+          }
+        }
+      }
+    },
+    "test": {
+      "unseen_target": 217,
+      "mean_candidates_with_any_overlap": 136.45755159474672,
+      "mean_query_ms_timed_tern": 0.3782117729831145,
+      "groups": {
+        "all": {
+          "base": {
+            "n": 4264,
+            "hits1": 0.08302063789868667,
+            "hits10": 0.2781425891181989,
+            "mrr_average_tie": 0.1529097530405225
+          },
+          "head": {
+            "n": 4264,
+            "hits1": 0.17706378986866791,
+            "hits10": 0.3829737335834897,
+            "mrr_average_tie": 0.2517798340574812
+          },
+          "sparse": {
+            "n": 4264,
+            "hits1": 0.125234521575985,
+            "hits10": 0.37570356472795496,
+            "mrr_average_tie": 0.21088375098590537
+          },
+          "joint": {
+            "n": 4264,
+            "hits1": 0.1697936210131332,
+            "hits10": 0.3883677298311445,
+            "mrr_average_tie": 0.2507419237738624
+          },
+          "joint_minus_head": {
+            "mean_delta_mrr": -0.0010379102836189048,
+            "paired_bootstrap_95_percent": [
+              -0.004902716608652921,
+              0.0027925228592615495
+            ],
+            "resamples": 2000,
+            "seed": 20261124
+          }
+        },
+        "arity_3": {
+          "base": {
+            "n": 2562,
+            "hits1": 0.10070257611241218,
+            "hits10": 0.37158469945355194,
+            "mrr_average_tie": 0.19760935415547531
+          },
+          "head": {
+            "n": 2562,
+            "hits1": 0.22794691647150664,
+            "hits10": 0.43989071038251365,
+            "mrr_average_tie": 0.3108121980544095
+          },
+          "sparse": {
+            "n": 2562,
+            "hits1": 0.1405152224824356,
+            "hits10": 0.4769711163153786,
+            "mrr_average_tie": 0.2528007844194465
+          },
+          "joint": {
+            "n": 2562,
+            "hits1": 0.20218579234972678,
+            "hits10": 0.43989071038251365,
+            "mrr_average_tie": 0.29399860138132805
+          },
+          "joint_minus_head": {
+            "mean_delta_mrr": -0.01681359667308145,
+            "paired_bootstrap_95_percent": [
+              -0.020591289619392654,
+              -0.013415953462791872
+            ],
+            "resamples": 2000,
+            "seed": 20261124
+          }
+        },
+        "arity_4": {
+          "base": {
+            "n": 1414,
+            "hits1": 0.054455445544554455,
+            "hits10": 0.12942008486562942,
+            "mrr_average_tie": 0.08205195949585226
+          },
+          "head": {
+            "n": 1414,
+            "hits1": 0.10042432814710042,
+            "hits10": 0.29915134370579916,
+            "mrr_average_tie": 0.1622268451534526
+          },
+          "sparse": {
+            "n": 1414,
+            "hits1": 0.08981612446958982,
+            "hits10": 0.2050919377652051,
+            "mrr_average_tie": 0.13291938101390807
+          },
+          "joint": {
+            "n": 1414,
+            "hits1": 0.1188118811881188,
+            "hits10": 0.3125884016973126,
+            "mrr_average_tie": 0.18405865087246892
+          },
+          "joint_minus_head": {
+            "mean_delta_mrr": 0.02183180571901635,
+            "paired_bootstrap_95_percent": [
+              0.013329848782941321,
+              0.030426640435751526
+            ],
+            "resamples": 2000,
+            "seed": 20261124
+          }
+        },
+        "arity_5": {
+          "base": {
+            "n": 235,
+            "hits1": 0.07659574468085106,
+            "hits10": 0.14893617021276595,
+            "mrr_average_tie": 0.10559851285672245
+          },
+          "head": {
+            "n": 235,
+            "hits1": 0.11063829787234042,
+            "hits10": 0.28085106382978725,
+            "mrr_average_tie": 0.17431093332642644
+          },
+          "sparse": {
+            "n": 235,
+            "hits1": 0.17446808510638298,
+            "hits10": 0.3148936170212766,
+            "mrr_average_tie": 0.22493683743938572
+          },
+          "joint": {
+            "n": 235,
+            "hits1": 0.14893617021276595,
+            "hits10": 0.2978723404255319,
+            "mrr_average_tie": 0.20741992030682896
+          },
+          "joint_minus_head": {
+            "mean_delta_mrr": 0.03310898698040234,
+            "paired_bootstrap_95_percent": [
+              0.01084618673887869,
+              0.056519803901857554
+            ],
+            "resamples": 2000,
+            "seed": 20261124
+          }
+        },
+        "arity_6": {
+          "base": {
+            "n": 51,
+            "hits1": 0.0196078431372549,
+            "hits10": 0.3137254901960784,
+            "mrr_average_tie": 0.09570368092166393
+          },
+          "head": {
+            "n": 51,
+            "hits1": 0.0392156862745098,
+            "hits10": 0.3137254901960784,
+            "mrr_average_tie": 0.1161835184834255
+          },
+          "sparse": {
+            "n": 51,
+            "hits1": 0.0784313725490196,
+            "hits10": 0.27450980392156865,
+            "mrr_average_tie": 0.1710694699874166
+          },
+          "joint": {
+            "n": 51,
+            "hits1": 0.0392156862745098,
+            "hits10": 0.3137254901960784,
+            "mrr_average_tie": 0.1161835184834255
+          },
+          "joint_minus_head": {
+            "mean_delta_mrr": 0.0,
+            "paired_bootstrap_95_percent": [
+              0.0,
+              0.0
+            ],
+            "resamples": 2000,
+            "seed": 20261124
+          }
+        },
+        "arity_7": {
+          "base": {
+            "n": 1,
+            "hits1": 0.0,
+            "hits10": 0.0,
+            "mrr_average_tie": 0.0026490066225165563
+          },
+          "head": {
+            "n": 1,
+            "hits1": 1.0,
+            "hits10": 1.0,
+            "mrr_average_tie": 1.0
+          },
+          "sparse": {
+            "n": 1,
+            "hits1": 1.0,
+            "hits10": 1.0,
+            "mrr_average_tie": 1.0
+          },
+          "joint": {
+            "n": 1,
+            "hits1": 1.0,
+            "hits10": 1.0,
+            "mrr_average_tie": 1.0
+          },
+          "joint_minus_head": {
+            "mean_delta_mrr": 0.0,
+            "paired_bootstrap_95_percent": [
+              0.0,
+              0.0
+            ],
+            "resamples": 2000,
+            "seed": 20261124
+          }
+        },
+        "arity_8": {
+          "base": {
+            "n": 1,
+            "hits1": 0.0,
+            "hits10": 0.0,
+            "mrr_average_tie": 0.011363636363636364
+          },
+          "head": {
+            "n": 1,
+            "hits1": 0.0,
+            "hits10": 0.0,
+            "mrr_average_tie": 0.0111731843575419
+          },
+          "sparse": {
+            "n": 1,
+            "hits1": 1.0,
+            "hits10": 1.0,
+            "mrr_average_tie": 1.0
+          },
+          "joint": {
+            "n": 1,
+            "hits1": 0.0,
+            "hits10": 0.0,
+            "mrr_average_tie": 0.0111731843575419
+          },
+          "joint_minus_head": {
+            "mean_delta_mrr": 0.0,
+            "paired_bootstrap_95_percent": [
+              0.0,
+              0.0
+            ],
+            "resamples": 2000,
+            "seed": 20261124
+          }
+        }
+      }
+    }
+  },
+  "raw_log": "wikipeople_nary_sparse_probe_results.txt",
+  "metric_note": "Rank among target values seen for the same tail role in training. Equal scores use average rank; unseen targets rank after the domain. This is not the official filtered all-entity protocol."
+}

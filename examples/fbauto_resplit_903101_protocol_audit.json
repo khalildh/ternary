@@ -1,0 +1,17 @@
+{
+  "dataset": "FB-AUTO",
+  "ram_entities": 3388,
+  "ram_relations": 8,
+  "splits": {
+    "valid": {
+      "statements": 2255,
+      "masked_queries": 8895,
+      "exact_query_and_filter_matches": 8895
+    },
+    "test": {
+      "statements": 2180,
+      "masked_queries": 8564,
+      "exact_query_and_filter_matches": 8564
+    }
+  }
+}

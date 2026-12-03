@@ -1,0 +1,8 @@
+hit_int: mode 0 D 32 H 4 F 64 NE 1 NM 2 ND 1 N 64 PD 12 r 2 B 32 NT 16 seed 1
+step 1000: train acc 687 p 601 val acc 723 p 641 groups 1000 purity 1000 tokblocks 264
+step 2000: train acc 706 p 623 val acc 717 p 627 groups 1000 purity 1000 tokblocks 264
+step 3000: train acc 705 p 622 val acc 709 p 639 groups 1000 purity 1000 tokblocks 264
+step 4000: train acc 709 p 627 val acc 710 p 622 groups 1000 purity 1000 tokblocks 264
+step 5000: train acc 707 p 625 val acc 719 p 639 groups 1000 purity 1000 tokblocks 264
+step 6000: train acc 710 p 627 val acc 701 p 601 groups 1000 purity 1000 tokblocks 264
+step 7000: train acc 708 p 625 val acc 707 p 629 groups 1000 purity 1000 tokblocks 264

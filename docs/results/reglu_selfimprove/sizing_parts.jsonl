@@ -1,0 +1,34 @@
+{"part": "lin", "args": [2, 8, 8], "gates": 89830, "s": 0.5, "rss_mb": 83}
+{"part": "lin", "args": [4, 8, 8], "gates": 142142, "s": 0.5, "rss_mb": 105}
+{"part": "lin", "args": [2, 16, 8], "gates": 170584, "s": 0.6, "rss_mb": 131}
+{"part": "lin", "args": [2, 8, 16], "gates": 124150, "s": 0.5, "rss_mb": 131}
+{"part": "lin", "args": [2, 16, 16], "gates": 235080, "s": 0.5, "rss_mb": 161}
+{"part": "lin", "args": [4, 16, 16], "gates": 340970, "s": 0.6, "rss_mb": 211}
+{"part": "lin", "args": [2, 32, 32], "gates": 705994, "s": 0.8, "rss_mb": 357}
+{"part": "lin", "args": [1, 128, 128], "gates": 7860130, "s": 3.0, "rss_mb": 2451}
+{"part": "lin", "args": [2, 128, 128], "gates": 8577358, "s": 2.8, "rss_mb": 2497}
+{"part": "norm", "args": [2, 8], "gates": 40869, "s": 0.5, "rss_mb": 2497}
+{"part": "norm", "args": [4, 8], "gates": 81697, "s": 0.4, "rss_mb": 2497}
+{"part": "norm", "args": [2, 16], "gates": 72649, "s": 0.4, "rss_mb": 2497}
+{"part": "norm", "args": [4, 16], "gates": 145217, "s": 0.4, "rss_mb": 2497}
+{"part": "norm", "args": [2, 128], "gates": 517605, "s": 0.5, "rss_mb": 2497}
+{"part": "attn", "args": [4, 8, 2], "gates": 119015, "s": 0.5, "rss_mb": 2497}
+{"part": "attn", "args": [8, 8, 2], "gates": 285473, "s": 0.8, "rss_mb": 2497}
+{"part": "attn", "args": [4, 16, 2], "gates": 224907, "s": 0.5, "rss_mb": 2497}
+{"part": "attn", "args": [4, 8, 4], "gates": 154629, "s": 0.5, "rss_mb": 2497}
+{"part": "attn", "args": [8, 16, 4], "gates": 601665, "s": 0.9, "rss_mb": 2497}
+{"part": "attn", "args": [12, 16, 4], "gates": 1048833, "s": 1.3, "rss_mb": 2497}
+{"part": "attn", "args": [4, 128, 4], "gates": 3896869, "s": 1.2, "rss_mb": 2497}
+{"part": "ffn", "args": [2, 8, 2], "gates": 139189, "s": 1.4, "rss_mb": 2497}
+{"part": "ffn", "args": [4, 8, 2], "gates": 236495, "s": 1.4, "rss_mb": 2497}
+{"part": "ffn", "args": [2, 16, 2], "gates": 221527, "s": 1.4, "rss_mb": 2497}
+{"part": "ffn", "args": [2, 8, 4], "gates": 237167, "s": 1.4, "rss_mb": 2497}
+{"part": "ffn", "args": [2, 16, 4], "gates": 377917, "s": 1.5, "rss_mb": 2497}
+{"part": "ffn", "args": [2, 8, 8], "error": "OverflowError('interval [-9187343257015681024, 9187343257015681024] beyond 2^62')"}
+{"part": "ffn", "args": [2, 128, 8], "error": "OverflowError('interval [-9187343257015681024, 9187343257015681024] beyond 2^62')"}
+{"part": "head", "args": [2, 8, 5], "gates": 60779, "s": 0.5, "rss_mb": 2497}
+{"part": "head", "args": [4, 8, 5], "gates": 101214, "s": 0.5, "rss_mb": 2497}
+{"part": "head", "args": [2, 16, 5], "gates": 80444, "s": 0.5, "rss_mb": 2497}
+{"part": "head", "args": [2, 8, 16], "gates": 179658, "s": 0.6, "rss_mb": 2497}
+{"part": "head", "args": [4, 16, 16], "gates": 364110, "s": 0.6, "rss_mb": 2497}
+{"part": "head", "args": [2, 128, 85], "gates": 5271084, "s": 1.8, "rss_mb": 2497}

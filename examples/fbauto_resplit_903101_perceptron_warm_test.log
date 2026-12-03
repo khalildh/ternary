@@ -1,0 +1,13 @@
+BUILD train=27033 eval_split=test eval_facts=8564 count_features=28168 domain_values=3782
+EVAL label=counts queries=8564 rr_sum=6037339766 hits1=5656 hits10=6587 elapsed_ns=1610643000
+TRAIN epoch=1 updates=2945 features=29666 elapsed_ns=98820000
+TRAIN epoch=2 updates=2706 features=30651 elapsed_ns=104159000
+TRAIN epoch=3 updates=2553 features=31483 elapsed_ns=102879000
+TRAIN epoch=4 updates=2563 features=32238 elapsed_ns=111094000
+TRAIN epoch=5 updates=2589 features=32905 elapsed_ns=110740000
+TRAIN epoch=6 updates=2472 features=33495 elapsed_ns=134115000
+TRAIN epoch=7 updates=2415 features=34058 elapsed_ns=81321000
+TRAIN epoch=8 updates=2442 features=34544 elapsed_ns=78825000
+TRAIN epoch=9 updates=2317 features=34984 elapsed_ns=89725000
+TRAIN epoch=10 updates=2233 features=35387 elapsed_ns=78147000
+EVAL label=perceptron_10 queries=8564 rr_sum=6369003827 hits1=6081 hits10=6803 elapsed_ns=1136219000

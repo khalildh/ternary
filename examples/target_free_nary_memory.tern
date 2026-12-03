@@ -1,0 +1,514 @@
+# Target-free integer factor learning plus sparse partial-cue evidence.
+# Run: TERN_COMPILER=python uv run python -m tern.compiler examples/target_free_nary_memory.tern --run
+
+fn modpos(a: int, b: int) -> int { let r = a % b; if r < 0 { return r + b }; return r }
+fn divpos(a: int, b: int) -> int { return (a - modpos(a, b)) / b }
+fn power2(i: int) -> int { let p = 1; for _ in 0..i { p = p * 2 }; return p }
+fn bit(x: int, i: int) -> int { return modpos(divpos(x, power2(i)), 2) }
+fn ones(x: int, n: int) -> int { let k = 0; for i in 0..n { k = k + bit(x, i) }; return k }
+fn character(x: int, mask: int, n: int) -> int {
+    let p = 0
+    for i in 0..n { if bit(mask, i) == 1 { p = modpos(p + bit(x, i), 2) } }
+    if p == 0 { return 1 }
+    return -1
+}
+fn energy(x: int, n: int, terms: list[int]) -> int {
+    let e = 0
+    for code in terms {
+        let mask = modpos(code, 65536)
+        let gain = 1 - 2 * divpos(code, 65536)
+        e = e - gain * character(x, mask, n)
+    }
+    return e
+}
+fn flipped(x: int, i: int) -> int {
+    if bit(x, i) == 0 { return x + power2(i) }
+    return x - power2(i)
+}
+fn valid(task: str, x: int, roles: list[int], n: int, table: list[int]) -> logic {
+    if task == "parity" { return character(x, power2(n) - 1, n) == 1 }
+    if task == "copy" { return bit(x, roles[0]) == bit(x, roles[1]) }
+    if task == "random" { return bit(x, n - 1) == table[modpos(x, power2(n - 1))] }
+    let a = bit(x, roles[0]); let b = bit(x, roles[1]); let c = bit(x, roles[2])
+    let target = modpos(a + b + c + a * b * c, 2)
+    return bit(x, n - 1) == target
+}
+fn affine_basis(training: list[int], n: int) -> list[int] {
+    let pivots: list[int] = []
+    for _ in 0..n { push(pivots, 0) }
+    let anchor = training[0]
+    for x in training {
+        let residual = bit_xor(x, anchor)
+        for reverse in 0..n {
+            let i = n - 1 - reverse
+            if bit(residual, i) == 1 {
+                if pivots[i] == 0 { pivots[i] = residual; break }
+                residual = bit_xor(residual, pivots[i])
+            }
+        }
+    }
+    let masks: list[int] = []
+    for free in 0..n {
+        if pivots[free] == 0 {
+            let mask = power2(free)
+            for i in 0..n {
+                if pivots[i] != 0 && character(pivots[i], mask, n) == -1 {
+                    mask = mask + power2(i)
+                }
+            }
+            push(masks, mask)
+        }
+    }
+    return masks
+}
+fn base_candidates(training: list[int], n: int) -> list[int] {
+    let masks: list[int] = []
+    let seen: set[int] = set_new()
+    for i in 0..n {
+        let a = power2(i)
+        push(masks, a); set_add(seen, a)
+        for j in i + 1..n {
+            let b = a + power2(j)
+            push(masks, b); set_add(seen, b)
+            for k in j + 1..n {
+                let c = b + power2(k)
+                push(masks, c); set_add(seen, c)
+            }
+        }
+    }
+    for mask in affine_basis(training, n) {
+        if -set_has(seen, mask) { push(masks, mask); set_add(seen, mask) }
+    }
+    return masks
+}
+fn adaptive_candidates(training: list[int], n: int, beam: int) -> list[int] {
+    let masks = base_candidates(training, n)
+    let seen: set[int] = set_new()
+    for mask in masks { set_add(seen, mask) }
+    let eligible: list[int] = []
+    let strength: list[int] = []
+    for mask in masks {
+        if ones(mask, n) == 3 {
+            let score = 0
+            for x in training { score = score + character(x, mask, n) }
+            push(eligible, mask); push(strength, abs(score))
+        }
+    }
+    let chosen: set[int] = set_new()
+    for _ in 0..min(beam, len(eligible)) {
+        let best = -1; let best_strength = -1
+        for j in 0..len(eligible) {
+            if -set_has(chosen, j) && strength[j] > best_strength {
+                best = j; best_strength = strength[j]
+            }
+        }
+        if best >= 0 {
+            set_add(chosen, best)
+            for role in 0..n - 1 {
+                if bit(eligible[best], role) == 0 {
+                    let extension = eligible[best] + power2(role)
+                    if -set_has(seen, extension) {
+                        push(masks, extension); set_add(seen, extension)
+                    }
+                }
+            }
+        }
+    }
+    return masks
+}
+fn exhaustive_candidates(n: int) -> list[int] {
+    let masks: list[int] = []
+    for mask in 1..power2(n) { push(masks, mask) }
+    return masks
+}
+fn learn(training: list[int], n: int, candidates: list[int], max_terms: int) -> list[int] {
+    let terms: list[int] = []
+    let used: set[int] = set_new()
+    let contrast_count = n + divpos(n * (n - 1), 2)
+    for _ in 0..max_terms {
+        let active: list[list[int]] = []
+        for x in training {
+            let row: list[int] = []
+            let positive = energy(x, n, terms)
+            for i in 0..n {
+                let bad = 0
+                if 1 + positive - energy(flipped(x, i), n, terms) > 0 { bad = 1 }
+                push(row, bad)
+            }
+            for i in 0..n {
+                for j in i + 1..n {
+                    let bad = 0
+                    if 1 + positive - energy(flipped(flipped(x, i), j), n, terms) > 0 { bad = 1 }
+                    push(row, bad)
+                }
+            }
+            assert(len(row) == contrast_count, "contrast row length")
+            push(active, row)
+        }
+        let best_mask = 0; let best_correlation = 0
+        for mask in candidates {
+            if -set_has(used, mask) {
+                let flags: list[int] = []
+                for i in 0..n { push(flags, bit(mask, i)) }
+                for i in 0..n {
+                    for j in i + 1..n {
+                        push(flags, modpos(bit(mask, i) + bit(mask, j), 2))
+                    }
+                }
+                let correlation = 0
+                for k in 0..len(training) {
+                    let relevant = 0
+                    for j in 0..contrast_count { relevant = relevant + flags[j] * active[k][j] }
+                    correlation = correlation + character(training[k], mask, n) * relevant
+                }
+                if abs(correlation) > abs(best_correlation) {
+                    best_mask = mask; best_correlation = correlation
+                }
+            }
+        }
+        if best_mask == 0 || best_correlation == 0 { break }
+        set_add(used, best_mask)
+        let sign_bit = 0
+        if best_correlation < 0 { sign_bit = 1 }
+        push(terms, best_mask + 65536 * sign_bit)
+    }
+    return terms
+}
+fn cutoff(training: list[int], n: int, terms: list[int]) -> int {
+    let limit = energy(training[0], n, terms)
+    for x in training { if energy(x, n, terms) > limit { limit = energy(x, n, terms) } }
+    return limit
+}
+fn calibration_candidates(validation: list[int], n: int) -> set[int] {
+    let candidates: set[int] = set_new()
+    for x in validation {
+        set_add(candidates, x)
+        for i in 0..n {
+            set_add(candidates, flipped(x, i))
+            for j in i + 1..n { set_add(candidates, flipped(flipped(x, i), j)) }
+        }
+    }
+    return candidates
+}
+fn select_count(training: list[int], validation: list[int], task: str,
+                roles: list[int], n: int, table: list[int], learned: list[int]) -> list[int] {
+    let candidates = calibration_candidates(validation, n)
+    let best_k = 0; let best_num = -1; let best_den = 1
+    for k in 0..len(learned) + 1 {
+        let terms = learned[0..k]
+        let limit = cutoff(training, n, terms)
+        let tp = 0; let fp = 0; let missed = 0
+        for x in set_items(candidates) {
+            let truth = valid(task, x, roles, n, table)
+            let accepted = energy(x, n, terms) <= limit
+            if truth && accepted { tp = tp + 1 }
+            if -truth && accepted { fp = fp + 1 }
+            if truth && -accepted { missed = missed + 1 }
+        }
+        let numerator = 2 * tp
+        let denominator = 2 * tp + fp + missed
+        if denominator > 0 &&
+           (best_num < 0 || numerator * best_den > best_num * denominator) {
+            best_k = k; best_num = numerator; best_den = denominator
+        }
+    }
+    return [best_k, best_num, best_den]
+}
+fn f1_q10000(tp: int, fp: int, missed: int) -> int {
+    let denominator = 2 * tp + fp + missed
+    if denominator == 0 { return 0 }
+    return divpos(20000 * tp + divpos(denominator, 2), denominator)
+}
+
+# A sparse four-role projection cell records an integer count. The exact tuple
+# set below is separate: projection collisions never certify observation.
+fn projection_masks(n: int, seed: int, terms: list[int]) -> list[int] {
+    let masks: list[int] = []
+    for a in 0..n {
+        for b in a + 1..n {
+            for c in b + 1..n {
+                for d in c + 1..n {
+                    push(masks, power2(a) + power2(b) + power2(c) + power2(d))
+                }
+            }
+        }
+    }
+    rand_seed(seed)
+    shuffle(masks)
+    let selected: list[int] = []
+    # Give each learned local factor a chance to seed one sparse projection.
+    for code in terms {
+        let support = modpos(code, 65536)
+        if ones(support, n) <= 4 {
+            for mask in masks {
+                if bit_and(mask, support) == support && -has(selected, mask) {
+                    push(selected, mask); break
+                }
+            }
+        }
+    }
+    for code in terms {
+        let support = modpos(code, 65536)
+        if ones(support, n) <= 4 {
+            for mask in masks {
+                if len(selected) >= 16 { break }
+                if bit_and(mask, support) == support && -has(selected, mask) {
+                    push(selected, mask)
+                }
+            }
+        }
+    }
+    for mask in masks {
+        if len(selected) >= 32 { break }
+        if -has(selected, mask) { push(selected, mask) }
+    }
+    return selected
+}
+fn write_cells(training: list[int], masks: list[int]) -> map[int, int] {
+    let cells: map[int, int] = map_new()
+    for x in training {
+        for mask in masks {
+            let key = mask * 65536 + bit_and(x, mask)
+            map_set(cells, key, map_get_or(cells, key, 0) + 1)
+        }
+    }
+    return cells
+}
+fn drop_cells(cells: map[int, int], seed: int, loss_percent: int) -> map[int, int] {
+    let kept: map[int, int] = map_new()
+    rand_seed(seed)
+    for (key, count) in map_items(cells) {
+        if rand_int(0, 99) >= loss_percent { map_set(kept, key, count) }
+    }
+    return kept
+}
+fn partial_score(x: int, missing_mask: int, masks: list[int],
+                 cells: map[int, int]) -> int {
+    let support = 0
+    for mask in masks {
+        if bit_and(mask, missing_mask) == 0 {
+            let key = mask * 65536 + bit_and(x, mask)
+            support = support + map_get_or(cells, key, 0)
+        }
+    }
+    return support
+}
+fn query_batch(task: str, test: list[int], observed: set[int], roles: list[int],
+               table: list[int], terms: list[int], cells: map[int, int],
+               params: list[int]) -> list[int] {
+    let n = params[0]; let limit = params[1]; let missing_count = params[2]
+    let errors = params[3]; let seed = params[4]
+    let masks = params[5..len(params)]
+    let tp = 0; let fp = 0; let missed = 0
+    let unseen_truth = 0; let unseen_hits = 0
+    let observed_labels = 0; let inferred_labels = 0; let false_inferred = 0
+    let source_hits = 0; let tensor_top = 0; let tensor_ties = 0
+    let factor_first = 0; let tensor_first = 0
+    let queries = min(8, len(test)); let candidate_evals = 0
+    let source_seen = 0
+    let inference_ns = 0; let decoded_observed = 0; let decoded_inferred = 0
+    let start = clock_ns()
+    for q in 0..queries {
+        let source = test[q]
+        let positions: list[int] = []
+        for i in 0..n { push(positions, i) }
+        rand_seed(seed * 1000 + q + 100 * errors)
+        shuffle(positions)
+        let missing = positions[0..missing_count]
+        let known = positions[missing_count..n]
+        let missing_mask = 0; let base = source
+        for i in missing {
+            missing_mask = missing_mask + power2(i)
+            if bit(base, i) == 1 { base = base - power2(i) }
+        }
+        if errors >= 1 { base = flipped(base, known[0]) }
+        if errors >= 2 { base = flipped(base, known[1]) }
+        let repair_masks = [0]
+        if errors >= 1 {
+            for i in known { push(repair_masks, power2(i)) }
+        }
+        if errors >= 2 {
+            for i in 0..len(known) {
+                for j in i + 1..len(known) {
+                    push(repair_masks, power2(known[i]) + power2(known[j]))
+                }
+            }
+        }
+        let correct_repair = 0
+        if errors == 1 { correct_repair = 1 }
+        if errors == 2 { correct_repair = 1 + len(known) }
+        let repair_count = len(repair_masks)
+        let inference_start = clock_ns()
+        let scores: list[int] = []; let order: list[int] = []
+        for r in 0..repair_count {
+            let repaired = bit_xor(base, repair_masks[r])
+            push(scores, partial_score(repaired, missing_mask, masks, cells))
+            push(order, r)
+        }
+        # Tensor evidence orders repairs, but every repair remains reachable.
+        for i in 0..repair_count {
+            let best = i
+            for j in i + 1..repair_count {
+                if scores[order[j]] > scores[order[best]] { best = j }
+            }
+            let old = order[i]; order[i] = order[best]; order[best] = old
+        }
+        if errors > 0 {
+            if order[0] == correct_repair { tensor_top = tensor_top + 1 }
+            if scores[correct_repair] == scores[order[0]] { tensor_ties = tensor_ties + 1 }
+        }
+        # Time the actual read path separately from oracle-based scoring below.
+        for rank in 0..repair_count {
+            let repaired = bit_xor(base, repair_masks[order[rank]])
+            for assignment in 0..power2(missing_count) {
+                let x = repaired
+                for j in 0..missing_count {
+                    if bit(assignment, j) == 1 { x = x + power2(missing[j]) }
+                }
+                if energy(x, n, terms) <= limit {
+                    if set_has(observed, x) { decoded_observed = decoded_observed + 1 } else {
+                        decoded_inferred = decoded_inferred + 1
+                    }
+                }
+            }
+        }
+        inference_ns = inference_ns + clock_ns() - inference_start
+        for rank in 0..repair_count {
+            let r = order[rank]
+            let repaired = bit_xor(base, repair_masks[r])
+            for assignment in 0..power2(missing_count) {
+                let x = repaired
+                for j in 0..missing_count {
+                    if bit(assignment, j) == 1 { x = x + power2(missing[j]) }
+                }
+                let truth = valid(task, x, roles, n, table)
+                let accepted = energy(x, n, terms) <= limit
+                if truth && accepted { tp = tp + 1 }
+                if -truth && accepted { fp = fp + 1 }
+                if truth && -accepted { missed = missed + 1 }
+                if truth && -set_has(observed, x) {
+                    unseen_truth = unseen_truth + 1
+                    if accepted { unseen_hits = unseen_hits + 1 }
+                }
+                if accepted {
+                    if set_has(observed, x) { observed_labels = observed_labels + 1 } else {
+                        inferred_labels = inferred_labels + 1
+                        if -truth { false_inferred = false_inferred + 1 }
+                    }
+                }
+                if x == source {
+                    source_seen = source_seen + 1
+                    factor_first = factor_first + r * power2(missing_count) + assignment + 1
+                    tensor_first = tensor_first + rank * power2(missing_count) + assignment + 1
+                    if accepted { source_hits = source_hits + 1 }
+                }
+                candidate_evals = candidate_evals + 1
+            }
+        }
+    }
+    let elapsed_us = divpos(clock_ns() - start, 1000)
+    assert(source_seen == queries, "bounded search did not include each source exactly once")
+    assert(observed_labels <= tp, "exact observed label is invalid")
+    assert(decoded_observed == observed_labels &&
+           decoded_inferred == inferred_labels, "read and scorer disagree")
+    return [tp, fp, missed, unseen_hits, unseen_truth, observed_labels,
+            inferred_labels, false_inferred, source_hits, queries,
+            tensor_top, tensor_ties, factor_first, tensor_first,
+            candidate_evals, elapsed_us, f1_q10000(tp, fp, missed),
+            divpos(inference_ns, 1000)]
+}
+
+let tasks = ["parity", "copy", "exception", "random"]
+for task in tasks {
+    let arities = [10, 12, 16]
+    if task == "random" { arities = [8] }
+    for n in arities {
+        let repeats = 2
+        for seed in 0..repeats {
+            let inputs: list[int] = []
+            for i in 0..n - 1 { push(inputs, i) }
+            rand_seed(42000 + 100 * n + seed)
+            shuffle(inputs)
+            let roles = inputs[0..3]
+            if task == "copy" {
+                let all_roles: list[int] = []
+                for i in 0..n { push(all_roles, i) }
+                rand_seed(42100 + 100 * n + seed)
+                shuffle(all_roles)
+                roles = all_roles[0..3]
+            }
+            let table: list[int] = []
+            rand_seed(97000 + seed)
+            for _ in 0..power2(n - 1) { push(table, rand_int(0, 1)) }
+            let all_valid: list[int] = []
+            for x in 0..power2(n) {
+                if valid(task, x, roles, n, table) { push(all_valid, x) }
+            }
+            rand_seed(43000 + 100 * n + seed)
+            shuffle(all_valid)
+            let training: list[int] = []; let validation: list[int] = []
+            let test: list[int] = []
+            if task == "exception" {
+                let zero: list[int] = []; let one: list[int] = []
+                for x in all_valid {
+                    let special = bit(x, roles[0]) * bit(x, roles[1]) * bit(x, roles[2])
+                    if special == 0 { push(zero, x) } else { push(one, x) }
+                }
+                let train_each = 24; let val_each = 6; let test_each = 12
+                if n > 10 { train_each = 96; val_each = 32; test_each = 64 }
+                for x in zero[0..train_each] { push(training, x) }
+                for x in one[0..train_each] { push(training, x) }
+                for x in zero[train_each..train_each + val_each] { push(validation, x) }
+                for x in one[train_each..train_each + val_each] { push(validation, x) }
+                for x in zero[train_each + val_each..train_each + val_each + test_each] { push(test, x) }
+                for x in one[train_each + val_each..train_each + val_each + test_each] { push(test, x) }
+            } else {
+                let train_count = 48; let val_count = 12; let test_count = 24
+                if n > 10 { train_count = 192; val_count = 64; test_count = 128 }
+                if task == "random" { train_count = 64; val_count = 16; test_count = 32 }
+                training = all_valid[0..train_count]
+                validation = all_valid[train_count..train_count + val_count]
+                test = all_valid[train_count + val_count..train_count + val_count + test_count]
+            }
+            let candidates = adaptive_candidates(training, n, 64)
+            let fit_start = clock_ns()
+            let learned = learn(training, n, candidates, 8)
+            let fit_us = divpos(clock_ns() - fit_start, 1000)
+            let selected = select_count(training, validation, task, roles, n, table, learned)
+            let terms = learned[0..selected[0]]
+            let limit = cutoff(training, n, terms)
+            let masks = projection_masks(n, 88000 + seed, terms)
+            let cells = write_cells(training, masks)
+            let exact: set[int] = set_new()
+            for x in training { set_add(exact, x) }
+            let logical_bytes = 2 * len(set_items(exact)) + 4 * len(terms) +
+                                2 * len(masks) + 12 * len(map_items(cells)) + 8
+            print(format("MODEL task={} n={} seed={} roles={} train={} validation={} test={} candidates={} selected={} learned={} fit_us={} cells={} exact={} projection_masks={} logical_bytes={} cutoff={}",
+                         task, n, seed, roles, len(training), len(validation), len(test),
+                         len(candidates), len(terms), learned, fit_us, len(map_items(cells)),
+                         len(set_items(exact)), len(masks), logical_bytes, limit))
+            let missing_counts = [2, 4, 6]
+            if n == 8 { missing_counts = [2, 4] }
+            if n == 16 { missing_counts = [2, 4, 6, 8] }
+            for missing_count in missing_counts {
+                for errors in 0..3 {
+                    for loss in [0, 25] {
+                        let retained = drop_cells(cells, 99000 + seed + loss, loss)
+                        let params = [n, limit, missing_count, errors,
+                                      45000 + seed + 100 * n]
+                        for mask in masks { push(params, mask) }
+                        let result = query_batch(task, test, exact, roles,
+                                                 table, terms, retained, params)
+                        print(format("QUERY task={} n={} seed={} missing={} errors={} loss={} queries={} candidates={} tp={} fp={} fn={} f1_q10000={} unseen={}/{} observed_labels={} inferred_labels={} false_inferred={} source={}/{} tensor_top={}/{} tensor_ties={} first_plain={} first_tensor={} inference_us={} evaluation_us={} cells_retained={}",
+                                     task, n, seed, missing_count, errors, loss,
+                                     result[9], result[14], result[0], result[1], result[2],
+                                     result[16], result[3], result[4], result[5], result[6],
+                                     result[7], result[8], result[9], result[10], result[9],
+                                     result[11], result[12], result[13], result[17], result[15],
+                                     len(map_items(retained))))
+                    }
+                }
+            }
+        }
+    }
+}

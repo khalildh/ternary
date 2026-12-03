@@ -162,10 +162,11 @@ def build(campaign, web, curriculum, output, *, qualification=None, qualificatio
         "Keep corpus proofs, heldout data, native tools and source private; expose only coordinator routes.\n"
         "Use a separate runtime/state directory outside this immutable payload.\n")
     if complete:
+        host_env = "TERN_H2_LOW_MEMORY=1 " if campaign_config.get("browser_profile") == "portable-paged" else ""
         with (payload / "README.txt").open("a") as stream:
             stream.write("\nLaunch from payload/source after verification:\n"
                 "  cp -R ../runtime-seed /ABSOLUTE/PERSISTENT/runtime\n"
-                "  PYTHONDONTWRITEBYTECODE=1 python -m scripts.webgpu_train.campaign_server ../campaign " +
+                "  " + host_env + "PYTHONDONTWRITEBYTECODE=1 python -m scripts.webgpu_train.campaign_server ../campaign " +
                 campaign_config["campaign_id"] + " /ABSOLUTE/PERSISTENT/runtime --port 8779\n"
                 "Proxy your HTTPS origin to 127.0.0.1:8779, including / (the campaign landing page).\n"
                 "The fixed guard uses macOS memory_pressure/ps and requires Darwin arm64 here.\n"

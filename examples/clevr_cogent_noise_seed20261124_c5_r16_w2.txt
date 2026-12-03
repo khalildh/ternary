@@ -1,0 +1,14 @@
+RULE first=0 second=0 implied=0 support=42366
+RULE first=1 second=1 implied=1 support=42366
+RULE first=2 second=2 implied=2 support=42366
+RULE first=3 second=3 implied=3 support=42366
+TRAIN scenes=1024 rules=4 elapsed_ns=122207000
+FACTS split=valA seed=20261124 erasure_percent=25 max_rounds=16 corrupt_percent=5 min_witnesses=2 corrupted_pairs=101 corrupted_wrong_facts=202 rounds_used_total=253 rounds_used_max=5 scenes=128 total=11228 observed=8452 withheld=2776 recovered=1046 false=238 novel_withheld=0 novel_recovered=0 observed_tuples=7908 predicted_tuples=8852 rules=4 build_elapsed_ns=34629000
+QUERY split=valA seed=20261124 condition=clean2 baseline_tp=300 baseline_fp=3 baseline_fn=1060 baseline_source=91 model_tp=624 model_fp=3 model_fn=736 model_source=343 observed_outputs=303 inferred_outputs=324 queries=896 baseline_query_ns=106042000 model_query_ns=116971000
+QUERY split=valA seed=20261124 condition=clean4 baseline_tp=1256 baseline_fp=23 baseline_fn=1493 baseline_source=91 model_tp=1741 model_fp=27 model_fn=1008 model_source=343 observed_outputs=1279 inferred_outputs=489 queries=896 baseline_query_ns=115493000 model_query_ns=120038000
+QUERY split=valA seed=20261124 condition=noisy4 baseline_tp=5291 baseline_fp=115 baseline_fn=2788 baseline_source=91 model_tp=6213 model_fp=136 model_fn=1866 model_source=343 observed_outputs=5406 inferred_outputs=943 queries=896 baseline_query_ns=112670000 model_query_ns=111660000
+EXAMPLE split=valB scene=3 cue=[1, -1, -1, -1, -1, 0, 0, 1, 2] source=[0, 4, 1, 0, 1, 0, 0, 1, 2] gold_answers=12 observed_answers=9 model_answers=10 source_recovered=1
+FACTS split=valB seed=20261124 erasure_percent=25 max_rounds=16 corrupt_percent=5 min_witnesses=2 corrupted_pairs=101 corrupted_wrong_facts=202 rounds_used_total=240 rounds_used_max=4 scenes=128 total=10764 observed=8120 withheld=2644 recovered=912 false=224 novel_withheld=2420 novel_recovered=832 observed_tuples=7720 predicted_tuples=8550 rules=4 build_elapsed_ns=30746000
+QUERY split=valB seed=20261124 condition=clean2 baseline_tp=313 baseline_fp=4 baseline_fn=1047 baseline_source=66 model_tp=624 model_fp=4 model_fn=736 model_source=305 observed_outputs=317 inferred_outputs=311 queries=888 baseline_query_ns=110446000 model_query_ns=110245000
+QUERY split=valB seed=20261124 condition=clean4 baseline_tp=1194 baseline_fp=16 baseline_fn=1455 baseline_source=66 model_tp=1613 model_fp=16 model_fn=1036 model_source=305 observed_outputs=1210 inferred_outputs=419 queries=888 baseline_query_ns=103503000 model_query_ns=120388000
+QUERY split=valB seed=20261124 condition=noisy4 baseline_tp=4872 baseline_fp=104 baseline_fn=2710 baseline_source=66 model_tp=5669 model_fp=111 model_fn=1913 model_source=305 observed_outputs=4976 inferred_outputs=804 queries=888 baseline_query_ns=112107000 model_query_ns=111003000

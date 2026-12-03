@@ -1,0 +1,171 @@
+# Evaluate a trained small transformer by projecting only sparse candidates.
+# No V-wide logits are materialized in this path.
+# Usage: TERN_COMPILER=python uv run python -m tern.compiler \
+#   examples/eval_tinystories_direct_candidate_head.tern --run -- DATA_DIR CHECKPOINT
+
+import hybrid_model as HM
+
+gpu kernel candidate_head(HF: buf[float32], E: buf[float32], IDs: buf[int64],
+                          OUT: buf[float32], D: uint32, K: uint32,
+                          rows: uint32, row_offset: uint32) group 64 {
+    let i = global_id()
+    if i >= rows * K { return }
+    let token = IDs[i]
+    if token < 0 { OUT[i] = -300000000000000000000000000000000000000.0; return }
+    let row = floordiv(i, K) + row_offset
+    let sum = float32(0.0)
+    for d in uint32(0)..D {
+        sum = sum + HF[uint64(row) * uint64(D) + uint64(d)] *
+                    E[uint64(token) * uint64(D) + uint64(d)]
+    }
+    OUT[i] = sum
+}
+
+let argv = args()
+assert(len(argv) == 2, "pass compact DATA_DIR and checkpoint step")
+let data = argv[0]
+let checkpoint = parse_int(argv[1])
+let vocab = 2574
+let dim = 64
+let cfg = HM.cfg_of(tensor([vocab, dim, 1, 4, 16, 1, 1, 64], "int64"))
+let model = HM.ctx(cfg)
+let params = load_tensor(data + format("/params_{}.npy", checkpoint), "float32", 1)
+
+fn read_stories(path: str) -> list[list[int]] {
+    let stories: list[list[int]] = []
+    for line in split(trim(read_file(path)), "\n") {
+        let ids: list[int] = []
+        for field in split(trim(line), " ") { if len(field) > 0 { push(ids, parse_int(field)) } }
+        if len(ids) > 1 { push(stories, ids) }
+    }
+    return stories
+}
+
+fn features(story: list[int], pos: int) -> list[int] {
+    let result: list[int] = []
+    for lag in [1, 2, 3, 4, 8, 16, 32, 64, 128, 256] {
+        if lag <= pos { push(result, lag * 2574 + story[pos - lag]) }
+    }
+    if pos >= 2 { push(result, 15000000 + story[pos - 2] * 2574 + story[pos - 1]) }
+    return result
+}
+
+fn candidates(fs: list[int], postings: map[int, list[int]]) -> list[int] {
+    let found: set[int] = set_new()
+    let out: list[int] = []
+    for f in fs {
+        for token in map_get_or(postings, f, []) {
+            if -set_has(found, token) { set_add(found, token); push(out, token) }
+        }
+    }
+    return out
+}
+
+let train = read_stories(data + "/train.compact.tokens")
+let valid = read_stories(data + "/valid.compact.tokens")
+let postings: map[int, list[int]] = map_new()
+let linked: set[int] = set_new()
+for story in train {
+    for pos in 2..len(story) {
+        for f in features(story, pos) {
+            let key = f * vocab + story[pos]
+            if -set_has(linked, key) {
+                set_add(linked, key)
+                let row = map_get_or(postings, f, [])
+                push(row, story[pos])
+                map_set(postings, f, row)
+            }
+        }
+    }
+}
+print(format("INDEX links={} checkpoint={}", len(linked), checkpoint))
+
+let queries = 0
+let covered = 0
+let correct = 0
+let candidate_total = 0
+let started = clock_ns()
+for story in valid {
+    let start = 0
+    while start < len(story) - 1 {
+        let window = ints_zeros(64)
+        for i in 0..64 { if start + i < len(story) { window[i] = story[start + i] } }
+        let rows: list[list[int]] = []
+        for _ in 0..64 { push(rows, []) }
+        let lo = 16
+        if start > 0 { lo = start + 33 }
+        let hi = min(start + 65, len(story))
+        let K = 1
+        for pos in lo..hi {
+            let row = pos - start - 1
+            rows[row] = candidates(features(story, pos), postings)
+            assert(len(rows[row]) > 0, "empty candidate set")
+            K = max(K, len(rows[row]))
+        }
+        let ids = ints_zeros(64 * K)
+        for i in 0..64 * K { ids[i] = -1 }
+        for row in 0..64 {
+            for j in 0..len(rows[row]) { ids[row * K + j] = rows[row][j] }
+        }
+        let scores = zeros("float32", [64 * K])
+        gpu_batch_begin()
+        HM.hidden(model, params, tensor_of(window), HM.no_over())
+        launch(candidate_head, (64 * K + 63) / 64, model.HF, params,
+               tensor_of(ids), scores, dim, K, 64, 0)
+        gpu_batch_end()
+        let values = to_floats(scores)
+        for pos in lo..hi {
+            let row = pos - start - 1
+            let target = story[pos]
+            let best = -1
+            let best_value = -300000000000000000000000000000000000000.0
+            for j in 0..len(rows[row]) {
+                let token = rows[row][j]
+                let value = values[row * K + j]
+                if value > best_value | (value == best_value & token < best) {
+                    best = token; best_value = value
+                }
+                if token == target { covered = covered + 1 }
+            }
+            if best == target { correct = correct + 1 }
+            candidate_total = candidate_total + len(rows[row])
+            queries = queries + 1
+        }
+        if start == 0 { start = 32 } else { start = start + 32 }
+    }
+}
+print(format("EVAL checkpoint={} width=256 queries={} covered={} correct={} candidates_total={} elapsed_ns={}",
+             checkpoint, queries, covered, correct, candidate_total, clock_ns() - started))
+
+for prompt_index in 0..min(3, len(valid)) {
+    let generated: list[int] = []
+    for i in 0..16 { push(generated, valid[prompt_index][i]) }
+    let gen_start = clock_ns()
+    for _ in 0..100 {
+        let start = max(0, len(generated) - 64)
+        let window = ints_zeros(64)
+        for i in start..len(generated) { window[i - start] = generated[i] }
+        let choices = candidates(features(generated, len(generated)), postings)
+        if len(choices) == 0 { break }
+        let scores = zeros("float32", [len(choices)])
+        gpu_batch_begin()
+        HM.hidden(model, params, tensor_of(window), HM.no_over())
+        launch(candidate_head, (len(choices) + 63) / 64, model.HF, params,
+               tensor(choices, "int64"), scores, dim, len(choices), 1,
+               len(generated) - start - 1)
+        gpu_batch_end()
+        let values = to_floats(scores)
+        let best = -1
+        let best_value = -300000000000000000000000000000000000000.0
+        for j in 0..len(choices) {
+            if values[j] > best_value | (values[j] == best_value & choices[j] < best) {
+                best = choices[j]; best_value = values[j]
+            }
+        }
+        push(generated, best)
+    }
+    let out: list[str] = []
+    for i in 16..len(generated) { push(out, str(generated[i])) }
+    print(format("GENERATE checkpoint={} prompt={} tokens={} ns={} ids={}", checkpoint,
+                 prompt_index, len(out), clock_ns() - gen_start, join(out, ",")))
+}

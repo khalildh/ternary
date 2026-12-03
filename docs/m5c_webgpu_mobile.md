@@ -4,7 +4,8 @@
 verification passed (435/435 files).** See [the physical-phone result](#physical-iphone-completion)
 and its pinned receipt. Desktop HTTPS donation, exact native replay and restart recovery also passed.
 The new update was rejected by the language-retention gate; the prior approved
-checkpoint remains active. Phone campaign donation is not yet established.
+checkpoint remains active. The physical iPhone also completed an 18-update public
+donation, exact native replay and the retention gate; see the final phone result below.
 
 The sections below record the earlier experiments in chronological order.
 Their provisional phone-status statements describe the evidence available at that
@@ -900,3 +901,42 @@ browser storage it reports file-verification progress separately. The observer
 forwards the same chunks without retaining a second checkpoint. State hashes
 remain mandatory before training. Focused transport tests cover both storage
 modes, absent or encoded content lengths, exact bytes and corrupt manifests.
+
+### Physical phone public donation
+
+The user’s phone submitted job
+`e257d06d208e4a0c39f28fed2b5c795a03068aa8257d2b12e72689d44e505587`
+as `love-phone`: 18 updates at sequence length 128, seed 2, and a 151,940,099-byte
+HTTPS upload. Native GPU replay matched all 435 mutable files and update digest
+`89012684ea969d63587c48f0097024cb7bae684c80889467a090d3bde40d4e0e`.
+The held-out gate rejected this candidate’s small language-loss increase despite
+improvement in all ten other measured families. The durable journal advanced to
+round 2 with two verified donations and kept the approved starting checkpoint.
+
+Host verification first hit the 25% free-memory floor. The uploaded update and
+handoff remained intact through the failed guards. After retiring unused test
+services and the idle older campaign, enabling native `TERN_H2_LOW_MEMORY=1`, and
+separating verifier execution from controller startup, the full guarded replay,
+merge and held-out evaluation completed in 139.523 seconds with 30% minimum free
+memory. No check or memory floor was bypassed. The successful configuration is
+qualified as a whole; these runs do not isolate which change caused each memory
+improvement. The portable release launch command now includes native low-memory
+loading, alongside the existing bounded GPU residency/batch/pool settings.
+
+The phone donation used the pre-progress UI. The subsequent progress-only change
+has separate exact-stream and corrupt-manifest tests; model and checkpoint bytes
+are unchanged. [Phone donation and recovery evidence](verification/m5c_phone_donation_20261129.json).
+
+### Final phone-qualified release
+
+The updated `build/webgpu-mobile/mobile-release-pr478` bundle verified both during
+construction and from its own copied source: 1,998 files, 3,675,492,105 bytes,
+manifest SHA-256
+`837a42d1037a511df8de6ae5cab51643f487ed8ee5d7c297c78ecf252d426d59`.
+Its runtime seed resumes round 2 with two verified donations and no active job.
+The launch instructions preserve `TERN_H2_LOW_MEMORY=1` for the native host.
+The live public origin serves the download-progress code and the same qualified
+WebAssembly trainer. The fixed actor/skill assets remain protected; this is a
+training qualification, not browser execution of those tools.
+
+[Final release and live asset pins](verification/m5c_phone_release_20261129.json).

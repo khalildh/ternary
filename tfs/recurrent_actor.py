@@ -18,16 +18,19 @@ from .compiled_clock import Ports, SIGNALS
 from .tensor_recurrence import Graph
 
 
-def compile_graph(cfg,params,actors,skill,clock,phase_directory,mode='inline',toy_only=True,shared_layer=None):
-    """toy_only=False lifts the d128 / L4 / V85 shape check, for measuring how the circuit grows
-    (scripts/research_reglu_scaling/, docs/reglu_scaling.md): the actor rules still name the toy's token ids, so a
-    arbitrary shapes are sizing artifacts unless separately trained and tested.
-    The V94 combined-skill toy is separately qualified by actor_graph_eval.
+def compile_graph(cfg,params,actors,skill,clock,phase_directory,mode='inline',toy_only=True,weights_as_state=False,shared_layer=None):
+    """Compile the bounded actor transition; arbitrary shapes require qualification.
 
-    shared_layer selects one checkpoint block as a reusable attention + FFN
-    transition. Its weights, scales and gains are stored once; iteration-specific
-    K/V banks, actor registers and the mid-pass skill boundary remain unchanged.
-    This is an architecture conversion, not training a shared-weight policy.
+    toy_only=False lifts the d128 / L4 / V85 shape check for sizing experiments.
+    The V94 combined-skill toy is separately qualified by actor_graph_eval.
+    shared_layer reuses one checkpoint block for attention and FFN while keeping
+    iteration-specific caches, actor registers and the mid-pass skill boundary.
+    This conversion alone does not train a shared-weight policy.
+
+    weights_as_state exposes learned matrices, scales, gains and embedding
+    values as recurrent state ports passed through unchanged on each tick.
+    It also supports a single shared parameter bank when shared_layer is set.
+    Defaults retain per-layer constant weights.
     """
     if mode not in ('inline','token','zero'):raise ValueError('mode')
     if toy_only and (cfg.NL!=4 or cfg.V!=D.V or cfg.D!=D.WIDTH):raise ValueError('bounded four-block actor toy only')
@@ -119,15 +122,18 @@ def compile_graph(cfg,params,actors,skill,clock,phase_directory,mode='inline',to
     # and exact position tables. It is absent from the exported graph/runtime.
     reference=HD.Decoder(cfg,params,tmax=N)
     if reference.gate or reference.gtab is not None:raise ValueError('special head gates/RoPE not supported')
-    def selected(items):
-        if shared_layer is not None:return c(items[shared_layer])
+    def learned(name,value):
+        if not weights_as_state:return c(value)
+        x=g.state('w_'+name,np.asarray(value,np.int64));g.outputs['w_'+name]=x;return x
+    def selected(items,name):
+        if shared_layer is not None:return learned(name,items[shared_layer])
         shape=items[0].shape
-        return reshape(op('matmul',ph['layer'],c(np.stack(items).reshape(L,-1))),*shape)
-    weight={k:selected([reference.W8[f'{i}.{k}'] for i in range(L)]) for k in ('qkv','o','xy','C')}
-    scale={k:selected([reference.e[f'{i}.{k}'] for i in range(L)]) for k in weight}
-    gain={k:selected([reference.g[f'{i}.{k}'] for i in range(L)]) for k in ('ga','gm')}
-    E=c(reference.W8['E']);Ee=c(reference.e['E'])
-    embedded=op('matmul',ph['embedding'],c(H.embed(reference.W8['E'],reference.e['E'],np.arange(V))))
+        return reshape(op('matmul',ph['layer'],learned(name,np.stack(items).reshape(L,-1))),*shape)
+    weight={k:selected([reference.W8[f'{i}.{k}'] for i in range(L)],k) for k in ('qkv','o','xy','C')}
+    scale={k:selected([reference.e[f'{i}.{k}'] for i in range(L)],k+'.e') for k in weight}
+    gain={k:selected([reference.g[f'{i}.{k}'] for i in range(L)],k) for k in ('ga','gm')}
+    E=learned('E',reference.W8['E']);Ee=learned('E.e',reference.e['E'])
+    embedded=op('matmul',ph['embedding'],learned('E.table',H.embed(reference.W8['E'],reference.e['E'],np.arange(V))))
     x=state('x',(1,W));xlast=state('xlast',(1,W));tlast=state('tlast')
     h=op('norm',x,gain['ga'],d0=cfg.D0)
     qkv=op('linear',op('tuple_item',h,index=0),op('tuple_item',h,index=1),weight['qkv'],scale['qkv'],s2=20,limit=H.QKV_MAX)
@@ -174,7 +180,7 @@ def compile_graph(cfg,params,actors,skill,clock,phase_directory,mode='inline',to
     block=op('cube',op('tuple_item',pair,index=0),op('tuple_item',pair,index=1),weight['C'],scale['C'],xm,d0=cfg.D0)
     if mode!='token':block=clip(op('add',block,op('mul',take(ph['block'],D.CUT),reshape(delta,1,W))))
     g.outputs['x']=mux(mux(x,reshape(embedded,1,W),begin),block,block_enable)
-    final=op('norm',x,c(reference.g['gf']),d0=cfg.D0)
+    final=op('norm',x,learned('gf',reference.g['gf']),d0=cfg.D0)
     logits=reshape(op('linear',op('tuple_item',final,index=0),op('tuple_item',final,index=1),E,Ee,s2=16,limit=H.I32MAX),V)
     g.outputs['logits']=mux(s['logits'],logits,finish)
     pending=pack(delivered['valid'],delivered['token']) if mode=='token' else c(np.zeros(2,np.int64))

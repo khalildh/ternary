@@ -34,7 +34,7 @@
 We compile a small trained transformer language model, together with everything that turns it into an agent (the
 greedy decoding loop, the key/value cache manager, a runtime that lets the model delegate questions to isolated copies
 of itself, and an exact addition tool that runs between its layers), into a single synchronous sequential circuit.
-The combinational part is one fixed program of 5{,}908{,}241 scalar gates of a single kind,
+In the original 40-bit-rounding build, the combinational part is one fixed program of 5{,}908{,}241 scalar gates of a single kind,
 $v = (\sum \pm v_i)\cdot\relu(\sum \pm v_j)$, with every edge coefficient $-1$ or $+1$; the sequential part is a
 195{,}600-byte state vector. One evaluation of the program is one \emph{microtick}; six make a token. The host only
 copies part of the output back into the state. Each lowering was checked against its predecessor by whole-state
@@ -57,6 +57,13 @@ type, not just book selection. These are scoped causal measurements, not a uniqu
 The system is a toy (width 128,
 four layers, one skill) and slower than the tensor software it replaces; we report the costs and what is not shown.
 \end{abstract}
+
+\paragraph{Artifact versions.} Unless identified as a 63-bit rerun, the counts, timings, GPU/browser comparisons,
+scaling fits and STARK proofs in this paper describe the original 40-bit-rounding program. Its archives remain
+pinned by \texttt{manifest-round40.json}. The current default uses 63-bit rounding and regenerated archives and
+provenance: 6{,}017{,}537 inline gates, 109{,}296 more (1.85\%). Section~\ref{sec:native-interaction} reports separate
+valid CPU reruns of five formerly out-of-domain interventions. Historical proof and performance results are not
+transferred to the new program hash; no new GPU, browser, timing or STARK result is claimed.
 
 % ---------------------------------------------------------------------------------------------------------------------
 \section{Introduction}
@@ -813,10 +820,16 @@ output followed by non-additive block-2 normalization and final scores. This is 
 set, not a population estimate. All 218 experimental continuations, including controls and failures, are archived.
 Ten natural baselines match plain native execution on 2{,}506 ticks and 430{,}410{,}512 raw scalars. All 74
 intervention-query checks match native and lowered execution; the 72 within-domain checks also match the structured
-reference. Five diagnostic scalar reproductions exceed the compiled rounding circuit's 40-bit input bound; two
-were explicitly checked against the structured reference and disagree despite native/lowered agreement. All five
-are retained but excluded from semantic claims. No native exception was raised, which is distinct from satisfying
-mathematical lowering bounds. Later probes retain original output hashes and agree across all three forms on 160
+reference. Five diagnostic scalar reproductions exceeded the original rounding circuit's 40-bit input bound; two
+were explicitly checked against the structured reference and disagreed despite native/lowered agreement. The
+original invalid runs remain archived and excluded. A separate 63-bit rebuild reruns exactly these five
+substitutions within range: all finish correctly, with structured/ReGLU/native equality on 1{,}516 checked ticks
+and 260{,}376{,}032 raw scalar outputs, including four natural controls. Natural controls match their original
+trajectories exactly; intervention answers are unchanged, but scores and final-state hashes change. These valid
+reruns supersede the excluded numerical outcomes, not the archived records or frozen confirmation protocol.
+The new inline program has 6{,}017{,}537 gates, an increase of 109{,}296 (1.85\%). Its 63-bit rounding domain
+includes the offset: $0\leq a\leq\mathrm{INT64\_MAX}-2^{31}$. Checked overflow remains active.
+Later probes retain original output hashes and agree across all three forms on 160
 query-block ticks (27{,}480{,}320 scalars); 18 supporting tests pass. Even within bounds, value patches can be outside
 the normal representation distribution. Exact intervention outcomes establish scoped causal dependence, not
 unique algorithm recovery. Protocols, raw outcomes and source identities are listed in Appendix~\ref{app:repro}.
@@ -826,7 +839,7 @@ unique algorithm recovery. Protocols, raw outcomes and source identities are lis
 To see how the circuit grows, we re-lowered the whole program (graph $\to$ arithmetic $\to$ scalar ReGLU) at 37 shapes
 with random integer weights: width $D$ 32--512, layers $L$ 2--16, heads $H$ 1--16, cache slots $N$ 40--512, vocabulary
 $V$ 85--1360 and FFN code width $F$ 4--32, varying one dimension at a time (26 shapes) and several at once (11). The
-rebuilt toy hashes to the shipped program. Weight values barely change the count (random weights $+0.1\%$, half the
+rebuilt toy hashes to the historical 40-bit program. Weight values barely change the count (random weights $+0.1\%$, half the
 entries zeroed $-0.4\%$): each block's weights are selected by the phase every tick, so they are changing wires, and
 only a weight that is zero in every layer folds away. Fitting each group of source operations with terms from its
 construction predicts every shape within 0.3\% (0.4\% leave-one-out), and a 44.1M-gate shape held out of a fit made
@@ -890,6 +903,8 @@ false one provable. The proofs are not zero-knowledge: they reveal information a
 checks; the program hash $H$ in every proof is the hash of the decoded program. Each verification command, the range
 widths, the per-tick logs and the measured numbers are in the repository (Appendix~\ref{app:repro}); the proofs
 themselves (276\,MB) can be regenerated from the published program and prompt.
+The original proofs use the historical program pinned by \texttt{manifest-round40.json}, not the new default
+63-bit program. The current \texttt{manifest.json} pins the widened programs and their regenerated provenance.
 
 % ---------------------------------------------------------------------------------------------------------------------
 \section{Limitations}\label{sec:limits}
@@ -913,8 +928,9 @@ Exact access to every gate makes the system \emph{inspectable}; it does not supp
 \emph{understandable}. A pre-registered screen found one carrier the targeted trace had missed, but 915 of 944 of its
 sites matched what we already knew, and it ran on one task per family. The separate native follow-up
 (\S\ref{sec:native-interaction}) confirms local interaction patterns on three new templates paired across books,
-not a unique learned algorithm. Five scalar reproductions exceed lowering bounds and are excluded from semantic
-claims; complete bottleneck rescues are controls, and later normalization has not been tested for necessity.
+not a unique learned algorithm. Five original 40-bit scalar reproductions exceed lowering bounds and remain
+excluded; their separate 63-bit reruns now agree across all three forms. Complete bottleneck rescues are controls,
+and later normalization has not been tested for necessity.
 \item \textbf{Ternary edges $\neq$ ternary model.} Edges are $\pm1$, but constant cells (including learned weights) and
 activations are int64.
 \item \textbf{Native extraction is literal.} The C export preserves the tested actor and model behavior but retains
@@ -1031,10 +1047,13 @@ tasks and models and see whether it finds mechanisms, not only carriers.
 summary, all 218 outcomes (\texttt{runs.json.gz}), natural baselines and query probes. The methods document gives
 CPU reproduction commands and pinned export/provenance requirements; matched values must not be reused with a
 different checkpoint.
+\item 63-bit default and formerly excluded reruns: \path{docs/round63_interventions.md}; evidence in
+\path{docs/results/round63_interventions/}. The original invalid records remain archived separately.
 \end{itemize}
 {\small
 \begin{verbatim}
-python -m tfs.reglu_weights          # fetch the archives, check SHA-256
+python -m tfs.reglu_weights --provenance  # current 63-bit archives
+python -m tfs.reglu_weights --legacy40    # historical proofs/timings
 python -m tfs.packed_reglu run \
     examples/weights/recurrent_reglu/inline.npz
 wire_stark reglu-calibrate | reglu-setup | reglu-prove | reglu-verify

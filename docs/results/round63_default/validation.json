@@ -1,0 +1,248 @@
+{
+  "runs": [
+    {
+      "mode": "inline",
+      "case": [
+        "leaf",
+        2,
+        3,
+        0
+      ],
+      "delta": 0,
+      "ticks": 55,
+      "raw_scalars": 9446360,
+      "exact_legacy": true,
+      "exact_structured": true,
+      "answer": [
+        56
+      ],
+      "halted": true,
+      "fault": 0,
+      "raw_sha256": "0d96b031c91dace57b74eaf4346f889533bf65918d255768ea59c2975130adf8"
+    },
+    {
+      "mode": "inline",
+      "case": [
+        "chain",
+        2,
+        3,
+        0,
+        4
+      ],
+      "delta": 0,
+      "ticks": 313,
+      "raw_scalars": 53758376,
+      "exact_legacy": true,
+      "exact_structured": true,
+      "answer": [
+        72
+      ],
+      "halted": true,
+      "fault": 0,
+      "raw_sha256": "1c2a5a76bfe456b9407a59c9049d7f7a04716c1c38630ff4b2188c5f902e38bf"
+    },
+    {
+      "mode": "inline",
+      "case": [
+        "siblings",
+        4,
+        7,
+        1,
+        2,
+        9
+      ],
+      "delta": 0,
+      "ticks": 331,
+      "raw_scalars": 56849912,
+      "exact_legacy": true,
+      "exact_structured": true,
+      "answer": [
+        54,
+        54
+      ],
+      "halted": true,
+      "fault": 0,
+      "raw_sha256": "66892f804a10f4c6af3dc999641b843c8db424877faa98b4628f31d0bf85d5d0"
+    },
+    {
+      "mode": "inline",
+      "case": [
+        "chain",
+        2,
+        3,
+        0,
+        4
+      ],
+      "delta": 1,
+      "ticks": 313,
+      "raw_scalars": 53758376,
+      "exact_legacy": true,
+      "exact_structured": true,
+      "answer": [
+        59
+      ],
+      "halted": true,
+      "fault": 0,
+      "raw_sha256": "56e78900d31e197b9dd794d2ad096b4b2a9b0ada8f95cc84ddad784c47226eb1"
+    },
+    {
+      "mode": "token",
+      "case": [
+        "leaf",
+        2,
+        3,
+        0
+      ],
+      "delta": 0,
+      "ticks": 61,
+      "raw_scalars": 10476872,
+      "exact_legacy": true,
+      "exact_structured": true,
+      "answer": [
+        56
+      ],
+      "halted": true,
+      "fault": 0,
+      "raw_sha256": "56c3d0d86f983ca9d3ba0ef9b05bc3e92903e5b48163771f1957d48c89f2852b"
+    },
+    {
+      "mode": "token",
+      "case": [
+        "chain",
+        2,
+        3,
+        0,
+        4
+      ],
+      "delta": 0,
+      "ticks": 325,
+      "raw_scalars": 55819400,
+      "exact_legacy": true,
+      "exact_structured": true,
+      "answer": [
+        72
+      ],
+      "halted": true,
+      "fault": 0,
+      "raw_sha256": "ec349610522d5217b8272ca7decf7988ccb5e617072bbf566702ef1509b50709"
+    },
+    {
+      "mode": "token",
+      "case": [
+        "siblings",
+        4,
+        7,
+        1,
+        2,
+        9
+      ],
+      "delta": 0,
+      "ticks": 343,
+      "raw_scalars": 58910936,
+      "exact_legacy": true,
+      "exact_structured": true,
+      "answer": [
+        54,
+        54
+      ],
+      "halted": true,
+      "fault": 0,
+      "raw_sha256": "4ef04fc2b447306717861f63d7b41e0480198d8b80c26cdfaa573d0d3f193c8e"
+    },
+    {
+      "mode": "token",
+      "case": [
+        "chain",
+        2,
+        3,
+        0,
+        4
+      ],
+      "delta": 1,
+      "ticks": 325,
+      "raw_scalars": 55819400,
+      "exact_legacy": true,
+      "exact_structured": true,
+      "answer": [
+        59
+      ],
+      "halted": true,
+      "fault": 0,
+      "raw_sha256": "4cc59149e77610ffb400cd3cab42a6ec30c09017535fc239c81ba4f51e28ea1c"
+    },
+    {
+      "mode": "zero",
+      "case": [
+        "leaf",
+        2,
+        3,
+        0
+      ],
+      "delta": 0,
+      "ticks": 55,
+      "raw_scalars": 9446360,
+      "exact_legacy": true,
+      "exact_structured": true,
+      "answer": [
+        62
+      ],
+      "halted": true,
+      "fault": 0,
+      "raw_sha256": "f4cb8ae121f76491a3fe100c1f6e03028e68be313b8f6c893b6544080da6eb7a"
+    },
+    {
+      "mode": "zero",
+      "case": [
+        "chain",
+        2,
+        3,
+        0,
+        4
+      ],
+      "delta": 0,
+      "ticks": 313,
+      "raw_scalars": 53758376,
+      "exact_legacy": true,
+      "exact_structured": true,
+      "answer": [
+        83
+      ],
+      "halted": true,
+      "fault": 0,
+      "raw_sha256": "edbe796d5c921f621ff51cee522265ac82ddccdc3be46ec0a75fdb2d988a95ed"
+    },
+    {
+      "mode": "zero",
+      "case": [
+        "siblings",
+        4,
+        7,
+        1,
+        2,
+        9
+      ],
+      "delta": 0,
+      "ticks": 331,
+      "raw_scalars": 56849912,
+      "exact_legacy": true,
+      "exact_structured": true,
+      "answer": [
+        55,
+        80
+      ],
+      "halted": true,
+      "fault": 0,
+      "raw_sha256": "d7e1a38b31e41e4cc2ac82c8fb38375bd4445ae5bccac34ea04ab85164ed3acf"
+    }
+  ],
+  "all_exact": true,
+  "complete": true,
+  "artifacts": {
+    "inline": "436eef04f98ba341eceb5720f51fcaf9c599e5833a19bc9a9255d41b03b0896e",
+    "token": "2030d308cf2e6442520ad49a8540b500ec631eb34b0cf4afd2518b68ef159c43",
+    "zero": "2608e8d6b9b8224b39d876542a2b81866ae54f1df4ea934818c85a27f3669c4d"
+  },
+  "ticks": 2765,
+  "raw_scalars": 474894280,
+  "scope": "CPU structured/packed/legacy40 parity on three task families in all modes and a skill-result intervention in inline/token; no new GPU or STARK claim."
+}

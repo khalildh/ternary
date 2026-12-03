@@ -1,0 +1,693 @@
+{
+  "model": {
+    "vocab": 2574,
+    "dim": 64,
+    "layers": 1,
+    "heads": 4,
+    "ffn": 16,
+    "ternary_kv": 1,
+    "params": 199744,
+    "batch": 4,
+    "seq": 64,
+    "steps": 4000,
+    "seed": 20261120,
+    "mask_words": 161
+  },
+  "index": {
+    "links": 231437,
+    "train_stories": 256,
+    "valid_stories": 32
+  },
+  "mapping": {
+    "vocabulary_size": 2574,
+    "files": {
+      "train": {
+        "stories": 256,
+        "tokens": 47862,
+        "unknown_tokens": 0,
+        "token_sha256": "95f9f4d3ea641cfef8ac97a798e01b697d4c2c090a8c45c843756c9a1e0c6613",
+        "binary_sha256": "318832f2dbdc45f86a98deb5417e4ca14db01f14f0679d1bca241434e895c389"
+      },
+      "valid": {
+        "stories": 32,
+        "tokens": 6190,
+        "unknown_tokens": 263,
+        "token_sha256": "e75e885ff5d6077a3b0e58d9f704fd89e29a0b0a072315d49d1286e4afba40fe",
+        "binary_sha256": "d3f0606f71e27bcd5acb027066d31f7e99b7c67dd04f501acdcd19296158a8f0"
+      }
+    },
+    "original_ids_sha256": "94e153a6476dda06a4f33662ffb714e36b97acb02242c9edbdbd6698a1d8c092"
+  },
+  "training": [
+    {
+      "step": 1,
+      "tokens": 256,
+      "candidate_loss": 6,
+      "elapsed_ns": 300555000,
+      "loss": 6.831638569012284
+    },
+    {
+      "step": 50,
+      "tokens": 12800,
+      "candidate_loss": 5,
+      "elapsed_ns": 887538000,
+      "loss": 5.7971343426033854
+    },
+    {
+      "step": 100,
+      "tokens": 25600,
+      "candidate_loss": 4,
+      "elapsed_ns": 1365741000,
+      "loss": 4.656715772114694
+    },
+    {
+      "step": 150,
+      "tokens": 38400,
+      "candidate_loss": 4,
+      "elapsed_ns": 2000434000,
+      "loss": 4.533056195825338
+    },
+    {
+      "step": 200,
+      "tokens": 51200,
+      "candidate_loss": 4,
+      "elapsed_ns": 2692608000,
+      "loss": 4.086326225660741
+    },
+    {
+      "step": 250,
+      "tokens": 64000,
+      "candidate_loss": 4,
+      "elapsed_ns": 3180656000,
+      "loss": 4.238623296841979
+    },
+    {
+      "step": 300,
+      "tokens": 76800,
+      "candidate_loss": 4,
+      "elapsed_ns": 3629583000,
+      "loss": 4.21377064101398
+    },
+    {
+      "step": 350,
+      "tokens": 89600,
+      "candidate_loss": 3,
+      "elapsed_ns": 4142140000,
+      "loss": 3.501699269749224
+    },
+    {
+      "step": 400,
+      "tokens": 102400,
+      "candidate_loss": 3,
+      "elapsed_ns": 4695598000,
+      "loss": 3.5994768422096968
+    },
+    {
+      "step": 450,
+      "tokens": 115200,
+      "candidate_loss": 3,
+      "elapsed_ns": 5153498000,
+      "loss": 3.5168545562773943
+    },
+    {
+      "step": 500,
+      "tokens": 128000,
+      "candidate_loss": 3,
+      "elapsed_ns": 5741196000,
+      "loss": 3.431447413749993
+    },
+    {
+      "step": 550,
+      "tokens": 140800,
+      "candidate_loss": 3,
+      "elapsed_ns": 6406140000,
+      "loss": 3.6440022345632315
+    },
+    {
+      "step": 600,
+      "tokens": 153600,
+      "candidate_loss": 3,
+      "elapsed_ns": 6945763000,
+      "loss": 3.6221906933933496
+    },
+    {
+      "step": 650,
+      "tokens": 166400,
+      "candidate_loss": 3,
+      "elapsed_ns": 7606851000,
+      "loss": 3.6156549509614706
+    },
+    {
+      "step": 700,
+      "tokens": 179200,
+      "candidate_loss": 3,
+      "elapsed_ns": 8322841000,
+      "loss": 3.414527085609734
+    },
+    {
+      "step": 750,
+      "tokens": 192000,
+      "candidate_loss": 3,
+      "elapsed_ns": 8834305000,
+      "loss": 3.530395264737308
+    },
+    {
+      "step": 800,
+      "tokens": 204800,
+      "candidate_loss": 3,
+      "elapsed_ns": 9426042000,
+      "loss": 3.4565630592405796
+    },
+    {
+      "step": 850,
+      "tokens": 217600,
+      "candidate_loss": 3,
+      "elapsed_ns": 10016101000,
+      "loss": 3.4190816963091493
+    },
+    {
+      "step": 900,
+      "tokens": 230400,
+      "candidate_loss": 3,
+      "elapsed_ns": 10638207000,
+      "loss": 3.364342221058905
+    },
+    {
+      "step": 950,
+      "tokens": 243200,
+      "candidate_loss": 3,
+      "elapsed_ns": 11166407000,
+      "loss": 3.2109305690973997
+    },
+    {
+      "step": 1000,
+      "tokens": 256000,
+      "candidate_loss": 2,
+      "elapsed_ns": 11629148000,
+      "loss": 2.821276403963566
+    },
+    {
+      "step": 1050,
+      "tokens": 268800,
+      "candidate_loss": 2,
+      "elapsed_ns": 12055600000,
+      "loss": 2.8790701925754547
+    },
+    {
+      "step": 1100,
+      "tokens": 281600,
+      "candidate_loss": 3,
+      "elapsed_ns": 12576800000,
+      "loss": 3.038018336519599
+    },
+    {
+      "step": 1150,
+      "tokens": 294400,
+      "candidate_loss": 2,
+      "elapsed_ns": 13052783000,
+      "loss": 2.867030132561922
+    },
+    {
+      "step": 1200,
+      "tokens": 307200,
+      "candidate_loss": 3,
+      "elapsed_ns": 13582608000,
+      "loss": 3.41146076656878
+    },
+    {
+      "step": 1250,
+      "tokens": 320000,
+      "candidate_loss": 3,
+      "elapsed_ns": 14072938000,
+      "loss": 3.4805292962118983
+    },
+    {
+      "step": 1300,
+      "tokens": 332800,
+      "candidate_loss": 2,
+      "elapsed_ns": 14622901000,
+      "loss": 2.738879016600549
+    },
+    {
+      "step": 1350,
+      "tokens": 345600,
+      "candidate_loss": 3,
+      "elapsed_ns": 15200529000,
+      "loss": 3.267124665901065
+    },
+    {
+      "step": 1400,
+      "tokens": 358400,
+      "candidate_loss": 3,
+      "elapsed_ns": 15703574000,
+      "loss": 3.02872122079134
+    },
+    {
+      "step": 1450,
+      "tokens": 371200,
+      "candidate_loss": 3,
+      "elapsed_ns": 16184564000,
+      "loss": 3.056831399910152
+    },
+    {
+      "step": 1500,
+      "tokens": 384000,
+      "candidate_loss": 2,
+      "elapsed_ns": 16831365000,
+      "loss": 2.953351470641792
+    },
+    {
+      "step": 1550,
+      "tokens": 396800,
+      "candidate_loss": 2,
+      "elapsed_ns": 17308573000,
+      "loss": 2.795349709689617
+    },
+    {
+      "step": 1600,
+      "tokens": 409600,
+      "candidate_loss": 2,
+      "elapsed_ns": 17814632000,
+      "loss": 2.621240671724081
+    },
+    {
+      "step": 1650,
+      "tokens": 422400,
+      "candidate_loss": 3,
+      "elapsed_ns": 18422631000,
+      "loss": 3.0676918886601925
+    },
+    {
+      "step": 1700,
+      "tokens": 435200,
+      "candidate_loss": 2,
+      "elapsed_ns": 18995446000,
+      "loss": 2.8228192385286093
+    },
+    {
+      "step": 1750,
+      "tokens": 448000,
+      "candidate_loss": 2,
+      "elapsed_ns": 19555431000,
+      "loss": 2.866136542521417
+    },
+    {
+      "step": 1800,
+      "tokens": 460800,
+      "candidate_loss": 2,
+      "elapsed_ns": 20118653000,
+      "loss": 2.442412903532386
+    },
+    {
+      "step": 1850,
+      "tokens": 473600,
+      "candidate_loss": 2,
+      "elapsed_ns": 20677567000,
+      "loss": 2.712088506668806
+    },
+    {
+      "step": 1900,
+      "tokens": 486400,
+      "candidate_loss": 2,
+      "elapsed_ns": 21451990000,
+      "loss": 2.6755380742251873
+    },
+    {
+      "step": 1950,
+      "tokens": 499200,
+      "candidate_loss": 2,
+      "elapsed_ns": 21964283000,
+      "loss": 2.78668119199574
+    },
+    {
+      "step": 2000,
+      "tokens": 512000,
+      "candidate_loss": 2,
+      "elapsed_ns": 22517896000,
+      "loss": 2.8831467404961586
+    },
+    {
+      "step": 2050,
+      "tokens": 524800,
+      "candidate_loss": 2,
+      "elapsed_ns": 23018799000,
+      "loss": 2.719986079260707
+    },
+    {
+      "step": 2100,
+      "tokens": 537600,
+      "candidate_loss": 2,
+      "elapsed_ns": 23485182000,
+      "loss": 2.858366606757045
+    },
+    {
+      "step": 2150,
+      "tokens": 550400,
+      "candidate_loss": 2,
+      "elapsed_ns": 23975090000,
+      "loss": 2.7913176734000444
+    },
+    {
+      "step": 2200,
+      "tokens": 563200,
+      "candidate_loss": 2,
+      "elapsed_ns": 24476010000,
+      "loss": 2.8685072511434555
+    },
+    {
+      "step": 2250,
+      "tokens": 576000,
+      "candidate_loss": 2,
+      "elapsed_ns": 25050973000,
+      "loss": 2.796359454281628
+    },
+    {
+      "step": 2300,
+      "tokens": 588800,
+      "candidate_loss": 2,
+      "elapsed_ns": 25621373000,
+      "loss": 2.678941650316119
+    },
+    {
+      "step": 2350,
+      "tokens": 601600,
+      "candidate_loss": 2,
+      "elapsed_ns": 26078398000,
+      "loss": 2.6936211148276925
+    },
+    {
+      "step": 2400,
+      "tokens": 614400,
+      "candidate_loss": 3,
+      "elapsed_ns": 26647194000,
+      "loss": 3.1142476806417108
+    },
+    {
+      "step": 2450,
+      "tokens": 627200,
+      "candidate_loss": 2,
+      "elapsed_ns": 27117489000,
+      "loss": 2.7361119147390127
+    },
+    {
+      "step": 2500,
+      "tokens": 640000,
+      "candidate_loss": 2,
+      "elapsed_ns": 27613919000,
+      "loss": 2.631025582551956
+    },
+    {
+      "step": 2550,
+      "tokens": 652800,
+      "candidate_loss": 2,
+      "elapsed_ns": 28215650000,
+      "loss": 2.7055658381432295
+    },
+    {
+      "step": 2600,
+      "tokens": 665600,
+      "candidate_loss": 2,
+      "elapsed_ns": 28705108000,
+      "loss": 2.9357079649344087
+    },
+    {
+      "step": 2650,
+      "tokens": 678400,
+      "candidate_loss": 2,
+      "elapsed_ns": 29275220000,
+      "loss": 2.816753763705492
+    },
+    {
+      "step": 2700,
+      "tokens": 691200,
+      "candidate_loss": 2,
+      "elapsed_ns": 29808008000,
+      "loss": 2.609574707224965
+    },
+    {
+      "step": 2750,
+      "tokens": 704000,
+      "candidate_loss": 2,
+      "elapsed_ns": 30361619000,
+      "loss": 2.6853347942233086
+    },
+    {
+      "step": 2800,
+      "tokens": 716800,
+      "candidate_loss": 2,
+      "elapsed_ns": 30969741000,
+      "loss": 2.3254389464855194
+    },
+    {
+      "step": 2850,
+      "tokens": 729600,
+      "candidate_loss": 2,
+      "elapsed_ns": 31456458000,
+      "loss": 2.689639437943697
+    },
+    {
+      "step": 2900,
+      "tokens": 742400,
+      "candidate_loss": 2,
+      "elapsed_ns": 32011064000,
+      "loss": 2.395747298374772
+    },
+    {
+      "step": 2950,
+      "tokens": 755200,
+      "candidate_loss": 2,
+      "elapsed_ns": 32547107000,
+      "loss": 2.3996261935681105
+    },
+    {
+      "step": 3000,
+      "tokens": 768000,
+      "candidate_loss": 2,
+      "elapsed_ns": 33080388000,
+      "loss": 2.7275045681744814
+    },
+    {
+      "step": 3050,
+      "tokens": 780800,
+      "candidate_loss": 2,
+      "elapsed_ns": 33576188000,
+      "loss": 2.3416197393089533
+    },
+    {
+      "step": 3100,
+      "tokens": 793600,
+      "candidate_loss": 2,
+      "elapsed_ns": 34046376000,
+      "loss": 2.7173521127551794
+    },
+    {
+      "step": 3150,
+      "tokens": 806400,
+      "candidate_loss": 2,
+      "elapsed_ns": 34557730000,
+      "loss": 2.259754966944456
+    },
+    {
+      "step": 3200,
+      "tokens": 819200,
+      "candidate_loss": 2,
+      "elapsed_ns": 35094936000,
+      "loss": 2.4835403952747583
+    },
+    {
+      "step": 3250,
+      "tokens": 832000,
+      "candidate_loss": 2,
+      "elapsed_ns": 35747893000,
+      "loss": 2.531923856586218
+    },
+    {
+      "step": 3300,
+      "tokens": 844800,
+      "candidate_loss": 2,
+      "elapsed_ns": 36232055000,
+      "loss": 2.7712039817124605
+    },
+    {
+      "step": 3350,
+      "tokens": 857600,
+      "candidate_loss": 2,
+      "elapsed_ns": 36700500000,
+      "loss": 2.2793901544064283
+    },
+    {
+      "step": 3400,
+      "tokens": 870400,
+      "candidate_loss": 2,
+      "elapsed_ns": 37196457000,
+      "loss": 2.7225209530442953
+    },
+    {
+      "step": 3450,
+      "tokens": 883200,
+      "candidate_loss": 2,
+      "elapsed_ns": 37682624000,
+      "loss": 2.5339405238628387
+    },
+    {
+      "step": 3500,
+      "tokens": 896000,
+      "candidate_loss": 2,
+      "elapsed_ns": 38138652000,
+      "loss": 2.5036410074681044
+    },
+    {
+      "step": 3550,
+      "tokens": 908800,
+      "candidate_loss": 2,
+      "elapsed_ns": 38627537000,
+      "loss": 2.1388328429311514
+    },
+    {
+      "step": 3600,
+      "tokens": 921600,
+      "candidate_loss": 2,
+      "elapsed_ns": 39112417000,
+      "loss": 2.643799962475896
+    },
+    {
+      "step": 3650,
+      "tokens": 934400,
+      "candidate_loss": 2,
+      "elapsed_ns": 39659338000,
+      "loss": 2.5791585315018892
+    },
+    {
+      "step": 3700,
+      "tokens": 947200,
+      "candidate_loss": 2,
+      "elapsed_ns": 40205365000,
+      "loss": 2.4592131972312927
+    },
+    {
+      "step": 3750,
+      "tokens": 960000,
+      "candidate_loss": 2,
+      "elapsed_ns": 40798374000,
+      "loss": 2.452505901455879
+    },
+    {
+      "step": 3800,
+      "tokens": 972800,
+      "candidate_loss": 2,
+      "elapsed_ns": 41290088000,
+      "loss": 2.610892191529274
+    },
+    {
+      "step": 3850,
+      "tokens": 985600,
+      "candidate_loss": 2,
+      "elapsed_ns": 41796241000,
+      "loss": 2.20441591180861
+    },
+    {
+      "step": 3900,
+      "tokens": 998400,
+      "candidate_loss": 2,
+      "elapsed_ns": 42314745000,
+      "loss": 2.6768408250063658
+    },
+    {
+      "step": 3950,
+      "tokens": 1011200,
+      "candidate_loss": 2,
+      "elapsed_ns": 42820280000,
+      "loss": 2.539553716778755
+    },
+    {
+      "step": 4000,
+      "tokens": 1024000,
+      "candidate_loss": 2,
+      "elapsed_ns": 43424204000,
+      "loss": 2.4690481331199408
+    }
+  ],
+  "evaluation": [
+    {
+      "checkpoint": 4000,
+      "width": 16,
+      "queries": 5678,
+      "covered": 5065,
+      "correct": 1411,
+      "full_correct": 1296,
+      "candidates_total": 4232522,
+      "elapsed_ns": 4268396000
+    },
+    {
+      "checkpoint": 4000,
+      "width": 64,
+      "queries": 5678,
+      "covered": 5116,
+      "correct": 1411,
+      "full_correct": 1296,
+      "candidates_total": 4914467,
+      "elapsed_ns": 4268442000
+    },
+    {
+      "checkpoint": 4000,
+      "width": 256,
+      "queries": 5678,
+      "covered": 5122,
+      "correct": 1411,
+      "full_correct": 1296,
+      "candidates_total": 4979755,
+      "elapsed_ns": 4268555000
+    }
+  ],
+  "generations": [
+    {
+      "checkpoint": 4000,
+      "prompt": "Once upon a time, in a warm and sunny place, there was a big",
+      "tokens": 100,
+      "ns": 1130146000,
+      "continuation": " tree. The cat was a little girl named Tim was a big, red ball. Tim was very happy, and the ball.\nOne day, a little boy named Tim went to the park. He saw a big tree. He was a big, shiny rock. He saw a big tree and wanted to play with the tree.\nOne day, a little boy named Tim went to the ball in the tree. Tim was very happy to play with his friends. Tim was very happy, and",
+      "longest_training_run": {
+        "tokens": 17,
+        "training_story": 2,
+        "generation_start": 27
+      }
+    },
+    {
+      "checkpoint": 4000,
+      "prompt": "Tom and Lily were playing with their toys in the living room. They liked to",
+      "tokens": 100,
+      "ns": 1051663000,
+      "continuation": " play with their mom, but they were happy. They were happy and fun.\nOne day, Tim went to the park. He was a big, red ball in the sky. The end. Tim was sad. Tim was scared. He saw a big tree. He saw a big tree. He saw a big tree. He saw a big tree. He saw a big tree. He thought it was a tree. He saw a big tree. He saw a big tree. He saw a",
+      "longest_training_run": {
+        "tokens": 12,
+        "training_story": 175,
+        "generation_start": 15
+      }
+    },
+    {
+      "checkpoint": 4000,
+      "prompt": "Once upon a time there was a little girl named Lucy. She loved to go",
+      "tokens": 100,
+      "ns": 1136956000,
+      "continuation": " to play with his mom, but she was a big, soft, but it was too. She had a big tree. She wanted to help.\nThe boy was very happy. He was very happy and they all day.\nOne day, a little girl named Tim went to the park. Tim was very happy to play with her mom. She was a big, but she had a big tree. He saw a big tree. He saw a big tree. He saw a big tree.",
+      "longest_training_run": {
+        "tokens": 9,
+        "training_story": 49,
+        "generation_start": 43
+      }
+    }
+  ],
+  "model_parameter_bytes_float32": 798976,
+  "index_logical_link_bytes": 3702992,
+  "candidate_masks": {
+    "vocabulary_size": 2574,
+    "mask_words_per_row": 161,
+    "mask_rows": 48118,
+    "index_links": 231437,
+    "trained_positions": 43766,
+    "candidate_min": 48,
+    "candidate_mean": 868.6516473975232,
+    "candidate_max": 1643,
+    "sha256": "5722c7e987b684e0b5c7755e6afb0a2416ce35a5436f470f7a31696bb382dc7e"
+  }
+}

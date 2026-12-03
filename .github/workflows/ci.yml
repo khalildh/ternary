@@ -1,0 +1,114 @@
+# The merge gate (docs/merging.md), run only on request, on the commit to be merged:
+#   gh workflow run ci.yml --ref <branch> [-f full=true]     (or the `run-ci` label on a PR: ci-label.yml)
+# scripts/check.py's tiers on Linux ARM64 (the same ARM64 code the Mac runs, billed at 1x), and on macOS only the test
+# files that need it (MLX, Metal, Mach-O, ternc: scripts/affected.py MAC_MARKERS): macOS minutes bill at 10x. The full
+# check on the Mac is full.yml's. The required check is `ci-ok` (it passes when every job passed or had nothing to do);
+# this workflow is the only one that reports it.
+name: ci
+
+on:
+  workflow_dispatch:
+    inputs:
+      full:
+        description: "the full tier whatever changed (Linux in 4 shards, every test file that needs the Mac)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  TERN_CHECK_PYTEST_TIMEOUT: "2400"  # (check.py's defaults are for the Mac's 12 cores; runners have 2-5)
+  TERN_CHECK_STRESS_TIMEOUT: "2400"
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    outputs:
+      tier: ${{ steps.plan.outputs.tier }}
+      shards: ${{ steps.plan.outputs.shards }}
+      mac_tests: ${{ steps.plan.outputs.mac_tests }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0, filter: "blob:none"}  # (the merge base with origin/main; blobs on demand)
+      - id: plan
+        env:
+          FULL: ${{ inputs.full }}
+        run: |
+          if [ "$FULL" = true ]; then
+            python3 scripts/affected.py --ci "$GITHUB_OUTPUT" tern/
+          else
+            python3 scripts/affected.py --ci "$GITHUB_OUTPUT"
+          fi
+          tier=$(grep '^tier=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2)
+          if [ "$tier" = full ]; then echo 'shards=["1/4","2/4","3/4","4/4"]'; else echo 'shards=["1/1"]'; fi >> "$GITHUB_OUTPUT"
+          echo "commit $(git rev-parse HEAD), base $(git merge-base HEAD origin/main)"
+          cut -c1-300 "$GITHUB_OUTPUT"
+
+  linux:
+    needs: plan
+    if: needs.plan.outputs.tier != 'none'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    name: linux (${{ matrix.shard }})
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    env:
+      TERN_RUNTIME_CACHE: ${{ github.workspace }}/../tern-runtime-cache
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0, filter: "blob:none"}
+      - uses: astral-sh/setup-uv@v6
+        with: {enable-cache: true}
+      - uses: actions/cache@v4
+        with:  # compiled runtime objects (content-keyed inside, so an older entry is safe to restore)
+          path: ${{ github.workspace }}/../tern-runtime-cache
+          key: rt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tern/rt*', 'tern/*.h') }}
+          restore-keys: rt-${{ runner.os }}-${{ runner.arch }}-
+      - name: check
+        env:
+          FULL: ${{ needs.plan.outputs.tier == 'full' && '--full' || '' }}
+        run: uv run python scripts/check.py --no-history --no-bench $FULL --shard ${{ matrix.shard }}
+
+  macos:
+    needs: plan
+    if: needs.plan.outputs.mac_tests != ''
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      TERN_RUNTIME_CACHE: ${{ github.workspace }}/../tern-runtime-cache
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with: {enable-cache: true}
+      - uses: actions/cache@v4
+        with:  # ternc (build/ternc-cache, keyed by its sources inside) and the runtime objects
+          path: |
+            build/ternc-cache
+            ${{ github.workspace }}/../tern-runtime-cache
+          key: mac-${{ hashFiles('tern/**') }}
+          restore-keys: mac-
+      - name: the test files that need the Mac
+        env:
+          TESTS: ${{ needs.plan.outputs.mac_tests }}
+        run: uv run pytest -q $TESTS
+
+  ci-ok:
+    needs: [plan, linux, macos]
+    if: always()
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 2
+    steps:
+      - run: |
+          echo "commit $GITHUB_SHA: plan=${{ needs.plan.result }} linux=${{ needs.linux.result }} macos=${{ needs.macos.result }}"
+          [ "${{ needs.plan.result }}" = success ] || exit 1
+          for r in ${{ needs.linux.result }} ${{ needs.macos.result }}; do
+            case $r in success|skipped) ;; *) exit 1;; esac
+          done

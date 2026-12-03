@@ -1,0 +1,209 @@
+# Sparse candidate retrieval plus an integer online energy decoder.
+# Usage: TERN_COMPILER=python uv run python -m tern.compiler \
+#   examples/tinystories_sparse_decoder.tern --run -- DATA_DIR [perceptron|hard4] [EPOCHS]
+
+let argv = args()
+assert(len(argv) >= 1 & len(argv) <= 3, "pass DATA_DIR, optional mode, optional epochs")
+let directory = argv[0]
+let mode = "perceptron"
+if len(argv) >= 2 { mode = argv[1] }
+assert(mode == "perceptron" | mode == "hard4", "mode must be perceptron or hard4")
+let epochs = 6
+if len(argv) == 3 { epochs = parse_int(argv[2]) }
+assert(epochs >= 1 & epochs <= 100, "epochs must be 1..100")
+let vocab = 50257
+
+fn read_stories(path: str) -> list[list[int]] {
+    let stories: list[list[int]] = []
+    for line in split(trim(read_file(path)), "\n") {
+        let ids: list[int] = []
+        for field in split(trim(line), " ") { if len(field) > 0 { push(ids, parse_int(field)) } }
+        if len(ids) > 1 { push(stories, ids) }
+    }
+    return stories
+}
+
+# The first four roles are exact suffixes. Other roles sample older positions.
+# Each role is one token ID in an explicitly labeled relative position.
+fn features(story: list[int], pos: int, width: int) -> list[int] {
+    let result: list[int] = []
+    for lag in [1, 2, 3, 4, 8, 16, 32, 64, 128, 256] {
+        if lag <= width & lag <= pos {
+            push(result, lag * 50257 + story[pos - lag])
+        }
+    }
+    # One joint role recovers a local dependency missed by the single roles.
+    if pos >= 2 { push(result, 15000000 + story[pos - 2] * 50257 + story[pos - 1]) }
+    return result
+}
+
+fn candidates(fs: list[int], postings: map[int, list[int]]) -> list[int] {
+    let found: set[int] = set_new()
+    let out: list[int] = []
+    for f in fs {
+        for token in map_get_or(postings, f, []) {
+            if -set_has(found, token) { set_add(found, token); push(out, token) }
+        }
+    }
+    return out
+}
+
+fn score(fs: list[int], token: int, weights: map[int, int]) -> int {
+    let total = 0
+    for f in fs { total = total + map_get_or(weights, f * 50257 + token, 0) }
+    return total
+}
+
+fn predict(fs: list[int], choices: list[int], weights: map[int, int]) -> int {
+    let best = -1
+    let best_score = -1000000000
+    for token in choices {
+        let s = score(fs, token, weights)
+        if s > best_score | (s == best_score & token < best) {
+            best = token; best_score = s
+        }
+    }
+    return best
+}
+
+# Find the four strongest wrong answers in one pass. This is deterministic
+# hard-negative mining from the *same* sparse candidate set as the baseline.
+fn hard_four(fs: list[int], choices: list[int], target: int,
+             weights: map[int, int]) -> list[int] {
+    let top: list[int] = []
+    let values: list[int] = []
+    for token in choices {
+        if token == target { continue }
+        let value = score(fs, token, weights)
+        if len(top) < 4 { push(top, token); push(values, value) } else {
+            if value < values[3] | (value == values[3] & token > top[3]) { continue }
+            top[3] = token; values[3] = value
+        }
+        let j = len(top) - 1
+        while j > 0 {
+            if values[j] < values[j - 1] | (values[j] == values[j - 1] & top[j] > top[j - 1]) { break }
+            let previous_token = top[j - 1]
+            let previous_value = values[j - 1]
+            top[j - 1] = top[j]; values[j - 1] = values[j]
+            top[j] = previous_token; values[j] = previous_value
+            j = j - 1
+        }
+    }
+    return top
+}
+
+let train = read_stories(directory + "/train.tokens")
+let valid = read_stories(directory + "/valid.tokens")
+let postings: map[int, list[int]] = map_new()
+let linked: set[int] = set_new()
+let weights: map[int, int] = map_new()
+let transitions = 0
+let start = clock_ns()
+for story in train {
+    for pos in 2..len(story) {
+        let target = story[pos]
+        for f in features(story, pos, 256) {
+            let key = f * vocab + target
+            if -set_has(linked, key) {
+                set_add(linked, key)
+                let row = map_get_or(postings, f, [])
+                push(row, target)
+                map_set(postings, f, row)
+            }
+        }
+        transitions = transitions + 1
+    }
+}
+let index_ns = clock_ns() - start
+print(format("INDEX stories={} transitions={} links={} build_ns={} mode={}", len(train), transitions, len(linked), index_ns, mode))
+
+# Mistake driven integer updates over the sparse candidate set. No softmax,
+# floats, target-role designation, or combined ranking is used here.
+for epoch in 0..epochs {
+    let mistakes = 0
+    let pairs = 0
+    for story in train {
+        for pos in 2..len(story) {
+            let fs = features(story, pos, 256)
+            let options = candidates(fs, postings)
+            let target = story[pos]
+            if mode == "perceptron" {
+                let guess = predict(fs, options, weights)
+                if guess != target {
+                    mistakes = mistakes + 1
+                    for f in fs {
+                        let positive = f * vocab + target
+                        let negative = f * vocab + guess
+                        map_set(weights, positive, map_get_or(weights, positive, 0) + 1)
+                        map_set(weights, negative, map_get_or(weights, negative, 0) - 1)
+                    }
+                }
+            } else {
+                let hard = hard_four(fs, options, target, weights)
+                let target_score = score(fs, target, weights)
+                if len(hard) > 0 {
+                    let best_score = score(fs, hard[0], weights)
+                    if best_score > target_score | (best_score == target_score & hard[0] < target) {
+                        mistakes = mistakes + 1
+                    }
+                }
+                let violating: list[int] = []
+                for negative in hard {
+                    if score(fs, negative, weights) + 4 >= target_score { push(violating, negative) }
+                }
+                pairs = pairs + len(violating)
+                if len(violating) > 0 {
+                    for f in fs {
+                        let positive = f * vocab + target
+                        map_set(weights, positive, map_get_or(weights, positive, 0) + len(violating))
+                        for negative in violating {
+                            let key = f * vocab + negative
+                            map_set(weights, key, map_get_or(weights, key, 0) - 1)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    print(format("TRAIN epoch={} mistakes={} weights={} pairs={}", epoch + 1, mistakes, len(weights), pairs))
+for width in [16, 64, 256] {
+    let queries = 0
+    let covered = 0
+    let correct = 0
+    let candidate_total = 0
+    let started = clock_ns()
+    for story in valid {
+        for pos in 16..len(story) {
+            let fs = features(story, pos, width)
+            let options = candidates(fs, postings)
+            let target = story[pos]
+            let found = false
+            for option in options { if option == target { found = true } }
+            if found { covered = covered + 1 }
+            if predict(fs, options, weights) == target { correct = correct + 1 }
+            candidate_total = candidate_total + len(options)
+            queries = queries + 1
+        }
+    }
+    print(format("EVAL epoch={} width={} queries={} covered={} correct={} candidates_total={} query_ns={}",
+                 epoch + 1, width, queries, covered, correct, candidate_total, clock_ns() - started))
+}
+}
+
+for prompt_index in 0..min(3, len(valid)) {
+    let generated: list[int] = []
+    let source = valid[prompt_index]
+    for i in 0..16 { push(generated, source[i]) }
+    let started = clock_ns()
+    for _ in 0..100 {
+        let fs = features(generated, len(generated), 256)
+        let options = candidates(fs, postings)
+        let next = predict(fs, options, weights)
+        if next < 0 { break }
+        push(generated, next)
+    }
+    let continuation: list[str] = []
+    for i in 16..len(generated) { push(continuation, str(generated[i])) }
+    print(format("GENERATE prompt={} tokens={} ns={} ids={}", prompt_index,
+                 len(continuation), clock_ns() - started, join(continuation, ",")))
+}

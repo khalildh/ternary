@@ -1,0 +1,110 @@
+{
+  "description": "Full filtered all-position test ranks by statement arity",
+  "splits": {
+    "903101": {
+      "2": {
+        "aligned_average_tie_mrr": 0.5413329644364372,
+        "aligned_worst_tie_mrr": 0.5300504186765624,
+        "average_tie_gain": 0.0,
+        "changed_selected_ranks": 0,
+        "frozen_average_tie_mrr": 0.5413329644364372,
+        "frozen_worst_tie_mrr": 0.5300504186765624,
+        "learned_mode_selected_queries": 0,
+        "queries": 1528,
+        "worst_tie_gain": 0.0
+      },
+      "4": {
+        "aligned_average_tie_mrr": 0.47767079235958254,
+        "aligned_worst_tie_mrr": 0.4599508271891853,
+        "average_tie_gain": 0.0015188410074774006,
+        "changed_selected_ranks": 4,
+        "frozen_average_tie_mrr": 0.47615195135210514,
+        "frozen_worst_tie_mrr": 0.45848302415888226,
+        "learned_mode_selected_queries": 44,
+        "queries": 176,
+        "worst_tie_gain": 0.0014678030303030276
+      },
+      "5": {
+        "aligned_average_tie_mrr": 0.9533993936985565,
+        "aligned_worst_tie_mrr": 0.951934597387875,
+        "average_tie_gain": 0.003416286664642554,
+        "changed_selected_ranks": 110,
+        "frozen_average_tie_mrr": 0.949983107033914,
+        "frozen_worst_tie_mrr": 0.9483816677476863,
+        "learned_mode_selected_queries": 2744,
+        "queries": 6860,
+        "worst_tie_gain": 0.003552929640188718
+      }
+    },
+    "903102": {
+      "2": {
+        "aligned_average_tie_mrr": 0.5138756411241505,
+        "aligned_worst_tie_mrr": 0.4991970888602048,
+        "average_tie_gain": 0.0,
+        "changed_selected_ranks": 0,
+        "frozen_average_tie_mrr": 0.5138756411241505,
+        "frozen_worst_tie_mrr": 0.4991970888602048,
+        "learned_mode_selected_queries": 0,
+        "queries": 1528,
+        "worst_tie_gain": 0.0
+      },
+      "4": {
+        "aligned_average_tie_mrr": 0.4289222895116093,
+        "aligned_worst_tie_mrr": 0.40973152700428517,
+        "average_tie_gain": 0.0029898512435277413,
+        "changed_selected_ranks": 8,
+        "frozen_average_tie_mrr": 0.4259324382680816,
+        "frozen_worst_tie_mrr": 0.4079680127407709,
+        "learned_mode_selected_queries": 88,
+        "queries": 176,
+        "worst_tie_gain": 0.0017635142635142875
+      },
+      "5": {
+        "aligned_average_tie_mrr": 0.951220006265576,
+        "aligned_worst_tie_mrr": 0.9502041383635986,
+        "average_tie_gain": 0.0036908564199256144,
+        "changed_selected_ranks": 119,
+        "frozen_average_tie_mrr": 0.9475291498456504,
+        "frozen_worst_tie_mrr": 0.9463709811156324,
+        "learned_mode_selected_queries": 5488,
+        "queries": 6860,
+        "worst_tie_gain": 0.003833157247966179
+      }
+    },
+    "903103": {
+      "2": {
+        "aligned_average_tie_mrr": 0.5360759678766115,
+        "aligned_worst_tie_mrr": 0.5226663794345402,
+        "average_tie_gain": 0.0,
+        "changed_selected_ranks": 0,
+        "frozen_average_tie_mrr": 0.5360759678766115,
+        "frozen_worst_tie_mrr": 0.5226663794345402,
+        "learned_mode_selected_queries": 0,
+        "queries": 1528,
+        "worst_tie_gain": 0.0
+      },
+      "4": {
+        "aligned_average_tie_mrr": 0.4924506255350538,
+        "aligned_worst_tie_mrr": 0.485466211752704,
+        "average_tie_gain": 0.010097194472194482,
+        "changed_selected_ranks": 9,
+        "frozen_average_tie_mrr": 0.48235343106285933,
+        "frozen_worst_tie_mrr": 0.4713541085781008,
+        "learned_mode_selected_queries": 88,
+        "queries": 176,
+        "worst_tie_gain": 0.014112103174603208
+      },
+      "5": {
+        "aligned_average_tie_mrr": 0.9525585627066465,
+        "aligned_worst_tie_mrr": 0.9512224709098407,
+        "average_tie_gain": 0.0020389369537100466,
+        "changed_selected_ranks": 88,
+        "frozen_average_tie_mrr": 0.9505196257529365,
+        "frozen_worst_tie_mrr": 0.9492508017074229,
+        "learned_mode_selected_queries": 2744,
+        "queries": 6860,
+        "worst_tie_gain": 0.0019716692024177584
+      }
+    }
+  }
+}

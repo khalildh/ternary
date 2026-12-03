@@ -1,0 +1,109 @@
+hit_int: mode 1 D 32 H 4 F 64 NE 1 NM 2 ND 1 N 64 PD 12 r 2 B 32 NT 16 seed 3
+calibrate: tau 390528
+step 1000: train acc 396 val acc 378 bpb 3686 groups 521 purity 810 tokblocks 202
+step 2000: train acc 423 val acc 399 bpb 3494 groups 481 purity 813 tokblocks 197
+step 3000: train acc 435 val acc 403 bpb 3451 groups 497 purity 801 tokblocks 199
+step 4000: train acc 439 val acc 407 bpb 3417 groups 466 purity 788 tokblocks 195
+levels: 355 400 324 367 405 402 455 441 483 414 458 471 504 458 423 457
+groups 0:
+|____return norm                 |
+|aaaaaaaabbbbbbbbbbbbbbbbccccdddd|
+|____                ________    |
+|aaaabbbbbbbbbbbbeeeeffffgggghhhh|
+|# TRAIN ____D OUT UP____S DO____|
+|iiiijjjjaaaakkkkllllmmmmnnnnaaaa|
+|# Fits exactly the supervised ta|
+|aaaabbbbaaaabbbbbbbbooooppppqqqq|
+|import h____d_in____del as H____|
+|bbbbbbbbaaaabbbbaaaabbbbrrrraaaa|
+|impo____rain_fil________les ____|
+|bbbbaaaabbbbbbbbssssttttbbbbaaaa|
+|let a = args()      ____        |
+|oooobbbbbbbbbbbbbbbbuuuuvvvvwwww|
+|assert(len(a) == 6, "try____nigr|
+|aaaaaaaabbbbxxxxyyyyjjjjzzzzoooo|
+groups 1:
+|let m = 1                       |
+|aaaabbbbbbbbbbbbccccddddeeeeffff|
+|____swap____alse                |
+|ggggbbbbgggghhhhbbbbiiiijjjjkkkk|
+|if l____) > ____            ____|
+|aaaallllbbbbmmmmnnnnooooppppgggg|
+|    ________e_in____7])     ____|
+|hhhhggggggggbbbbggggbbbbqqqqgggg|
+|    ____parse_int(a[8])         |
+|bbbbggggbbbbhhhhbbbbbbbbrrrrssss|
+|    ____ = a[9] == "swap____    |
+|bbbbggggbbbbbbbbbbbbaaaaggggtttt|
+|}           ____                |
+|bbbbbbbbbbbbllllbbbbbbbbuuuuvvvv|
+|____K = ____(p - 1) / 2     ____|
+|ggggbbbbwwwwbbbbbbbbbbbbxxxxaaaa|
+sample confident T0:
+| a  cat  eaRt()  m=    .  a e   |
+|    hit e  0ai                  |
+|h   re ur e S  ,,it ri          |
+|Letiees r r=  <(t t  np= a  )   |
+|ger xe= e_   e   fm] r twa     c|
+|l tntet  P=r n(  ,o    0 Xme ,e |
+|(   e(tn {    2                 |
+|   uc t        {1 r   [       + |
+|p  mlet ff   = X  l0 c Vw 0 g  m|
+|    pet    = p i  (Pt{  s   s   |
+|    lft je =a8    ri o " 02     |
+|    le  =   0  ci     s,t     b |
+|   t et k =n 0a   ](  ,64     0 |
+|    lMt  g     s  0 .          4|
+|    le  q == = . )28 2     U    |
+|f   het  x     p  2n Ai  0En.   |
+sample confident T2:
+|    }                           |
+|    }                           |
+|    }                           |
+|    }                           |
+|    }                           |
+|    let                         |
+|    }                           |
+|    }                           |
+|    }                           |
+|    }                           |
+|    }                           |
+|    }                           |
+|    }                           |
+|    let  ==                     |
+|    }                           |
+|    }                           |
+sample random T0:
+|#L  p  oib. tila oy(errwxt maf n|
+| n  no netsenn(pviuAmssicpeoir{a|
+|i .esm t lo avonse6gtmupoM(i p u|
+|#npo f aoe(a t sgb(onno htes1tp |
+|# ueywdrphsasceedrri_ {or+nhnaur|
+|# eaota #taw  r ia l   dt iu  ]e|
+|#  de vunav;stts        pi     f|
+|#s fe c_kse] taeoti_rnd,ln-mrir)|
+|    rss tl)oUeaCl nn,s[B() ,  (2|
+|l m rn( *k t,'e,/ssr=r[r  lopaon|
+|    los Se=n vs oelaudew Mb 2)  |
+|ia hltt e  =n   mp ]ts . . g  m |
+|  t    Xex Ici  [] p ,_hao=i on.|
+|# c at sl =c  8r  :g sre)  e: = |
+|#n e ntE nf    ds_egP)t]tMt"4r-=|
+|#  ic timto =5ls  = *dn  friui,o|
+sample random T2:
+|                                |
+|                                |
+|                }               |
+|     e                          |
+|            }                   |
+|        }                       |
+|      t     }                   |
+|                                |
+|     e                          |
+|}                               |
+|                                |
+|                                |
+|         t                      |
+|#   re  e  (                    |
+|     et                         |
+|                                |

@@ -1,0 +1,46 @@
+{
+  "log": "fbauto_pair_walk_tiebounds_results.txt",
+  "reference_log": "fbauto_pair_walk_energy_results.txt",
+  "validation_details_and_gates_identical": true,
+  "all": {
+    "queries": 8564,
+    "ties": 1131,
+    "mean_tied_competitors": 124.81083605791686,
+    "optimistic_mrr": 0.8742862792396477,
+    "average_rank_mrr": 0.8626049505853117,
+    "pessimistic_mrr": 0.8589925248514815
+  },
+  "by_kind": {
+    "subject": {
+      "queries": 2180,
+      "ties": 501,
+      "mean_tied_competitors": 261.53577981651375,
+      "optimistic_mrr": 0.7913428089059319,
+      "average_rank_mrr": 0.7720392071423419,
+      "pessimistic_mrr": 0.7663609457627077
+    },
+    "object": {
+      "queries": 2180,
+      "ties": 365,
+      "mean_tied_competitors": 50.63394495412844,
+      "optimistic_mrr": 0.8624476109412145,
+      "average_rank_mrr": 0.8436525914201585,
+      "pessimistic_mrr": 0.8382651175016903
+    },
+    "qualifier": {
+      "queries": 4204,
+      "ties": 265,
+      "mean_tied_competitors": 92.37630827783063,
+      "optimistic_mrr": 0.9234359134494701,
+      "average_rank_mrr": 0.9193959742974205,
+      "pessimistic_mrr": 0.9177752533091595
+    }
+  },
+  "statement_count": 2180,
+  "pessimistic_mrr_statement_bootstrap_95_percent": [
+    0.8484924621677311,
+    0.8687090442611115
+  ],
+  "bootstrap_resamples": 2000,
+  "seed": 20261125
+}

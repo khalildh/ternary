@@ -1,0 +1,104 @@
+{
+  "dataset": "JF17K",
+  "source_commit": "fb4de01ef1a8d26ce372e9c73b932b9928b6876b",
+  "old_log": "examples/jf17k_pair_walk_multicue_results.txt.gz",
+  "new_log": "examples/jf17k_pair_walk_multicue_cross_results.txt.gz",
+  "groups": {
+    "0:2": {
+      "queries": 10417,
+      "previous_mrr": 0.31498118693969324,
+      "current_mrr": 0.3242816277082218,
+      "delta_mrr": 0.009300440768528543
+    },
+    "0:3": {
+      "queries": 10730,
+      "previous_mrr": 0.6671406720231755,
+      "current_mrr": 0.6672195460004501,
+      "delta_mrr": 7.8873977274638e-05
+    },
+    "0:4": {
+      "queries": 2572,
+      "previous_mrr": 0.7924077038521146,
+      "current_mrr": 0.791392156335674,
+      "delta_mrr": -0.0010155475164406176
+    },
+    "0:5": {
+      "queries": 833,
+      "previous_mrr": 0.8799435819015821,
+      "current_mrr": 0.8799435819015821,
+      "delta_mrr": 0.0
+    },
+    "0:6": {
+      "queries": 16,
+      "previous_mrr": 1.0,
+      "current_mrr": 1.0,
+      "delta_mrr": 0.0
+    },
+    "1:2": {
+      "queries": 10417,
+      "previous_mrr": 0.2720203570439084,
+      "current_mrr": 0.2801100609908365,
+      "delta_mrr": 0.008089703946928132
+    },
+    "1:3": {
+      "queries": 10730,
+      "previous_mrr": 0.4960720807266383,
+      "current_mrr": 0.4964894312942286,
+      "delta_mrr": 0.0004173505675903568
+    },
+    "1:4": {
+      "queries": 2572,
+      "previous_mrr": 0.685688827464121,
+      "current_mrr": 0.6846501915106467,
+      "delta_mrr": -0.001038635953474215
+    },
+    "1:5": {
+      "queries": 833,
+      "previous_mrr": 0.8649057646114864,
+      "current_mrr": 0.8649057646114864,
+      "delta_mrr": 0.0
+    },
+    "1:6": {
+      "queries": 16,
+      "previous_mrr": 1.0,
+      "current_mrr": 1.0,
+      "delta_mrr": 0.0
+    },
+    "2:3": {
+      "queries": 10730,
+      "previous_mrr": 0.46953666062071003,
+      "current_mrr": 0.46953666062071003,
+      "delta_mrr": 0.0
+    },
+    "2:4": {
+      "queries": 5144,
+      "previous_mrr": 0.7576068909588275,
+      "current_mrr": 0.7576068909588275,
+      "delta_mrr": 0.0
+    },
+    "2:5": {
+      "queries": 2499,
+      "previous_mrr": 0.8065357064374772,
+      "current_mrr": 0.8065357064374772,
+      "delta_mrr": 0.0
+    },
+    "2:6": {
+      "queries": 64,
+      "previous_mrr": 0.9687521814247322,
+      "current_mrr": 0.9687521814247322,
+      "delta_mrr": 0.0
+    },
+    "all:arity_ge_3": {
+      "queries": 46739,
+      "previous_mrr": 0.6157852694056062,
+      "current_mrr": 0.6157861493876717,
+      "delta_mrr": 8.799820655998998e-07
+    },
+    "all:binary": {
+      "queries": 20834,
+      "previous_mrr": 0.29350077199180324,
+      "current_mrr": 0.30219584434953195,
+      "delta_mrr": 0.008695072357728708
+    }
+  }
+}

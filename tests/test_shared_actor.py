@@ -109,3 +109,24 @@ def test_shared_layer_validation(model):
     for bad in (-1,4,True):
         with pytest.raises(ValueError,match='shared_layer'):
             compile_graph(cfg,params,actors,skill,clock,path/'phase',shared_layer=bad)
+
+
+@pytest.mark.parametrize('shared_layer',[None,0])
+def test_weight_state_preserves_shared_and_per_layer_execution(model,shared_layer):
+    path,(cfg,params,actors,skill,clock,graphs,baseline)=model
+    reference=compile_graph(cfg,params,actors,skill,clock,path/'phase',shared_layer=shared_layer)
+    mutable=compile_graph(cfg,params,actors,skill,clock,path/'phase',
+                          weights_as_state=True,shared_layer=shared_layer)
+    a,b=reference.fresh(),mutable.fresh()
+    weights={k:v.copy() for k,v in b.items() if k.startswith('w_')}
+    assert weights
+    prompt=D.prompt(('leaf',2,3,0))[:2]
+    for state in (a,b):
+        state['p'][:len(prompt)]=prompt
+        state['prompt_length'][:]=len(prompt)
+        state['budget'][:]=len(prompt)
+    for _ in range(6*len(prompt)+1):
+        a,ao=reference(a);b,bo=mutable(b)
+        same(a,{k:v for k,v in b.items() if k not in weights})
+        same(ao,bo)
+        same(weights,{k:b[k] for k in weights})

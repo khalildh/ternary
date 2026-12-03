@@ -1,0 +1,168 @@
+# Predicate/qualifier-role reliability learned from same-head training pairs.
+# TERN_COMPILER=python uv run python -m tern.compiler \
+#   examples/wikipeople_nary_role_reliability.tern --run -- DATA_DIR VALUE_COUNT ROLE_COUNT
+# Model learning, storage, scoring, and ranking are integer-only Tern.
+
+type Fact = { role: int, value: int, cues: list[int] }
+
+fn read_facts(path: str, values: int) -> list[Fact] {
+    let lines = split(trim(read_file(path)), "\n")
+    let count = parse_int(lines[0])
+    assert(len(lines) == count+1, "fact count")
+    let facts: list[Fact] = []
+    for i in 0..count {
+        let parts = split(lines[i+1], " ")
+        let role = parse_int(parts[0]); let value = parse_int(parts[1])
+        let n = parse_int(parts[2])
+        assert(len(parts) == 3+2*n & n >= 2, "fact width")
+        let cues: list[int] = []
+        for j in 0..n {
+            push(cues, parse_int(parts[3+2*j])*values+parse_int(parts[4+2*j]))
+        }
+        push(facts, Fact { role: role, value: value, cues: cues })
+    }
+    return facts
+}
+fn groups(facts: list[Fact], values: int, roles: int) -> map[int, list[int]] {
+    let out: map[int, list[int]] = map_new()
+    for i in 0..len(facts) {
+        let fact = facts[i]
+        let key = fact.role*roles*values+fact.cues[0]
+        let rows = map_get_or(out, key, [])
+        push(rows, i)
+        map_set(out, key, rows)
+    }
+    return out
+}
+fn increment(counts: map[int, int], key: int) {
+    map_set(counts, key, map_get_or(counts, key, 0)+1)
+}
+fn learn(facts: list[Fact], values: int, roles: int) -> map[int, int] {
+    let by_head = groups(facts, values, roles)
+    let base_pos: map[int, int] = map_new(); let base_neg: map[int, int] = map_new()
+    let qual_pos: map[int, int] = map_new(); let qual_neg: map[int, int] = map_new()
+    for group in map_keys(by_head) {
+        let rows = map_get_or(by_head, group, [])
+        for a in 0..len(rows) {
+            for b in a+1..len(rows) {
+                let first = facts[rows[a]]; let second = facts[rows[b]]
+                assert(first.role == second.role & first.cues[0] == second.cues[0], "head group")
+                let same = first.value == second.value
+                if same { increment(base_pos, first.role) } else { increment(base_neg, first.role) }
+                for j in 1..len(first.cues) {
+                    let cue = first.cues[j]
+                    if has(second.cues, cue) {
+                        let qual_role = cue / values
+                        let key = first.role*roles+qual_role
+                        if same { increment(qual_pos, key) } else { increment(qual_neg, key) }
+                    }
+                }
+            }
+        }
+    }
+    let weights: map[int, int] = map_new()
+    let positive = 0; let negative = 0; let neutral = 0
+    for key in map_keys(qual_pos) {
+        if -map_has(qual_neg, key) { map_set(qual_neg, key, 0) }
+    }
+    for key in map_keys(qual_neg) {
+        let qp = map_get_or(qual_pos, key, 0)
+        let qn = map_get_or(qual_neg, key, 0)
+        if qp+qn >= 20 {
+            let role = key / roles
+            let bp = map_get_or(base_pos, role, 0)
+            let bn = map_get_or(base_neg, role, 0)
+            # Laplace-smoothed same-tail odds lift over the same-head prior.
+            let numerator = (qp+1)*(bn+1)
+            let denominator = (qn+1)*(bp+1)
+            let weight = 0
+            if numerator >= 4*denominator { weight = 2 } else if numerator >= 2*denominator {
+                weight = 1
+            } else if denominator >= 4*numerator {
+                weight = -2
+            } else if denominator >= 2*numerator { weight = -1 }
+            map_set(weights, key, weight)
+            if weight > 0 { positive = positive+1 } else if weight < 0 {
+                negative = negative+1
+            } else { neutral = neutral+1 }
+        }
+    }
+    print(format("LEARN facts={} head_groups={} supported_roles={} positive={} negative={} neutral={}",
+                 len(facts), len(map_keys(by_head)), len(map_keys(weights)),
+                 positive, negative, neutral))
+    return weights
+}
+fn rank_x2(domain: list[int], target: int, scores: map[int, int]) -> int {
+    if -has(domain, target) { return 2*(len(domain)+1) }
+    let own = map_get_or(scores, target, 0)
+    let greater = 0; let equal_other = 0
+    for value in domain {
+        if value != target {
+            let score = map_get_or(scores, value, 0)
+            if score > own { greater = greater+1 }
+            if score == own { equal_other = equal_other+1 }
+        }
+    }
+    return 2+2*greater+equal_other
+}
+fn evaluate(facts: list[Fact], by_head: map[int, list[int]],
+            domains: map[int, list[int]], frequency: map[int, int],
+            weights: map[int, int], query: Fact, values: int, roles: int) -> int {
+    let domain = map_get_or(domains, query.role, [])
+    let scores: map[int, int] = map_new()
+    for value in domain {
+        map_set(scores, value, map_get_or(frequency, query.role*values+value, 0))
+    }
+    let group = query.role*roles*values+query.cues[0]
+    for row in map_get_or(by_head, group, []) {
+        let fact = facts[row]
+        let evidence = 0
+        for j in 1..len(query.cues) {
+            let cue = query.cues[j]
+            if has(fact.cues, cue) {
+                let qual_role = cue / values
+                evidence = evidence+map_get_or(weights, query.role*roles+qual_role, 0)
+            }
+        }
+        let count = map_get_or(frequency, query.role*values+fact.value, 0)
+        let score = 10000000+100000*evidence+count
+        if score > map_get_or(scores, fact.value, 0) {
+            map_set(scores, fact.value, score)
+        }
+    }
+    return rank_x2(domain, query.value, scores)
+}
+
+let argv = args()
+assert(len(argv) == 3, "pass DATA_DIR VALUE_COUNT ROLE_COUNT")
+let data = argv[0]; let values = parse_int(argv[1]); let roles = parse_int(argv[2])
+let training = read_facts(data+"/train.facts.txt", values)
+let weights = learn(training, values, roles)
+let by_head = groups(training, values, roles)
+let domains: map[int, list[int]] = map_new()
+let frequency: map[int, int] = map_new()
+for fact in training {
+    let code = fact.role*values+fact.value
+    let before = map_get_or(frequency, code, 0)
+    if before == 0 {
+        let domain = map_get_or(domains, fact.role, [])
+        push(domain, fact.value)
+        map_set(domains, fact.role, domain)
+    }
+    map_set(frequency, code, before+1)
+}
+for split_name in ["valid", "test"] {
+    let test = read_facts(data+"/"+split_name+".facts.txt", values)
+    let start = clock_ns(); let hits1 = 0; let hits10 = 0; let index = 0
+    for query in test {
+        let rank = evaluate(training, by_head, domains, frequency, weights,
+                            query, values, roles)
+        if rank == 2 { hits1 = hits1+1 }
+        if rank <= 20 { hits10 = hits10+1 }
+        print(format("QUERY split={} index={} arity={} rank_x2={}",
+                     split_name, index, len(query.cues)+1, rank))
+        index = index+1
+    }
+    print(format("SUMMARY split={} count={} hits1={} hits10={} query_ns={}",
+                 split_name, len(test), hits1, hits10, clock_ns()-start))
+}

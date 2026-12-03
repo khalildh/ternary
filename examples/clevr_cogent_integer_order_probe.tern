@@ -1,0 +1,141 @@
+# Integer latent-order completion of scene-local spatial relations.
+# TERN_COMPILER=python uv run python -m tern.compiler \
+#   examples/clevr_cogent_integer_order_probe.tern --run -- DATA_DIR SEED ERASURE_PERCENT EPOCHS
+
+type Scene = { objects: list[list[int]], facts: list[int] }
+fn zero_list(n: int) -> list[int] {
+    let out: list[int] = []
+    for _ in 0..n { push(out, 0) }
+    return out
+}
+fn modpos(a: int, b: int) -> int { let r = a % b; if r < 0 { return r+b }; return r }
+fn fact_id(i: int, r: int, j: int, n: int) -> int { return (i*n+j)*4+r }
+fn pow2(n: int) -> int { let x = 1; for _ in 0..n { x = x*2 }; return x }
+fn hasbit(mask: int, r: int) -> logic { return bit_and(mask, pow2(r)) != 0 }
+fn parse_scenes(path: str) -> list[Scene] {
+    let lines = split(trim(read_file(path)), "\n")
+    let at = 0; let count = parse_int(lines[at]); at = at+1
+    let out: list[Scene] = []
+    for _ in 0..count {
+        let n = parse_int(lines[at]); at = at+1
+        let objects: list[list[int]] = []
+        for _ in 0..n {
+            let p = split(lines[at], " "); at = at+1
+            push(objects, [parse_int(p[0]),parse_int(p[1]),parse_int(p[2]),parse_int(p[3])])
+        }
+        let m = parse_int(lines[at]); at = at+1
+        let facts: list[int] = []
+        for _ in 0..m {
+            let p = split(lines[at], " "); at = at+1
+            push(facts, fact_id(parse_int(p[0]),parse_int(p[1]),parse_int(p[2]),n))
+        }
+        push(out, Scene { objects: objects, facts: facts })
+    }
+    assert(at == len(lines), "scene length")
+    return out
+}
+fn edge_masks(scene: Scene) -> list[int] {
+    let n = len(scene.objects); let masks = zero_list(n*n)
+    for f in scene.facts {
+        let pair = f/4; let r = modpos(f,4)
+        masks[pair] = bit_or(masks[pair],pow2(r))
+    }
+    return masks
+}
+fn fit_order(observed: list[int], n: int, epochs: int) -> list[list[int]] {
+    let x = zero_list(n); let z = zero_list(n)
+    # Initialize from all observed comparisons; these scene-local values are
+    # sufficient statistics for a Borda-style integer ordering.
+    for i in 0..n {
+        for j in i+1..n {
+            let mask = observed[i*n+j]
+            if mask != 0 {
+                if hasbit(mask,0) { x[i] = x[i]-1; x[j] = x[j]+1
+                } else { x[i] = x[i]+1; x[j] = x[j]-1 }
+                if hasbit(mask,2) { z[i] = z[i]-1; z[j] = z[j]+1
+                } else { z[i] = z[i]+1; z[j] = z[j]-1 }
+            }
+        }
+    }
+    for _ in 0..epochs {
+        for i in 0..n {
+            for j in i+1..n {
+                let mask = observed[i*n+j]
+                if mask != 0 {
+                    if hasbit(mask,0) {
+                        if x[i] >= x[j] { x[i] = x[i]-1; x[j] = x[j]+1 }
+                    } else {
+                        if x[j] >= x[i] { x[j] = x[j]-1; x[i] = x[i]+1 }
+                    }
+                    if hasbit(mask,2) {
+                        if z[i] >= z[j] { z[i] = z[i]-1; z[j] = z[j]+1 }
+                    } else {
+                        if z[j] >= z[i] { z[j] = z[j]-1; z[i] = z[i]+1 }
+                    }
+                }
+            }
+        }
+    }
+    return [x,z]
+}
+let argv = args()
+assert(len(argv) == 4, "DATA_DIR SEED ERASURE_PERCENT EPOCHS")
+let data = argv[0]; let seed = parse_int(argv[1])
+let erase = parse_int(argv[2]); let epochs = parse_int(argv[3])
+assert(erase == 25 | erase == 50 | erase == 75, "erasure")
+assert(epochs > 0, "epochs")
+for split in ["valA","valB"] {
+    let scenes = parse_scenes(data+"/"+split+".scene.txt")
+    let offset = 0; if split == "valB" { offset = 100000 }
+    rand_seed(seed+offset)
+    let withheld = 0; let predicted = 0; let correct = 0
+    let xcorrect = 0; let zcorrect = 0; let both = 0
+    let scene_index = 0; let elapsed = 0
+    for scene in scenes {
+        let n = len(scene.objects)
+        let gold = edge_masks(scene)
+        let observed = zero_list(n*n); let hidden = zero_list(n*n)
+        for i in 0..n {
+            for j in i+1..n {
+                let draw = rand_int(0,3)
+                let omit = draw == 0
+                if erase == 50 { omit = draw < 2 }
+                if erase == 75 { omit = draw < 3 }
+                if omit {
+                    hidden[i*n+j] = gold[i*n+j]
+                    hidden[j*n+i] = gold[j*n+i]
+                } else {
+                    observed[i*n+j] = gold[i*n+j]
+                    observed[j*n+i] = gold[j*n+i]
+                }
+            }
+        }
+        let started = clock_ns()
+        let order = fit_order(observed,n,epochs)
+        elapsed = elapsed+clock_ns()-started
+        let x = order[0]; let z = order[1]
+        for i in 0..n {
+            for j in i+1..n {
+                if hidden[i*n+j] != 0 {
+                    withheld = withheld+1
+                    let p0 = -1; let p1 = -1
+                    if x[i] < x[j] { p0 = 0 }
+                    if x[i] > x[j] { p0 = 1 }
+                    if z[i] < z[j] { p1 = 2 }
+                    if z[i] > z[j] { p1 = 3 }
+                    if p0 >= 0 & hasbit(hidden[i*n+j],p0) { xcorrect = xcorrect+1 }
+                    if p1 >= 0 & hasbit(hidden[i*n+j],p1) { zcorrect = zcorrect+1 }
+                    if p0 >= 0 & p1 >= 0 {
+                        predicted = predicted+1
+                        if hasbit(hidden[i*n+j],p0) & hasbit(hidden[i*n+j],p1) {
+                            correct = correct+1; both = both+1
+                        }
+                    }
+                }
+            }
+        }
+        scene_index = scene_index+1
+    }
+    print(format("RESULT split={} seed={} erase={} epochs={} scenes={} withheld_pairs={} predicted_pairs={} both_correct={} x_correct={} z_correct={} fit_elapsed_ns={}",
+                 split,seed,erase,epochs,scene_index,withheld,predicted,correct,xcorrect,zcorrect,elapsed))
+}

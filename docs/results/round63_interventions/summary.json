@@ -1,0 +1,279 @@
+{
+  "scope": "The five archived round32 domain violations, four natural controls, CPU only; same trained toy checkpoint.",
+  "width": 63,
+  "rounding_domain": "0 <= a and a + 2**31 < 2**63; checked int64 arithmetic.",
+  "baselines": [
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "ticks": 181,
+      "raw_scalars": 31087112,
+      "all_three_exact": true,
+      "matches_original_40bit_trajectory": true
+    },
+    {
+      "case": [
+        "delegate",
+        7,
+        12,
+        0
+      ],
+      "ticks": 181,
+      "raw_scalars": 31087112,
+      "all_three_exact": true,
+      "matches_original_40bit_trajectory": true
+    },
+    {
+      "case": [
+        "chain",
+        2,
+        4,
+        0,
+        7
+      ],
+      "ticks": 313,
+      "raw_scalars": 53758376,
+      "all_three_exact": true,
+      "matches_original_40bit_trajectory": true
+    },
+    {
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "ticks": 181,
+      "raw_scalars": 31087112,
+      "all_three_exact": true,
+      "matches_original_40bit_trajectory": true
+    }
+  ],
+  "runs": [
+    {
+      "path": "rescue/17907e9bc188ba04/BC-qmax-reproduce.json",
+      "case": [
+        "delegate",
+        11,
+        15,
+        0
+      ],
+      "replacement": 74284,
+      "old_answer": [
+        "label1"
+      ],
+      "new_answer": [
+        "label1"
+      ],
+      "old_book_margin": -766472,
+      "new_book_margin": -788713,
+      "correct": true,
+      "error": null,
+      "halted": true,
+      "fault": 0,
+      "answer_changed": false,
+      "final_state_changed": true,
+      "verification": {
+        "ticks": 132,
+        "raw_scalars": 22671264,
+        "captured_scalars": 5020,
+        "all_three_exact": true,
+        "first_mismatches": [],
+        "rounding_inputs": [
+          {
+            "tick": 50,
+            "input_max": 1632229668182,
+            "exclusive_bound": 9223372036854775808,
+            "valid": true,
+            "exceeds_original_bound": true
+          }
+        ]
+      }
+    },
+    {
+      "path": "rescue/635106a9ce363da6/BC-qmax-reproduce.json",
+      "case": [
+        "delegate",
+        7,
+        12,
+        0
+      ],
+      "replacement": 74945,
+      "old_answer": [
+        "label14"
+      ],
+      "new_answer": [
+        "label14"
+      ],
+      "old_book_margin": -791093,
+      "new_book_margin": -817456,
+      "correct": true,
+      "error": null,
+      "halted": true,
+      "fault": 0,
+      "answer_changed": false,
+      "final_state_changed": true,
+      "verification": {
+        "ticks": 132,
+        "raw_scalars": 22671264,
+        "captured_scalars": 5020,
+        "all_three_exact": true,
+        "first_mismatches": [],
+        "rounding_inputs": [
+          {
+            "tick": 50,
+            "input_max": 1618820664444,
+            "exclusive_bound": 9223372036854775808,
+            "valid": true,
+            "exceeds_original_bound": true
+          }
+        ]
+      }
+    },
+    {
+      "path": "rescue/93376b6507f2703f/BC-qmax-reproduce.json",
+      "case": [
+        "chain",
+        2,
+        4,
+        0,
+        7
+      ],
+      "replacement": 74889,
+      "old_answer": [
+        "label11"
+      ],
+      "new_answer": [
+        "label11"
+      ],
+      "old_book_margin": -704975,
+      "new_book_margin": -752186,
+      "correct": true,
+      "error": null,
+      "halted": true,
+      "fault": 0,
+      "answer_changed": false,
+      "final_state_changed": true,
+      "verification": {
+        "ticks": 132,
+        "raw_scalars": 22671264,
+        "captured_scalars": 5020,
+        "all_three_exact": true,
+        "first_mismatches": [],
+        "rounding_inputs": [
+          {
+            "tick": 182,
+            "input_max": 1621049404445,
+            "exclusive_bound": 9223372036854775808,
+            "valid": true,
+            "exceeds_original_bound": true
+          }
+        ]
+      }
+    },
+    {
+      "path": "rescue/dc9b6a5f283e0dc7/BC-qmax-reproduce.json",
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "replacement": 74332,
+      "old_answer": [
+        "label27"
+      ],
+      "new_answer": [
+        "label27"
+      ],
+      "old_book_margin": 723079,
+      "new_book_margin": 726475,
+      "correct": true,
+      "error": null,
+      "halted": true,
+      "fault": 0,
+      "answer_changed": false,
+      "final_state_changed": true,
+      "verification": {
+        "ticks": 132,
+        "raw_scalars": 22671264,
+        "captured_scalars": 5020,
+        "all_three_exact": true,
+        "first_mismatches": [],
+        "rounding_inputs": [
+          {
+            "tick": 50,
+            "input_max": 1378626548330,
+            "exclusive_bound": 9223372036854775808,
+            "valid": true,
+            "exceeds_original_bound": true
+          }
+        ]
+      }
+    },
+    {
+      "path": "separate_rescue/dc9b6a5f283e0dc7/C-qmax-reproduce.json",
+      "case": [
+        "delegate",
+        11,
+        15,
+        1
+      ],
+      "replacement": 75713,
+      "old_answer": [
+        "label27"
+      ],
+      "new_answer": [
+        "label27"
+      ],
+      "old_book_margin": 721647,
+      "new_book_margin": 732533,
+      "correct": true,
+      "error": null,
+      "halted": true,
+      "fault": 0,
+      "answer_changed": false,
+      "final_state_changed": true,
+      "verification": {
+        "ticks": 132,
+        "raw_scalars": 22671264,
+        "captured_scalars": 5020,
+        "all_three_exact": true,
+        "first_mismatches": [],
+        "rounding_inputs": [
+          {
+            "tick": 50,
+            "input_max": 1353519795764,
+            "exclusive_bound": 9223372036854775808,
+            "valid": true,
+            "exceeds_original_bound": true
+          }
+        ]
+      }
+    }
+  ],
+  "all_three_exact": true,
+  "artifact": {
+    "archive_sha256": "436eef04f98ba341eceb5720f51fcaf9c599e5833a19bc9a9255d41b03b0896e",
+    "native_manifest_sha256": "ab11d3a29c1a50e9f349578a122ff652c688c1f238a20cb14f573b387eebdda8",
+    "native_library_sha256": "a0dda2558839e486e6f630e58f37771f8e325b2c7fa9f2e5632287079adf0305",
+    "replay_source_sha256": "0d5589071083711c41516b816c3f8d11c836bacd12519be768dd9abf56e8eae4",
+    "compiler_flags": [
+      "-O0",
+      "-std=c11",
+      "-fPIC",
+      "-fno-inline-functions"
+    ],
+    "program_sha256": "9779e82bb445e8044f73a1c0cf1d993e006395b3889689b61ae7d3cd3ebc1d57"
+  },
+  "source_archives": {
+    "summary.json": "ab9753a409c1e9fb9fa4e846063e1423693ff9c95c0ed5b0121b315d915dec4e",
+    "runs.json.gz": "fb99b2021bb2938e2cee9d35f6770f0abf33c9d324bdd71e9f8dbb6475b9542f",
+    "baselines.json.gz": "12c98e9472955a29d09eb8b12f8f2f873a8bb4ec990eaee4a607d81640646f1a"
+  },
+  "limits": "Widening round32 does not prove all interventions are safe: other arithmetic, casts and int64 bounds remain. Exactness is checked stepwise on every executed suffix tick; only the verified unchanged prefix is reused. This is not retraining."
+}

@@ -1,0 +1,7 @@
+hit_int: mode 3 D 32 H 4 F 64 NE 1 NM 2 ND 1 N 64 PD 12 r 2 B 32 NT 16 seed 2
+prototypes: 64
+step 1000: train loss 943 val loss 743 mse 311 groups 355 purity 922 tokblocks 181
+step 2000: train loss 684 val loss 651 mse 296 groups 341 purity 915 tokblocks 179
+step 3000: train loss 589 val loss 575 mse 271 groups 304 purity 908 tokblocks 174
+step 4000: train loss 561 val loss 565 mse 269 groups 292 purity 903 tokblocks 173
+sample: palette distance 325

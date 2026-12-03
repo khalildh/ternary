@@ -1,0 +1,25 @@
+{
+  "source": "https://github.com/migalkin/StarE",
+  "source_commit": "b294b9e2cde97ab9e81d2736b7f1f0959c9fd98b",
+  "dataset": "WD50K_33/statements",
+  "source_sha256": {
+    "train": "55f35e73751196caae43c0e70b2b132dad6f38359cb6f423adbc1a7ff7a17373",
+    "valid": "0d97a4e8a1efddd9f641e514984b285a0c551e764f86dd9f1ce2c8093ab4caf7",
+    "test": "e8093e07a0ad21b6461e5fae035be42150539c311f502e2e104dde737615cc7f"
+  },
+  "statement_counts": {
+    "train": 73406,
+    "valid": 10568,
+    "test": 18133
+  },
+  "counts": {
+    "train": 179767,
+    "valid": 25872,
+    "test": 44750
+  },
+  "roles": 994,
+  "values": 38123,
+  "entity_candidates": 38123,
+  "minimum_arity": 2,
+  "target": "all entity roles"
+}

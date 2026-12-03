@@ -1,0 +1,42 @@
+{
+  "checked_at_utc": "2026-11-25T15:25:11.918718+00:00",
+  "runner_sha256": "1c90ba546ff1f9b586e46b2c1c00f2b6da40cdde6fd7d767120952fc92eb2dd4",
+  "splits": {
+    "903101": {
+      "hashes": {
+        "entity": "63896a99842e5e28ed5ad3d9bba618062cdffe43576c35e47106bc774fec0402",
+        "relation": "64dab9dfc944eb406876a8e8bd7a1114a5b58e36f61c54d0b39e7f6e41337bf9",
+        "test": "a9ba077100b9c8097fc18f182e90073d4fef88275888e9851f975608c42142d9",
+        "train": "ec08cefdf54001ed4aa66ed35be98ddaff412c91dbee424a9be657446a73524a",
+        "valid": "2df20e6ca07b13c0efda317d15ce7fd0031b48475655221146f7d494d1504b24"
+      },
+      "manifest_match": true,
+      "ram_data_symlink": "/tmp/ram_eval_903101/data/FB-AUTO",
+      "resolved_data_directory": "/private/tmp/tern_fbauto_resplit_903101"
+    },
+    "903102": {
+      "hashes": {
+        "entity": "63896a99842e5e28ed5ad3d9bba618062cdffe43576c35e47106bc774fec0402",
+        "relation": "64dab9dfc944eb406876a8e8bd7a1114a5b58e36f61c54d0b39e7f6e41337bf9",
+        "test": "f71602b5a394409f54d9ecb825e2be8edc266a4d87a4c8e9a038e941a24b1ae7",
+        "train": "8ee1a22500b40105fd093e1e88fd2c48764b7ae4f3871f1b7de72e8acfe462d0",
+        "valid": "21d38774bcf4052dd20b036ce017f37f87cf94583e379dfbedc9951025f45373"
+      },
+      "manifest_match": true,
+      "ram_data_symlink": "/tmp/ram_eval_903102/data/FB-AUTO",
+      "resolved_data_directory": "/private/tmp/tern_fbauto_resplit_903102"
+    },
+    "903103": {
+      "hashes": {
+        "entity": "63896a99842e5e28ed5ad3d9bba618062cdffe43576c35e47106bc774fec0402",
+        "relation": "64dab9dfc944eb406876a8e8bd7a1114a5b58e36f61c54d0b39e7f6e41337bf9",
+        "test": "48a5b033a81096c25ce0775a039c1af8dfb2d605250fa459c70661887e546aba",
+        "train": "76596892e6f6e281946dc142d9c5d67a9a9b8608e984241b0c51d41b60965a83",
+        "valid": "1c41866f8ddc012f4b5573adf7d7d56d15f5464cac11c29316abf31630bf593b"
+      },
+      "manifest_match": true,
+      "ram_data_symlink": "/tmp/ram_eval_903103/data/FB-AUTO",
+      "resolved_data_directory": "/private/tmp/tern_fbauto_resplit_903103"
+    }
+  }
+}

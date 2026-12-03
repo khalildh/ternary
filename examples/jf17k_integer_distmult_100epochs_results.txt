@@ -1,0 +1,358 @@
+BUILD statements=61104 observed_links=50730 entities=28645 width=32 clip=8 margin=32 seed=20261125
+EPOCH index=0 comparisons=61104 updates=52280 positive_score_sum=2502049 elapsed_ns=151034000
+EPOCH index=1 comparisons=61104 updates=43157 positive_score_sum=10468120 elapsed_ns=285454000
+EPOCH index=2 comparisons=61104 updates=33203 positive_score_sum=21548664 elapsed_ns=407069000
+EPOCH index=3 comparisons=61104 updates=23677 positive_score_sum=32815067 elapsed_ns=517778000
+EPOCH index=4 comparisons=61104 updates=16981 positive_score_sum=41982758 elapsed_ns=619960000
+EPOCH index=5 comparisons=61104 updates=12182 positive_score_sum=49633743 elapsed_ns=719187000
+EPOCH index=6 comparisons=61104 updates=8854 positive_score_sum=55672021 elapsed_ns=815812000
+EPOCH index=7 comparisons=61104 updates=7139 positive_score_sum=59181431 elapsed_ns=908231000
+EPOCH index=8 comparisons=61104 updates=5745 positive_score_sum=62890079 elapsed_ns=998658000
+EPOCH index=9 comparisons=61104 updates=5076 positive_score_sum=65888676 elapsed_ns=1088746000
+EPOCH index=10 comparisons=61104 updates=4173 positive_score_sum=68848232 elapsed_ns=1178297000
+EPOCH index=11 comparisons=61104 updates=3922 positive_score_sum=69665285 elapsed_ns=1267051000
+EPOCH index=12 comparisons=61104 updates=3512 positive_score_sum=72236523 elapsed_ns=1355805000
+EPOCH index=13 comparisons=61104 updates=3323 positive_score_sum=73099756 elapsed_ns=1444943000
+EPOCH index=14 comparisons=61104 updates=3070 positive_score_sum=73953525 elapsed_ns=1532013000
+EPOCH index=15 comparisons=61104 updates=2837 positive_score_sum=75939968 elapsed_ns=1618771000
+EPOCH index=16 comparisons=61104 updates=2659 positive_score_sum=76844897 elapsed_ns=1705221000
+EPOCH index=17 comparisons=61104 updates=2605 positive_score_sum=78324912 elapsed_ns=1791721000
+EPOCH index=18 comparisons=61104 updates=2385 positive_score_sum=78661220 elapsed_ns=1878139000
+EPOCH index=19 comparisons=61104 updates=2345 positive_score_sum=79986917 elapsed_ns=1964887000
+EPOCH index=20 comparisons=61104 updates=2356 positive_score_sum=80798904 elapsed_ns=2050897000
+EPOCH index=21 comparisons=61104 updates=2271 positive_score_sum=80693712 elapsed_ns=2137049000
+EPOCH index=22 comparisons=61104 updates=2117 positive_score_sum=82754086 elapsed_ns=2223666000
+EPOCH index=23 comparisons=61104 updates=2108 positive_score_sum=83731075 elapsed_ns=2311976000
+EPOCH index=24 comparisons=61104 updates=2011 positive_score_sum=84825387 elapsed_ns=2402133000
+EPOCH index=25 comparisons=61104 updates=1958 positive_score_sum=84781980 elapsed_ns=2508154000
+EPOCH index=26 comparisons=61104 updates=1941 positive_score_sum=85668308 elapsed_ns=2608271000
+EPOCH index=27 comparisons=61104 updates=1905 positive_score_sum=85720938 elapsed_ns=2694817000
+EPOCH index=28 comparisons=61104 updates=1865 positive_score_sum=86687737 elapsed_ns=2790754000
+EPOCH index=29 comparisons=61104 updates=1785 positive_score_sum=86619837 elapsed_ns=2882364000
+EPOCH index=30 comparisons=61104 updates=1679 positive_score_sum=86517766 elapsed_ns=2973965000
+EPOCH index=31 comparisons=61104 updates=1716 positive_score_sum=87557036 elapsed_ns=3061702000
+EPOCH index=32 comparisons=61104 updates=1659 positive_score_sum=88460312 elapsed_ns=3153284000
+EPOCH index=33 comparisons=61104 updates=1711 positive_score_sum=88288188 elapsed_ns=3239873000
+EPOCH index=34 comparisons=61104 updates=1626 positive_score_sum=89567171 elapsed_ns=3325772000
+EPOCH index=35 comparisons=61104 updates=1572 positive_score_sum=89773690 elapsed_ns=3412044000
+EPOCH index=36 comparisons=61104 updates=1525 positive_score_sum=90737231 elapsed_ns=3497781000
+EPOCH index=37 comparisons=61104 updates=1513 positive_score_sum=91349876 elapsed_ns=3583301000
+EPOCH index=38 comparisons=61104 updates=1474 positive_score_sum=89391539 elapsed_ns=3668381000
+EPOCH index=39 comparisons=61104 updates=1440 positive_score_sum=91365688 elapsed_ns=3753891000
+EPOCH index=40 comparisons=61104 updates=1429 positive_score_sum=91849350 elapsed_ns=3839238000
+EPOCH index=41 comparisons=61104 updates=1452 positive_score_sum=92917794 elapsed_ns=3925719000
+EPOCH index=42 comparisons=61104 updates=1446 positive_score_sum=92660909 elapsed_ns=4011259000
+EPOCH index=43 comparisons=61104 updates=1375 positive_score_sum=92477743 elapsed_ns=4101077000
+EPOCH index=44 comparisons=61104 updates=1372 positive_score_sum=92721834 elapsed_ns=4188759000
+EPOCH index=45 comparisons=61104 updates=1295 positive_score_sum=94860559 elapsed_ns=4277829000
+EPOCH index=46 comparisons=61104 updates=1148 positive_score_sum=95585646 elapsed_ns=4366129000
+EPOCH index=47 comparisons=61104 updates=1259 positive_score_sum=95480242 elapsed_ns=4455355000
+EPOCH index=48 comparisons=61104 updates=1346 positive_score_sum=93905728 elapsed_ns=4549689000
+EPOCH index=49 comparisons=61104 updates=1326 positive_score_sum=94926833 elapsed_ns=4641863000
+EPOCH index=50 comparisons=61104 updates=1273 positive_score_sum=93974575 elapsed_ns=4744414000
+EPOCH index=51 comparisons=61104 updates=1302 positive_score_sum=95175226 elapsed_ns=4831041000
+EPOCH index=52 comparisons=61104 updates=1196 positive_score_sum=94128621 elapsed_ns=4916468000
+EPOCH index=53 comparisons=61104 updates=1193 positive_score_sum=94702725 elapsed_ns=5002599000
+EPOCH index=54 comparisons=61104 updates=1153 positive_score_sum=96503638 elapsed_ns=5088074000
+EPOCH index=55 comparisons=61104 updates=1196 positive_score_sum=96513454 elapsed_ns=5178662000
+EPOCH index=56 comparisons=61104 updates=1167 positive_score_sum=97940705 elapsed_ns=5265861000
+EPOCH index=57 comparisons=61104 updates=1151 positive_score_sum=97398659 elapsed_ns=5351341000
+EPOCH index=58 comparisons=61104 updates=1166 positive_score_sum=97321911 elapsed_ns=5437046000
+EPOCH index=59 comparisons=61104 updates=1124 positive_score_sum=96846084 elapsed_ns=5522178000
+EPOCH index=60 comparisons=61104 updates=1124 positive_score_sum=97081868 elapsed_ns=5607677000
+EPOCH index=61 comparisons=61104 updates=1165 positive_score_sum=96799227 elapsed_ns=5692045000
+EPOCH index=62 comparisons=61104 updates=1163 positive_score_sum=98033724 elapsed_ns=5777737000
+EPOCH index=63 comparisons=61104 updates=1098 positive_score_sum=97063958 elapsed_ns=5862749000
+EPOCH index=64 comparisons=61104 updates=1016 positive_score_sum=98970402 elapsed_ns=5947820000
+EPOCH index=65 comparisons=61104 updates=1128 positive_score_sum=98362759 elapsed_ns=6032700000
+EPOCH index=66 comparisons=61104 updates=1043 positive_score_sum=99295356 elapsed_ns=6123519000
+EPOCH index=67 comparisons=61104 updates=1059 positive_score_sum=99130496 elapsed_ns=6214880000
+EPOCH index=68 comparisons=61104 updates=1094 positive_score_sum=98684866 elapsed_ns=6302280000
+EPOCH index=69 comparisons=61104 updates=1018 positive_score_sum=98915657 elapsed_ns=6389398000
+EPOCH index=70 comparisons=61104 updates=991 positive_score_sum=99347223 elapsed_ns=6475852000
+EPOCH index=71 comparisons=61104 updates=1085 positive_score_sum=98843547 elapsed_ns=6565381000
+EPOCH index=72 comparisons=61104 updates=1030 positive_score_sum=100330097 elapsed_ns=6653633000
+EPOCH index=73 comparisons=61104 updates=986 positive_score_sum=101655456 elapsed_ns=6744751000
+EPOCH index=74 comparisons=61104 updates=1069 positive_score_sum=100714490 elapsed_ns=6836285000
+EPOCH index=75 comparisons=61104 updates=1047 positive_score_sum=101289295 elapsed_ns=6922067000
+EPOCH index=76 comparisons=61104 updates=1039 positive_score_sum=100802435 elapsed_ns=7011836000
+EPOCH index=77 comparisons=61104 updates=1022 positive_score_sum=98957848 elapsed_ns=7097022000
+EPOCH index=78 comparisons=61104 updates=964 positive_score_sum=98765179 elapsed_ns=7182525000
+EPOCH index=79 comparisons=61104 updates=990 positive_score_sum=99615978 elapsed_ns=7269513000
+EPOCH index=80 comparisons=61104 updates=979 positive_score_sum=101656081 elapsed_ns=7355582000
+EPOCH index=81 comparisons=61104 updates=897 positive_score_sum=102982488 elapsed_ns=7441486000
+EPOCH index=82 comparisons=61104 updates=929 positive_score_sum=104661561 elapsed_ns=7526880000
+EPOCH index=83 comparisons=61104 updates=923 positive_score_sum=103156651 elapsed_ns=7612678000
+EPOCH index=84 comparisons=61104 updates=932 positive_score_sum=103865526 elapsed_ns=7701978000
+EPOCH index=85 comparisons=61104 updates=923 positive_score_sum=103576310 elapsed_ns=7788029000
+EPOCH index=86 comparisons=61104 updates=924 positive_score_sum=103550550 elapsed_ns=7873129000
+EPOCH index=87 comparisons=61104 updates=957 positive_score_sum=102993131 elapsed_ns=7960065000
+EPOCH index=88 comparisons=61104 updates=994 positive_score_sum=101902150 elapsed_ns=8045616000
+EPOCH index=89 comparisons=61104 updates=928 positive_score_sum=102784863 elapsed_ns=8130429000
+EPOCH index=90 comparisons=61104 updates=913 positive_score_sum=104272282 elapsed_ns=8216115000
+EPOCH index=91 comparisons=61104 updates=872 positive_score_sum=103275404 elapsed_ns=8300700000
+EPOCH index=92 comparisons=61104 updates=932 positive_score_sum=105284173 elapsed_ns=8385738000
+EPOCH index=93 comparisons=61104 updates=988 positive_score_sum=103099261 elapsed_ns=8471375000
+EPOCH index=94 comparisons=61104 updates=920 positive_score_sum=104505596 elapsed_ns=8556483000
+EPOCH index=95 comparisons=61104 updates=909 positive_score_sum=103596693 elapsed_ns=8641120000
+EPOCH index=96 comparisons=61104 updates=925 positive_score_sum=104893149 elapsed_ns=8728965000
+EPOCH index=97 comparisons=61104 updates=875 positive_score_sum=105175709 elapsed_ns=8818711000
+EPOCH index=98 comparisons=61104 updates=952 positive_score_sum=104661977 elapsed_ns=8909075000
+EPOCH index=99 comparisons=61104 updates=913 positive_score_sum=104784908 elapsed_ns=8995250000
+QUERY index=0 kind=0 rank2=38704
+QUERY index=1 kind=1 rank2=41417
+QUERY index=2 kind=0 rank2=82
+QUERY index=3 kind=1 rank2=14
+QUERY index=4 kind=0 rank2=6
+QUERY index=5 kind=1 rank2=86
+QUERY index=6 kind=0 rank2=156
+QUERY index=7 kind=1 rank2=28630
+QUERY index=11 kind=0 rank2=6
+QUERY index=12 kind=1 rank2=16
+QUERY index=13 kind=0 rank2=60
+QUERY index=14 kind=1 rank2=28638
+QUERY index=22 kind=0 rank2=210
+QUERY index=23 kind=1 rank2=14
+QUERY index=24 kind=0 rank2=4
+QUERY index=25 kind=1 rank2=4
+QUERY index=29 kind=0 rank2=30
+QUERY index=30 kind=1 rank2=28632
+QUERY index=31 kind=0 rank2=10
+QUERY index=32 kind=1 rank2=8
+QUERY index=33 kind=0 rank2=589
+QUERY index=34 kind=1 rank2=610
+QUERY index=35 kind=0 rank2=1110
+QUERY index=36 kind=1 rank2=278
+QUERY index=37 kind=0 rank2=163
+QUERY index=38 kind=1 rank2=772
+QUERY index=39 kind=0 rank2=11411
+QUERY index=40 kind=1 rank2=28548
+QUERY index=44 kind=0 rank2=25954
+QUERY index=45 kind=1 rank2=25450
+QUERY index=49 kind=0 rank2=37518
+QUERY index=50 kind=1 rank2=38539
+QUERY index=51 kind=0 rank2=176
+QUERY index=52 kind=1 rank2=28599
+QUERY index=53 kind=0 rank2=1437
+QUERY index=54 kind=1 rank2=28637
+QUERY index=59 kind=0 rank2=1946
+QUERY index=60 kind=1 rank2=28635
+QUERY index=61 kind=0 rank2=14
+QUERY index=62 kind=1 rank2=28490
+QUERY index=63 kind=0 rank2=1900
+QUERY index=64 kind=1 rank2=28642
+QUERY index=68 kind=0 rank2=869
+QUERY index=69 kind=1 rank2=28644
+QUERY index=73 kind=0 rank2=27896
+QUERY index=74 kind=1 rank2=27608
+QUERY index=75 kind=0 rank2=4
+QUERY index=76 kind=1 rank2=8
+QUERY index=77 kind=0 rank2=2
+QUERY index=78 kind=1 rank2=28615
+QUERY index=82 kind=0 rank2=262
+QUERY index=83 kind=1 rank2=28637
+QUERY index=84 kind=0 rank2=200
+QUERY index=85 kind=1 rank2=524
+QUERY index=86 kind=0 rank2=26
+QUERY index=87 kind=1 rank2=28622
+QUERY index=88 kind=0 rank2=4
+QUERY index=89 kind=1 rank2=74
+QUERY index=93 kind=0 rank2=2
+QUERY index=94 kind=1 rank2=28635
+QUERY index=110 kind=0 rank2=4
+QUERY index=111 kind=1 rank2=4
+QUERY index=112 kind=0 rank2=36
+QUERY index=113 kind=1 rank2=4
+QUERY index=114 kind=0 rank2=32
+QUERY index=115 kind=1 rank2=28629
+QUERY index=116 kind=0 rank2=164
+QUERY index=117 kind=1 rank2=32
+QUERY index=122 kind=0 rank2=476
+QUERY index=123 kind=1 rank2=28640
+QUERY index=127 kind=0 rank2=46549
+QUERY index=128 kind=1 rank2=50694
+QUERY index=129 kind=0 rank2=4221
+QUERY index=130 kind=1 rank2=28502
+QUERY index=134 kind=0 rank2=138
+QUERY index=135 kind=1 rank2=8
+QUERY index=136 kind=0 rank2=20
+QUERY index=137 kind=1 rank2=28643
+QUERY index=141 kind=0 rank2=290
+QUERY index=142 kind=1 rank2=472
+QUERY index=146 kind=0 rank2=6
+QUERY index=147 kind=1 rank2=16
+QUERY index=148 kind=0 rank2=45579
+QUERY index=149 kind=1 rank2=28646
+QUERY index=150 kind=0 rank2=499
+QUERY index=151 kind=1 rank2=28578
+QUERY index=155 kind=0 rank2=56
+QUERY index=156 kind=1 rank2=342
+QUERY index=157 kind=0 rank2=6
+QUERY index=158 kind=1 rank2=28635
+QUERY index=162 kind=0 rank2=2
+QUERY index=163 kind=1 rank2=28617
+QUERY index=164 kind=0 rank2=647
+QUERY index=165 kind=1 rank2=1034
+QUERY index=169 kind=0 rank2=17041
+QUERY index=170 kind=1 rank2=28622
+QUERY index=171 kind=0 rank2=61
+QUERY index=172 kind=1 rank2=28638
+QUERY index=173 kind=0 rank2=56
+QUERY index=174 kind=1 rank2=106
+QUERY index=178 kind=0 rank2=13326
+QUERY index=179 kind=1 rank2=10557
+QUERY index=186 kind=0 rank2=6125
+QUERY index=187 kind=1 rank2=28637
+QUERY index=188 kind=0 rank2=54
+QUERY index=189 kind=1 rank2=14
+QUERY index=206 kind=0 rank2=210
+QUERY index=207 kind=1 rank2=16
+QUERY index=211 kind=0 rank2=2
+QUERY index=212 kind=1 rank2=16
+QUERY index=213 kind=0 rank2=40204
+QUERY index=214 kind=1 rank2=28643
+QUERY index=218 kind=0 rank2=4395
+QUERY index=219 kind=1 rank2=28646
+QUERY index=224 kind=0 rank2=110
+QUERY index=225 kind=1 rank2=28636
+QUERY index=226 kind=0 rank2=389
+QUERY index=227 kind=1 rank2=60
+QUERY index=231 kind=0 rank2=421
+QUERY index=232 kind=1 rank2=664
+QUERY index=236 kind=0 rank2=711
+QUERY index=237 kind=1 rank2=48
+QUERY index=241 kind=0 rank2=6
+QUERY index=242 kind=1 rank2=28630
+QUERY index=243 kind=0 rank2=220
+QUERY index=244 kind=1 rank2=10
+QUERY index=245 kind=0 rank2=18398
+QUERY index=246 kind=1 rank2=19058
+QUERY index=247 kind=0 rank2=28
+QUERY index=248 kind=1 rank2=28559
+QUERY index=257 kind=0 rank2=1671
+QUERY index=258 kind=1 rank2=28636
+QUERY index=262 kind=0 rank2=383
+QUERY index=263 kind=1 rank2=928
+QUERY index=264 kind=0 rank2=56
+QUERY index=265 kind=1 rank2=52
+QUERY index=266 kind=0 rank2=118
+QUERY index=267 kind=1 rank2=46
+QUERY index=272 kind=0 rank2=2
+QUERY index=273 kind=1 rank2=70
+QUERY index=277 kind=0 rank2=797
+QUERY index=278 kind=1 rank2=1003
+QUERY index=279 kind=0 rank2=90
+QUERY index=280 kind=1 rank2=28629
+QUERY index=284 kind=0 rank2=140
+QUERY index=285 kind=1 rank2=897
+QUERY index=286 kind=0 rank2=103
+QUERY index=287 kind=1 rank2=28640
+QUERY index=295 kind=0 rank2=2
+QUERY index=296 kind=1 rank2=4
+QUERY index=301 kind=0 rank2=30545
+QUERY index=302 kind=1 rank2=30253
+QUERY index=313 kind=0 rank2=200
+QUERY index=314 kind=1 rank2=100
+QUERY index=315 kind=0 rank2=51666
+QUERY index=316 kind=1 rank2=37592
+QUERY index=317 kind=0 rank2=5
+QUERY index=318 kind=1 rank2=28551
+QUERY index=319 kind=0 rank2=748
+QUERY index=320 kind=1 rank2=28640
+QUERY index=321 kind=0 rank2=16
+QUERY index=322 kind=1 rank2=28623
+QUERY index=323 kind=0 rank2=144
+QUERY index=324 kind=1 rank2=28612
+QUERY index=325 kind=0 rank2=2
+QUERY index=326 kind=1 rank2=28639
+QUERY index=327 kind=0 rank2=9922
+QUERY index=328 kind=1 rank2=28614
+QUERY index=332 kind=0 rank2=36
+QUERY index=333 kind=1 rank2=28638
+QUERY index=340 kind=0 rank2=44181
+QUERY index=341 kind=1 rank2=28646
+QUERY index=342 kind=0 rank2=96
+QUERY index=343 kind=1 rank2=345
+QUERY index=344 kind=0 rank2=753
+QUERY index=345 kind=1 rank2=28636
+QUERY index=346 kind=0 rank2=18
+QUERY index=347 kind=1 rank2=28615
+QUERY index=348 kind=0 rank2=254
+QUERY index=349 kind=1 rank2=50
+QUERY index=350 kind=0 rank2=586
+QUERY index=351 kind=1 rank2=485
+QUERY index=352 kind=0 rank2=2722
+QUERY index=353 kind=1 rank2=4094
+QUERY index=357 kind=0 rank2=572
+QUERY index=358 kind=1 rank2=486
+QUERY index=359 kind=0 rank2=52
+QUERY index=360 kind=1 rank2=299
+QUERY index=369 kind=0 rank2=5012
+QUERY index=370 kind=1 rank2=28641
+QUERY index=371 kind=0 rank2=36
+QUERY index=372 kind=1 rank2=28627
+QUERY index=373 kind=0 rank2=54
+QUERY index=374 kind=1 rank2=28620
+QUERY index=375 kind=0 rank2=1436
+QUERY index=376 kind=1 rank2=1705
+QUERY index=377 kind=0 rank2=878
+QUERY index=378 kind=1 rank2=103
+QUERY index=379 kind=0 rank2=6025
+QUERY index=380 kind=1 rank2=2024
+QUERY index=381 kind=0 rank2=4488
+QUERY index=382 kind=1 rank2=28621
+QUERY index=383 kind=0 rank2=14790
+QUERY index=384 kind=1 rank2=12296
+QUERY index=388 kind=0 rank2=34
+QUERY index=389 kind=1 rank2=28636
+QUERY index=394 kind=0 rank2=7056
+QUERY index=395 kind=1 rank2=1241
+QUERY index=402 kind=0 rank2=24
+QUERY index=403 kind=1 rank2=22
+QUERY index=404 kind=0 rank2=35211
+QUERY index=405 kind=1 rank2=28641
+QUERY index=406 kind=0 rank2=29603
+QUERY index=407 kind=1 rank2=28646
+QUERY index=408 kind=0 rank2=4
+QUERY index=409 kind=1 rank2=140
+QUERY index=410 kind=0 rank2=3015
+QUERY index=411 kind=1 rank2=1898
+QUERY index=424 kind=0 rank2=156
+QUERY index=425 kind=1 rank2=14
+QUERY index=426 kind=0 rank2=50439
+QUERY index=427 kind=1 rank2=28642
+QUERY index=432 kind=0 rank2=40
+QUERY index=433 kind=1 rank2=28611
+QUERY index=437 kind=0 rank2=50504
+QUERY index=438 kind=1 rank2=28639
+QUERY index=443 kind=0 rank2=104
+QUERY index=444 kind=1 rank2=28638
+QUERY index=445 kind=0 rank2=18
+QUERY index=446 kind=1 rank2=8
+QUERY index=451 kind=0 rank2=134
+QUERY index=452 kind=1 rank2=291
+QUERY index=453 kind=0 rank2=16
+QUERY index=454 kind=1 rank2=62
+QUERY index=455 kind=0 rank2=28988
+QUERY index=456 kind=1 rank2=28646
+QUERY index=457 kind=0 rank2=33299
+QUERY index=458 kind=1 rank2=28646
+QUERY index=471 kind=0 rank2=32
+QUERY index=472 kind=1 rank2=28643
+QUERY index=473 kind=0 rank2=9862
+QUERY index=474 kind=1 rank2=9374
+QUERY index=478 kind=0 rank2=4
+QUERY index=479 kind=1 rank2=26
+QUERY index=480 kind=0 rank2=7777
+QUERY index=481 kind=1 rank2=28549
+QUERY index=485 kind=0 rank2=156
+QUERY index=486 kind=1 rank2=28639
+QUERY index=493 kind=0 rank2=1119
+QUERY index=494 kind=1 rank2=28623
+QUERY index=495 kind=0 rank2=216
+QUERY index=496 kind=1 rank2=28637
+QUERY index=497 kind=0 rank2=3594
+QUERY index=498 kind=1 rank2=28642
+QUERY index=503 kind=0 rank2=362
+QUERY index=504 kind=1 rank2=28639
+SUMMARY queries=256 rr_sum=19352396 hits1=7 elapsed_ns=789833000
