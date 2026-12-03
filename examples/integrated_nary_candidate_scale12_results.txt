@@ -1,0 +1,1 @@
+SCALE roles=12 train=128 heldout=64 generated=299 exhaustive=4095 affine=[4095] terms=[4095] cutoff=-1 generation_us=294 fit_us=331459 total_search_us=331753 last_role=64/64 partial_nminus4=128/0/0

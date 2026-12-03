@@ -1,0 +1,76 @@
+INDEX stories=256 transitions=47350 links=231437 build_ns=46025000 mode=hard4
+TRAIN epoch=1 mistakes=35803 weights=738181 pairs=143661
+EVAL epoch=1 width=16 queries=5678 covered=5065 correct=1289 candidates_total=4232522 query_ns=1295882000
+EVAL epoch=1 width=64 queries=5678 covered=5116 correct=1252 candidates_total=4914467 query_ns=1803190000
+EVAL epoch=1 width=256 queries=5678 covered=5122 correct=1230 candidates_total=4979755 query_ns=1898765000
+TRAIN epoch=2 mistakes=14450 weights=827265 pairs=53015
+EVAL epoch=2 width=16 queries=5678 covered=5065 correct=1321 candidates_total=4232522 query_ns=1328065000
+EVAL epoch=2 width=64 queries=5678 covered=5116 correct=1273 candidates_total=4914467 query_ns=1850969000
+EVAL epoch=2 width=256 queries=5678 covered=5122 correct=1257 candidates_total=4979755 query_ns=1920938000
+TRAIN epoch=3 mistakes=7285 weights=856695 pairs=24945
+EVAL epoch=3 width=16 queries=5678 covered=5065 correct=1337 candidates_total=4232522 query_ns=1346790000
+EVAL epoch=3 width=64 queries=5678 covered=5116 correct=1305 candidates_total=4914467 query_ns=1869980000
+EVAL epoch=3 width=256 queries=5678 covered=5122 correct=1308 candidates_total=4979755 query_ns=1921915000
+TRAIN epoch=4 mistakes=3875 weights=868465 pairs=13363
+EVAL epoch=4 width=16 queries=5678 covered=5065 correct=1349 candidates_total=4232522 query_ns=1371204000
+EVAL epoch=4 width=64 queries=5678 covered=5116 correct=1315 candidates_total=4914467 query_ns=1896498000
+EVAL epoch=4 width=256 queries=5678 covered=5122 correct=1297 candidates_total=4979755 query_ns=1989438000
+TRAIN epoch=5 mistakes=2462 weights=874575 pairs=8870
+EVAL epoch=5 width=16 queries=5678 covered=5065 correct=1369 candidates_total=4232522 query_ns=1379015000
+EVAL epoch=5 width=64 queries=5678 covered=5116 correct=1290 candidates_total=4914467 query_ns=1920841000
+EVAL epoch=5 width=256 queries=5678 covered=5122 correct=1279 candidates_total=4979755 query_ns=2007041000
+TRAIN epoch=6 mistakes=1691 weights=878204 pairs=6202
+EVAL epoch=6 width=16 queries=5678 covered=5065 correct=1349 candidates_total=4232522 query_ns=1349636000
+EVAL epoch=6 width=64 queries=5678 covered=5116 correct=1290 candidates_total=4914467 query_ns=1941763000
+EVAL epoch=6 width=256 queries=5678 covered=5122 correct=1281 candidates_total=4979755 query_ns=1981181000
+TRAIN epoch=7 mistakes=1280 weights=880494 pairs=4808
+EVAL epoch=7 width=16 queries=5678 covered=5065 correct=1353 candidates_total=4232522 query_ns=1357784000
+EVAL epoch=7 width=64 queries=5678 covered=5116 correct=1312 candidates_total=4914467 query_ns=1896401000
+EVAL epoch=7 width=256 queries=5678 covered=5122 correct=1303 candidates_total=4979755 query_ns=2302600000
+TRAIN epoch=8 mistakes=1087 weights=882096 pairs=4013
+EVAL epoch=8 width=16 queries=5678 covered=5065 correct=1374 candidates_total=4232522 query_ns=1665189000
+EVAL epoch=8 width=64 queries=5678 covered=5116 correct=1305 candidates_total=4914467 query_ns=2446225000
+EVAL epoch=8 width=256 queries=5678 covered=5122 correct=1300 candidates_total=4979755 query_ns=2566431000
+TRAIN epoch=9 mistakes=949 weights=883516 pairs=3537
+EVAL epoch=9 width=16 queries=5678 covered=5065 correct=1371 candidates_total=4232522 query_ns=1458939000
+EVAL epoch=9 width=64 queries=5678 covered=5116 correct=1316 candidates_total=4914467 query_ns=2089440000
+EVAL epoch=9 width=256 queries=5678 covered=5122 correct=1298 candidates_total=4979755 query_ns=2359186000
+TRAIN epoch=10 mistakes=871 weights=884561 pairs=3145
+EVAL epoch=10 width=16 queries=5678 covered=5065 correct=1392 candidates_total=4232522 query_ns=1612499000
+EVAL epoch=10 width=64 queries=5678 covered=5116 correct=1316 candidates_total=4914467 query_ns=2020954000
+EVAL epoch=10 width=256 queries=5678 covered=5122 correct=1303 candidates_total=4979755 query_ns=2194171000
+TRAIN epoch=11 mistakes=814 weights=885344 pairs=2810
+EVAL epoch=11 width=16 queries=5678 covered=5065 correct=1360 candidates_total=4232522 query_ns=1444364000
+EVAL epoch=11 width=64 queries=5678 covered=5116 correct=1294 candidates_total=4914467 query_ns=2076666000
+EVAL epoch=11 width=256 queries=5678 covered=5122 correct=1295 candidates_total=4979755 query_ns=2163148000
+TRAIN epoch=12 mistakes=767 weights=885995 pairs=2589
+EVAL epoch=12 width=16 queries=5678 covered=5065 correct=1381 candidates_total=4232522 query_ns=1562763000
+EVAL epoch=12 width=64 queries=5678 covered=5116 correct=1308 candidates_total=4914467 query_ns=2012963000
+EVAL epoch=12 width=256 queries=5678 covered=5122 correct=1294 candidates_total=4979755 query_ns=2070785000
+TRAIN epoch=13 mistakes=730 weights=886594 pairs=2429
+EVAL epoch=13 width=16 queries=5678 covered=5065 correct=1380 candidates_total=4232522 query_ns=1382553000
+EVAL epoch=13 width=64 queries=5678 covered=5116 correct=1290 candidates_total=4914467 query_ns=1983556000
+EVAL epoch=13 width=256 queries=5678 covered=5122 correct=1280 candidates_total=4979755 query_ns=2071766000
+TRAIN epoch=14 mistakes=706 weights=887070 pairs=2240
+EVAL epoch=14 width=16 queries=5678 covered=5065 correct=1376 candidates_total=4232522 query_ns=1384176000
+EVAL epoch=14 width=64 queries=5678 covered=5116 correct=1303 candidates_total=4914467 query_ns=1949268000
+EVAL epoch=14 width=256 queries=5678 covered=5122 correct=1288 candidates_total=4979755 query_ns=2034628000
+TRAIN epoch=15 mistakes=689 weights=887420 pairs=2132
+EVAL epoch=15 width=16 queries=5678 covered=5065 correct=1357 candidates_total=4232522 query_ns=1337039000
+EVAL epoch=15 width=64 queries=5678 covered=5116 correct=1302 candidates_total=4914467 query_ns=2000950000
+EVAL epoch=15 width=256 queries=5678 covered=5122 correct=1279 candidates_total=4979755 query_ns=2048092000
+TRAIN epoch=16 mistakes=653 weights=887791 pairs=2045
+EVAL epoch=16 width=16 queries=5678 covered=5065 correct=1363 candidates_total=4232522 query_ns=1334630000
+EVAL epoch=16 width=64 queries=5678 covered=5116 correct=1305 candidates_total=4914467 query_ns=1896437000
+EVAL epoch=16 width=256 queries=5678 covered=5122 correct=1295 candidates_total=4979755 query_ns=2014786000
+TRAIN epoch=17 mistakes=645 weights=888101 pairs=1953
+EVAL epoch=17 width=16 queries=5678 covered=5065 correct=1354 candidates_total=4232522 query_ns=1390714000
+EVAL epoch=17 width=64 queries=5678 covered=5116 correct=1281 candidates_total=4914467 query_ns=2036797000
+EVAL epoch=17 width=256 queries=5678 covered=5122 correct=1273 candidates_total=4979755 query_ns=2200374000
+TRAIN epoch=18 mistakes=642 weights=888424 pairs=1883
+EVAL epoch=18 width=16 queries=5678 covered=5065 correct=1363 candidates_total=4232522 query_ns=1484379000
+EVAL epoch=18 width=64 queries=5678 covered=5116 correct=1292 candidates_total=4914467 query_ns=2011333000
+EVAL epoch=18 width=256 queries=5678 covered=5122 correct=1285 candidates_total=4979755 query_ns=2022986000
+GENERATE prompt=0 tokens=100 ns=61061000 ids=11,42023,3290,3706,5436,13,5436,8288,284,2652,287,262,5814,4252,477,1110,13,679,8288,284,1057,290,711,13,679,373,12008,286,262,5434,290,1422,470,765,284,9422,287,262,5933,13,2399,1995,531,11,366,5297,11,340,318,845,3621,526,26089,1297,5045,326,673,550,257,1257,1110,379,262,584,2119,13,679,2497,340,290,13541,13,198,6653,1995,1625,736,351,257,1402,2156,13,679,531,339,1043,257,4077,13,1119,15063,262,12734,340,13,383,1266,1545,373,257
+GENERATE prompt=1 tokens=100 ns=48971000 ids=1057,290,711,13,679,373,257,14800,351,867,2613,13,5045,6151,284,711,319,262,9628,11,290,340,981,5436,13,1881,1110,11,484,1043,257,1263,11,2266,2613,13,198,1807,340,373,13777,13,198,14967,2497,257,1263,11,14343,9234,13,679,2227,284,1064,257,1263,11,42023,5045,550,257,5243,326,339,6151,845,881,13,679,373,1464,286,1165,13,5045,373,407,5615,287,257,1263,290,617,547,287,262,1660,13,383,4898,5045,373,2266,2613,284,262,5509,13,679
+GENERATE prompt=2 tokens=100 ns=39473000 ids=351,465,1995,351,607,3290,11,5436,11,366,1135,1043,257,1263,3091,13,632,373,257,1944,13,679,373,845,9675,13,679,2227,284,4483,262,9891,11,339,1392,281,2126,13,679,1718,257,1402,2156,351,607,1995,13,198,8288,284,711,287,262,3952,13,1119,561,1057,290,4391,290,423,6041,286,1257,13,198,3198,1110,11,5045,290,3409,13,1119,547,845,6507,13,383,2227,284,1064,262,1263,11,2266,2613,13,5045,290,262,6512,547,262,1266,286,11,290,22162

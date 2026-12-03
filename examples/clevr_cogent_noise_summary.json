@@ -1,0 +1,2269 @@
+{
+  "seeds": [
+    20261124,
+    20261125,
+    20261126
+  ],
+  "erasure_percent": 25,
+  "corruption_percentages": [
+    0,
+    5,
+    10
+  ],
+  "maximum_rounds": [
+    1,
+    16
+  ],
+  "minimum_witnesses": [
+    1,
+    2
+  ],
+  "grouped": {
+    "valA_c0_r1_w1": {
+      "total": 33684,
+      "observed": 25456,
+      "withheld": 8228,
+      "recovered": 4740,
+      "false": 0,
+      "corrupted_pairs": 0,
+      "corrupted_wrong_facts": 0,
+      "build_elapsed_ns": 64243000,
+      "new_false_after_rules": 0,
+      "erasure_recall": 0.5760816723383568,
+      "queries": {
+        "clean2": {
+          "queries": 2668,
+          "baseline_tp": 1106,
+          "baseline_fp": 0,
+          "baseline_fn": 3154,
+          "baseline_source": 276,
+          "model_tp": 2806,
+          "model_fp": 0,
+          "model_fn": 1454,
+          "model_source": 1568,
+          "observed_outputs": 1106,
+          "inferred_outputs": 1700,
+          "model_query_ns": 386061000,
+          "baseline": {
+            "precision": 1.0,
+            "recall": 0.2596244131455399,
+            "f1": 0.41222512113306004
+          },
+          "model": {
+            "precision": 1.0,
+            "recall": 0.6586854460093897,
+            "f1": 0.7942258703651288
+          },
+          "source_recovery": 0.5877061469265368,
+          "model_ms_per_query": 0.14470052473763118
+        },
+        "clean4": {
+          "queries": 2668,
+          "baseline_tp": 3838,
+          "baseline_fp": 0,
+          "baseline_fn": 4378,
+          "baseline_source": 276,
+          "model_tp": 6201,
+          "model_fp": 0,
+          "model_fn": 2015,
+          "model_source": 1568,
+          "observed_outputs": 3838,
+          "inferred_outputs": 2363,
+          "model_query_ns": 381187000,
+          "baseline": {
+            "precision": 1.0,
+            "recall": 0.4671372930866602,
+            "f1": 0.6368010618881699
+          },
+          "model": {
+            "precision": 1.0,
+            "recall": 0.754746835443038,
+            "f1": 0.8602344454463481
+          },
+          "source_recovery": 0.5877061469265368,
+          "model_ms_per_query": 0.14287368815592205
+        },
+        "noisy4": {
+          "queries": 2668,
+          "baseline_tp": 16145,
+          "baseline_fp": 0,
+          "baseline_fn": 8007,
+          "baseline_source": 276,
+          "model_tp": 20473,
+          "model_fp": 0,
+          "model_fn": 3679,
+          "model_source": 1568,
+          "observed_outputs": 16145,
+          "inferred_outputs": 4328,
+          "model_query_ns": 393053000,
+          "baseline": {
+            "precision": 1.0,
+            "recall": 0.6684746604836038,
+            "f1": 0.8013003449388292
+          },
+          "model": {
+            "precision": 1.0,
+            "recall": 0.8476730705531633,
+            "f1": 0.9175574229691876
+          },
+          "source_recovery": 0.5877061469265368,
+          "model_ms_per_query": 0.1473212143928036
+        }
+      }
+    },
+    "valB_c0_r1_w1": {
+      "total": 32292,
+      "observed": 24112,
+      "withheld": 8180,
+      "recovered": 4710,
+      "false": 0,
+      "corrupted_pairs": 0,
+      "corrupted_wrong_facts": 0,
+      "build_elapsed_ns": 60513000,
+      "new_false_after_rules": 0,
+      "erasure_recall": 0.5757946210268948,
+      "queries": {
+        "clean2": {
+          "queries": 2724,
+          "baseline_tp": 852,
+          "baseline_fp": 0,
+          "baseline_fn": 3288,
+          "baseline_source": 187,
+          "model_tp": 2634,
+          "model_fp": 0,
+          "model_fn": 1506,
+          "model_source": 1541,
+          "observed_outputs": 852,
+          "inferred_outputs": 1782,
+          "model_query_ns": 378597000,
+          "baseline": {
+            "precision": 1.0,
+            "recall": 0.20579710144927535,
+            "f1": 0.34134615384615385
+          },
+          "model": {
+            "precision": 1.0,
+            "recall": 0.636231884057971,
+            "f1": 0.7776793622674933
+          },
+          "source_recovery": 0.565712187958884,
+          "model_ms_per_query": 0.13898568281938325
+        },
+        "clean4": {
+          "queries": 2724,
+          "baseline_tp": 3625,
+          "baseline_fp": 0,
+          "baseline_fn": 4535,
+          "baseline_source": 187,
+          "model_tp": 6095,
+          "model_fp": 0,
+          "model_fn": 2065,
+          "model_source": 1541,
+          "observed_outputs": 3625,
+          "inferred_outputs": 2470,
+          "model_query_ns": 360165000,
+          "baseline": {
+            "precision": 1.0,
+            "recall": 0.44424019607843135,
+            "f1": 0.615188799321171
+          },
+          "model": {
+            "precision": 1.0,
+            "recall": 0.7469362745098039,
+            "f1": 0.8551385478779375
+          },
+          "source_recovery": 0.565712187958884,
+          "model_ms_per_query": 0.1322191629955947
+        },
+        "noisy4": {
+          "queries": 2724,
+          "baseline_tp": 15474,
+          "baseline_fp": 0,
+          "baseline_fn": 8263,
+          "baseline_source": 187,
+          "model_tp": 19995,
+          "model_fp": 0,
+          "model_fn": 3742,
+          "model_source": 1541,
+          "observed_outputs": 15474,
+          "inferred_outputs": 4521,
+          "model_query_ns": 363591000,
+          "baseline": {
+            "precision": 1.0,
+            "recall": 0.6518936681130724,
+            "f1": 0.7892683175639489
+          },
+          "model": {
+            "precision": 1.0,
+            "recall": 0.8423558158149724,
+            "f1": 0.9144333668709412
+          },
+          "source_recovery": 0.565712187958884,
+          "model_ms_per_query": 0.13347687224669602
+        }
+      }
+    },
+    "valA_c0_r1_w2": {
+      "total": 33684,
+      "observed": 25456,
+      "withheld": 8228,
+      "recovered": 2606,
+      "false": 0,
+      "corrupted_pairs": 0,
+      "corrupted_wrong_facts": 0,
+      "build_elapsed_ns": 57243000,
+      "new_false_after_rules": 0,
+      "erasure_recall": 0.3167233835683034,
+      "queries": {
+        "clean2": {
+          "queries": 2668,
+          "baseline_tp": 1106,
+          "baseline_fp": 0,
+          "baseline_fn": 3154,
+          "baseline_source": 276,
+          "model_tp": 1990,
+          "model_fp": 0,
+          "model_fn": 2270,
+          "model_source": 935,
+          "observed_outputs": 1106,
+          "inferred_outputs": 884,
+          "model_query_ns": 335677000,
+          "baseline": {
+            "precision": 1.0,
+            "recall": 0.2596244131455399,
+            "f1": 0.41222512113306004
+          },
+          "model": {
+            "precision": 1.0,
+            "recall": 0.4671361502347418,
+            "f1": 0.6368
+          },
+          "source_recovery": 0.3504497751124438,
+          "model_ms_per_query": 0.12581596701649175
+        },
+        "clean4": {
+          "queries": 2668,
+          "baseline_tp": 3838,
+          "baseline_fp": 0,
+          "baseline_fn": 4378,
+          "baseline_source": 276,
+          "model_tp": 5060,
+          "model_fp": 0,
+          "model_fn": 3156,
+          "model_source": 935,
+          "observed_outputs": 3838,
+          "inferred_outputs": 1222,
+          "model_query_ns": 330029000,
+          "baseline": {
+            "precision": 1.0,
+            "recall": 0.4671372930866602,
+            "f1": 0.6368010618881699
+          },
+          "model": {
+            "precision": 1.0,
+            "recall": 0.6158714703018501,
+            "f1": 0.7622777945164206
+          },
+          "source_recovery": 0.3504497751124438,
+          "model_ms_per_query": 0.12369902548725636
+        },
+        "noisy4": {
+          "queries": 2668,
+          "baseline_tp": 16145,
+          "baseline_fp": 0,
+          "baseline_fn": 8007,
+          "baseline_source": 276,
+          "model_tp": 18406,
+          "model_fp": 0,
+          "model_fn": 5746,
+          "model_source": 935,
+          "observed_outputs": 16145,
+          "inferred_outputs": 2261,
+          "model_query_ns": 337969000,
+          "baseline": {
+            "precision": 1.0,
+            "recall": 0.6684746604836038,
+            "f1": 0.8013003449388292
+          },
+          "model": {
+            "precision": 1.0,
+            "recall": 0.7620900960582975,
+            "f1": 0.8649842567789839
+          },
+          "source_recovery": 0.3504497751124438,
+          "model_ms_per_query": 0.12667503748125936
+        }
+      }
+    },
+    "valB_c0_r1_w2": {
+      "total": 32292,
+      "observed": 24112,
+      "withheld": 8180,
+      "recovered": 2508,
+      "false": 0,
+      "corrupted_pairs": 0,
+      "corrupted_wrong_facts": 0,
+      "build_elapsed_ns": 63176000,
+      "new_false_after_rules": 0,
+      "erasure_recall": 0.30660146699266505,
+      "queries": {
+        "clean2": {
+          "queries": 2724,
+          "baseline_tp": 852,
+          "baseline_fp": 0,
+          "baseline_fn": 3288,
+          "baseline_source": 187,
+          "model_tp": 1723,
+          "model_fp": 0,
+          "model_fn": 2417,
+          "model_source": 852,
+          "observed_outputs": 852,
+          "inferred_outputs": 871,
+          "model_query_ns": 331936000,
+          "baseline": {
+            "precision": 1.0,
+            "recall": 0.20579710144927535,
+            "f1": 0.34134615384615385
+          },
+          "model": {
+            "precision": 1.0,
+            "recall": 0.4161835748792271,
+            "f1": 0.5877537097049292
+          },
+          "source_recovery": 0.31277533039647576,
+          "model_ms_per_query": 0.121856093979442
+        },
+        "clean4": {
+          "queries": 2724,
+          "baseline_tp": 3625,
+          "baseline_fp": 0,
+          "baseline_fn": 4535,
+          "baseline_source": 187,
+          "model_tp": 4845,
+          "model_fp": 0,
+          "model_fn": 3315,
+          "model_source": 852,
+          "observed_outputs": 3625,
+          "inferred_outputs": 1220,
+          "model_query_ns": 329372000,
+          "baseline": {
+            "precision": 1.0,
+            "recall": 0.44424019607843135,
+            "f1": 0.615188799321171
+          },
+          "model": {
+            "precision": 1.0,
+            "recall": 0.59375,
+            "f1": 0.7450980392156863
+          },
+          "source_recovery": 0.31277533039647576,
+          "model_ms_per_query": 0.12091483113069015
+        },
+        "noisy4": {
+          "queries": 2724,
+          "baseline_tp": 15474,
+          "baseline_fp": 0,
+          "baseline_fn": 8263,
+          "baseline_source": 187,
+          "model_tp": 17702,
+          "model_fp": 0,
+          "model_fn": 6035,
+          "model_source": 852,
+          "observed_outputs": 15474,
+          "inferred_outputs": 2228,
+          "model_query_ns": 317475000,
+          "baseline": {
+            "precision": 1.0,
+            "recall": 0.6518936681130724,
+            "f1": 0.7892683175639489
+          },
+          "model": {
+            "precision": 1.0,
+            "recall": 0.7457555714706997,
+            "f1": 0.8543642462414633
+          },
+          "source_recovery": 0.31277533039647576,
+          "model_ms_per_query": 0.11654735682819384
+        }
+      }
+    },
+    "valA_c0_r16_w1": {
+      "total": 33684,
+      "observed": 25456,
+      "withheld": 8228,
+      "recovered": 4856,
+      "false": 0,
+      "corrupted_pairs": 0,
+      "corrupted_wrong_facts": 0,
+      "build_elapsed_ns": 85691000,
+      "new_false_after_rules": 0,
+      "erasure_recall": 0.5901798736023335,
+      "queries": {
+        "clean2": {
+          "queries": 2668,
+          "baseline_tp": 1106,
+          "baseline_fp": 0,
+          "baseline_fn": 3154,
+          "baseline_source": 276,
+          "model_tp": 2846,
+          "model_fp": 0,
+          "model_fn": 1414,
+          "model_source": 1599,
+          "observed_outputs": 1106,
+          "inferred_outputs": 1740,
+          "model_query_ns": 361760000,
+          "baseline": {
+            "precision": 1.0,
+            "recall": 0.2596244131455399,
+            "f1": 0.41222512113306004
+          },
+          "model": {
+            "precision": 1.0,
+            "recall": 0.668075117370892,
+            "f1": 0.8010132282578103
+          },
+          "source_recovery": 0.5993253373313343,
+          "model_ms_per_query": 0.13559220389805096
+        },
+        "clean4": {
+          "queries": 2668,
+          "baseline_tp": 3838,
+          "baseline_fp": 0,
+          "baseline_fn": 4378,
+          "baseline_source": 276,
+          "model_tp": 6257,
+          "model_fp": 0,
+          "model_fn": 1959,
+          "model_source": 1599,
+          "observed_outputs": 3838,
+          "inferred_outputs": 2419,
+          "model_query_ns": 389525000,
+          "baseline": {
+            "precision": 1.0,
+            "recall": 0.4671372930866602,
+            "f1": 0.6368010618881699
+          },
+          "model": {
+            "precision": 1.0,
+            "recall": 0.7615628042843233,
+            "f1": 0.8646445104677676
+          },
+          "source_recovery": 0.5993253373313343,
+          "model_ms_per_query": 0.14599887556221888
+        },
+        "noisy4": {
+          "queries": 2668,
+          "baseline_tp": 16145,
+          "baseline_fp": 0,
+          "baseline_fn": 8007,
+          "baseline_source": 276,
+          "model_tp": 20586,
+          "model_fp": 0,
+          "model_fn": 3566,
+          "model_source": 1599,
+          "observed_outputs": 16145,
+          "inferred_outputs": 4441,
+          "model_query_ns": 375260000,
+          "baseline": {
+            "precision": 1.0,
+            "recall": 0.6684746604836038,
+            "f1": 0.8013003449388292
+          },
+          "model": {
+            "precision": 1.0,
+            "recall": 0.8523517721099702,
+            "f1": 0.9202914748088873
+          },
+          "source_recovery": 0.5993253373313343,
+          "model_ms_per_query": 0.1406521739130435
+        }
+      }
+    },
+    "valB_c0_r16_w1": {
+      "total": 32292,
+      "observed": 24112,
+      "withheld": 8180,
+      "recovered": 4796,
+      "false": 0,
+      "corrupted_pairs": 0,
+      "corrupted_wrong_facts": 0,
+      "build_elapsed_ns": 76535000,
+      "new_false_after_rules": 0,
+      "erasure_recall": 0.5863080684596577,
+      "queries": {
+        "clean2": {
+          "queries": 2724,
+          "baseline_tp": 852,
+          "baseline_fp": 0,
+          "baseline_fn": 3288,
+          "baseline_source": 187,
+          "model_tp": 2656,
+          "model_fp": 0,
+          "model_fn": 1484,
+          "model_source": 1557,
+          "observed_outputs": 852,
+          "inferred_outputs": 1804,
+          "model_query_ns": 341890000,
+          "baseline": {
+            "precision": 1.0,
+            "recall": 0.20579710144927535,
+            "f1": 0.34134615384615385
+          },
+          "model": {
+            "precision": 1.0,
+            "recall": 0.6415458937198067,
+            "f1": 0.7816362566215421
+          },
+          "source_recovery": 0.5715859030837004,
+          "model_ms_per_query": 0.12551027900146844
+        },
+        "clean4": {
+          "queries": 2724,
+          "baseline_tp": 3625,
+          "baseline_fp": 0,
+          "baseline_fn": 4535,
+          "baseline_source": 187,
+          "model_tp": 6135,
+          "model_fp": 0,
+          "model_fn": 2025,
+          "model_source": 1557,
+          "observed_outputs": 3625,
+          "inferred_outputs": 2510,
+          "model_query_ns": 342682000,
+          "baseline": {
+            "precision": 1.0,
+            "recall": 0.44424019607843135,
+            "f1": 0.615188799321171
+          },
+          "model": {
+            "precision": 1.0,
+            "recall": 0.7518382352941176,
+            "f1": 0.8583420776495279
+          },
+          "source_recovery": 0.5715859030837004,
+          "model_ms_per_query": 0.12580102790014686
+        },
+        "noisy4": {
+          "queries": 2724,
+          "baseline_tp": 15474,
+          "baseline_fp": 0,
+          "baseline_fn": 8263,
+          "baseline_source": 187,
+          "model_tp": 20072,
+          "model_fp": 0,
+          "model_fn": 3665,
+          "model_source": 1557,
+          "observed_outputs": 15474,
+          "inferred_outputs": 4598,
+          "model_query_ns": 343027000,
+          "baseline": {
+            "precision": 1.0,
+            "recall": 0.6518936681130724,
+            "f1": 0.7892683175639489
+          },
+          "model": {
+            "precision": 1.0,
+            "recall": 0.8455996966760754,
+            "f1": 0.9163413910383711
+          },
+          "source_recovery": 0.5715859030837004,
+          "model_ms_per_query": 0.1259276798825257
+        }
+      }
+    },
+    "valA_c0_r16_w2": {
+      "total": 33684,
+      "observed": 25456,
+      "withheld": 8228,
+      "recovered": 2700,
+      "false": 0,
+      "corrupted_pairs": 0,
+      "corrupted_wrong_facts": 0,
+      "build_elapsed_ns": 97013000,
+      "new_false_after_rules": 0,
+      "erasure_recall": 0.32814778804083616,
+      "queries": {
+        "clean2": {
+          "queries": 2668,
+          "baseline_tp": 1106,
+          "baseline_fp": 0,
+          "baseline_fn": 3154,
+          "baseline_source": 276,
+          "model_tp": 2011,
+          "model_fp": 0,
+          "model_fn": 2249,
+          "model_source": 952,
+          "observed_outputs": 1106,
+          "inferred_outputs": 905,
+          "model_query_ns": 349017000,
+          "baseline": {
+            "precision": 1.0,
+            "recall": 0.2596244131455399,
+            "f1": 0.41222512113306004
+          },
+          "model": {
+            "precision": 1.0,
+            "recall": 0.47206572769953054,
+            "f1": 0.6413650135544571
+          },
+          "source_recovery": 0.3568215892053973,
+          "model_ms_per_query": 0.13081596701649176
+        },
+        "clean4": {
+          "queries": 2668,
+          "baseline_tp": 3838,
+          "baseline_fp": 0,
+          "baseline_fn": 4378,
+          "baseline_source": 276,
+          "model_tp": 5094,
+          "model_fp": 0,
+          "model_fn": 3122,
+          "model_source": 952,
+          "observed_outputs": 3838,
+          "inferred_outputs": 1256,
+          "model_query_ns": 353522000,
+          "baseline": {
+            "precision": 1.0,
+            "recall": 0.4671372930866602,
+            "f1": 0.6368010618881699
+          },
+          "model": {
+            "precision": 1.0,
+            "recall": 0.6200097370983447,
+            "f1": 0.7654395191585274
+          },
+          "source_recovery": 0.3568215892053973,
+          "model_ms_per_query": 0.13250449775112444
+        },
+        "noisy4": {
+          "queries": 2668,
+          "baseline_tp": 16145,
+          "baseline_fp": 0,
+          "baseline_fn": 8007,
+          "baseline_source": 276,
+          "model_tp": 18469,
+          "model_fp": 0,
+          "model_fn": 5683,
+          "model_source": 952,
+          "observed_outputs": 16145,
+          "inferred_outputs": 2324,
+          "model_query_ns": 360157000,
+          "baseline": {
+            "precision": 1.0,
+            "recall": 0.6684746604836038,
+            "f1": 0.8013003449388292
+          },
+          "model": {
+            "precision": 1.0,
+            "recall": 0.7646985756873137,
+            "f1": 0.8666619741442012
+          },
+          "source_recovery": 0.3568215892053973,
+          "model_ms_per_query": 0.13499137931034483
+        }
+      }
+    },
+    "valB_c0_r16_w2": {
+      "total": 32292,
+      "observed": 24112,
+      "withheld": 8180,
+      "recovered": 2612,
+      "false": 0,
+      "corrupted_pairs": 0,
+      "corrupted_wrong_facts": 0,
+      "build_elapsed_ns": 94105000,
+      "new_false_after_rules": 0,
+      "erasure_recall": 0.31931540342298287,
+      "queries": {
+        "clean2": {
+          "queries": 2724,
+          "baseline_tp": 852,
+          "baseline_fp": 0,
+          "baseline_fn": 3288,
+          "baseline_source": 187,
+          "model_tp": 1750,
+          "model_fp": 0,
+          "model_fn": 2390,
+          "model_source": 873,
+          "observed_outputs": 852,
+          "inferred_outputs": 898,
+          "model_query_ns": 341506000,
+          "baseline": {
+            "precision": 1.0,
+            "recall": 0.20579710144927535,
+            "f1": 0.34134615384615385
+          },
+          "model": {
+            "precision": 1.0,
+            "recall": 0.4227053140096618,
+            "f1": 0.5942275042444821
+          },
+          "source_recovery": 0.32048458149779735,
+          "model_ms_per_query": 0.12536930983847283
+        },
+        "clean4": {
+          "queries": 2724,
+          "baseline_tp": 3625,
+          "baseline_fp": 0,
+          "baseline_fn": 4535,
+          "baseline_source": 187,
+          "model_tp": 4895,
+          "model_fp": 0,
+          "model_fn": 3265,
+          "model_source": 873,
+          "observed_outputs": 3625,
+          "inferred_outputs": 1270,
+          "model_query_ns": 314655000,
+          "baseline": {
+            "precision": 1.0,
+            "recall": 0.44424019607843135,
+            "f1": 0.615188799321171
+          },
+          "model": {
+            "precision": 1.0,
+            "recall": 0.5998774509803921,
+            "f1": 0.7499042512447338
+          },
+          "source_recovery": 0.32048458149779735,
+          "model_ms_per_query": 0.11551211453744493
+        },
+        "noisy4": {
+          "queries": 2724,
+          "baseline_tp": 15474,
+          "baseline_fp": 0,
+          "baseline_fn": 8263,
+          "baseline_source": 187,
+          "model_tp": 17788,
+          "model_fp": 0,
+          "model_fn": 5949,
+          "model_source": 873,
+          "observed_outputs": 15474,
+          "inferred_outputs": 2314,
+          "model_query_ns": 340921000,
+          "baseline": {
+            "precision": 1.0,
+            "recall": 0.6518936681130724,
+            "f1": 0.7892683175639489
+          },
+          "model": {
+            "precision": 1.0,
+            "recall": 0.7493786072376458,
+            "f1": 0.8567369054786274
+          },
+          "source_recovery": 0.32048458149779735,
+          "model_ms_per_query": 0.12515455212922172
+        }
+      }
+    },
+    "valA_c5_r1_w1": {
+      "total": 33684,
+      "observed": 25500,
+      "withheld": 8184,
+      "recovered": 4898,
+      "false": 2406,
+      "corrupted_pairs": 314,
+      "corrupted_wrong_facts": 628,
+      "build_elapsed_ns": 72183000,
+      "new_false_after_rules": 1778,
+      "erasure_recall": 0.5984848484848485,
+      "queries": {
+        "clean2": {
+          "queries": 2656,
+          "baseline_tp": 964,
+          "baseline_fp": 11,
+          "baseline_fn": 3161,
+          "baseline_source": 274,
+          "model_tp": 2703,
+          "model_fp": 92,
+          "model_fn": 1422,
+          "model_source": 1590,
+          "observed_outputs": 975,
+          "inferred_outputs": 1820,
+          "model_query_ns": 381381000,
+          "baseline": {
+            "precision": 0.9887179487179487,
+            "recall": 0.2336969696969697,
+            "f1": 0.3780392156862745
+          },
+          "model": {
+            "precision": 0.9670840787119857,
+            "recall": 0.6552727272727272,
+            "f1": 0.78121387283237
+          },
+          "source_recovery": 0.598644578313253,
+          "model_ms_per_query": 0.14359224397590362
+        },
+        "clean4": {
+          "queries": 2656,
+          "baseline_tp": 3853,
+          "baseline_fp": 65,
+          "baseline_fn": 4390,
+          "baseline_source": 274,
+          "model_tp": 6276,
+          "model_fp": 317,
+          "model_fn": 1967,
+          "model_source": 1590,
+          "observed_outputs": 3918,
+          "inferred_outputs": 2675,
+          "model_query_ns": 392375000,
+          "baseline": {
+            "precision": 0.9834099030117407,
+            "recall": 0.467426907679243,
+            "f1": 0.6336649946550448
+          },
+          "model": {
+            "precision": 0.9519187016532686,
+            "recall": 0.7613732864248454,
+            "f1": 0.8460501482879482
+          },
+          "source_recovery": 0.598644578313253,
+          "model_ms_per_query": 0.1477315512048193
+        },
+        "noisy4": {
+          "queries": 2656,
+          "baseline_tp": 16306,
+          "baseline_fp": 359,
+          "baseline_fn": 8340,
+          "baseline_source": 274,
+          "model_tp": 20948,
+          "model_fp": 1365,
+          "model_fn": 3698,
+          "model_source": 1590,
+          "observed_outputs": 16665,
+          "inferred_outputs": 5648,
+          "model_query_ns": 379365000,
+          "baseline": {
+            "precision": 0.9784578457845785,
+            "recall": 0.661608374584111,
+            "f1": 0.7894265449880177
+          },
+          "model": {
+            "precision": 0.9388249002823467,
+            "recall": 0.8499553680110363,
+            "f1": 0.8921825422176792
+          },
+          "source_recovery": 0.598644578313253,
+          "model_ms_per_query": 0.1428332078313253
+        }
+      }
+    },
+    "valB_c5_r1_w1": {
+      "total": 32292,
+      "observed": 24200,
+      "withheld": 8092,
+      "recovered": 4822,
+      "false": 2370,
+      "corrupted_pairs": 299,
+      "corrupted_wrong_facts": 598,
+      "build_elapsed_ns": 77461000,
+      "new_false_after_rules": 1772,
+      "erasure_recall": 0.5958971824023727,
+      "queries": {
+        "clean2": {
+          "queries": 2700,
+          "baseline_tp": 868,
+          "baseline_fp": 12,
+          "baseline_fn": 3232,
+          "baseline_source": 183,
+          "model_tp": 2729,
+          "model_fp": 95,
+          "model_fn": 1371,
+          "model_source": 1627,
+          "observed_outputs": 880,
+          "inferred_outputs": 1944,
+          "model_query_ns": 389274000,
+          "baseline": {
+            "precision": 0.9863636363636363,
+            "recall": 0.21170731707317073,
+            "f1": 0.3485943775100402
+          },
+          "model": {
+            "precision": 0.9663597733711048,
+            "recall": 0.665609756097561,
+            "f1": 0.7882726747544772
+          },
+          "source_recovery": 0.6025925925925926,
+          "model_ms_per_query": 0.14417555555555556
+        },
+        "clean4": {
+          "queries": 2700,
+          "baseline_tp": 3395,
+          "baseline_fp": 65,
+          "baseline_fn": 4547,
+          "baseline_source": 183,
+          "model_tp": 6026,
+          "model_fp": 345,
+          "model_fn": 1916,
+          "model_source": 1627,
+          "observed_outputs": 3460,
+          "inferred_outputs": 2911,
+          "model_query_ns": 387399000,
+          "baseline": {
+            "precision": 0.9812138728323699,
+            "recall": 0.4274741878619995,
+            "f1": 0.5955095597263638
+          },
+          "model": {
+            "precision": 0.9458483754512635,
+            "recall": 0.7587509443465122,
+            "f1": 0.8420317194159156
+          },
+          "source_recovery": 0.6025925925925926,
+          "model_ms_per_query": 0.14348111111111111
+        },
+        "noisy4": {
+          "queries": 2700,
+          "baseline_tp": 14684,
+          "baseline_fp": 345,
+          "baseline_fn": 8555,
+          "baseline_source": 183,
+          "model_tp": 19611,
+          "model_fp": 1376,
+          "model_fn": 3628,
+          "model_source": 1627,
+          "observed_outputs": 15029,
+          "inferred_outputs": 5958,
+          "model_query_ns": 394768000,
+          "baseline": {
+            "precision": 0.9770443808636636,
+            "recall": 0.6318688411721675,
+            "f1": 0.7674297062820111
+          },
+          "model": {
+            "precision": 0.9344356029923285,
+            "recall": 0.8438831275011833,
+            "f1": 0.8868538868538869
+          },
+          "source_recovery": 0.6025925925925926,
+          "model_ms_per_query": 0.14621037037037035
+        }
+      }
+    },
+    "valA_c5_r1_w2": {
+      "total": 33684,
+      "observed": 25500,
+      "withheld": 8184,
+      "recovered": 2600,
+      "false": 686,
+      "corrupted_pairs": 314,
+      "corrupted_wrong_facts": 628,
+      "build_elapsed_ns": 78324000,
+      "new_false_after_rules": 58,
+      "erasure_recall": 0.3176930596285435,
+      "queries": {
+        "clean2": {
+          "queries": 2656,
+          "baseline_tp": 964,
+          "baseline_fp": 11,
+          "baseline_fn": 3161,
+          "baseline_source": 274,
+          "model_tp": 1784,
+          "model_fp": 14,
+          "model_fn": 2341,
+          "model_source": 906,
+          "observed_outputs": 975,
+          "inferred_outputs": 823,
+          "model_query_ns": 387714000,
+          "baseline": {
+            "precision": 0.9887179487179487,
+            "recall": 0.2336969696969697,
+            "f1": 0.3780392156862745
+          },
+          "model": {
+            "precision": 0.9922135706340378,
+            "recall": 0.43248484848484847,
+            "f1": 0.6023974337329057
+          },
+          "source_recovery": 0.3411144578313253,
+          "model_ms_per_query": 0.14597665662650602
+        },
+        "clean4": {
+          "queries": 2656,
+          "baseline_tp": 3853,
+          "baseline_fp": 65,
+          "baseline_fn": 4390,
+          "baseline_source": 274,
+          "model_tp": 5001,
+          "model_fp": 74,
+          "model_fn": 3242,
+          "model_source": 906,
+          "observed_outputs": 3918,
+          "inferred_outputs": 1157,
+          "model_query_ns": 402890000,
+          "baseline": {
+            "precision": 0.9834099030117407,
+            "recall": 0.467426907679243,
+            "f1": 0.6336649946550448
+          },
+          "model": {
+            "precision": 0.9854187192118227,
+            "recall": 0.606696591046949,
+            "f1": 0.7510136657155729
+          },
+          "source_recovery": 0.3411144578313253,
+          "model_ms_per_query": 0.15169051204819275
+        },
+        "noisy4": {
+          "queries": 2656,
+          "baseline_tp": 16306,
+          "baseline_fp": 359,
+          "baseline_fn": 8340,
+          "baseline_source": 274,
+          "model_tp": 18580,
+          "model_fp": 389,
+          "model_fn": 6066,
+          "model_source": 906,
+          "observed_outputs": 16665,
+          "inferred_outputs": 2304,
+          "model_query_ns": 396148000,
+          "baseline": {
+            "precision": 0.9784578457845785,
+            "recall": 0.661608374584111,
+            "f1": 0.7894265449880177
+          },
+          "model": {
+            "precision": 0.9794928567663029,
+            "recall": 0.7538748681327598,
+            "f1": 0.8520004585578356
+          },
+          "source_recovery": 0.3411144578313253,
+          "model_ms_per_query": 0.14915210843373494
+        }
+      }
+    },
+    "valB_c5_r1_w2": {
+      "total": 32292,
+      "observed": 24200,
+      "withheld": 8092,
+      "recovered": 2448,
+      "false": 644,
+      "corrupted_pairs": 299,
+      "corrupted_wrong_facts": 598,
+      "build_elapsed_ns": 84400000,
+      "new_false_after_rules": 46,
+      "erasure_recall": 0.3025210084033613,
+      "queries": {
+        "clean2": {
+          "queries": 2700,
+          "baseline_tp": 868,
+          "baseline_fp": 12,
+          "baseline_fn": 3232,
+          "baseline_source": 183,
+          "model_tp": 1746,
+          "model_fp": 14,
+          "model_fn": 2354,
+          "model_source": 855,
+          "observed_outputs": 880,
+          "inferred_outputs": 880,
+          "model_query_ns": 382957000,
+          "baseline": {
+            "precision": 0.9863636363636363,
+            "recall": 0.21170731707317073,
+            "f1": 0.3485943775100402
+          },
+          "model": {
+            "precision": 0.9920454545454546,
+            "recall": 0.42585365853658536,
+            "f1": 0.5959044368600682
+          },
+          "source_recovery": 0.31666666666666665,
+          "model_ms_per_query": 0.14183592592592592
+        },
+        "clean4": {
+          "queries": 2700,
+          "baseline_tp": 3395,
+          "baseline_fp": 65,
+          "baseline_fn": 4547,
+          "baseline_source": 183,
+          "model_tp": 4585,
+          "model_fp": 73,
+          "model_fn": 3357,
+          "model_source": 855,
+          "observed_outputs": 3460,
+          "inferred_outputs": 1198,
+          "model_query_ns": 400193000,
+          "baseline": {
+            "precision": 0.9812138728323699,
+            "recall": 0.4274741878619995,
+            "f1": 0.5955095597263638
+          },
+          "model": {
+            "precision": 0.9843280377844569,
+            "recall": 0.5773105011332158,
+            "f1": 0.7277777777777777
+          },
+          "source_recovery": 0.31666666666666665,
+          "model_ms_per_query": 0.14821962962962965
+        },
+        "noisy4": {
+          "queries": 2700,
+          "baseline_tp": 14684,
+          "baseline_fp": 345,
+          "baseline_fn": 8555,
+          "baseline_source": 183,
+          "model_tp": 17018,
+          "model_fp": 367,
+          "model_fn": 6221,
+          "model_source": 855,
+          "observed_outputs": 15029,
+          "inferred_outputs": 2356,
+          "model_query_ns": 398122000,
+          "baseline": {
+            "precision": 0.9770443808636636,
+            "recall": 0.6318688411721675,
+            "f1": 0.7674297062820111
+          },
+          "model": {
+            "precision": 0.9788898475697441,
+            "recall": 0.7323034553982529,
+            "f1": 0.837829854273336
+          },
+          "source_recovery": 0.31666666666666665,
+          "model_ms_per_query": 0.14745259259259258
+        }
+      }
+    },
+    "valA_c5_r16_w1": {
+      "total": 33684,
+      "observed": 25500,
+      "withheld": 8184,
+      "recovered": 5268,
+      "false": 3940,
+      "corrupted_pairs": 314,
+      "corrupted_wrong_facts": 628,
+      "build_elapsed_ns": 115881000,
+      "new_false_after_rules": 3312,
+      "erasure_recall": 0.6436950146627566,
+      "queries": {
+        "clean2": {
+          "queries": 2656,
+          "baseline_tp": 964,
+          "baseline_fp": 11,
+          "baseline_fn": 3161,
+          "baseline_source": 274,
+          "model_tp": 2815,
+          "model_fp": 163,
+          "model_fn": 1310,
+          "model_source": 1678,
+          "observed_outputs": 975,
+          "inferred_outputs": 2003,
+          "model_query_ns": 380829000,
+          "baseline": {
+            "precision": 0.9887179487179487,
+            "recall": 0.2336969696969697,
+            "f1": 0.3780392156862745
+          },
+          "model": {
+            "precision": 0.945265278710544,
+            "recall": 0.6824242424242424,
+            "f1": 0.7926228354216528
+          },
+          "source_recovery": 0.6317771084337349,
+          "model_ms_per_query": 0.1433844126506024
+        },
+        "clean4": {
+          "queries": 2656,
+          "baseline_tp": 3853,
+          "baseline_fp": 65,
+          "baseline_fn": 4390,
+          "baseline_source": 274,
+          "model_tp": 6443,
+          "model_fp": 533,
+          "model_fn": 1800,
+          "model_source": 1678,
+          "observed_outputs": 3918,
+          "inferred_outputs": 3058,
+          "model_query_ns": 391274000,
+          "baseline": {
+            "precision": 0.9834099030117407,
+            "recall": 0.467426907679243,
+            "f1": 0.6336649946550448
+          },
+          "model": {
+            "precision": 0.9235951834862385,
+            "recall": 0.7816329006429698,
+            "f1": 0.8467047769235824
+          },
+          "source_recovery": 0.6317771084337349,
+          "model_ms_per_query": 0.14731701807228914
+        },
+        "noisy4": {
+          "queries": 2656,
+          "baseline_tp": 16306,
+          "baseline_fp": 359,
+          "baseline_fn": 8340,
+          "baseline_source": 274,
+          "model_tp": 21272,
+          "model_fp": 2252,
+          "model_fn": 3374,
+          "model_source": 1678,
+          "observed_outputs": 16665,
+          "inferred_outputs": 6859,
+          "model_query_ns": 374515000,
+          "baseline": {
+            "precision": 0.9784578457845785,
+            "recall": 0.661608374584111,
+            "f1": 0.7894265449880177
+          },
+          "model": {
+            "precision": 0.9042679816357763,
+            "recall": 0.8631015174876248,
+            "f1": 0.8832053145111065
+          },
+          "source_recovery": 0.6317771084337349,
+          "model_ms_per_query": 0.14100715361445784
+        }
+      }
+    },
+    "valB_c5_r16_w1": {
+      "total": 32292,
+      "observed": 24200,
+      "withheld": 8092,
+      "recovered": 5158,
+      "false": 3922,
+      "corrupted_pairs": 299,
+      "corrupted_wrong_facts": 598,
+      "build_elapsed_ns": 115633000,
+      "new_false_after_rules": 3324,
+      "erasure_recall": 0.6374196737518537,
+      "queries": {
+        "clean2": {
+          "queries": 2700,
+          "baseline_tp": 868,
+          "baseline_fp": 12,
+          "baseline_fn": 3232,
+          "baseline_source": 183,
+          "model_tp": 2824,
+          "model_fp": 145,
+          "model_fn": 1276,
+          "model_source": 1705,
+          "observed_outputs": 880,
+          "inferred_outputs": 2089,
+          "model_query_ns": 423380000,
+          "baseline": {
+            "precision": 0.9863636363636363,
+            "recall": 0.21170731707317073,
+            "f1": 0.3485943775100402
+          },
+          "model": {
+            "precision": 0.9511620074099023,
+            "recall": 0.688780487804878,
+            "f1": 0.798981468383081
+          },
+          "source_recovery": 0.6314814814814815,
+          "model_ms_per_query": 0.15680740740740742
+        },
+        "clean4": {
+          "queries": 2700,
+          "baseline_tp": 3395,
+          "baseline_fp": 65,
+          "baseline_fn": 4547,
+          "baseline_source": 183,
+          "model_tp": 6186,
+          "model_fp": 568,
+          "model_fn": 1756,
+          "model_source": 1705,
+          "observed_outputs": 3460,
+          "inferred_outputs": 3294,
+          "model_query_ns": 428540000,
+          "baseline": {
+            "precision": 0.9812138728323699,
+            "recall": 0.4274741878619995,
+            "f1": 0.5955095597263638
+          },
+          "model": {
+            "precision": 0.9159016878886586,
+            "recall": 0.7788970032737346,
+            "f1": 0.841861731083288
+          },
+          "source_recovery": 0.6314814814814815,
+          "model_ms_per_query": 0.1587185185185185
+        },
+        "noisy4": {
+          "queries": 2700,
+          "baseline_tp": 14684,
+          "baseline_fp": 345,
+          "baseline_fn": 8555,
+          "baseline_source": 183,
+          "model_tp": 19943,
+          "model_fp": 2233,
+          "model_fn": 3296,
+          "model_source": 1705,
+          "observed_outputs": 15029,
+          "inferred_outputs": 7147,
+          "model_query_ns": 430038000,
+          "baseline": {
+            "precision": 0.9770443808636636,
+            "recall": 0.6318688411721675,
+            "f1": 0.7674297062820111
+          },
+          "model": {
+            "precision": 0.8993055555555556,
+            "recall": 0.8581694565170619,
+            "f1": 0.878256082792029
+          },
+          "source_recovery": 0.6314814814814815,
+          "model_ms_per_query": 0.15927333333333335
+        }
+      }
+    },
+    "valA_c5_r16_w2": {
+      "total": 33684,
+      "observed": 25500,
+      "withheld": 8184,
+      "recovered": 2820,
+      "false": 770,
+      "corrupted_pairs": 314,
+      "corrupted_wrong_facts": 628,
+      "build_elapsed_ns": 113146000,
+      "new_false_after_rules": 142,
+      "erasure_recall": 0.34457478005865105,
+      "queries": {
+        "clean2": {
+          "queries": 2656,
+          "baseline_tp": 964,
+          "baseline_fp": 11,
+          "baseline_fn": 3161,
+          "baseline_source": 274,
+          "model_tp": 1855,
+          "model_fp": 15,
+          "model_fn": 2270,
+          "model_source": 953,
+          "observed_outputs": 975,
+          "inferred_outputs": 895,
+          "model_query_ns": 423305000,
+          "baseline": {
+            "precision": 0.9887179487179487,
+            "recall": 0.2336969696969697,
+            "f1": 0.3780392156862745
+          },
+          "model": {
+            "precision": 0.9919786096256684,
+            "recall": 0.4496969696969697,
+            "f1": 0.6188490408673895
+          },
+          "source_recovery": 0.35881024096385544,
+          "model_ms_per_query": 0.1593768825301205
+        },
+        "clean4": {
+          "queries": 2656,
+          "baseline_tp": 3853,
+          "baseline_fp": 65,
+          "baseline_fn": 4390,
+          "baseline_source": 274,
+          "model_tp": 5110,
+          "model_fp": 79,
+          "model_fn": 3133,
+          "model_source": 953,
+          "observed_outputs": 3918,
+          "inferred_outputs": 1271,
+          "model_query_ns": 386690000,
+          "baseline": {
+            "precision": 0.9834099030117407,
+            "recall": 0.467426907679243,
+            "f1": 0.6336649946550448
+          },
+          "model": {
+            "precision": 0.9847754866062826,
+            "recall": 0.6199199320635691,
+            "f1": 0.7608695652173914
+          },
+          "source_recovery": 0.35881024096385544,
+          "model_ms_per_query": 0.14559111445783135
+        },
+        "noisy4": {
+          "queries": 2656,
+          "baseline_tp": 16306,
+          "baseline_fp": 359,
+          "baseline_fn": 8340,
+          "baseline_source": 274,
+          "model_tp": 18800,
+          "model_fp": 424,
+          "model_fn": 5846,
+          "model_source": 953,
+          "observed_outputs": 16665,
+          "inferred_outputs": 2559,
+          "model_query_ns": 408782000,
+          "baseline": {
+            "precision": 0.9784578457845785,
+            "recall": 0.661608374584111,
+            "f1": 0.7894265449880177
+          },
+          "model": {
+            "precision": 0.9779442363712026,
+            "recall": 0.7628012659255051,
+            "f1": 0.8570777296558012
+          },
+          "source_recovery": 0.35881024096385544,
+          "model_ms_per_query": 0.15390888554216867
+        }
+      }
+    },
+    "valB_c5_r16_w2": {
+      "total": 32292,
+      "observed": 24200,
+      "withheld": 8092,
+      "recovered": 2600,
+      "false": 676,
+      "corrupted_pairs": 299,
+      "corrupted_wrong_facts": 598,
+      "build_elapsed_ns": 104588000,
+      "new_false_after_rules": 78,
+      "erasure_recall": 0.3213049925852694,
+      "queries": {
+        "clean2": {
+          "queries": 2700,
+          "baseline_tp": 868,
+          "baseline_fp": 12,
+          "baseline_fn": 3232,
+          "baseline_source": 183,
+          "model_tp": 1793,
+          "model_fp": 15,
+          "model_fn": 2307,
+          "model_source": 889,
+          "observed_outputs": 880,
+          "inferred_outputs": 928,
+          "model_query_ns": 374747000,
+          "baseline": {
+            "precision": 0.9863636363636363,
+            "recall": 0.21170731707317073,
+            "f1": 0.3485943775100402
+          },
+          "model": {
+            "precision": 0.9917035398230089,
+            "recall": 0.4373170731707317,
+            "f1": 0.6069735951252538
+          },
+          "source_recovery": 0.32925925925925925,
+          "model_ms_per_query": 0.1387951851851852
+        },
+        "clean4": {
+          "queries": 2700,
+          "baseline_tp": 3395,
+          "baseline_fp": 65,
+          "baseline_fn": 4547,
+          "baseline_source": 183,
+          "model_tp": 4656,
+          "model_fp": 78,
+          "model_fn": 3286,
+          "model_source": 889,
+          "observed_outputs": 3460,
+          "inferred_outputs": 1274,
+          "model_query_ns": 394662000,
+          "baseline": {
+            "precision": 0.9812138728323699,
+            "recall": 0.4274741878619995,
+            "f1": 0.5955095597263638
+          },
+          "model": {
+            "precision": 0.9835234474017744,
+            "recall": 0.5862503147821707,
+            "f1": 0.7346165982959925
+          },
+          "source_recovery": 0.32925925925925925,
+          "model_ms_per_query": 0.1461711111111111
+        },
+        "noisy4": {
+          "queries": 2700,
+          "baseline_tp": 14684,
+          "baseline_fp": 345,
+          "baseline_fn": 8555,
+          "baseline_source": 183,
+          "model_tp": 17160,
+          "model_fp": 389,
+          "model_fn": 6079,
+          "model_source": 889,
+          "observed_outputs": 15029,
+          "inferred_outputs": 2520,
+          "model_query_ns": 389206000,
+          "baseline": {
+            "precision": 0.9770443808636636,
+            "recall": 0.6318688411721675,
+            "f1": 0.7674297062820111
+          },
+          "model": {
+            "precision": 0.9778334947860277,
+            "recall": 0.7384138732303456,
+            "f1": 0.8414239482200647
+          },
+          "source_recovery": 0.32925925925925925,
+          "model_ms_per_query": 0.14415037037037037
+        }
+      }
+    },
+    "valA_c10_r1_w1": {
+      "total": 33684,
+      "observed": 25500,
+      "withheld": 8184,
+      "recovered": 4996,
+      "false": 4792,
+      "corrupted_pairs": 638,
+      "corrupted_wrong_facts": 1276,
+      "build_elapsed_ns": 80820000,
+      "new_false_after_rules": 3516,
+      "erasure_recall": 0.6104594330400782,
+      "queries": {
+        "clean2": {
+          "queries": 2656,
+          "baseline_tp": 940,
+          "baseline_fp": 27,
+          "baseline_fn": 3185,
+          "baseline_source": 264,
+          "model_tp": 2739,
+          "model_fp": 199,
+          "model_fn": 1386,
+          "model_source": 1621,
+          "observed_outputs": 967,
+          "inferred_outputs": 1971,
+          "model_query_ns": 421487000,
+          "baseline": {
+            "precision": 0.9720785935884177,
+            "recall": 0.22787878787878788,
+            "f1": 0.3692065985860173
+          },
+          "model": {
+            "precision": 0.9322668481960518,
+            "recall": 0.664,
+            "f1": 0.7755911085940819
+          },
+          "source_recovery": 0.610316265060241,
+          "model_ms_per_query": 0.15869239457831325
+        },
+        "clean4": {
+          "queries": 2656,
+          "baseline_tp": 3756,
+          "baseline_fp": 139,
+          "baseline_fn": 4487,
+          "baseline_source": 264,
+          "model_tp": 6297,
+          "model_fp": 660,
+          "model_fn": 1946,
+          "model_source": 1621,
+          "observed_outputs": 3895,
+          "inferred_outputs": 3062,
+          "model_query_ns": 427167000,
+          "baseline": {
+            "precision": 0.9643132220795892,
+            "recall": 0.455659347325003,
+            "f1": 0.6188828472565496
+          },
+          "model": {
+            "precision": 0.9051315222078482,
+            "recall": 0.7639209025840107,
+            "f1": 0.8285526315789473
+          },
+          "source_recovery": 0.610316265060241,
+          "model_ms_per_query": 0.1608309487951807
+        },
+        "noisy4": {
+          "queries": 2656,
+          "baseline_tp": 15916,
+          "baseline_fp": 759,
+          "baseline_fn": 8730,
+          "baseline_source": 264,
+          "model_tp": 20933,
+          "model_fp": 2824,
+          "model_fn": 3713,
+          "model_source": 1621,
+          "observed_outputs": 16675,
+          "inferred_outputs": 7082,
+          "model_query_ns": 407707000,
+          "baseline": {
+            "precision": 0.9544827586206897,
+            "recall": 0.6457843057696989,
+            "f1": 0.7703588974129377
+          },
+          "model": {
+            "precision": 0.8811297722776444,
+            "recall": 0.8493467499797127,
+            "f1": 0.864946387620602
+          },
+          "source_recovery": 0.610316265060241,
+          "model_ms_per_query": 0.15350414156626505
+        }
+      }
+    },
+    "valB_c10_r1_w1": {
+      "total": 32292,
+      "observed": 24200,
+      "withheld": 8092,
+      "recovered": 4992,
+      "false": 4446,
+      "corrupted_pairs": 600,
+      "corrupted_wrong_facts": 1200,
+      "build_elapsed_ns": 82102000,
+      "new_false_after_rules": 3246,
+      "erasure_recall": 0.6169055857637172,
+      "queries": {
+        "clean2": {
+          "queries": 2700,
+          "baseline_tp": 857,
+          "baseline_fp": 24,
+          "baseline_fn": 3243,
+          "baseline_source": 183,
+          "model_tp": 2811,
+          "model_fp": 170,
+          "model_fn": 1289,
+          "model_source": 1697,
+          "observed_outputs": 881,
+          "inferred_outputs": 2100,
+          "model_query_ns": 393629000,
+          "baseline": {
+            "precision": 0.9727582292849035,
+            "recall": 0.20902439024390243,
+            "f1": 0.3441076089138727
+          },
+          "model": {
+            "precision": 0.9429721569942973,
+            "recall": 0.685609756097561,
+            "f1": 0.7939556559807937
+          },
+          "source_recovery": 0.6285185185185185,
+          "model_ms_per_query": 0.1457885185185185
+        },
+        "clean4": {
+          "queries": 2700,
+          "baseline_tp": 3337,
+          "baseline_fp": 127,
+          "baseline_fn": 4605,
+          "baseline_source": 183,
+          "model_tp": 6121,
+          "model_fp": 595,
+          "model_fn": 1821,
+          "model_source": 1697,
+          "observed_outputs": 3464,
+          "inferred_outputs": 3252,
+          "model_query_ns": 404713000,
+          "baseline": {
+            "precision": 0.9633371824480369,
+            "recall": 0.42017124150088137,
+            "f1": 0.5851306330001753
+          },
+          "model": {
+            "precision": 0.9114055985705777,
+            "recall": 0.7707126668345505,
+            "f1": 0.8351753308773366
+          },
+          "source_recovery": 0.6285185185185185,
+          "model_ms_per_query": 0.1498937037037037
+        },
+        "noisy4": {
+          "queries": 2700,
+          "baseline_tp": 14359,
+          "baseline_fp": 663,
+          "baseline_fn": 8880,
+          "baseline_source": 183,
+          "model_tp": 19666,
+          "model_fp": 2563,
+          "model_fn": 3573,
+          "model_source": 1697,
+          "observed_outputs": 15022,
+          "inferred_outputs": 7207,
+          "model_query_ns": 395945000,
+          "baseline": {
+            "precision": 0.9558647317268006,
+            "recall": 0.6178837299367442,
+            "f1": 0.7505815321084133
+          },
+          "model": {
+            "precision": 0.884700166449233,
+            "recall": 0.8462498386333319,
+            "f1": 0.8650479458080408
+          },
+          "source_recovery": 0.6285185185185185,
+          "model_ms_per_query": 0.1466462962962963
+        }
+      }
+    },
+    "valA_c10_r1_w2": {
+      "total": 33684,
+      "observed": 25500,
+      "withheld": 8184,
+      "recovered": 2568,
+      "false": 1470,
+      "corrupted_pairs": 638,
+      "corrupted_wrong_facts": 1276,
+      "build_elapsed_ns": 66936000,
+      "new_false_after_rules": 194,
+      "erasure_recall": 0.31378299120234604,
+      "queries": {
+        "clean2": {
+          "queries": 2656,
+          "baseline_tp": 940,
+          "baseline_fp": 27,
+          "baseline_fn": 3185,
+          "baseline_source": 264,
+          "model_tp": 1761,
+          "model_fp": 39,
+          "model_fn": 2364,
+          "model_source": 890,
+          "observed_outputs": 967,
+          "inferred_outputs": 833,
+          "model_query_ns": 329537000,
+          "baseline": {
+            "precision": 0.9720785935884177,
+            "recall": 0.22787878787878788,
+            "f1": 0.3692065985860173
+          },
+          "model": {
+            "precision": 0.9783333333333334,
+            "recall": 0.4269090909090909,
+            "f1": 0.5944303797468354
+          },
+          "source_recovery": 0.33509036144578314,
+          "model_ms_per_query": 0.1240726656626506
+        },
+        "clean4": {
+          "queries": 2656,
+          "baseline_tp": 3756,
+          "baseline_fp": 139,
+          "baseline_fn": 4487,
+          "baseline_source": 264,
+          "model_tp": 4925,
+          "model_fp": 160,
+          "model_fn": 3318,
+          "model_source": 890,
+          "observed_outputs": 3895,
+          "inferred_outputs": 1190,
+          "model_query_ns": 338002000,
+          "baseline": {
+            "precision": 0.9643132220795892,
+            "recall": 0.455659347325003,
+            "f1": 0.6188828472565496
+          },
+          "model": {
+            "precision": 0.9685349065880039,
+            "recall": 0.5974766468518743,
+            "f1": 0.739045618247299
+          },
+          "source_recovery": 0.33509036144578314,
+          "model_ms_per_query": 0.1272597891566265
+        },
+        "noisy4": {
+          "queries": 2656,
+          "baseline_tp": 15916,
+          "baseline_fp": 759,
+          "baseline_fn": 8730,
+          "baseline_source": 264,
+          "model_tp": 18304,
+          "model_fp": 847,
+          "model_fn": 6342,
+          "model_source": 890,
+          "observed_outputs": 16675,
+          "inferred_outputs": 2476,
+          "model_query_ns": 346438000,
+          "baseline": {
+            "precision": 0.9544827586206897,
+            "recall": 0.6457843057696989,
+            "f1": 0.7703588974129377
+          },
+          "model": {
+            "precision": 0.9557725445146468,
+            "recall": 0.7426762963564068,
+            "f1": 0.8358563371920451
+          },
+          "source_recovery": 0.33509036144578314,
+          "model_ms_per_query": 0.1304359939759036
+        }
+      }
+    },
+    "valB_c10_r1_w2": {
+      "total": 32292,
+      "observed": 24200,
+      "withheld": 8092,
+      "recovered": 2434,
+      "false": 1370,
+      "corrupted_pairs": 600,
+      "corrupted_wrong_facts": 1200,
+      "build_elapsed_ns": 68068000,
+      "new_false_after_rules": 170,
+      "erasure_recall": 0.300790904597133,
+      "queries": {
+        "clean2": {
+          "queries": 2700,
+          "baseline_tp": 857,
+          "baseline_fp": 24,
+          "baseline_fn": 3243,
+          "baseline_source": 183,
+          "model_tp": 1735,
+          "model_fp": 29,
+          "model_fn": 2365,
+          "model_source": 846,
+          "observed_outputs": 881,
+          "inferred_outputs": 883,
+          "model_query_ns": 359046000,
+          "baseline": {
+            "precision": 0.9727582292849035,
+            "recall": 0.20902439024390243,
+            "f1": 0.3441076089138727
+          },
+          "model": {
+            "precision": 0.9835600907029478,
+            "recall": 0.42317073170731706,
+            "f1": 0.5917462482946794
+          },
+          "source_recovery": 0.31333333333333335,
+          "model_ms_per_query": 0.13298
+        },
+        "clean4": {
+          "queries": 2700,
+          "baseline_tp": 3337,
+          "baseline_fp": 127,
+          "baseline_fn": 4605,
+          "baseline_source": 183,
+          "model_tp": 4541,
+          "model_fp": 153,
+          "model_fn": 3401,
+          "model_source": 846,
+          "observed_outputs": 3464,
+          "inferred_outputs": 1230,
+          "model_query_ns": 329465000,
+          "baseline": {
+            "precision": 0.9633371824480369,
+            "recall": 0.42017124150088137,
+            "f1": 0.5851306330001753
+          },
+          "model": {
+            "precision": 0.9674051981252663,
+            "recall": 0.5717703349282297,
+            "f1": 0.7187401076289965
+          },
+          "source_recovery": 0.31333333333333335,
+          "model_ms_per_query": 0.12202407407407408
+        },
+        "noisy4": {
+          "queries": 2700,
+          "baseline_tp": 14359,
+          "baseline_fp": 663,
+          "baseline_fn": 8880,
+          "baseline_source": 183,
+          "model_tp": 16794,
+          "model_fp": 759,
+          "model_fn": 6445,
+          "model_source": 846,
+          "observed_outputs": 15022,
+          "inferred_outputs": 2531,
+          "model_query_ns": 345932000,
+          "baseline": {
+            "precision": 0.9558647317268006,
+            "recall": 0.6178837299367442,
+            "f1": 0.7505815321084133
+          },
+          "model": {
+            "precision": 0.9567595282857632,
+            "recall": 0.7226644864236843,
+            "f1": 0.823396744459698
+          },
+          "source_recovery": 0.31333333333333335,
+          "model_ms_per_query": 0.12812296296296297
+        }
+      }
+    },
+    "valA_c10_r16_w1": {
+      "total": 33684,
+      "observed": 25500,
+      "withheld": 8184,
+      "recovered": 5558,
+      "false": 7934,
+      "corrupted_pairs": 638,
+      "corrupted_wrong_facts": 1276,
+      "build_elapsed_ns": 134368000,
+      "new_false_after_rules": 6658,
+      "erasure_recall": 0.679130009775171,
+      "queries": {
+        "clean2": {
+          "queries": 2656,
+          "baseline_tp": 940,
+          "baseline_fp": 27,
+          "baseline_fn": 3185,
+          "baseline_source": 264,
+          "model_tp": 2912,
+          "model_fp": 319,
+          "model_fn": 1213,
+          "model_source": 1754,
+          "observed_outputs": 967,
+          "inferred_outputs": 2264,
+          "model_query_ns": 421431000,
+          "baseline": {
+            "precision": 0.9720785935884177,
+            "recall": 0.22787878787878788,
+            "f1": 0.3692065985860173
+          },
+          "model": {
+            "precision": 0.9012689569792633,
+            "recall": 0.705939393939394,
+            "f1": 0.7917346383904296
+          },
+          "source_recovery": 0.6603915662650602,
+          "model_ms_per_query": 0.15867131024096384
+        },
+        "clean4": {
+          "queries": 2656,
+          "baseline_tp": 3756,
+          "baseline_fp": 139,
+          "baseline_fn": 4487,
+          "baseline_source": 264,
+          "model_tp": 6564,
+          "model_fp": 1098,
+          "model_fn": 1679,
+          "model_source": 1754,
+          "observed_outputs": 3895,
+          "inferred_outputs": 3767,
+          "model_query_ns": 407019000,
+          "baseline": {
+            "precision": 0.9643132220795892,
+            "recall": 0.455659347325003,
+            "f1": 0.6188828472565496
+          },
+          "model": {
+            "precision": 0.8566953797963978,
+            "recall": 0.7963120223219702,
+            "f1": 0.8254008173530336
+          },
+          "source_recovery": 0.6603915662650602,
+          "model_ms_per_query": 0.15324510542168676
+        },
+        "noisy4": {
+          "queries": 2656,
+          "baseline_tp": 15916,
+          "baseline_fp": 759,
+          "baseline_fn": 8730,
+          "baseline_source": 264,
+          "model_tp": 21476,
+          "model_fp": 4615,
+          "model_fn": 3170,
+          "model_source": 1754,
+          "observed_outputs": 16675,
+          "inferred_outputs": 9416,
+          "model_query_ns": 398969000,
+          "baseline": {
+            "precision": 0.9544827586206897,
+            "recall": 0.6457843057696989,
+            "f1": 0.7703588974129377
+          },
+          "model": {
+            "precision": 0.8231190832087693,
+            "recall": 0.8713787227136249,
+            "f1": 0.8465616808246448
+          },
+          "source_recovery": 0.6603915662650602,
+          "model_ms_per_query": 0.15021423192771086
+        }
+      }
+    },
+    "valB_c10_r16_w1": {
+      "total": 32292,
+      "observed": 24200,
+      "withheld": 8092,
+      "recovered": 5580,
+      "false": 7238,
+      "corrupted_pairs": 600,
+      "corrupted_wrong_facts": 1200,
+      "build_elapsed_ns": 135511000,
+      "new_false_after_rules": 6038,
+      "erasure_recall": 0.6895699456253089,
+      "queries": {
+        "clean2": {
+          "queries": 2700,
+          "baseline_tp": 857,
+          "baseline_fp": 24,
+          "baseline_fn": 3243,
+          "baseline_source": 183,
+          "model_tp": 2985,
+          "model_fp": 268,
+          "model_fn": 1115,
+          "model_source": 1834,
+          "observed_outputs": 881,
+          "inferred_outputs": 2372,
+          "model_query_ns": 429396000,
+          "baseline": {
+            "precision": 0.9727582292849035,
+            "recall": 0.20902439024390243,
+            "f1": 0.3441076089138727
+          },
+          "model": {
+            "precision": 0.9176145096833692,
+            "recall": 0.7280487804878049,
+            "f1": 0.8119135046919624
+          },
+          "source_recovery": 0.6792592592592592,
+          "model_ms_per_query": 0.15903555555555557
+        },
+        "clean4": {
+          "queries": 2700,
+          "baseline_tp": 3337,
+          "baseline_fp": 127,
+          "baseline_fn": 4605,
+          "baseline_source": 183,
+          "model_tp": 6396,
+          "model_fp": 987,
+          "model_fn": 1546,
+          "model_source": 1834,
+          "observed_outputs": 3464,
+          "inferred_outputs": 3919,
+          "model_query_ns": 429732000,
+          "baseline": {
+            "precision": 0.9633371824480369,
+            "recall": 0.42017124150088137,
+            "f1": 0.5851306330001753
+          },
+          "model": {
+            "precision": 0.8663145062982528,
+            "recall": 0.805338705615714,
+            "f1": 0.8347145187601958
+          },
+          "source_recovery": 0.6792592592592592,
+          "model_ms_per_query": 0.15916
+        },
+        "noisy4": {
+          "queries": 2700,
+          "baseline_tp": 14359,
+          "baseline_fp": 663,
+          "baseline_fn": 8880,
+          "baseline_source": 183,
+          "model_tp": 20301,
+          "model_fp": 4091,
+          "model_fn": 2938,
+          "model_source": 1834,
+          "observed_outputs": 15022,
+          "inferred_outputs": 9370,
+          "model_query_ns": 445507000,
+          "baseline": {
+            "precision": 0.9558647317268006,
+            "recall": 0.6178837299367442,
+            "f1": 0.7505815321084133
+          },
+          "model": {
+            "precision": 0.8322810757625451,
+            "recall": 0.8735745944317742,
+            "f1": 0.852428040561819
+          },
+          "source_recovery": 0.6792592592592592,
+          "model_ms_per_query": 0.1650025925925926
+        }
+      }
+    },
+    "valA_c10_r16_w2": {
+      "total": 33684,
+      "observed": 25500,
+      "withheld": 8184,
+      "recovered": 2950,
+      "false": 1810,
+      "corrupted_pairs": 638,
+      "corrupted_wrong_facts": 1276,
+      "build_elapsed_ns": 118769000,
+      "new_false_after_rules": 534,
+      "erasure_recall": 0.3604594330400782,
+      "queries": {
+        "clean2": {
+          "queries": 2656,
+          "baseline_tp": 940,
+          "baseline_fp": 27,
+          "baseline_fn": 3185,
+          "baseline_source": 264,
+          "model_tp": 1858,
+          "model_fp": 52,
+          "model_fn": 2267,
+          "model_source": 959,
+          "observed_outputs": 967,
+          "inferred_outputs": 943,
+          "model_query_ns": 367107000,
+          "baseline": {
+            "precision": 0.9720785935884177,
+            "recall": 0.22787878787878788,
+            "f1": 0.3692065985860173
+          },
+          "model": {
+            "precision": 0.9727748691099476,
+            "recall": 0.45042424242424245,
+            "f1": 0.615741507870754
+          },
+          "source_recovery": 0.36106927710843373,
+          "model_ms_per_query": 0.1382179969879518
+        },
+        "clean4": {
+          "queries": 2656,
+          "baseline_tp": 3756,
+          "baseline_fp": 139,
+          "baseline_fn": 4487,
+          "baseline_source": 264,
+          "model_tp": 5091,
+          "model_fp": 198,
+          "model_fn": 3152,
+          "model_source": 959,
+          "observed_outputs": 3895,
+          "inferred_outputs": 1394,
+          "model_query_ns": 361698000,
+          "baseline": {
+            "precision": 0.9643132220795892,
+            "recall": 0.455659347325003,
+            "f1": 0.6188828472565496
+          },
+          "model": {
+            "precision": 0.9625638116846285,
+            "recall": 0.6176149460148005,
+            "f1": 0.7524386639077741
+          },
+          "source_recovery": 0.36106927710843373,
+          "model_ms_per_query": 0.13618147590361446
+        },
+        "noisy4": {
+          "queries": 2656,
+          "baseline_tp": 15916,
+          "baseline_fp": 759,
+          "baseline_fn": 8730,
+          "baseline_source": 264,
+          "model_tp": 18670,
+          "model_fp": 1026,
+          "model_fn": 5976,
+          "model_source": 959,
+          "observed_outputs": 16675,
+          "inferred_outputs": 3021,
+          "model_query_ns": 391476000,
+          "baseline": {
+            "precision": 0.9544827586206897,
+            "recall": 0.6457843057696989,
+            "f1": 0.7703588974129377
+          },
+          "model": {
+            "precision": 0.9479082047116165,
+            "recall": 0.7575265763207011,
+            "f1": 0.8420910198006405
+          },
+          "source_recovery": 0.36106927710843373,
+          "model_ms_per_query": 0.14739307228915663
+        }
+      }
+    },
+    "valB_c10_r16_w2": {
+      "total": 32292,
+      "observed": 24200,
+      "withheld": 8092,
+      "recovered": 2696,
+      "false": 1572,
+      "corrupted_pairs": 600,
+      "corrupted_wrong_facts": 1200,
+      "build_elapsed_ns": 106073000,
+      "new_false_after_rules": 372,
+      "erasure_recall": 0.333168561542264,
+      "queries": {
+        "clean2": {
+          "queries": 2700,
+          "baseline_tp": 857,
+          "baseline_fp": 24,
+          "baseline_fn": 3243,
+          "baseline_source": 183,
+          "model_tp": 1824,
+          "model_fp": 33,
+          "model_fn": 2276,
+          "model_source": 912,
+          "observed_outputs": 881,
+          "inferred_outputs": 976,
+          "model_query_ns": 349554000,
+          "baseline": {
+            "precision": 0.9727582292849035,
+            "recall": 0.20902439024390243,
+            "f1": 0.3441076089138727
+          },
+          "model": {
+            "precision": 0.9822294022617124,
+            "recall": 0.4448780487804878,
+            "f1": 0.6123887863018298
+          },
+          "source_recovery": 0.3377777777777778,
+          "model_ms_per_query": 0.12946444444444444
+        },
+        "clean4": {
+          "queries": 2700,
+          "baseline_tp": 3337,
+          "baseline_fp": 127,
+          "baseline_fn": 4605,
+          "baseline_source": 183,
+          "model_tp": 4669,
+          "model_fp": 179,
+          "model_fn": 3273,
+          "model_source": 912,
+          "observed_outputs": 3464,
+          "inferred_outputs": 1384,
+          "model_query_ns": 375725000,
+          "baseline": {
+            "precision": 0.9633371824480369,
+            "recall": 0.42017124150088137,
+            "f1": 0.5851306330001753
+          },
+          "model": {
+            "precision": 0.9630775577557755,
+            "recall": 0.5878871820700076,
+            "f1": 0.7301016419077404
+          },
+          "source_recovery": 0.3377777777777778,
+          "model_ms_per_query": 0.13915740740740742
+        },
+        "noisy4": {
+          "queries": 2700,
+          "baseline_tp": 14359,
+          "baseline_fp": 663,
+          "baseline_fn": 8880,
+          "baseline_source": 183,
+          "model_tp": 17061,
+          "model_fp": 874,
+          "model_fn": 6178,
+          "model_source": 912,
+          "observed_outputs": 15022,
+          "inferred_outputs": 2913,
+          "model_query_ns": 355565000,
+          "baseline": {
+            "precision": 0.9558647317268006,
+            "recall": 0.6178837299367442,
+            "f1": 0.7505815321084133
+          },
+          "model": {
+            "precision": 0.9512684694730973,
+            "recall": 0.7341537931924782,
+            "f1": 0.828726866469131
+          },
+          "source_recovery": 0.3377777777777778,
+          "model_ms_per_query": 0.13169074074074072
+        }
+      }
+    }
+  },
+  "raw_logs": [
+    "clevr_cogent_closure_seed20261124_p25_r1.txt",
+    "clevr_cogent_noise_seed20261124_c0_r1_w2.txt",
+    "clevr_cogent_closure_seed20261124_p25_r16.txt",
+    "clevr_cogent_noise_seed20261124_c0_r16_w2.txt",
+    "clevr_cogent_noise_seed20261124_c5_r1_w1.txt",
+    "clevr_cogent_noise_seed20261124_c5_r1_w2.txt",
+    "clevr_cogent_noise_seed20261124_c5_r16_w1.txt",
+    "clevr_cogent_noise_seed20261124_c5_r16_w2.txt",
+    "clevr_cogent_noise_seed20261124_c10_r1_w1.txt",
+    "clevr_cogent_noise_seed20261124_c10_r1_w2.txt",
+    "clevr_cogent_noise_seed20261124_c10_r16_w1.txt",
+    "clevr_cogent_noise_seed20261124_c10_r16_w2.txt",
+    "clevr_cogent_closure_seed20261125_p25_r1.txt",
+    "clevr_cogent_noise_seed20261125_c0_r1_w2.txt",
+    "clevr_cogent_closure_seed20261125_p25_r16.txt",
+    "clevr_cogent_noise_seed20261125_c0_r16_w2.txt",
+    "clevr_cogent_noise_seed20261125_c5_r1_w1.txt",
+    "clevr_cogent_noise_seed20261125_c5_r1_w2.txt",
+    "clevr_cogent_noise_seed20261125_c5_r16_w1.txt",
+    "clevr_cogent_noise_seed20261125_c5_r16_w2.txt",
+    "clevr_cogent_noise_seed20261125_c10_r1_w1.txt",
+    "clevr_cogent_noise_seed20261125_c10_r1_w2.txt",
+    "clevr_cogent_noise_seed20261125_c10_r16_w1.txt",
+    "clevr_cogent_noise_seed20261125_c10_r16_w2.txt",
+    "clevr_cogent_closure_seed20261126_p25_r1.txt",
+    "clevr_cogent_noise_seed20261126_c0_r1_w2.txt",
+    "clevr_cogent_closure_seed20261126_p25_r16.txt",
+    "clevr_cogent_noise_seed20261126_c0_r16_w2.txt",
+    "clevr_cogent_noise_seed20261126_c5_r1_w1.txt",
+    "clevr_cogent_noise_seed20261126_c5_r1_w2.txt",
+    "clevr_cogent_noise_seed20261126_c5_r16_w1.txt",
+    "clevr_cogent_noise_seed20261126_c5_r16_w2.txt",
+    "clevr_cogent_noise_seed20261126_c10_r1_w1.txt",
+    "clevr_cogent_noise_seed20261126_c10_r1_w2.txt",
+    "clevr_cogent_noise_seed20261126_c10_r16_w1.txt",
+    "clevr_cogent_noise_seed20261126_c10_r16_w2.txt"
+  ]
+}

@@ -1,0 +1,2 @@
+EXPORTED split=train positions=47606 values=3046784 elapsed_ns=2907687000
+EXPORTED split=valid positions=6158 values=394112 elapsed_ns=388306000

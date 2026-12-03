@@ -1,0 +1,14 @@
+RULE first=0 second=0 implied=0 support=42366
+RULE first=1 second=1 implied=1 support=42366
+RULE first=2 second=2 implied=2 support=42366
+RULE first=3 second=3 implied=3 support=42366
+TRAIN scenes=1024 rules=4 elapsed_ns=120189000
+FACTS split=valA seed=20261124 scenes=128 total=11228 observed=8548 withheld=2680 recovered=1558 false=0 novel_withheld=0 novel_recovered=0 observed_tuples=7950 predicted_tuples=9274 rules=4 build_elapsed_ns=29071000
+QUERY split=valA seed=20261124 condition=clean2 baseline_tp=330 baseline_fp=0 baseline_fn=1035 baseline_source=71 model_tp=887 model_fp=0 model_fn=478 model_source=496 observed_outputs=330 inferred_outputs=557 queries=864 baseline_query_ns=158826000 model_query_ns=151366000
+QUERY split=valA seed=20261124 condition=clean4 baseline_tp=1240 baseline_fp=0 baseline_fn=1453 baseline_source=71 model_tp=2017 model_fp=0 model_fn=676 model_source=496 observed_outputs=1240 inferred_outputs=777 queries=864 baseline_query_ns=143541000 model_query_ns=162112000
+QUERY split=valA seed=20261124 condition=noisy4 baseline_tp=5261 baseline_fp=0 baseline_fn=2607 baseline_source=71 model_tp=6704 model_fp=0 model_fn=1164 model_source=496 observed_outputs=5261 inferred_outputs=1443 queries=864 baseline_query_ns=130593000 model_query_ns=169673000
+EXAMPLE split=valB scene=0 cue=[-1, 7, -1, 1, -1, -1, 6, 1, 0] source=[0, 7, 0, 1, 0, 1, 6, 0, 0] gold_answers=2 observed_answers=0 model_answers=1 source_recovered=1
+FACTS split=valB seed=20261124 scenes=128 total=10764 observed=8068 withheld=2696 recovered=1574 false=0 novel_withheld=2444 novel_recovered=1442 observed_tuples=7600 predicted_tuples=8988 rules=4 build_elapsed_ns=129037000
+QUERY split=valB seed=20261124 condition=clean2 baseline_tp=261 baseline_fp=0 baseline_fn=1108 baseline_source=46 model_tp=851 model_fp=0 model_fn=518 model_source=496 observed_outputs=261 inferred_outputs=590 queries=908 baseline_query_ns=238389000 model_query_ns=267509000
+QUERY split=valB seed=20261124 condition=clean4 baseline_tp=1181 baseline_fp=0 baseline_fn=1489 baseline_source=46 model_tp=1993 model_fp=0 model_fn=677 model_source=496 observed_outputs=1181 inferred_outputs=812 queries=908 baseline_query_ns=224808000 model_query_ns=237571000
+QUERY split=valB seed=20261124 condition=noisy4 baseline_tp=5102 baseline_fp=0 baseline_fn=2789 baseline_source=46 model_tp=6592 model_fp=0 model_fn=1299 model_source=496 observed_outputs=5102 inferred_outputs=1490 queries=908 baseline_query_ns=218591000 model_query_ns=233358000

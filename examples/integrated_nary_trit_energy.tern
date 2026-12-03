@@ -1,0 +1,533 @@
+# Integer/trit product energy plus sparse tensor cells.
+# Run: TERN_COMPILER=python uv run python -m tern.compiler examples/integrated_nary_trit_energy.tern --run
+# Training, storage, decoding, scores, and cutoffs use only integer/trit values.
+
+fn modpos(a: int, b: int) -> int { let r = a % b; if r < 0 { return r + b }; return r }
+fn divpos(a: int, b: int) -> int { return (a - modpos(a, b)) / b }
+fn pow2(n: int) -> int { let v = 1; for _ in 0..n { v = v * 2 }; return v }
+fn bit(x: int, i: int) -> int { return modpos(divpos(x, pow2(i)), 2) }
+fn parity(x: int, mask: int, n: int) -> int {
+    let p = 0
+    for i in 0..n { if bit(mask, i) == 1 { p = modpos(p + bit(x, i), 2) } }
+    return p
+}
+fn valid(task: str, x: int, n: int, table: list[int]) -> logic {
+    if task == "parity5" || task == "parity8" { return parity(x, pow2(n) - 1, n) == 0 }
+    if task == "double8" || task == "double_parity8" {
+        return parity(x, 15, n) == 0 && parity(x, 240, n) == 0
+    }
+    if task == "copy8" { return bit(x, 0) == bit(x, 7) }
+    if task == "and8" { return bit(x, 7) == bit(x, 0) * bit(x, 1) }
+    if task == "random8" { return bit(x, 7) == table[modpos(x, 128)] }
+    assert(false, "unknown task")
+    return false
+}
+fn character(x: int, mask: int, n: int) -> int {
+    if parity(x, mask, n) == 0 { return 1 }
+    return -1
+}
+fn int_energy(x: int, n: int, terms: list[int]) -> int {
+    let e = 0
+    for code in terms {
+        let mask = modpos(code, 65536)
+        let sign = 1 - 2 * divpos(code, 65536)
+        e = e - sign * character(x, mask, n)
+    }
+    return e
+}
+fn flipped(x: int, role: int) -> int {
+    if bit(x, role) == 0 { return x + pow2(role) }
+    return x - pow2(role)
+}
+fn learn_int_energy(training: list[int], n: int, max_terms: int) -> list[int] {
+    # Greedy integer hinge descent over signed product characters. A candidate
+    # mask is a CP factor whose selected roles are (+1,-1), other roles (+1,+1).
+    # Gain is a trit (+1 or -1); unused factors have gain 0. No float optimizer.
+    let terms: list[int] = []
+    let used: list[int] = []
+    for _ in 0..max_terms {
+        let best_mask = 0; let best_correlation = 0
+        for mask in 1..pow2(n) {
+            if -has(used, mask) {
+                let correlation = 0
+                for x in training {
+                    let positive_energy = int_energy(x, n, terms)
+                    for i in 0..n {
+                        if bit(mask, i) == 1 {
+                            let negative_energy = int_energy(flipped(x, i), n, terms)
+                            if 1 + positive_energy - negative_energy > 0 {
+                                correlation = correlation + character(x, mask, n)
+                            }
+                        }
+                        for j in i + 1..n {
+                            if bit(mask, i) != bit(mask, j) {
+                                let negative_energy = int_energy(flipped(flipped(x, i), j), n, terms)
+                                if 1 + positive_energy - negative_energy > 0 {
+                                    correlation = correlation + character(x, mask, n)
+                                }
+                            }
+                        }
+                    }
+                }
+                if abs(correlation) > abs(best_correlation) {
+                    best_mask = mask
+                    best_correlation = correlation
+                }
+            }
+        }
+        if best_mask == 0 || best_correlation == 0 { break }
+        push(used, best_mask)
+        let sign_bit = 0
+        if best_correlation < 0 { sign_bit = 1 }
+        push(terms, best_mask + 65536 * sign_bit)
+    }
+    return terms
+}
+fn cutoff(training: list[int], n: int, terms: list[int]) -> int {
+    let limit = int_energy(training[0], n, terms)
+    for x in training {
+        let e = int_energy(x, n, terms)
+        if e > limit { limit = e }
+    }
+    return limit
+}
+fn calibration_candidates(training: list[int], n: int) -> set[int] {
+    let fit_n = divpos(4 * len(training), 5)
+    let validation = training[fit_n..len(training)]
+    let candidates: set[int] = set_new()
+    for x in validation {
+        set_add(candidates, x)
+        for i in 0..n {
+            set_add(candidates, flipped(x, i))
+            for j in i + 1..n { set_add(candidates, flipped(flipped(x, i), j)) }
+        }
+    }
+    return candidates
+}
+fn choose_term_count(training: list[int], task: str, n: int, table: list[int]) -> int {
+    # In-training validation: hold out 20% of the stored positives while
+    # selecting term count. Label their one/two-bit corruptions with the
+    # task oracle, as in the earlier energy experiment. Refit on all stored
+    # positives after selection; final held-out queries are never consulted.
+    let fit_n = divpos(4 * len(training), 5)
+    let fit = training[0..fit_n]
+    let terms = learn_int_energy(fit, n, 4)
+    let candidates = calibration_candidates(training, n)
+    let best_k = 0; let best_num = -1; let best_den = 1
+    for k in 0..len(terms) + 1 {
+        let selected = terms[0..k]
+        let limit = cutoff(fit, n, selected)
+        let tp = 0; let fp = 0; let missed = 0
+        for x in set_items(candidates) {
+            let truth = valid(task, x, n, table)
+            let predicted = int_energy(x, n, selected) <= limit
+            if truth && predicted { tp = tp + 1 }
+            if -truth && predicted { fp = fp + 1 }
+            if truth && -predicted { missed = missed + 1 }
+        }
+        let num = 2 * tp
+        let den = 2 * tp + fp + missed
+        if den > 0 && (best_num < 0 || num * best_den > best_num * den) {
+            best_k = k; best_num = num; best_den = den
+        }
+    }
+    return best_k
+}
+fn choose_tensor_threshold(training: list[int], task: str, n: int,
+                           table: list[int], cells: map[int, int]) -> int {
+    let candidates = calibration_candidates(training, n)
+    let scores: list[int] = []
+    let candidate_scores: list[int] = []
+    let candidate_truth: list[int] = []
+    let maximum = -1000000000
+    for x in set_items(candidates) {
+        let score = tensor_score(x, n, cells)
+        push(candidate_scores, score)
+        let truth_flag = 0
+        if valid(task, x, n, table) { truth_flag = 1 }
+        push(candidate_truth, truth_flag)
+        if -has(scores, score) { push(scores, score) }
+        if score > maximum { maximum = score }
+    }
+    push(scores, maximum + 1) # Option to abstain.
+    let best_threshold = maximum + 1
+    let best_num = -1; let best_den = 1
+    for threshold in scores {
+        let tp = 0; let fp = 0; let missed = 0
+        for i in 0..len(candidate_scores) {
+            let truth = candidate_truth[i] == 1
+            let predicted = candidate_scores[i] >= threshold
+            if truth && predicted { tp = tp + 1 }
+            if -truth && predicted { fp = fp + 1 }
+            if truth && -predicted { missed = missed + 1 }
+        }
+        let num = 2 * tp
+        let den = 2 * tp + fp + missed
+        if den > 0 && (best_num < 0 || num * best_den > best_num * den ||
+                       (num * best_den == best_num * den && threshold > best_threshold)) {
+            best_threshold = threshold; best_num = num; best_den = den
+        }
+    }
+    return best_threshold
+}
+
+# Every binary role value has a width-8, sparsity-2 signed code. Bit 0 uses
+# coordinates (0,1), bit 1 (1,2); a role-dependent rotation preserves overlap.
+# The shared coordinate creates interference while the differing signs retain
+# information. Each write chooses one of the two active coordinates per role.
+fn coordinate(role: int, value: int, branch: int) -> int {
+    let offset = modpos(3 * role, 8)
+    if value == 0 { return modpos(offset + branch, 8) }
+    return modpos(offset + branch + 1, 8)
+}
+fn code_sign(value: int, branch: int) -> int {
+    if value == 1 && branch == 1 { return -1 }
+    return 1
+}
+fn cell_address(x: int, branches: int, n: int) -> int {
+    let key = 0
+    let stride = 1
+    for i in 0..n {
+        key = key + stride * coordinate(i, bit(x, i), bit(branches, i))
+        stride = stride * 8
+    }
+    return key
+}
+fn cell_sign(x: int, branches: int, n: int) -> int {
+    let sign = 1
+    for i in 0..n { sign = sign * code_sign(bit(x, i), bit(branches, i)) }
+    return sign
+}
+fn write_cells(training: list[int], n: int, writes: int, seed: int) -> map[int, int] {
+    let cells: map[int, int] = map_new()
+    rand_seed(seed)
+    for x in training {
+        for _ in 0..writes {
+            let branches = rand_int(0, pow2(n) - 1)
+            let key = cell_address(x, branches, n)
+            map_set(cells, key, map_get_or(cells, key, 0) + cell_sign(x, branches, n))
+        }
+    }
+    return cells
+}
+fn drop_cells(cells: map[int, int], seed: int, loss_percent: int) -> map[int, int] {
+    let kept: map[int, int] = map_new()
+    rand_seed(seed)
+    for (key, value) in map_items(cells) {
+        if rand_int(0, 99) >= loss_percent { map_set(kept, key, value) }
+    }
+    return kept
+}
+fn tensor_score(x: int, n: int, cells: map[int, int]) -> int {
+    let score = 0
+    for branches in 0..pow2(n) {
+        let key = cell_address(x, branches, n)
+        score = score + cell_sign(x, branches, n) * map_get_or(cells, key, 0)
+    }
+    return score
+}
+fn cue_of(target: int, n: int, missing: int, errors: int, seed: int) -> list[int] {
+    let positions: list[int] = []
+    for i in 0..n { push(positions, i) }
+    rand_seed(seed)
+    shuffle(positions)
+    let cue: list[int] = []
+    for i in 0..n { push(cue, bit(target, i)) }
+    for j in 0..missing { cue[positions[j]] = -1 }
+    if errors == 1 {
+        let i = positions[missing]
+        cue[i] = 1 - cue[i]
+    }
+    return cue
+}
+fn cue_distance(x: int, cue: list[int], n: int) -> int {
+    let errors = 0
+    for i in 0..n {
+        if cue[i] >= 0 && bit(x, i) != cue[i] { errors = errors + 1 }
+    }
+    return errors
+}
+fn counts(tp: int, fp: int, missed: int) -> str {
+    return format("{}/{}/{}", tp, fp, missed)
+}
+fn f1_q10000(tp: int, fp: int, missed: int) -> int {
+    let den = 2 * tp + fp + missed
+    if den == 0 { return 0 }
+    return divpos(20000 * tp + divpos(den, 2), den)
+}
+
+# Aggregate true/false positive and false negative counts across eight held-out
+# target-derived cues. The exact training set is consulted only for output labels.
+fn evaluate(task: str, n: int, table: list[int], training: list[int], heldout: list[int],
+            factors: list[int], cells: map[int, int], params: list[int]) {
+    let missing = params[0]; let errors = params[1]; let seed = params[2]
+    let loss = params[3]; let threshold = params[4]; let energy_cutoff = params[5]
+    let observed: set[int] = set_new()
+    for x in training { set_add(observed, x) }
+    let factor_tp = 0; let factor_fp = 0; let factor_fn = 0
+    let tensor_tp = 0; let tensor_fp = 0; let tensor_fn = 0
+    let combined_tp = 0; let combined_fp = 0; let combined_fn = 0
+    let combined_seen = 0; let combined_unrecorded = 0
+    let unseen_truth = 0; let unseen_factor_tp = 0; let unseen_tensor_tp = 0
+    let unseen_combined_tp = 0; let unseen_combined_fp = 0
+    let heldout_truth = 0; let heldout_factor = 0; let heldout_tensor = 0; let heldout_combined = 0
+    let truth_total = 0
+    let factor_ns = 0; let tensor_ns = 0
+    let start = clock_ns()
+    for q in 0..min(8, len(heldout)) {
+        let cue = cue_of(heldout[q], n, missing, errors, 29000 + seed * 1000 + q * 10 + missing * 2 + errors)
+        for x in 0..pow2(n) {
+            if cue_distance(x, cue, n) <= errors {
+                let truth = valid(task, x, n, table)
+                let factor_start = clock_ns()
+                let f = int_energy(x, n, factors) <= energy_cutoff
+                factor_ns = factor_ns + clock_ns() - factor_start
+                let tensor_start = clock_ns()
+                let t = tensor_score(x, n, cells) >= threshold
+                tensor_ns = tensor_ns + clock_ns() - tensor_start
+                # The integer-energy path never waits for a tensor proposal.
+                # Sparse evidence can add, but cannot remove, an energy hit.
+                let c = f || t
+                if truth { truth_total = truth_total + 1 }
+                if f && truth { factor_tp = factor_tp + 1 }
+                if f && -truth { factor_fp = factor_fp + 1 }
+                if -f && truth { factor_fn = factor_fn + 1 }
+                if t && truth { tensor_tp = tensor_tp + 1 }
+                if t && -truth { tensor_fp = tensor_fp + 1 }
+                if -t && truth { tensor_fn = tensor_fn + 1 }
+                if c && truth { combined_tp = combined_tp + 1 }
+                if c && -truth { combined_fp = combined_fp + 1 }
+                if -c && truth { combined_fn = combined_fn + 1 }
+                if c {
+                    if set_has(observed, x) { combined_seen = combined_seen + 1 } else {
+                        combined_unrecorded = combined_unrecorded + 1
+                    }
+                }
+                if -set_has(observed, x) {
+                    if truth {
+                        unseen_truth = unseen_truth + 1
+                        if f { unseen_factor_tp = unseen_factor_tp + 1 }
+                        if t { unseen_tensor_tp = unseen_tensor_tp + 1 }
+                        if c { unseen_combined_tp = unseen_combined_tp + 1 }
+                    } else {
+                        if c { unseen_combined_fp = unseen_combined_fp + 1 }
+                    }
+                }
+                if x == heldout[q] {
+                    heldout_truth = heldout_truth + 1
+                    if f { heldout_factor = heldout_factor + 1 }
+                    if t { heldout_tensor = heldout_tensor + 1 }
+                    if c { heldout_combined = heldout_combined + 1 }
+                }
+            }
+        }
+    }
+    let elapsed = clock_ns() - start
+    assert(combined_tp >= factor_tp && combined_fn <= factor_fn,
+           "tensor proposals limited factor return-all")
+    assert(combined_seen + combined_unrecorded == combined_tp + combined_fp,
+           "observed/unrecorded labels do not partition returned answers")
+    assert(unseen_combined_tp + unseen_combined_fp == combined_unrecorded,
+           "unrecorded labels do not partition returned answers")
+    print(format("RESULT task={} seed={} roles={} missing={} errors={} cell_loss={} queries={} truth={} energy={} tensor={} combined={} heldout={}/{}/{} unseen_truth={} unseen_hits={}/{}/{} unseen_false={} observed_labels={} unrecorded_labels={} query_us={} energy_us={} tensor_us={} cells={} terms_count={}",
+                 task, seed, n, missing, errors, loss, min(8, len(heldout)), truth_total,
+                 counts(factor_tp, factor_fp, factor_fn), counts(tensor_tp, tensor_fp, tensor_fn),
+                 counts(combined_tp, combined_fp, combined_fn), heldout_factor, heldout_tensor,
+                 heldout_combined, unseen_truth, unseen_factor_tp, unseen_tensor_tp,
+                 unseen_combined_tp, unseen_combined_fp, combined_seen, combined_unrecorded,
+                 divpos(elapsed, 1000), divpos(factor_ns, 1000), divpos(tensor_ns, 1000),
+                 len(map_items(cells)), len(factors)))
+    assert(heldout_truth == min(8, len(heldout)), "query excluded its source tuple")
+}
+
+fn parse_bits(s: str) -> int {
+    let x = 0
+    for i in 0..len(s) { if s[i..i + 1] == "1" { x = x + pow2(i) } }
+    return x
+}
+fn parse_cue(s: str) -> list[int] {
+    let cue: list[int] = []
+    for i in 0..len(s) {
+        let c = s[i..i + 1]
+        if c == "." { push(cue, -1) }
+        if c == "0" { push(cue, 0) }
+        if c == "1" { push(cue, 1) }
+    }
+    return cue
+}
+fn task_offset(task: str) -> int {
+    if task == "parity8" { return 0 }
+    if task == "double_parity8" { return 1 }
+    if task == "copy8" { return 2 }
+    return 4
+}
+fn original_query_run(task: str, table: list[int], training: list[int],
+                      terms: list[int], cells: map[int, int],
+                      params: list[int], lines: list[str]) {
+    let seed = params[0]; let errors = params[1]; let loss = params[2]
+    let tensor_cutoff = params[3]; let energy_cutoff = params[4]
+    let observed: set[int] = set_new()
+    for x in training { set_add(observed, x) }
+    let tp_e = 0; let fp_e = 0; let fn_e = 0
+    let tp_t = 0; let fp_t = 0; let fn_t = 0
+    let tp_c = 0; let fp_c = 0; let fn_c = 0
+    let unseen_truth = 0; let unseen_e = 0; let unseen_t = 0; let unseen_c = 0
+    let observed_labels = 0; let inferred_labels = 0
+    let query_count = 0; let source_energy = 0; let source_tensor = 0; let source_combined = 0
+    let macro_energy = 0; let macro_tensor = 0; let macro_combined = 0
+    let start = clock_ns()
+    for line in lines {
+        if len(line) > 0 {
+            let fields = split(line, "\t")
+            if len(fields) == 5 && fields[0] == task && parse_int(fields[1]) == seed {
+                let cue = parse_cue(fields[2])
+                let source = parse_bits(fields[3])
+                assert(len(cue) == 8 && cue_distance(source, cue, 8) <= errors,
+                       "original source is outside its error ball")
+                query_count = query_count + 1
+                let before_e = [tp_e, fp_e, fn_e]
+                let before_t = [tp_t, fp_t, fn_t]
+                let before_c = [tp_c, fp_c, fn_c]
+                for x in 0..256 {
+                    if cue_distance(x, cue, 8) <= errors {
+                        let truth = valid(task, x, 8, table)
+                        let e = int_energy(x, 8, terms) <= energy_cutoff
+                        let t = tensor_score(x, 8, cells) >= tensor_cutoff
+                        let c = e || t
+                        if truth && e { tp_e = tp_e + 1 }
+                        if -truth && e { fp_e = fp_e + 1 }
+                        if truth && -e { fn_e = fn_e + 1 }
+                        if truth && t { tp_t = tp_t + 1 }
+                        if -truth && t { fp_t = fp_t + 1 }
+                        if truth && -t { fn_t = fn_t + 1 }
+                        if truth && c { tp_c = tp_c + 1 }
+                        if -truth && c { fp_c = fp_c + 1 }
+                        if truth && -c { fn_c = fn_c + 1 }
+                        if -set_has(observed, x) && truth {
+                            unseen_truth = unseen_truth + 1
+                            if e { unseen_e = unseen_e + 1 }
+                            if t { unseen_t = unseen_t + 1 }
+                            if c { unseen_c = unseen_c + 1 }
+                        }
+                        if c {
+                            if set_has(observed, x) { observed_labels = observed_labels + 1 } else {
+                                inferred_labels = inferred_labels + 1
+                            }
+                        }
+                        if x == source {
+                            if e { source_energy = source_energy + 1 }
+                            if t { source_tensor = source_tensor + 1 }
+                            if c { source_combined = source_combined + 1 }
+                        }
+                    }
+                }
+                macro_energy = macro_energy + f1_q10000(tp_e - before_e[0], fp_e - before_e[1], fn_e - before_e[2])
+                macro_tensor = macro_tensor + f1_q10000(tp_t - before_t[0], fp_t - before_t[1], fn_t - before_t[2])
+                macro_combined = macro_combined + f1_q10000(tp_c - before_c[0], fp_c - before_c[1], fn_c - before_c[2])
+            }
+        }
+    }
+    assert(tp_c >= tp_e && fn_c <= fn_e, "tensor limited integer energy answers")
+    assert(observed_labels + inferred_labels == tp_c + fp_c, "membership label count")
+    print(format("ORIGINAL task={} seed={} errors={} cell_loss={} queries={} energy={} tensor={} combined={} macro_f1_q10000={}/{}/{} source_hits={}/{}/{} unseen_truth={} unseen_hits={}/{}/{} observed_labels={} inferred_labels={} query_us={} cells={} terms={}",
+                 task, seed, errors, loss, query_count,
+                 counts(tp_e, fp_e, fn_e), counts(tp_t, fp_t, fn_t), counts(tp_c, fp_c, fn_c),
+                 divpos(macro_energy + divpos(query_count, 2), query_count),
+                 divpos(macro_tensor + divpos(query_count, 2), query_count),
+                 divpos(macro_combined + divpos(query_count, 2), query_count),
+                 source_energy, source_tensor, source_combined, unseen_truth,
+                 unseen_e, unseen_t, unseen_c, observed_labels, inferred_labels,
+                 divpos(clock_ns() - start, 1000), len(map_items(cells)), len(terms)))
+}
+
+let argv = args()
+if len(argv) == 0 {
+let tasks = ["parity5", "parity8", "double8", "copy8", "random8", "and8"]
+for task in tasks {
+    let n = 8
+    if task == "parity5" { n = 5 }
+    for seed in 0..3 {
+        let table: list[int] = []
+        rand_seed(20261119)
+        for _ in 0..128 { push(table, rand_int(0, 1)) }
+        let valid_states: list[int] = []
+        for x in 0..pow2(n) { if valid(task, x, n, table) { push(valid_states, x) } }
+        rand_seed(11000 + seed + 100 * n + len(task))
+        shuffle(valid_states)
+        let train_count = len(valid_states) / 2
+        let training = valid_states[0..train_count]
+        let heldout = valid_states[train_count..len(valid_states)]
+        let selected_terms = choose_term_count(training, task, n, table)
+        let factors = learn_int_energy(training, n, selected_terms)
+        let energy_cutoff = cutoff(training, n, factors)
+        let cells = write_cells(training, n, 32, 17000 + seed + 100 * n + len(task))
+        let damaged = drop_cells(cells, 19000 + seed + 100 * n + len(task), 20)
+        # Both readout cutoffs use the same in-training labeled corruptions.
+        # The final held-out source tuples and cues are never used to tune them.
+        let threshold = choose_tensor_threshold(training, task, n, table, cells)
+        let damaged_threshold = choose_tensor_threshold(training, task, n, table, damaged)
+        print(format("MODEL task={} seed={} roles={} valid={} stored={} heldout={} selected_terms={} term_codes={} energy_cutoff={} cells={} damaged_cells={} tensor_thresholds={}/{}",
+                     task, seed, n, len(valid_states), len(training), len(heldout), selected_terms, factors,
+                     energy_cutoff, len(map_items(cells)), len(map_items(damaged)), threshold, damaged_threshold))
+        let missings = [1, 3]
+        if n == 5 { missings = [1, 2] }
+        for missing in missings {
+            for errors in 0..2 {
+                evaluate(task, n, table, training, heldout, factors, cells,
+                         [missing, errors, seed, 0, threshold, energy_cutoff])
+                evaluate(task, n, table, training, heldout, factors, damaged,
+                         [missing, errors, seed, 20, damaged_threshold, energy_cutoff])
+            }
+        }
+    }
+}
+} else {
+    assert(len(argv) == 3, "need original partial TSV, noisy TSV, random-table text")
+    let partial_lines = split(read_file(argv[0]), "\n")
+    let noisy_lines = split(read_file(argv[1]), "\n")
+    let table_text = trim(read_file(argv[2]))
+    assert(len(table_text) == 128, "random table length")
+    let table: list[int] = []
+    for i in 0..128 { push(table, parse_int(table_text[i..i + 1])) }
+    for task in ["parity8", "double_parity8", "copy8", "random8"] {
+        for seed in 0..5 {
+            let targets: set[int] = set_new()
+            for line in partial_lines {
+                if len(line) > 0 {
+                    let fields = split(line, "\t")
+                    if len(fields) == 5 && fields[0] == task && parse_int(fields[1]) == seed {
+                        set_add(targets, parse_bits(fields[3]))
+                    }
+                }
+            }
+            let pool: list[int] = []
+            for x in 0..256 {
+                if valid(task, x, 8, table) && -set_has(targets, x) { push(pool, x) }
+            }
+            rand_seed(20261119 + seed + 1000 * task_offset(task))
+            shuffle(pool)
+            let train_n = 83
+            if task == "double_parity8" { train_n = 41 }
+            assert(len(pool) >= train_n, "not enough disjoint original-cue training positives")
+            let training = pool[0..train_n]
+            let chosen = choose_term_count(training, task, 8, table)
+            let terms = learn_int_energy(training, 8, chosen)
+            let energy_cutoff = cutoff(training, 8, terms)
+            let cells = write_cells(training, 8, 32, 17000 + seed + 800 + len(task))
+            let damaged = drop_cells(cells, 19000 + seed + 800 + len(task), 20)
+            let tcut = choose_tensor_threshold(training, task, 8, table, cells)
+            let dcut = choose_tensor_threshold(training, task, 8, table, damaged)
+            print(format("ORIGINAL_MODEL task={} seed={} stored={} excluded_test={} selected_terms={} term_codes={} energy_cutoff={} cells={} damaged_cells={} tensor_cutoffs={}/{}",
+                         task, seed, len(training), len(set_items(targets)), chosen, terms,
+                         energy_cutoff, len(map_items(cells)), len(map_items(damaged)), tcut, dcut))
+            original_query_run(task, table, training, terms,
+                               cells, [seed, 0, 0, tcut, energy_cutoff], partial_lines)
+            original_query_run(task, table, training, terms,
+                               damaged, [seed, 0, 20, dcut, energy_cutoff], partial_lines)
+            original_query_run(task, table, training, terms,
+                               cells, [seed, 1, 0, tcut, energy_cutoff], noisy_lines)
+            original_query_run(task, table, training, terms,
+                               damaged, [seed, 1, 20, dcut, energy_cutoff], noisy_lines)
+        }
+    }
+}

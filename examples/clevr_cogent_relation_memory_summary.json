@@ -1,0 +1,855 @@
+{
+  "dataset": {
+    "source_url": "https://dl.fbaipublicfiles.com/clevr/CLEVR_CoGenT_v1.0_no_images.zip",
+    "archive_sha256": "1b3a7de7624e4204cea9eb91c9125ebcebea8e92a9088606f6114ab39cedb9e5",
+    "selection": "first scenes in official order",
+    "vocabulary": {
+      "size": [
+        "small",
+        "large"
+      ],
+      "color": [
+        "gray",
+        "blue",
+        "brown",
+        "yellow",
+        "red",
+        "green",
+        "purple",
+        "cyan"
+      ],
+      "material": [
+        "rubber",
+        "metal"
+      ],
+      "shape": [
+        "cube",
+        "sphere",
+        "cylinder"
+      ],
+      "relation": [
+        "left",
+        "right",
+        "front",
+        "behind"
+      ]
+    },
+    "files": {
+      "trainA": {
+        "scenes": 1024,
+        "objects": 6652,
+        "relations": 84044,
+        "sha256": "382fcbe36e83dff399844718e49b00837c5f51e4ba3810a3e7d3e280473d2c22"
+      },
+      "valA": {
+        "scenes": 128,
+        "objects": 863,
+        "relations": 11228,
+        "sha256": "4f7feed88ebabef5608d89c24026de9f378a786dee1090c3288e27986b098bf2"
+      },
+      "valB": {
+        "scenes": 128,
+        "objects": 851,
+        "relations": 10764,
+        "sha256": "da78ba3313399a95c32fa080c4200620a9d117a8ae963e710a5508c687fda27d"
+      }
+    }
+  },
+  "design": {
+    "train_scenes": 1024,
+    "validation_scenes_each": 128,
+    "withheld_unit": "unordered object pair, all directed relation facts",
+    "withhold_probability": 0.25,
+    "cue_conditions": [
+      "2 missing",
+      "4 missing",
+      "4 missing and 1 wrong"
+    ],
+    "seeds": [
+      20261124,
+      20261125,
+      20261126
+    ]
+  },
+  "learned_rules": [
+    {
+      "first": 0,
+      "second": 0,
+      "implied": 0,
+      "support": 42366
+    },
+    {
+      "first": 1,
+      "second": 1,
+      "implied": 1,
+      "support": 42366
+    },
+    {
+      "first": 2,
+      "second": 2,
+      "implied": 2,
+      "support": 42366
+    },
+    {
+      "first": 3,
+      "second": 3,
+      "implied": 3,
+      "support": 42366
+    }
+  ],
+  "facts": {
+    "valA": {
+      "total": 33684,
+      "observed": 25456,
+      "withheld": 8228,
+      "recovered": 4740,
+      "false": 0,
+      "novel_withheld": 0,
+      "novel_recovered": 0,
+      "observed_tuples": 23764,
+      "predicted_tuples": 27726,
+      "build_elapsed_ns": 89140000,
+      "withheld_recall": 0.5760816723383568,
+      "novel_withheld_recall": null,
+      "mean_observed_tuple_ids_per_scene": 61.885416666666664,
+      "mean_predicted_tuple_ids_per_scene": 72.203125
+    },
+    "valB": {
+      "total": 32292,
+      "observed": 24112,
+      "withheld": 8180,
+      "recovered": 4710,
+      "false": 0,
+      "novel_withheld": 7420,
+      "novel_recovered": 4286,
+      "observed_tuples": 22830,
+      "predicted_tuples": 26920,
+      "build_elapsed_ns": 199360000,
+      "withheld_recall": 0.5757946210268948,
+      "novel_withheld_recall": 0.5776280323450135,
+      "mean_observed_tuple_ids_per_scene": 59.453125,
+      "mean_predicted_tuple_ids_per_scene": 70.10416666666667
+    }
+  },
+  "queries": {
+    "valA_clean2": {
+      "baseline_tp": 1106,
+      "baseline_fp": 0,
+      "baseline_fn": 3154,
+      "baseline_source": 276,
+      "model_tp": 2806,
+      "model_fp": 0,
+      "model_fn": 1454,
+      "model_source": 1568,
+      "observed_outputs": 1106,
+      "inferred_outputs": 1700,
+      "queries": 2668,
+      "baseline_query_ns": 496858000,
+      "model_query_ns": 523653000,
+      "baseline": {
+        "precision": 1.0,
+        "recall": 0.2596244131455399,
+        "f1": 0.41222512113306004
+      },
+      "model": {
+        "precision": 1.0,
+        "recall": 0.6586854460093897,
+        "f1": 0.7942258703651288
+      },
+      "baseline_source_rate": 0.10344827586206896,
+      "model_source_rate": 0.5877061469265368,
+      "baseline_ms_per_query": 0.18622863568215892,
+      "model_ms_per_query": 0.19627173913043477
+    },
+    "valA_clean4": {
+      "baseline_tp": 3838,
+      "baseline_fp": 0,
+      "baseline_fn": 4378,
+      "baseline_source": 276,
+      "model_tp": 6201,
+      "model_fp": 0,
+      "model_fn": 2015,
+      "model_source": 1568,
+      "observed_outputs": 3838,
+      "inferred_outputs": 2363,
+      "queries": 2668,
+      "baseline_query_ns": 557355000,
+      "model_query_ns": 500087000,
+      "baseline": {
+        "precision": 1.0,
+        "recall": 0.4671372930866602,
+        "f1": 0.6368010618881699
+      },
+      "model": {
+        "precision": 1.0,
+        "recall": 0.754746835443038,
+        "f1": 0.8602344454463481
+      },
+      "baseline_source_rate": 0.10344827586206896,
+      "model_source_rate": 0.5877061469265368,
+      "baseline_ms_per_query": 0.2089036731634183,
+      "model_ms_per_query": 0.1874389055472264
+    },
+    "valA_noisy4": {
+      "baseline_tp": 16145,
+      "baseline_fp": 0,
+      "baseline_fn": 8007,
+      "baseline_source": 276,
+      "model_tp": 20473,
+      "model_fp": 0,
+      "model_fn": 3679,
+      "model_source": 1568,
+      "observed_outputs": 16145,
+      "inferred_outputs": 4328,
+      "queries": 2668,
+      "baseline_query_ns": 466418000,
+      "model_query_ns": 595585000,
+      "baseline": {
+        "precision": 1.0,
+        "recall": 0.6684746604836038,
+        "f1": 0.8013003449388292
+      },
+      "model": {
+        "precision": 1.0,
+        "recall": 0.8476730705531633,
+        "f1": 0.9175574229691876
+      },
+      "baseline_source_rate": 0.10344827586206896,
+      "model_source_rate": 0.5877061469265368,
+      "baseline_ms_per_query": 0.17481934032983507,
+      "model_ms_per_query": 0.22323275862068964
+    },
+    "valB_clean2": {
+      "baseline_tp": 852,
+      "baseline_fp": 0,
+      "baseline_fn": 3288,
+      "baseline_source": 187,
+      "model_tp": 2634,
+      "model_fp": 0,
+      "model_fn": 1506,
+      "model_source": 1541,
+      "observed_outputs": 852,
+      "inferred_outputs": 1782,
+      "queries": 2724,
+      "baseline_query_ns": 658495000,
+      "model_query_ns": 718200000,
+      "baseline": {
+        "precision": 1.0,
+        "recall": 0.20579710144927535,
+        "f1": 0.34134615384615385
+      },
+      "model": {
+        "precision": 1.0,
+        "recall": 0.636231884057971,
+        "f1": 0.7776793622674933
+      },
+      "baseline_source_rate": 0.06864904552129222,
+      "model_source_rate": 0.565712187958884,
+      "baseline_ms_per_query": 0.24173825256975037,
+      "model_ms_per_query": 0.2636563876651982
+    },
+    "valB_clean4": {
+      "baseline_tp": 3625,
+      "baseline_fp": 0,
+      "baseline_fn": 4535,
+      "baseline_source": 187,
+      "model_tp": 6095,
+      "model_fp": 0,
+      "model_fn": 2065,
+      "model_source": 1541,
+      "observed_outputs": 3625,
+      "inferred_outputs": 2470,
+      "queries": 2724,
+      "baseline_query_ns": 597477000,
+      "model_query_ns": 721187000,
+      "baseline": {
+        "precision": 1.0,
+        "recall": 0.44424019607843135,
+        "f1": 0.615188799321171
+      },
+      "model": {
+        "precision": 1.0,
+        "recall": 0.7469362745098039,
+        "f1": 0.8551385478779375
+      },
+      "baseline_source_rate": 0.06864904552129222,
+      "model_source_rate": 0.565712187958884,
+      "baseline_ms_per_query": 0.21933810572687226,
+      "model_ms_per_query": 0.2647529368575624
+    },
+    "valB_noisy4": {
+      "baseline_tp": 15474,
+      "baseline_fp": 0,
+      "baseline_fn": 8263,
+      "baseline_source": 187,
+      "model_tp": 19995,
+      "model_fp": 0,
+      "model_fn": 3742,
+      "model_source": 1541,
+      "observed_outputs": 15474,
+      "inferred_outputs": 4521,
+      "queries": 2724,
+      "baseline_query_ns": 576299000,
+      "model_query_ns": 654977000,
+      "baseline": {
+        "precision": 1.0,
+        "recall": 0.6518936681130724,
+        "f1": 0.7892683175639489
+      },
+      "model": {
+        "precision": 1.0,
+        "recall": 0.8423558158149724,
+        "f1": 0.9144333668709412
+      },
+      "baseline_source_rate": 0.06864904552129222,
+      "model_source_rate": 0.565712187958884,
+      "baseline_ms_per_query": 0.2115635095447871,
+      "model_ms_per_query": 0.24044676945668136
+    }
+  },
+  "runs": [
+    {
+      "log": "examples/clevr_cogent_relation_memory_seed20261124.txt",
+      "rules": [
+        {
+          "first": 0,
+          "second": 0,
+          "implied": 0,
+          "support": 42366
+        },
+        {
+          "first": 1,
+          "second": 1,
+          "implied": 1,
+          "support": 42366
+        },
+        {
+          "first": 2,
+          "second": 2,
+          "implied": 2,
+          "support": 42366
+        },
+        {
+          "first": 3,
+          "second": 3,
+          "implied": 3,
+          "support": 42366
+        }
+      ],
+      "training": {
+        "scenes": 1024,
+        "rules": 4,
+        "elapsed_ns": 120189000
+      },
+      "facts": [
+        {
+          "split": "valA",
+          "seed": 20261124,
+          "scenes": 128,
+          "total": 11228,
+          "observed": 8548,
+          "withheld": 2680,
+          "recovered": 1558,
+          "false": 0,
+          "novel_withheld": 0,
+          "novel_recovered": 0,
+          "observed_tuples": 7950,
+          "predicted_tuples": 9274,
+          "rules": 4,
+          "build_elapsed_ns": 29071000
+        },
+        {
+          "split": "valB",
+          "seed": 20261124,
+          "scenes": 128,
+          "total": 10764,
+          "observed": 8068,
+          "withheld": 2696,
+          "recovered": 1574,
+          "false": 0,
+          "novel_withheld": 2444,
+          "novel_recovered": 1442,
+          "observed_tuples": 7600,
+          "predicted_tuples": 8988,
+          "rules": 4,
+          "build_elapsed_ns": 129037000
+        }
+      ],
+      "queries": [
+        {
+          "split": "valA",
+          "seed": 20261124,
+          "condition": "clean2",
+          "baseline_tp": 330,
+          "baseline_fp": 0,
+          "baseline_fn": 1035,
+          "baseline_source": 71,
+          "model_tp": 887,
+          "model_fp": 0,
+          "model_fn": 478,
+          "model_source": 496,
+          "observed_outputs": 330,
+          "inferred_outputs": 557,
+          "queries": 864,
+          "baseline_query_ns": 158826000,
+          "model_query_ns": 151366000
+        },
+        {
+          "split": "valA",
+          "seed": 20261124,
+          "condition": "clean4",
+          "baseline_tp": 1240,
+          "baseline_fp": 0,
+          "baseline_fn": 1453,
+          "baseline_source": 71,
+          "model_tp": 2017,
+          "model_fp": 0,
+          "model_fn": 676,
+          "model_source": 496,
+          "observed_outputs": 1240,
+          "inferred_outputs": 777,
+          "queries": 864,
+          "baseline_query_ns": 143541000,
+          "model_query_ns": 162112000
+        },
+        {
+          "split": "valA",
+          "seed": 20261124,
+          "condition": "noisy4",
+          "baseline_tp": 5261,
+          "baseline_fp": 0,
+          "baseline_fn": 2607,
+          "baseline_source": 71,
+          "model_tp": 6704,
+          "model_fp": 0,
+          "model_fn": 1164,
+          "model_source": 496,
+          "observed_outputs": 5261,
+          "inferred_outputs": 1443,
+          "queries": 864,
+          "baseline_query_ns": 130593000,
+          "model_query_ns": 169673000
+        },
+        {
+          "split": "valB",
+          "seed": 20261124,
+          "condition": "clean2",
+          "baseline_tp": 261,
+          "baseline_fp": 0,
+          "baseline_fn": 1108,
+          "baseline_source": 46,
+          "model_tp": 851,
+          "model_fp": 0,
+          "model_fn": 518,
+          "model_source": 496,
+          "observed_outputs": 261,
+          "inferred_outputs": 590,
+          "queries": 908,
+          "baseline_query_ns": 238389000,
+          "model_query_ns": 267509000
+        },
+        {
+          "split": "valB",
+          "seed": 20261124,
+          "condition": "clean4",
+          "baseline_tp": 1181,
+          "baseline_fp": 0,
+          "baseline_fn": 1489,
+          "baseline_source": 46,
+          "model_tp": 1993,
+          "model_fp": 0,
+          "model_fn": 677,
+          "model_source": 496,
+          "observed_outputs": 1181,
+          "inferred_outputs": 812,
+          "queries": 908,
+          "baseline_query_ns": 224808000,
+          "model_query_ns": 237571000
+        },
+        {
+          "split": "valB",
+          "seed": 20261124,
+          "condition": "noisy4",
+          "baseline_tp": 5102,
+          "baseline_fp": 0,
+          "baseline_fn": 2789,
+          "baseline_source": 46,
+          "model_tp": 6592,
+          "model_fp": 0,
+          "model_fn": 1299,
+          "model_source": 496,
+          "observed_outputs": 5102,
+          "inferred_outputs": 1490,
+          "queries": 908,
+          "baseline_query_ns": 218591000,
+          "model_query_ns": 233358000
+        }
+      ],
+      "examples": [
+        "EXAMPLE split=valB scene=0 cue=[-1, 7, -1, 1, -1, -1, 6, 1, 0] source=[0, 7, 0, 1, 0, 1, 6, 0, 0] gold_answers=2 observed_answers=0 model_answers=1 source_recovered=1"
+      ]
+    },
+    {
+      "log": "examples/clevr_cogent_relation_memory_seed20261125.txt",
+      "rules": [
+        {
+          "first": 0,
+          "second": 0,
+          "implied": 0,
+          "support": 42366
+        },
+        {
+          "first": 1,
+          "second": 1,
+          "implied": 1,
+          "support": 42366
+        },
+        {
+          "first": 2,
+          "second": 2,
+          "implied": 2,
+          "support": 42366
+        },
+        {
+          "first": 3,
+          "second": 3,
+          "implied": 3,
+          "support": 42366
+        }
+      ],
+      "training": {
+        "scenes": 1024,
+        "rules": 4,
+        "elapsed_ns": 161159000
+      },
+      "facts": [
+        {
+          "split": "valA",
+          "seed": 20261125,
+          "scenes": 128,
+          "total": 11228,
+          "observed": 8388,
+          "withheld": 2840,
+          "recovered": 1616,
+          "false": 0,
+          "novel_withheld": 0,
+          "novel_recovered": 0,
+          "observed_tuples": 7824,
+          "predicted_tuples": 9160,
+          "rules": 4,
+          "build_elapsed_ns": 27285000
+        },
+        {
+          "split": "valB",
+          "seed": 20261125,
+          "scenes": 128,
+          "total": 10764,
+          "observed": 8004,
+          "withheld": 2760,
+          "recovered": 1580,
+          "false": 0,
+          "novel_withheld": 2492,
+          "novel_recovered": 1422,
+          "observed_tuples": 7618,
+          "predicted_tuples": 8974,
+          "rules": 4,
+          "build_elapsed_ns": 40490000
+        }
+      ],
+      "queries": [
+        {
+          "split": "valA",
+          "seed": 20261125,
+          "condition": "clean2",
+          "baseline_tp": 390,
+          "baseline_fp": 0,
+          "baseline_fn": 1086,
+          "baseline_source": 91,
+          "model_tp": 938,
+          "model_fp": 0,
+          "model_fn": 538,
+          "model_source": 511,
+          "observed_outputs": 390,
+          "inferred_outputs": 548,
+          "queries": 920,
+          "baseline_query_ns": 183741000,
+          "model_query_ns": 202641000
+        },
+        {
+          "split": "valA",
+          "seed": 20261125,
+          "condition": "clean4",
+          "baseline_tp": 1278,
+          "baseline_fp": 0,
+          "baseline_fn": 1550,
+          "baseline_source": 91,
+          "model_tp": 2083,
+          "model_fp": 0,
+          "model_fn": 745,
+          "model_source": 511,
+          "observed_outputs": 1278,
+          "inferred_outputs": 805,
+          "queries": 920,
+          "baseline_query_ns": 261588000,
+          "model_query_ns": 174000000
+        },
+        {
+          "split": "valA",
+          "seed": 20261125,
+          "condition": "noisy4",
+          "baseline_tp": 5220,
+          "baseline_fp": 0,
+          "baseline_fn": 2769,
+          "baseline_source": 91,
+          "model_tp": 6655,
+          "model_fp": 0,
+          "model_fn": 1334,
+          "model_source": 511,
+          "observed_outputs": 5220,
+          "inferred_outputs": 1435,
+          "queries": 920,
+          "baseline_query_ns": 180655000,
+          "model_query_ns": 236499000
+        },
+        {
+          "split": "valB",
+          "seed": 20261125,
+          "condition": "clean2",
+          "baseline_tp": 298,
+          "baseline_fp": 0,
+          "baseline_fn": 1092,
+          "baseline_source": 75,
+          "model_tp": 897,
+          "model_fp": 0,
+          "model_fn": 493,
+          "model_source": 533,
+          "observed_outputs": 298,
+          "inferred_outputs": 599,
+          "queries": 916,
+          "baseline_query_ns": 248697000,
+          "model_query_ns": 261793000
+        },
+        {
+          "split": "valB",
+          "seed": 20261125,
+          "condition": "clean4",
+          "baseline_tp": 1244,
+          "baseline_fp": 0,
+          "baseline_fn": 1503,
+          "baseline_source": 75,
+          "model_tp": 2075,
+          "model_fp": 0,
+          "model_fn": 672,
+          "model_source": 533,
+          "observed_outputs": 1244,
+          "inferred_outputs": 831,
+          "queries": 916,
+          "baseline_query_ns": 207808000,
+          "model_query_ns": 320482000
+        },
+        {
+          "split": "valB",
+          "seed": 20261125,
+          "condition": "noisy4",
+          "baseline_tp": 5259,
+          "baseline_fp": 0,
+          "baseline_fn": 2752,
+          "baseline_source": 75,
+          "model_tp": 6789,
+          "model_fp": 0,
+          "model_fn": 1222,
+          "model_source": 533,
+          "observed_outputs": 5259,
+          "inferred_outputs": 1530,
+          "queries": 916,
+          "baseline_query_ns": 186347000,
+          "model_query_ns": 225063000
+        }
+      ],
+      "examples": [
+        "EXAMPLE split=valB scene=0 cue=[-1, 4, -1, 0, -1, 0, 6, -1, 0] source=[1, 4, 0, 0, 2, 1, 6, 0, 0] gold_answers=2 observed_answers=0 model_answers=1 source_recovered=1"
+      ]
+    },
+    {
+      "log": "examples/clevr_cogent_relation_memory_seed20261126.txt",
+      "rules": [
+        {
+          "first": 0,
+          "second": 0,
+          "implied": 0,
+          "support": 42366
+        },
+        {
+          "first": 1,
+          "second": 1,
+          "implied": 1,
+          "support": 42366
+        },
+        {
+          "first": 2,
+          "second": 2,
+          "implied": 2,
+          "support": 42366
+        },
+        {
+          "first": 3,
+          "second": 3,
+          "implied": 3,
+          "support": 42366
+        }
+      ],
+      "training": {
+        "scenes": 1024,
+        "rules": 4,
+        "elapsed_ns": 184545000
+      },
+      "facts": [
+        {
+          "split": "valA",
+          "seed": 20261126,
+          "scenes": 128,
+          "total": 11228,
+          "observed": 8520,
+          "withheld": 2708,
+          "recovered": 1566,
+          "false": 0,
+          "novel_withheld": 0,
+          "novel_recovered": 0,
+          "observed_tuples": 7990,
+          "predicted_tuples": 9292,
+          "rules": 4,
+          "build_elapsed_ns": 32784000
+        },
+        {
+          "split": "valB",
+          "seed": 20261126,
+          "scenes": 128,
+          "total": 10764,
+          "observed": 8040,
+          "withheld": 2724,
+          "recovered": 1556,
+          "false": 0,
+          "novel_withheld": 2484,
+          "novel_recovered": 1422,
+          "observed_tuples": 7612,
+          "predicted_tuples": 8958,
+          "rules": 4,
+          "build_elapsed_ns": 29833000
+        }
+      ],
+      "queries": [
+        {
+          "split": "valA",
+          "seed": 20261126,
+          "condition": "clean2",
+          "baseline_tp": 386,
+          "baseline_fp": 0,
+          "baseline_fn": 1033,
+          "baseline_source": 114,
+          "model_tp": 981,
+          "model_fp": 0,
+          "model_fn": 438,
+          "model_source": 561,
+          "observed_outputs": 386,
+          "inferred_outputs": 595,
+          "queries": 884,
+          "baseline_query_ns": 154291000,
+          "model_query_ns": 169646000
+        },
+        {
+          "split": "valA",
+          "seed": 20261126,
+          "condition": "clean4",
+          "baseline_tp": 1320,
+          "baseline_fp": 0,
+          "baseline_fn": 1375,
+          "baseline_source": 114,
+          "model_tp": 2101,
+          "model_fp": 0,
+          "model_fn": 594,
+          "model_source": 561,
+          "observed_outputs": 1320,
+          "inferred_outputs": 781,
+          "queries": 884,
+          "baseline_query_ns": 152226000,
+          "model_query_ns": 163975000
+        },
+        {
+          "split": "valA",
+          "seed": 20261126,
+          "condition": "noisy4",
+          "baseline_tp": 5664,
+          "baseline_fp": 0,
+          "baseline_fn": 2631,
+          "baseline_source": 114,
+          "model_tp": 7114,
+          "model_fp": 0,
+          "model_fn": 1181,
+          "model_source": 561,
+          "observed_outputs": 5664,
+          "inferred_outputs": 1450,
+          "queries": 884,
+          "baseline_query_ns": 155170000,
+          "model_query_ns": 189413000
+        },
+        {
+          "split": "valB",
+          "seed": 20261126,
+          "condition": "clean2",
+          "baseline_tp": 293,
+          "baseline_fp": 0,
+          "baseline_fn": 1088,
+          "baseline_source": 66,
+          "model_tp": 886,
+          "model_fp": 0,
+          "model_fn": 495,
+          "model_source": 512,
+          "observed_outputs": 293,
+          "inferred_outputs": 593,
+          "queries": 900,
+          "baseline_query_ns": 171409000,
+          "model_query_ns": 188898000
+        },
+        {
+          "split": "valB",
+          "seed": 20261126,
+          "condition": "clean4",
+          "baseline_tp": 1200,
+          "baseline_fp": 0,
+          "baseline_fn": 1543,
+          "baseline_source": 66,
+          "model_tp": 2027,
+          "model_fp": 0,
+          "model_fn": 716,
+          "model_source": 512,
+          "observed_outputs": 1200,
+          "inferred_outputs": 827,
+          "queries": 900,
+          "baseline_query_ns": 164861000,
+          "model_query_ns": 163134000
+        },
+        {
+          "split": "valB",
+          "seed": 20261126,
+          "condition": "noisy4",
+          "baseline_tp": 5113,
+          "baseline_fp": 0,
+          "baseline_fn": 2722,
+          "baseline_source": 66,
+          "model_tp": 6614,
+          "model_fp": 0,
+          "model_fn": 1221,
+          "model_source": 512,
+          "observed_outputs": 5113,
+          "inferred_outputs": 1501,
+          "queries": 900,
+          "baseline_query_ns": 171361000,
+          "model_query_ns": 196556000
+        }
+      ],
+      "examples": [
+        "EXAMPLE split=valB scene=0 cue=[0, -1, -1, 1, -1, 1, 6, -1, 1] source=[0, 7, 0, 1, 0, 1, 6, 0, 0] gold_answers=4 observed_answers=2 model_answers=3 source_recovered=1"
+      ]
+    }
+  ]
+}

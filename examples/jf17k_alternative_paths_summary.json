@@ -1,0 +1,39 @@
+{
+  "degree_first_5001_validation": {
+    "0": {
+      "queries": 1978,
+      "cr2": 0.40754100096468654,
+      "dcneg2": 0.3235504500553112,
+      "dcneg1": 0.391048625741675,
+      "dczero": 0.39419907842276697,
+      "dcpos2": 0.39841746305822856
+    },
+    "1": {
+      "queries": 1978,
+      "cr2": 0.3561631408067936,
+      "dcneg2": 0.2852884568926905,
+      "dcneg1": 0.3551268462807365,
+      "dczero": 0.3494733934241417,
+      "dcpos2": 0.344418825328903
+    }
+  },
+  "typed_first_256_binary_validation": {
+    "strict": {
+      "queries": 256,
+      "raw_two_hop_target_coverage": 4,
+      "path_target_coverage": 3,
+      "path_mrr": 0.0117878353859524,
+      "direct1_mrr": 0.17193932125225053,
+      "direct4_mrr": 0.17193932125225053
+    },
+    "permissive": {
+      "queries": 256,
+      "raw_two_hop_target_coverage": 4,
+      "path_target_coverage": 3,
+      "path_mrr": 0.011787832741821722,
+      "direct1_mrr": 0.15687237103400045,
+      "direct4_mrr": 0.15538865634682103
+    }
+  },
+  "audit": "All original 15 mode ranks match the earlier cross-relation log on the same first 5001 queries."
+}

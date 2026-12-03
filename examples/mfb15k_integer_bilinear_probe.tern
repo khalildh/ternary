@@ -1,0 +1,174 @@
+# Integer-only shared entity codes with learned diagonal role-pair bilinear weights.
+# Pilot uses training masks and ambiguity-aware negatives; evaluation is a seeded validation probe.
+# TERN_COMPILER=python uv run python -m tern.compiler examples/mfb15k_integer_bilinear_probe.tern \
+#   --run -- DATA_DIR VALUE_COUNT ROLE_COUNT TRAIN_LIMIT WIDTH SEED MARGIN EMB_LIMIT W_LIMIT
+
+type Query = { role: int, positive: int, negative: int, cues: list[int] }
+type Probe = { role: int, value: int, cues: list[int], filtered: list[int] }
+
+fn modpos(a: int, b: int) -> int {
+    let r = a % b
+    if r < 0 { return r+b }
+    return r
+}
+fn sign(x: int) -> int {
+    if x > 0 { return 1 }
+    if x < 0 { return -1 }
+    return 0
+}
+fn clamp(x: int, limit: int) -> int { return max(-limit, min(limit, x)) }
+fn read_train(path: str, values: int) -> list[Query] {
+    let lines = split(trim(read_file(path)), "\n")
+    let n = parse_int(lines[0]); assert(len(lines) == n+1, "training count")
+    let out: list[Query] = []
+    for i in 0..n {
+        let parts = split(lines[i+1], " ")
+        let m = parse_int(parts[3]); assert(len(parts) == 4+2*m, "training row")
+        let cues: list[int] = []
+        for j in 0..m {
+            push(cues, parse_int(parts[4+2*j])*values+parse_int(parts[5+2*j]))
+        }
+        push(out, Query { role: parse_int(parts[0]), positive: parse_int(parts[1]),
+                          negative: parse_int(parts[2]), cues: cues })
+    }
+    return out
+}
+fn read_probe(data: str, values: int) -> list[Probe] {
+    let facts = split(trim(read_file(data+"/valid.probe.facts.txt")), "\n")
+    let filters = split(trim(read_file(data+"/valid.probe.filter.txt")), "\n")
+    let n = parse_int(facts[0])
+    assert(len(facts) == n+1 & len(filters) == n+1 & parse_int(filters[0]) == n,
+           "probe count")
+    let out: list[Probe] = []
+    for i in 0..n {
+        let row = split(facts[i+1], " ")
+        let m = parse_int(row[2]); assert(len(row) == 3+2*m, "probe row")
+        let cues: list[int] = []
+        for j in 0..m { push(cues, parse_int(row[3+2*j])*values+parse_int(row[4+2*j])) }
+        let other = split(filters[i+1], " ")
+        let k = parse_int(other[0]); assert(len(other) == k+1, "probe filter")
+        let filtered: list[int] = []
+        for j in 0..k { push(filtered, parse_int(other[j+1])) }
+        push(out, Probe { role: parse_int(row[0]), value: parse_int(row[1]),
+                          cues: cues, filtered: filtered })
+    }
+    return out
+}
+fn context(role: int, cues: list[int], emb: list[list[int]],
+           weights: map[int, list[int]], values: int, roles: int,
+           ones: list[int]) -> list[int] {
+    let width = len(ones)
+    let out: list[int] = []
+    for _ in 0..width { push(out, 0) }
+    for cue in cues {
+        let cue_role = cue/values
+        let cue_value = modpos(cue, values)
+        let w = map_get_or(weights, role*roles+cue_role, ones)
+        let e = emb[cue_value]
+        for d in 0..width { out[d] = out[d]+w[d]*e[d] }
+    }
+    return out
+}
+fn score(e: list[int], c: list[int]) -> int {
+    let total = 0
+    for d in 0..len(c) { total = total+e[d]*c[d] }
+    return total
+}
+fn probe_rank(p: Probe, emb: list[list[int]], weights: map[int, list[int]],
+              values: int, roles: int, ones: list[int]) -> list[int] {
+    let c = context(p.role, p.cues, emb, weights, values, roles, ones)
+    let own = score(emb[p.value], c)
+    let excluded: set[int] = set_new()
+    for value in p.filtered { set_add(excluded, value) }
+    let greater = 0; let tied = 0; let raw_greater = 0; let raw_tied = 0
+    for candidate in 0..values {
+        if candidate != p.value {
+            let candidate_score = score(emb[candidate], c)
+            if candidate_score > own {
+                raw_greater = raw_greater+1
+                if -set_has(excluded, candidate) { greater = greater+1 }
+            }
+            if candidate_score == own {
+                raw_tied = raw_tied+1
+                if -set_has(excluded, candidate) { tied = tied+1 }
+            }
+        }
+    }
+    return [2+2*greater+tied, 2+2*raw_greater+raw_tied]
+}
+
+let argv = args(); assert(len(argv) == 9, "pass DATA VALUES ROLES LIMIT WIDTH SEED MARGIN EMB_LIMIT W_LIMIT")
+let data = argv[0]; let values = parse_int(argv[1]); let roles = parse_int(argv[2])
+let limit = parse_int(argv[3]); let width = parse_int(argv[4])
+let seed = parse_int(argv[5]); let margin = parse_int(argv[6])
+let emb_limit = parse_int(argv[7]); let weight_limit = parse_int(argv[8])
+assert(values > 0 & roles > 0 & limit > 0 & width > 0 & width <= 64,
+       "positive dimensions")
+assert(emb_limit >= 1 & weight_limit >= 1, "positive clips")
+let training = read_train(data+"/contrastive.train.txt", values)
+let probe = read_probe(data, values)
+let ones: list[int] = []
+for _ in 0..width { push(ones, 1) }
+let emb: list[list[int]] = []
+for value in 0..values {
+    let row: list[int] = []
+    for d in 0..width {
+        let x = modpos((value+1)*1103515245+(d+1)*12345+seed*69069,
+                       4294967291)
+        x = bit_xor(x, bit_shl(x, 13))
+        x = bit_xor(x, bit_shr(x, 17))
+        x = bit_xor(x, bit_shl(x, 5))
+        push(row, modpos(x, 3)-1)
+    }
+    push(emb, row)
+}
+let weights: map[int, list[int]] = map_new()
+let updates = 0
+let seen = min(limit, len(training))
+let start_train = clock_ns()
+for index in 0..seen {
+    let q = training[index]
+    let c = context(q.role, q.cues, emb, weights, values, roles, ones)
+    let positive = emb[q.positive]
+    let negative = emb[q.negative]
+    let gap = score(positive, c)-score(negative, c)
+    if gap <= margin {
+        let old_positive: list[int] = []
+        let old_negative: list[int] = []
+        for d in 0..width {
+            push(old_positive, positive[d]); push(old_negative, negative[d])
+        }
+        for d in 0..width {
+            positive[d] = clamp(old_positive[d]+sign(c[d]), emb_limit)
+            negative[d] = clamp(old_negative[d]-sign(c[d]), emb_limit)
+        }
+        emb[q.positive] = positive; emb[q.negative] = negative
+        for cue in q.cues {
+            let cue_role = cue/values
+            let cue_value = modpos(cue, values)
+            let key = q.role*roles+cue_role
+            let w = map_get_or(weights, key, ones)
+            let cue_e = emb[cue_value]
+            let changed: list[int] = []
+            for d in 0..width {
+                push(changed, clamp(w[d]+sign(cue_e[d]*(old_positive[d]-old_negative[d])), weight_limit))
+            }
+            map_set(weights, key, changed)
+        }
+        updates = updates+1
+    }
+}
+print(format("TRAIN seen={} updates={} values={} roles={} width={} seed={} margin={} emb_limit={} weight_limit={} weights={} elapsed_ns={}",
+             seen, updates, values, roles, width, seed, margin, emb_limit, weight_limit,
+             len(map_keys(weights)),
+             clock_ns()-start_train))
+let start_eval = clock_ns(); let rr_filtered = 0; let rr_raw = 0
+for index in 0..len(probe) {
+    let ranks = probe_rank(probe[index], emb, weights, values, roles, ones)
+    rr_filtered = rr_filtered+2000000/ranks[0]
+    rr_raw = rr_raw+2000000/ranks[1]
+    print(format("PROBE index={} role={} filtered={} raw={}",
+                 index, probe[index].role, ranks[0], ranks[1]))
+}
+print(format("SUMMARY queries={} filtered_sum={} raw_sum={} elapsed_ns={}",
+             len(probe), rr_filtered, rr_raw, clock_ns()-start_eval))

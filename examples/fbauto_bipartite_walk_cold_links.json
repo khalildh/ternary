@@ -1,0 +1,26 @@
+{
+  "subject_seen_link": {
+    "queries": 1360,
+    "six_mrr": 0.9709062369291609,
+    "walk_mrr": 0.9711513349683765,
+    "pair_mrr": 0.975485485295174
+  },
+  "subject_unseen_link": {
+    "queries": 820,
+    "six_mrr": 0.05264660174627514,
+    "walk_mrr": 0.43420960760431326,
+    "pair_mrr": 0.05264660174627514
+  },
+  "object_seen_link": {
+    "queries": 1360,
+    "six_mrr": 0.9741345758203469,
+    "walk_mrr": 0.9741345758203469,
+    "pair_mrr": 0.978111193377444
+  },
+  "object_unseen_link": {
+    "queries": 820,
+    "six_mrr": 0.2498941334231508,
+    "walk_mrr": 0.6161643856902291,
+    "pair_mrr": 0.2543778285897727
+  }
+}

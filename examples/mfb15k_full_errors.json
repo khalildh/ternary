@@ -1,0 +1,1785 @@
+{
+  "dataset": "M-FB15K",
+  "source_commit": "2fecf70ecc312ded4cc3f2539e34b41436a2a5a0",
+  "all": {
+    "queries": 111668,
+    "filtered_mrr": 0.5891115961522811,
+    "filtered_f0_mrr": 0.5369933417044233,
+    "raw_mrr": 0.19521072470394246,
+    "raw_f0_mrr": 0.19064238635404182,
+    "mean_filtered_alternatives": 127.26100583873625
+  },
+  "target_role_value_support": {
+    "seen": {
+      "queries": 111027,
+      "filtered_mrr": 0.592507768332741,
+      "filtered_f0_mrr": 0.54009250756272,
+      "raw_mrr": 0.19633330180415665,
+      "raw_f0_mrr": 0.19174198876612322,
+      "mean_filtered_alternatives": 126.62030857359021
+    },
+    "unseen": {
+      "queries": 641,
+      "filtered_mrr": 0.0008638447013349617,
+      "filtered_f0_mrr": 0.00018977267289128048,
+      "raw_mrr": 0.0007702134628625671,
+      "raw_f0_mrr": 0.00018129898086205245,
+      "mean_filtered_alternatives": 238.2355694227769
+    }
+  },
+  "by_relation": {
+    "american_football*football_game": {
+      "arity": 3,
+      "queries": 120,
+      "filtered_mrr": 0.4037153860862475,
+      "filtered_f0_mrr": 0.37937508974989625,
+      "raw_mrr": 0.265257214991012,
+      "raw_f0_mrr": 0.2580050653289297,
+      "mean_filtered_alternatives": 4.991666666666666
+    },
+    "american_football*player_game_statistics": {
+      "arity": 2,
+      "queries": 10,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 0.2681818181818182,
+      "raw_f0_mrr": 0.2681818181818182,
+      "mean_filtered_alternatives": 16.0
+    },
+    "american_football*player_passing_statistics": {
+      "arity": 2,
+      "queries": 6,
+      "filtered_mrr": 0.8333657461428756,
+      "filtered_f0_mrr": 0.8333657461428756,
+      "raw_mrr": 0.2891094313768105,
+      "raw_f0_mrr": 0.2891094313768105,
+      "mean_filtered_alternatives": 16.0
+    },
+    "american_football*player_receiving_statistics": {
+      "arity": 2,
+      "queries": 18,
+      "filtered_mrr": 0.8333657461428757,
+      "filtered_f0_mrr": 0.8333657461428757,
+      "raw_mrr": 0.2896103336317271,
+      "raw_f0_mrr": 0.2896103336317271,
+      "mean_filtered_alternatives": 16.0
+    },
+    "american_football*player_rushing_statistics": {
+      "arity": 2,
+      "queries": 8,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 0.2680555555555555,
+      "raw_f0_mrr": 0.2680555555555555,
+      "mean_filtered_alternatives": 16.0
+    },
+    "base*lookalikes": {
+      "arity": 2,
+      "queries": 2,
+      "filtered_mrr": 0.00019206582778679627,
+      "filtered_f0_mrr": 0.0001938548027527382,
+      "raw_mrr": 0.00019206582778679627,
+      "raw_f0_mrr": 0.0001938548027527382,
+      "mean_filtered_alternatives": 0.0
+    },
+    "baseball*lifetime_batting_statistics": {
+      "arity": 2,
+      "queries": 10,
+      "filtered_mrr": 0.36612062352629426,
+      "filtered_f0_mrr": 0.3509884807110829,
+      "raw_mrr": 0.14840339882244832,
+      "raw_f0_mrr": 0.12699937196147024,
+      "mean_filtered_alternatives": 2.6
+    },
+    "biology*animal_breed": {
+      "arity": 2,
+      "queries": 28,
+      "filtered_mrr": 0.5359306689424878,
+      "filtered_f0_mrr": 0.5359306689424878,
+      "raw_mrr": 0.2643260866267107,
+      "raw_f0_mrr": 0.2643260866267107,
+      "mean_filtered_alternatives": 29.142857142857142
+    },
+    "biology*organism": {
+      "arity": 2,
+      "queries": 6,
+      "filtered_mrr": 0.5010905125408942,
+      "filtered_f0_mrr": 0.8333333333333334,
+      "raw_mrr": 0.25107411385606876,
+      "raw_f0_mrr": 0.3088235294117647,
+      "mean_filtered_alternatives": 4.5
+    },
+    "broadcast*content": {
+      "arity": 2,
+      "queries": 1024,
+      "filtered_mrr": 0.3074527611522303,
+      "filtered_f0_mrr": 0.11877211083442459,
+      "raw_mrr": 0.048261644968331185,
+      "raw_f0_mrr": 0.035881427819619865,
+      "mean_filtered_alternatives": 141.5673828125
+    },
+    "comic_books*comic_book_character": {
+      "arity": 2,
+      "queries": 4,
+      "filtered_mrr": 0.5147537647537648,
+      "filtered_f0_mrr": 0.583916083916084,
+      "raw_mrr": 0.2606837606837607,
+      "raw_f0_mrr": 0.27667140825035563,
+      "mean_filtered_alternatives": 7.5
+    },
+    "common*notable_for": {
+      "arity": 2,
+      "queries": 190,
+      "filtered_mrr": 0.00017605633802816886,
+      "filtered_f0_mrr": 0.00017605633802816886,
+      "raw_mrr": 0.00017605633802816886,
+      "raw_f0_mrr": 0.00017605633802816886,
+      "mean_filtered_alternatives": 0.0
+    },
+    "common*phone_number": {
+      "arity": 2,
+      "queries": 70,
+      "filtered_mrr": 0.5306520993541964,
+      "filtered_f0_mrr": 0.49369782720774874,
+      "raw_mrr": 0.3735502162643079,
+      "raw_f0_mrr": 0.3702562923931636,
+      "mean_filtered_alternatives": 116.62857142857143
+    },
+    "computer*programming_language": {
+      "arity": 2,
+      "queries": 6,
+      "filtered_mrr": 0.5,
+      "filtered_f0_mrr": 0.9166666666666666,
+      "raw_mrr": 0.1348085928545699,
+      "raw_f0_mrr": 0.1561331842678592,
+      "mean_filtered_alternatives": 6.5
+    },
+    "cricket*cricket_tournament_event": {
+      "arity": 2,
+      "queries": 4,
+      "filtered_mrr": 0.7513812154696132,
+      "filtered_f0_mrr": 0.7916666666666666,
+      "raw_mrr": 0.16246246246246246,
+      "raw_f0_mrr": 0.19823232323232323,
+      "mean_filtered_alternatives": 4.5
+    },
+    "cvg*musical_game_song_relationship": {
+      "arity": 2,
+      "queries": 2,
+      "filtered_mrr": 0.35,
+      "filtered_f0_mrr": 0.5833333333333333,
+      "raw_mrr": 0.1984126984126984,
+      "raw_f0_mrr": 0.25,
+      "mean_filtered_alternatives": 3.0
+    },
+    "education*department": {
+      "arity": 2,
+      "queries": 30,
+      "filtered_mrr": 0.4825349674786861,
+      "filtered_f0_mrr": 0.3786493556322899,
+      "raw_mrr": 0.10777844429857097,
+      "raw_f0_mrr": 0.09835381288344637,
+      "mean_filtered_alternatives": 8.633333333333333
+    },
+    "education*dissertation": {
+      "arity": 2,
+      "queries": 8,
+      "filtered_mrr": 0.3769353509588743,
+      "filtered_f0_mrr": 0.5000971156647567,
+      "raw_mrr": 0.37693493774068954,
+      "raw_f0_mrr": 0.5000967024465719,
+      "mean_filtered_alternatives": 12.0
+    },
+    "education*educational_institution": {
+      "arity": 2,
+      "queries": 76,
+      "filtered_mrr": 0.831923558897243,
+      "filtered_f0_mrr": 0.8050751879699248,
+      "raw_mrr": 0.055753970949558085,
+      "raw_f0_mrr": 0.054927354654581,
+      "mean_filtered_alternatives": 18.93421052631579
+    },
+    "education*fraternity_sorority": {
+      "arity": 3,
+      "queries": 96,
+      "filtered_mrr": 0.6392950149351014,
+      "filtered_f0_mrr": 0.46134311033082026,
+      "raw_mrr": 0.5261886189476329,
+      "raw_f0_mrr": 0.4005821325929681,
+      "mean_filtered_alternatives": 7.135416666666667
+    },
+    "film*content_rating": {
+      "arity": 2,
+      "queries": 294,
+      "filtered_mrr": 0.4686111286362888,
+      "filtered_f0_mrr": 0.46210916707141064,
+      "raw_mrr": 0.379077069555242,
+      "raw_f0_mrr": 0.37804682992140937,
+      "mean_filtered_alternatives": 539.9047619047619
+    },
+    "film*film": {
+      "arity": 3,
+      "queries": 7224,
+      "filtered_mrr": 0.5694600425834149,
+      "filtered_f0_mrr": 0.5502069897078457,
+      "raw_mrr": 0.22459158564418516,
+      "raw_f0_mrr": 0.21582414693306431,
+      "mean_filtered_alternatives": 24.939784053156146
+    },
+    "film*producer": {
+      "arity": 2,
+      "queries": 1040,
+      "filtered_mrr": 0.6358025497127274,
+      "filtered_f0_mrr": 0.043897654990225715,
+      "raw_mrr": 0.08565415718659977,
+      "raw_f0_mrr": 0.01284988407856685,
+      "mean_filtered_alternatives": 14.209615384615384
+    },
+    "food*cheese": {
+      "arity": 2,
+      "queries": 10,
+      "filtered_mrr": 0.5567055771725032,
+      "filtered_f0_mrr": 0.5567055771725032,
+      "raw_mrr": 0.34277836217151003,
+      "raw_f0_mrr": 0.34277836217151003,
+      "mean_filtered_alternatives": 15.6
+    },
+    "food*dietary_restriction": {
+      "arity": 2,
+      "queries": 18,
+      "filtered_mrr": 0.8148256064922731,
+      "filtered_f0_mrr": 0.8092700509367176,
+      "raw_mrr": 0.12646768184692447,
+      "raw_f0_mrr": 0.12526986446909225,
+      "mean_filtered_alternatives": 10.944444444444445
+    },
+    "government*government_position_held": {
+      "arity": 2,
+      "queries": 244,
+      "filtered_mrr": 0.32749329388766146,
+      "filtered_f0_mrr": 0.17991276712033827,
+      "raw_mrr": 0.14848933085760307,
+      "raw_f0_mrr": 0.13111698573441802,
+      "mean_filtered_alternatives": 100.72950819672131
+    },
+    "government*governmental_jurisdiction": {
+      "arity": 3,
+      "queries": 51,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 0.988235294117647,
+      "raw_mrr": 0.36577202753673344,
+      "raw_f0_mrr": 0.3429844665138782,
+      "mean_filtered_alternatives": 6.0588235294117645
+    },
+    "influence*influence_node": {
+      "arity": 2,
+      "queries": 1864,
+      "filtered_mrr": 0.234477842993539,
+      "filtered_f0_mrr": 0.08464069087638608,
+      "raw_mrr": 0.028234440553780365,
+      "raw_f0_mrr": 0.012638891911109437,
+      "mean_filtered_alternatives": 56.63841201716738
+    },
+    "kp_lw*philosopher": {
+      "arity": 3,
+      "queries": 63,
+      "filtered_mrr": 0.783068783068783,
+      "filtered_f0_mrr": 0.7217010780920554,
+      "raw_mrr": 0.4234531380441666,
+      "raw_f0_mrr": 0.4261437040649143,
+      "mean_filtered_alternatives": 5.9523809523809526
+    },
+    "language*human_language": {
+      "arity": 2,
+      "queries": 38,
+      "filtered_mrr": 0.20126553822292048,
+      "filtered_f0_mrr": 0.20143360762265416,
+      "raw_mrr": 0.19231766522428895,
+      "raw_f0_mrr": 0.19239481442292639,
+      "mean_filtered_alternatives": 20.13157894736842
+    },
+    "location*administrative_division_capital_relationship": {
+      "arity": 2,
+      "queries": 60,
+      "filtered_mrr": 0.0043070978935479684,
+      "filtered_f0_mrr": 0.000812746158946509,
+      "raw_mrr": 0.0038406430024673145,
+      "raw_f0_mrr": 0.0008127420236506982,
+      "mean_filtered_alternatives": 0.13333333333333333
+    },
+    "location*fr_region": {
+      "arity": 2,
+      "queries": 4,
+      "filtered_mrr": 0.05312715533054516,
+      "filtered_f0_mrr": 0.08343018563357545,
+      "raw_mrr": 0.053127136573442375,
+      "raw_f0_mrr": 0.08343016687647267,
+      "mean_filtered_alternatives": 0.5
+    },
+    "location*imports_and_exports": {
+      "arity": 2,
+      "queries": 22,
+      "filtered_mrr": 0.31195092203961344,
+      "filtered_f0_mrr": 0.23825935589370587,
+      "raw_mrr": 0.12227481989750179,
+      "raw_f0_mrr": 0.10107534705188705,
+      "mean_filtered_alternatives": 6.590909090909091
+    },
+    "location*in_state": {
+      "arity": 3,
+      "queries": 6,
+      "filtered_mrr": 0.00019323271387465383,
+      "filtered_f0_mrr": 0.00019372336303758234,
+      "raw_mrr": 0.00019323271387465383,
+      "raw_f0_mrr": 0.00019372336303758234,
+      "mean_filtered_alternatives": 0.0
+    },
+    "location*us_county": {
+      "arity": 2,
+      "queries": 72,
+      "filtered_mrr": 0.018789960700830936,
+      "filtered_f0_mrr": 0.018585060759079442,
+      "raw_mrr": 0.018787359501653743,
+      "raw_f0_mrr": 0.018585035106513745,
+      "mean_filtered_alternatives": 0.7916666666666666
+    },
+    "medicine*drug_formulation": {
+      "arity": 3,
+      "queries": 324,
+      "filtered_mrr": 0.6990417609836101,
+      "filtered_f0_mrr": 0.6727517609731768,
+      "raw_mrr": 0.31490049778199874,
+      "raw_f0_mrr": 0.2988516409219999,
+      "mean_filtered_alternatives": 13.08641975308642
+    },
+    "medicine*drug_pregnancy_category": {
+      "arity": 2,
+      "queries": 6,
+      "filtered_mrr": 0.5000971062342203,
+      "filtered_f0_mrr": 0.5000971062342203,
+      "raw_mrr": 0.5000968429207825,
+      "raw_f0_mrr": 0.5000968429207825,
+      "mean_filtered_alternatives": 8.5
+    },
+    "medicine*medical_trial": {
+      "arity": 4,
+      "queries": 8,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 0.6467391304347827,
+      "raw_f0_mrr": 0.6467391304347827,
+      "mean_filtered_alternatives": 3.25
+    },
+    "military*military_unit": {
+      "arity": 2,
+      "queries": 8,
+      "filtered_mrr": 0.06726122344085356,
+      "filtered_f0_mrr": 0.5625729784956699,
+      "raw_mrr": 0.008133030860917415,
+      "raw_f0_mrr": 0.44095081415199244,
+      "mean_filtered_alternatives": 20.125
+    },
+    "music*artist": {
+      "arity": 3,
+      "queries": 22200,
+      "filtered_mrr": 0.2989484589888963,
+      "filtered_f0_mrr": 0.26001777105914886,
+      "raw_mrr": 0.17400310129397342,
+      "raw_f0_mrr": 0.16261366714682685,
+      "mean_filtered_alternatives": 17.049414414414414
+    },
+    "music*genre": {
+      "arity": 3,
+      "queries": 55302,
+      "filtered_mrr": 0.7118054743843212,
+      "filtered_f0_mrr": 0.6644022803582436,
+      "raw_mrr": 0.18475631669238465,
+      "raw_f0_mrr": 0.18658623567257682,
+      "mean_filtered_alternatives": 104.01452027051462
+    },
+    "music*instrument": {
+      "arity": 3,
+      "queries": 1527,
+      "filtered_mrr": 0.968338625887922,
+      "filtered_f0_mrr": 0.9561142207362082,
+      "raw_mrr": 0.32549266201569566,
+      "raw_f0_mrr": 0.3104631924675612,
+      "mean_filtered_alternatives": 115.0641781270465
+    },
+    "olympics*olympic_athlete_affiliation": {
+      "arity": 3,
+      "queries": 1104,
+      "filtered_mrr": 0.5331862250809236,
+      "filtered_f0_mrr": 0.4720021976116893,
+      "raw_mrr": 0.33590953171780297,
+      "raw_f0_mrr": 0.30768457276049477,
+      "mean_filtered_alternatives": 18.891304347826086
+    },
+    "olympics*olympic_city_bid": {
+      "arity": 2,
+      "queries": 8,
+      "filtered_mrr": 0.18509266966881469,
+      "filtered_f0_mrr": 0.17566785857966272,
+      "raw_mrr": 0.10175471659778998,
+      "raw_f0_mrr": 0.10275115444912591,
+      "mean_filtered_alternatives": 1.875
+    },
+    "olympics*olympic_demonstration_medal_honor": {
+      "arity": 3,
+      "queries": 3,
+      "filtered_mrr": 0.007729133348979123,
+      "filtered_f0_mrr": 0.3334625698685018,
+      "raw_mrr": 0.007729133348979123,
+      "raw_f0_mrr": 0.3334625698685018,
+      "mean_filtered_alternatives": 0.0
+    },
+    "olympics*olympic_event": {
+      "arity": 2,
+      "queries": 112,
+      "filtered_mrr": 0.7917368502424896,
+      "filtered_f0_mrr": 0.47018312012209595,
+      "raw_mrr": 0.05906658775429529,
+      "raw_f0_mrr": 0.04452020449832996,
+      "mean_filtered_alternatives": 20.544642857142858
+    },
+    "olympics*olympic_games": {
+      "arity": 3,
+      "queries": 2115,
+      "filtered_mrr": 0.9762867200935371,
+      "filtered_f0_mrr": 0.9762867200935371,
+      "raw_mrr": 0.28842320078551065,
+      "raw_f0_mrr": 0.28842320078551065,
+      "mean_filtered_alternatives": 30.52340425531915
+    },
+    "olympics*olympic_medal_honor": {
+      "arity": 3,
+      "queries": 729,
+      "filtered_mrr": 0.6578653833895601,
+      "filtered_f0_mrr": 0.6440173984920958,
+      "raw_mrr": 0.24668127781026283,
+      "raw_f0_mrr": 0.25486638492923724,
+      "mean_filtered_alternatives": 16.643347050754457
+    },
+    "people*cause_of_death": {
+      "arity": 2,
+      "queries": 278,
+      "filtered_mrr": 0.9637586069604608,
+      "filtered_f0_mrr": 0.5095733321447493,
+      "raw_mrr": 0.06634672754097004,
+      "raw_f0_mrr": 0.03640876175222889,
+      "mean_filtered_alternatives": 35.18705035971223
+    },
+    "people*ethnicity": {
+      "arity": 3,
+      "queries": 1992,
+      "filtered_mrr": 0.9868311233887315,
+      "filtered_f0_mrr": 0.9661256323631487,
+      "raw_mrr": 0.313149211114515,
+      "raw_f0_mrr": 0.30532174285769315,
+      "mean_filtered_alternatives": 87.18473895582329
+    },
+    "people*profession": {
+      "arity": 2,
+      "queries": 7124,
+      "filtered_mrr": 0.1359159124664924,
+      "filtered_f0_mrr": 0.04027030131931261,
+      "raw_mrr": 0.02284250023310833,
+      "raw_f0_mrr": 0.0177453761690274,
+      "mean_filtered_alternatives": 880.4371139809097
+    },
+    "soccer*football_player_loan": {
+      "arity": 2,
+      "queries": 4,
+      "filtered_mrr": 0.3137739597753287,
+      "filtered_f0_mrr": 0.3125967679830758,
+      "raw_mrr": 0.3137547051442911,
+      "raw_f0_mrr": 0.3125966557123526,
+      "mean_filtered_alternatives": 3.0
+    },
+    "soccer*football_player_transfer": {
+      "arity": 2,
+      "queries": 4,
+      "filtered_mrr": 0.25074291284304856,
+      "filtered_f0_mrr": 0.2501453723185952,
+      "raw_mrr": 0.2507428940568475,
+      "raw_f0_mrr": 0.25014535353239414,
+      "mean_filtered_alternatives": 0.5
+    },
+    "sports*competitor_competition_relationship": {
+      "arity": 2,
+      "queries": 26,
+      "filtered_mrr": 0.5396064708325977,
+      "filtered_f0_mrr": 0.5396064708325977,
+      "raw_mrr": 0.20488786230414305,
+      "raw_f0_mrr": 0.20488786230414305,
+      "mean_filtered_alternatives": 20.192307692307693
+    },
+    "sports*competitor_country_relationship": {
+      "arity": 2,
+      "queries": 12,
+      "filtered_mrr": 0.15255606828333154,
+      "filtered_f0_mrr": 0.24266485585378847,
+      "raw_mrr": 0.053818728420664125,
+      "raw_f0_mrr": 0.07719643534557233,
+      "mean_filtered_alternatives": 2.8333333333333335
+    },
+    "sports*sport": {
+      "arity": 5,
+      "queries": 4490,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 0.5553290330715881,
+      "raw_f0_mrr": 0.5553290330715881,
+      "mean_filtered_alternatives": 150.6
+    },
+    "sports*sports_league_draft_pick": {
+      "arity": 2,
+      "queries": 130,
+      "filtered_mrr": 0.13380634442525774,
+      "filtered_f0_mrr": 0.12507662539754236,
+      "raw_mrr": 0.06331905440225283,
+      "raw_f0_mrr": 0.0601878574321808,
+      "mean_filtered_alternatives": 17.76923076923077
+    },
+    "theater*play": {
+      "arity": 2,
+      "queries": 28,
+      "filtered_mrr": 0.6931900427355508,
+      "filtered_f0_mrr": 0.6973618926349309,
+      "raw_mrr": 0.13983324432576572,
+      "raw_f0_mrr": 0.1421054892709494,
+      "mean_filtered_alternatives": 14.035714285714286
+    },
+    "time*calendar": {
+      "arity": 2,
+      "queries": 28,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 0.09257448038503939,
+      "raw_f0_mrr": 0.09257448038503939,
+      "mean_filtered_alternatives": 11.0
+    },
+    "travel*transportation": {
+      "arity": 2,
+      "queries": 24,
+      "filtered_mrr": 0.6283149933456681,
+      "filtered_f0_mrr": 0.6032244893077956,
+      "raw_mrr": 0.18483277956738906,
+      "raw_f0_mrr": 0.18472127323536558,
+      "mean_filtered_alternatives": 31.416666666666668
+    },
+    "travel*travel_destination_monthly_climate": {
+      "arity": 2,
+      "queries": 82,
+      "filtered_mrr": 0.9430894308943089,
+      "filtered_f0_mrr": 0.9430894308943089,
+      "raw_mrr": 0.05630002139582282,
+      "raw_f0_mrr": 0.05630002139582282,
+      "mean_filtered_alternatives": 31.914634146341463
+    },
+    "tv*tv_program": {
+      "arity": 3,
+      "queries": 1269,
+      "filtered_mrr": 0.6281487452054035,
+      "filtered_f0_mrr": 0.5841097105576908,
+      "raw_mrr": 0.3487050806029559,
+      "raw_f0_mrr": 0.31023172566285073,
+      "mean_filtered_alternatives": 13.943262411347519
+    },
+    "wine*wine": {
+      "arity": 3,
+      "queries": 3,
+      "filtered_mrr": 0.6667090135298227,
+      "filtered_f0_mrr": 0.6667313978703434,
+      "raw_mrr": 0.6667089303072568,
+      "raw_f0_mrr": 0.6667312098622004,
+      "mean_filtered_alternatives": 6.0
+    }
+  },
+  "by_role": {
+    "american_football*football_game:0": {
+      "queries": 40,
+      "filtered_mrr": 0.20223793354760783,
+      "filtered_f0_mrr": 0.1542837779051014,
+      "raw_mrr": 0.0851090123593672,
+      "raw_f0_mrr": 0.07421575694605742,
+      "mean_filtered_alternatives": 7.325
+    },
+    "american_football*football_game:1": {
+      "queries": 40,
+      "filtered_mrr": 0.2005748913778012,
+      "filtered_f0_mrr": 0.17967482467792056,
+      "raw_mrr": 0.09399596594700209,
+      "raw_f0_mrr": 0.08729943904073136,
+      "mean_filtered_alternatives": 7.175
+    },
+    "american_football*football_game:2": {
+      "queries": 40,
+      "filtered_mrr": 0.8083333333333333,
+      "filtered_f0_mrr": 0.8041666666666668,
+      "raw_mrr": 0.6166666666666668,
+      "raw_f0_mrr": 0.6125,
+      "mean_filtered_alternatives": 0.475
+    },
+    "american_football*player_game_statistics:0": {
+      "queries": 5,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 0.5,
+      "raw_f0_mrr": 0.5,
+      "mean_filtered_alternatives": 1.0
+    },
+    "american_football*player_game_statistics:1": {
+      "queries": 5,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 0.03636363636363636,
+      "raw_f0_mrr": 0.03636363636363636,
+      "mean_filtered_alternatives": 31.0
+    },
+    "american_football*player_passing_statistics:0": {
+      "queries": 3,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 0.5555555555555555,
+      "raw_f0_mrr": 0.5555555555555555,
+      "mean_filtered_alternatives": 1.0
+    },
+    "american_football*player_passing_statistics:1": {
+      "queries": 3,
+      "filtered_mrr": 0.6667314922857513,
+      "filtered_f0_mrr": 0.6667314922857513,
+      "raw_mrr": 0.022663307198065575,
+      "raw_f0_mrr": 0.022663307198065575,
+      "mean_filtered_alternatives": 31.0
+    },
+    "american_football*player_receiving_statistics:0": {
+      "queries": 9,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 0.5555555555555556,
+      "raw_f0_mrr": 0.5555555555555556,
+      "mean_filtered_alternatives": 1.0
+    },
+    "american_football*player_receiving_statistics:1": {
+      "queries": 9,
+      "filtered_mrr": 0.6667314922857512,
+      "filtered_f0_mrr": 0.6667314922857512,
+      "raw_mrr": 0.023665111707898714,
+      "raw_f0_mrr": 0.023665111707898714,
+      "mean_filtered_alternatives": 31.0
+    },
+    "american_football*player_rushing_statistics:0": {
+      "queries": 4,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 0.5,
+      "raw_f0_mrr": 0.5,
+      "mean_filtered_alternatives": 1.0
+    },
+    "american_football*player_rushing_statistics:1": {
+      "queries": 4,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 0.03611111111111111,
+      "raw_f0_mrr": 0.03611111111111111,
+      "mean_filtered_alternatives": 31.0
+    },
+    "base*lookalikes:0": {
+      "queries": 1,
+      "filtered_mrr": 0.00019027685282085435,
+      "filtered_f0_mrr": 0.0001938548027527382,
+      "raw_mrr": 0.00019027685282085435,
+      "raw_f0_mrr": 0.0001938548027527382,
+      "mean_filtered_alternatives": 0.0
+    },
+    "base*lookalikes:1": {
+      "queries": 1,
+      "filtered_mrr": 0.0001938548027527382,
+      "filtered_f0_mrr": 0.0001938548027527382,
+      "raw_mrr": 0.0001938548027527382,
+      "raw_f0_mrr": 0.0001938548027527382,
+      "mean_filtered_alternatives": 0.0
+    },
+    "baseball*lifetime_batting_statistics:0": {
+      "queries": 5,
+      "filtered_mrr": 0.36674417102919665,
+      "filtered_f0_mrr": 0.40011624903513765,
+      "raw_mrr": 0.17531556957472122,
+      "raw_f0_mrr": 0.14011621150493897,
+      "mean_filtered_alternatives": 2.4
+    },
+    "baseball*lifetime_batting_statistics:1": {
+      "queries": 5,
+      "filtered_mrr": 0.3654970760233918,
+      "filtered_f0_mrr": 0.3018607123870282,
+      "raw_mrr": 0.12149122807017543,
+      "raw_f0_mrr": 0.11388253241800153,
+      "mean_filtered_alternatives": 2.8
+    },
+    "biology*animal_breed:0": {
+      "queries": 14,
+      "filtered_mrr": 0.9047619047619048,
+      "filtered_f0_mrr": 0.9047619047619048,
+      "raw_mrr": 0.5124716553287981,
+      "raw_f0_mrr": 0.5124716553287981,
+      "mean_filtered_alternatives": 1.7142857142857142
+    },
+    "biology*animal_breed:1": {
+      "queries": 14,
+      "filtered_mrr": 0.16709943312307077,
+      "filtered_f0_mrr": 0.16709943312307077,
+      "raw_mrr": 0.016180517924623213,
+      "raw_f0_mrr": 0.016180517924623213,
+      "mean_filtered_alternatives": 56.57142857142857
+    },
+    "biology*organism:0": {
+      "queries": 3,
+      "filtered_mrr": 0.0021810250817884407,
+      "filtered_f0_mrr": 0.6666666666666666,
+      "raw_mrr": 0.0021482277121374865,
+      "raw_f0_mrr": 0.1176470588235294,
+      "mean_filtered_alternatives": 8.0
+    },
+    "biology*organism:1": {
+      "queries": 3,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 0.5,
+      "raw_f0_mrr": 0.5,
+      "mean_filtered_alternatives": 1.0
+    },
+    "broadcast*content:0": {
+      "queries": 512,
+      "filtered_mrr": 0.11650326434783943,
+      "filtered_f0_mrr": 0.04171940345716532,
+      "raw_mrr": 0.006690707260995694,
+      "raw_f0_mrr": 0.003470462186083435,
+      "mean_filtered_alternatives": 273.193359375
+    },
+    "broadcast*content:1": {
+      "queries": 512,
+      "filtered_mrr": 0.49840225795662263,
+      "filtered_f0_mrr": 0.1958248182116831,
+      "raw_mrr": 0.08983258267566674,
+      "raw_f0_mrr": 0.06829239345315634,
+      "mean_filtered_alternatives": 9.94140625
+    },
+    "comic_books*comic_book_character:0": {
+      "queries": 2,
+      "filtered_mrr": 0.02950752950752951,
+      "filtered_f0_mrr": 0.16783216783216784,
+      "raw_mrr": 0.021367521367521368,
+      "raw_f0_mrr": 0.05334281650071124,
+      "mean_filtered_alternatives": 14.0
+    },
+    "comic_books*comic_book_character:1": {
+      "queries": 2,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 0.5,
+      "raw_f0_mrr": 0.5,
+      "mean_filtered_alternatives": 1.0
+    },
+    "common*notable_for:0": {
+      "queries": 95,
+      "filtered_mrr": 0.0001760563380281689,
+      "filtered_f0_mrr": 0.0001760563380281689,
+      "raw_mrr": 0.0001760563380281689,
+      "raw_f0_mrr": 0.0001760563380281689,
+      "mean_filtered_alternatives": 0.0
+    },
+    "common*notable_for:1": {
+      "queries": 95,
+      "filtered_mrr": 0.0001760563380281689,
+      "filtered_f0_mrr": 0.0001760563380281689,
+      "raw_mrr": 0.0001760563380281689,
+      "raw_f0_mrr": 0.0001760563380281689,
+      "mean_filtered_alternatives": 0.0
+    },
+    "common*phone_number:0": {
+      "queries": 35,
+      "filtered_mrr": 0.9214396284839036,
+      "filtered_f0_mrr": 0.8976301046743799,
+      "raw_mrr": 0.7240926822241996,
+      "raw_f0_mrr": 0.7214396209997099,
+      "mean_filtered_alternatives": 0.9428571428571428
+    },
+    "common*phone_number:1": {
+      "queries": 35,
+      "filtered_mrr": 0.13986457022448995,
+      "filtered_f0_mrr": 0.08976554974111806,
+      "raw_mrr": 0.02300775030441623,
+      "raw_f0_mrr": 0.019072963786617454,
+      "mean_filtered_alternatives": 232.31428571428572
+    },
+    "computer*programming_language:0": {
+      "queries": 3,
+      "filtered_mrr": 0.16666666666666666,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 0.07332088941284344,
+      "raw_f0_mrr": 0.11597007223942209,
+      "mean_filtered_alternatives": 9.0
+    },
+    "computer*programming_language:1": {
+      "queries": 3,
+      "filtered_mrr": 0.8333333333333334,
+      "filtered_f0_mrr": 0.8333333333333334,
+      "raw_mrr": 0.1962962962962963,
+      "raw_f0_mrr": 0.1962962962962963,
+      "mean_filtered_alternatives": 4.0
+    },
+    "cricket*cricket_tournament_event:0": {
+      "queries": 2,
+      "filtered_mrr": 0.5027624309392266,
+      "filtered_f0_mrr": 0.5833333333333333,
+      "raw_mrr": 0.10270270270270271,
+      "raw_f0_mrr": 0.17424242424242425,
+      "mean_filtered_alternatives": 4.0
+    },
+    "cricket*cricket_tournament_event:1": {
+      "queries": 2,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 0.2222222222222222,
+      "raw_f0_mrr": 0.2222222222222222,
+      "mean_filtered_alternatives": 5.0
+    },
+    "cvg*musical_game_song_relationship:0": {
+      "queries": 1,
+      "filtered_mrr": 0.2,
+      "filtered_f0_mrr": 0.5,
+      "raw_mrr": 0.1111111111111111,
+      "raw_f0_mrr": 0.16666666666666666,
+      "mean_filtered_alternatives": 4.0
+    },
+    "cvg*musical_game_song_relationship:1": {
+      "queries": 1,
+      "filtered_mrr": 0.5,
+      "filtered_f0_mrr": 0.6666666666666666,
+      "raw_mrr": 0.2857142857142857,
+      "raw_f0_mrr": 0.3333333333333333,
+      "mean_filtered_alternatives": 2.0
+    },
+    "education*department:0": {
+      "queries": 15,
+      "filtered_mrr": 0.5721470219650145,
+      "filtered_f0_mrr": 0.4825698017995591,
+      "raw_mrr": 0.1198535111274053,
+      "raw_f0_mrr": 0.10831289763784717,
+      "mean_filtered_alternatives": 7.066666666666666
+    },
+    "education*department:1": {
+      "queries": 15,
+      "filtered_mrr": 0.39292291299235743,
+      "filtered_f0_mrr": 0.2747289094650206,
+      "raw_mrr": 0.09570337746973662,
+      "raw_f0_mrr": 0.0883947281290455,
+      "mean_filtered_alternatives": 10.2
+    },
+    "education*dissertation:0": {
+      "queries": 4,
+      "filtered_mrr": 0.7536764705882353,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 0.7536764705882353,
+      "raw_f0_mrr": 1.0,
+      "mean_filtered_alternatives": 0.0
+    },
+    "education*dissertation:1": {
+      "queries": 4,
+      "filtered_mrr": 0.00019423132951345052,
+      "filtered_f0_mrr": 0.00019423132951345052,
+      "raw_mrr": 0.00019340489314379654,
+      "raw_f0_mrr": 0.00019340489314379654,
+      "mean_filtered_alternatives": 24.0
+    },
+    "education*educational_institution:0": {
+      "queries": 38,
+      "filtered_mrr": 0.7812656641604011,
+      "filtered_f0_mrr": 0.7671679197994988,
+      "raw_mrr": 0.06228884210348267,
+      "raw_f0_mrr": 0.06114257365458264,
+      "mean_filtered_alternatives": 16.68421052631579
+    },
+    "education*educational_institution:1": {
+      "queries": 38,
+      "filtered_mrr": 0.882581453634085,
+      "filtered_f0_mrr": 0.8429824561403508,
+      "raw_mrr": 0.049219099795633575,
+      "raw_f0_mrr": 0.04871213565457943,
+      "mean_filtered_alternatives": 21.18421052631579
+    },
+    "education*fraternity_sorority:0": {
+      "queries": 32,
+      "filtered_mrr": 0.4133509311740356,
+      "filtered_f0_mrr": 0.24489662506347945,
+      "raw_mrr": 0.23455462218516931,
+      "raw_f0_mrr": 0.15858608620538206,
+      "mean_filtered_alternatives": 20.15625
+    },
+    "education*fraternity_sorority:1": {
+      "queries": 32,
+      "filtered_mrr": 0.8501488095238096,
+      "filtered_f0_mrr": 0.5688624441681506,
+      "raw_mrr": 0.7060205853174603,
+      "raw_f0_mrr": 0.524631601037851,
+      "mean_filtered_alternatives": 0.625
+    },
+    "education*fraternity_sorority:2": {
+      "queries": 32,
+      "filtered_mrr": 0.6543853041074597,
+      "filtered_f0_mrr": 0.5702702617608308,
+      "raw_mrr": 0.637990649340269,
+      "raw_f0_mrr": 0.5185287105356715,
+      "mean_filtered_alternatives": 0.625
+    },
+    "film*content_rating:0": {
+      "queries": 147,
+      "filtered_mrr": 0.8955782312925169,
+      "filtered_f0_mrr": 0.8900037792894934,
+      "raw_mrr": 0.7520952969932564,
+      "raw_f0_mrr": 0.7514125449678619,
+      "mean_filtered_alternatives": 0.5510204081632653
+    },
+    "film*content_rating:1": {
+      "queries": 147,
+      "filtered_mrr": 0.04164402598006217,
+      "filtered_f0_mrr": 0.034214554853329235,
+      "raw_mrr": 0.006058842117229091,
+      "raw_f0_mrr": 0.004681114874957909,
+      "mean_filtered_alternatives": 1079.2585034013605
+    },
+    "film*film:0": {
+      "queries": 2408,
+      "filtered_mrr": 0.49052886766864967,
+      "filtered_f0_mrr": 0.44684823073397983,
+      "raw_mrr": 0.19106591560298453,
+      "raw_f0_mrr": 0.16870034920318955,
+      "mean_filtered_alternatives": 31.02782392026578
+    },
+    "film*film:1": {
+      "queries": 2408,
+      "filtered_mrr": 0.5538622464146306,
+      "filtered_f0_mrr": 0.5436541814574539,
+      "raw_mrr": 0.16512365338889665,
+      "raw_f0_mrr": 0.16221501072943956,
+      "mean_filtered_alternatives": 29.795681063122924
+    },
+    "film*film:2": {
+      "queries": 2408,
+      "filtered_mrr": 0.6639890136669894,
+      "filtered_f0_mrr": 0.6601185569321328,
+      "raw_mrr": 0.3175851879406786,
+      "raw_f0_mrr": 0.31655708086656736,
+      "mean_filtered_alternatives": 13.995847176079733
+    },
+    "film*producer:0": {
+      "queries": 520,
+      "filtered_mrr": 0.6212888670045006,
+      "filtered_f0_mrr": 0.050875620546915634,
+      "raw_mrr": 0.08065954932191527,
+      "raw_f0_mrr": 0.01643492126515588,
+      "mean_filtered_alternatives": 13.490384615384615
+    },
+    "film*producer:1": {
+      "queries": 520,
+      "filtered_mrr": 0.6503162324209543,
+      "filtered_f0_mrr": 0.036919689433535914,
+      "raw_mrr": 0.09064876505128398,
+      "raw_f0_mrr": 0.009264846891977754,
+      "mean_filtered_alternatives": 14.928846153846154
+    },
+    "food*cheese:0": {
+      "queries": 5,
+      "filtered_mrr": 0.11341115434500648,
+      "filtered_f0_mrr": 0.11341115434500648,
+      "raw_mrr": 0.01889005767635349,
+      "raw_f0_mrr": 0.01889005767635349,
+      "mean_filtered_alternatives": 30.2
+    },
+    "food*cheese:1": {
+      "queries": 5,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 0.6666666666666666,
+      "raw_f0_mrr": 0.6666666666666666,
+      "mean_filtered_alternatives": 1.0
+    },
+    "food*dietary_restriction:0": {
+      "queries": 9,
+      "filtered_mrr": 0.7222438055771389,
+      "filtered_f0_mrr": 0.7222438055771389,
+      "raw_mrr": 0.05594716670565193,
+      "raw_f0_mrr": 0.0563293097277653,
+      "mean_filtered_alternatives": 16.0
+    },
+    "food*dietary_restriction:1": {
+      "queries": 9,
+      "filtered_mrr": 0.9074074074074073,
+      "filtered_f0_mrr": 0.8962962962962963,
+      "raw_mrr": 0.19698819698819697,
+      "raw_f0_mrr": 0.1942104192104192,
+      "mean_filtered_alternatives": 5.888888888888889
+    },
+    "government*government_position_held:0": {
+      "queries": 122,
+      "filtered_mrr": 0.5430033218097295,
+      "filtered_f0_mrr": 0.3490477065703578,
+      "raw_mrr": 0.28850010664244535,
+      "raw_f0_mrr": 0.2579200233787509,
+      "mean_filtered_alternatives": 2.081967213114754
+    },
+    "government*government_position_held:1": {
+      "queries": 122,
+      "filtered_mrr": 0.1119832659655931,
+      "filtered_f0_mrr": 0.010777827670318733,
+      "raw_mrr": 0.008478555072760699,
+      "raw_f0_mrr": 0.004313948090084818,
+      "mean_filtered_alternatives": 199.37704918032787
+    },
+    "government*governmental_jurisdiction:0": {
+      "queries": 17,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 0.15508021390374332,
+      "raw_f0_mrr": 0.15508021390374332,
+      "mean_filtered_alternatives": 10.470588235294118
+    },
+    "government*governmental_jurisdiction:1": {
+      "queries": 17,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 0.9647058823529411,
+      "raw_mrr": 0.41282410400057457,
+      "raw_f0_mrr": 0.3444614209320092,
+      "mean_filtered_alternatives": 5.823529411764706
+    },
+    "government*governmental_jurisdiction:2": {
+      "queries": 17,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 0.5294117647058824,
+      "raw_f0_mrr": 0.5294117647058824,
+      "mean_filtered_alternatives": 1.8823529411764706
+    },
+    "influence*influence_node:0": {
+      "queries": 932,
+      "filtered_mrr": 0.1987069043331235,
+      "filtered_f0_mrr": 0.06857650356495906,
+      "raw_mrr": 0.023980546397289016,
+      "raw_f0_mrr": 0.0089720238150355,
+      "mean_filtered_alternatives": 74.24570815450643
+    },
+    "influence*influence_node:1": {
+      "queries": 932,
+      "filtered_mrr": 0.270248781653956,
+      "filtered_f0_mrr": 0.10070487818781315,
+      "raw_mrr": 0.03248833471027155,
+      "raw_f0_mrr": 0.016305760007183378,
+      "mean_filtered_alternatives": 39.03111587982833
+    },
+    "kp_lw*philosopher:0": {
+      "queries": 21,
+      "filtered_mrr": 0.9285714285714286,
+      "filtered_f0_mrr": 0.9285714285714286,
+      "raw_mrr": 0.9047619047619048,
+      "raw_f0_mrr": 0.9047619047619048,
+      "mean_filtered_alternatives": 0.19047619047619047
+    },
+    "kp_lw*philosopher:1": {
+      "queries": 21,
+      "filtered_mrr": 0.6666666666666666,
+      "filtered_f0_mrr": 0.482563551736484,
+      "raw_mrr": 0.09881402830139968,
+      "raw_f0_mrr": 0.09115701063492702,
+      "mean_filtered_alternatives": 12.666666666666666
+    },
+    "kp_lw*philosopher:2": {
+      "queries": 21,
+      "filtered_mrr": 0.753968253968254,
+      "filtered_f0_mrr": 0.753968253968254,
+      "raw_mrr": 0.26678348106919536,
+      "raw_f0_mrr": 0.28251219679791106,
+      "mean_filtered_alternatives": 5.0
+    },
+    "language*human_language:0": {
+      "queries": 19,
+      "filtered_mrr": 0.001936091079876829,
+      "filtered_f0_mrr": 0.002272229879344179,
+      "raw_mrr": 0.0015842067042577865,
+      "raw_f0_mrr": 0.0017385051015326388,
+      "mean_filtered_alternatives": 40.10526315789474
+    },
+    "language*human_language:1": {
+      "queries": 19,
+      "filtered_mrr": 0.40059498536596416,
+      "filtered_f0_mrr": 0.40059498536596416,
+      "raw_mrr": 0.38305112374432015,
+      "raw_f0_mrr": 0.38305112374432015,
+      "mean_filtered_alternatives": 0.15789473684210525
+    },
+    "location*administrative_division_capital_relationship:0": {
+      "queries": 30,
+      "filtered_mrr": 0.007176964751842735,
+      "filtered_f0_mrr": 0.00018826128263981434,
+      "raw_mrr": 0.006244054969681427,
+      "raw_f0_mrr": 0.00018825301204819275,
+      "mean_filtered_alternatives": 0.26666666666666666
+    },
+    "location*administrative_division_capital_relationship:1": {
+      "queries": 30,
+      "filtered_mrr": 0.0014372310352532029,
+      "filtered_f0_mrr": 0.0014372310352532029,
+      "raw_mrr": 0.0014372310352532029,
+      "raw_f0_mrr": 0.0014372310352532029,
+      "mean_filtered_alternatives": 0.0
+    },
+    "location*fr_region:0": {
+      "queries": 2,
+      "filtered_mrr": 0.10606060606060605,
+      "filtered_f0_mrr": 0.16666666666666666,
+      "raw_mrr": 0.10606060606060605,
+      "raw_f0_mrr": 0.16666666666666666,
+      "mean_filtered_alternatives": 0.0
+    },
+    "location*fr_region:1": {
+      "queries": 2,
+      "filtered_mrr": 0.0001937046004842615,
+      "filtered_f0_mrr": 0.0001937046004842615,
+      "raw_mrr": 0.00019366708627868693,
+      "raw_f0_mrr": 0.00019366708627868693,
+      "mean_filtered_alternatives": 1.0
+    },
+    "location*imports_and_exports:0": {
+      "queries": 11,
+      "filtered_mrr": 0.2690638283885321,
+      "filtered_f0_mrr": 0.22055646543512114,
+      "raw_mrr": 0.09554459700993972,
+      "raw_f0_mrr": 0.08321246069577444,
+      "mean_filtered_alternatives": 6.818181818181818
+    },
+    "location*imports_and_exports:1": {
+      "queries": 11,
+      "filtered_mrr": 0.3548380156906948,
+      "filtered_f0_mrr": 0.25596224635229076,
+      "raw_mrr": 0.14900504278506388,
+      "raw_f0_mrr": 0.1189382334079996,
+      "mean_filtered_alternatives": 6.363636363636363
+    },
+    "location*in_state:0": {
+      "queries": 2,
+      "filtered_mrr": 0.00019298738929318963,
+      "filtered_f0_mrr": 0.00019372336303758234,
+      "raw_mrr": 0.00019298738929318963,
+      "raw_f0_mrr": 0.00019372336303758234,
+      "mean_filtered_alternatives": 0.0
+    },
+    "location*in_state:1": {
+      "queries": 2,
+      "filtered_mrr": 0.00019372336303758234,
+      "filtered_f0_mrr": 0.00019372336303758234,
+      "raw_mrr": 0.00019372336303758234,
+      "raw_f0_mrr": 0.00019372336303758234,
+      "mean_filtered_alternatives": 0.0
+    },
+    "location*in_state:2": {
+      "queries": 2,
+      "filtered_mrr": 0.00019298738929318963,
+      "filtered_f0_mrr": 0.00019372336303758234,
+      "raw_mrr": 0.00019298738929318963,
+      "raw_f0_mrr": 0.00019372336303758234,
+      "mean_filtered_alternatives": 0.0
+    },
+    "location*us_county:0": {
+      "queries": 36,
+      "filtered_mrr": 0.036983468235046515,
+      "filtered_f0_mrr": 0.036983468235046515,
+      "raw_mrr": 0.036983468235046515,
+      "raw_f0_mrr": 0.036983468235046515,
+      "mean_filtered_alternatives": 0.0
+    },
+    "location*us_county:1": {
+      "queries": 36,
+      "filtered_mrr": 0.00059645316661537,
+      "filtered_f0_mrr": 0.00018665328311237009,
+      "raw_mrr": 0.0005912507682609751,
+      "raw_f0_mrr": 0.00018660197798096674,
+      "mean_filtered_alternatives": 1.5833333333333333
+    },
+    "medicine*drug_formulation:0": {
+      "queries": 108,
+      "filtered_mrr": 0.5610292775329795,
+      "filtered_f0_mrr": 0.51534255993728,
+      "raw_mrr": 0.055467701437563126,
+      "raw_f0_mrr": 0.05265037743763212,
+      "mean_filtered_alternatives": 19.314814814814813
+    },
+    "medicine*drug_formulation:1": {
+      "queries": 108,
+      "filtered_mrr": 0.5623305733190856,
+      "filtered_f0_mrr": 0.5291472908834842,
+      "raw_mrr": 0.09911033511830931,
+      "raw_f0_mrr": 0.053781088538243524,
+      "mean_filtered_alternatives": 19.25
+    },
+    "medicine*drug_formulation:2": {
+      "queries": 108,
+      "filtered_mrr": 0.9737654320987654,
+      "filtered_f0_mrr": 0.9737654320987654,
+      "raw_mrr": 0.7901234567901235,
+      "raw_f0_mrr": 0.7901234567901235,
+      "mean_filtered_alternatives": 0.6944444444444444
+    },
+    "medicine*drug_pregnancy_category:0": {
+      "queries": 3,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 1.0,
+      "raw_f0_mrr": 1.0,
+      "mean_filtered_alternatives": 0.0
+    },
+    "medicine*drug_pregnancy_category:1": {
+      "queries": 3,
+      "filtered_mrr": 0.00019421246844047386,
+      "filtered_f0_mrr": 0.00019421246844047386,
+      "raw_mrr": 0.0001936858415649816,
+      "raw_f0_mrr": 0.0001936858415649816,
+      "mean_filtered_alternatives": 17.0
+    },
+    "medicine*medical_trial:0": {
+      "queries": 2,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 1.0,
+      "raw_f0_mrr": 1.0,
+      "mean_filtered_alternatives": 0.0
+    },
+    "medicine*medical_trial:1": {
+      "queries": 2,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 1.0,
+      "raw_f0_mrr": 1.0,
+      "mean_filtered_alternatives": 0.0
+    },
+    "medicine*medical_trial:2": {
+      "queries": 2,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 0.5,
+      "raw_f0_mrr": 0.5,
+      "mean_filtered_alternatives": 1.0
+    },
+    "medicine*medical_trial:3": {
+      "queries": 2,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 0.08695652173913043,
+      "raw_f0_mrr": 0.08695652173913043,
+      "mean_filtered_alternatives": 12.0
+    },
+    "military*military_unit:0": {
+      "queries": 4,
+      "filtered_mrr": 0.009376489890367216,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 0.009364433417849944,
+      "raw_f0_mrr": 0.875,
+      "mean_filtered_alternatives": 0.25
+    },
+    "military*military_unit:1": {
+      "queries": 4,
+      "filtered_mrr": 0.12514595699133987,
+      "filtered_f0_mrr": 0.12514595699133987,
+      "raw_mrr": 0.006901628303984882,
+      "raw_f0_mrr": 0.006901628303984882,
+      "mean_filtered_alternatives": 40.0
+    },
+    "music*artist:0": {
+      "queries": 7400,
+      "filtered_mrr": 0.2894267843118629,
+      "filtered_f0_mrr": 0.27035111978830567,
+      "raw_mrr": 0.14440057310221607,
+      "raw_f0_mrr": 0.15531103499356855,
+      "mean_filtered_alternatives": 16.782972972972974
+    },
+    "music*artist:1": {
+      "queries": 7400,
+      "filtered_mrr": 0.38749597933405994,
+      "filtered_f0_mrr": 0.2919858159848757,
+      "raw_mrr": 0.23389883823981977,
+      "raw_f0_mrr": 0.19127098966016634,
+      "mean_filtered_alternatives": 9.895945945945947
+    },
+    "music*artist:2": {
+      "queries": 7400,
+      "filtered_mrr": 0.21992261332076687,
+      "filtered_f0_mrr": 0.21771637740427258,
+      "raw_mrr": 0.1437098925399001,
+      "raw_f0_mrr": 0.1412589767867583,
+      "mean_filtered_alternatives": 24.469324324324326
+    },
+    "music*genre:0": {
+      "queries": 18434,
+      "filtered_mrr": 0.6372539853571649,
+      "filtered_f0_mrr": 0.6299088167531497,
+      "raw_mrr": 0.021285954110220013,
+      "raw_f0_mrr": 0.019865841580483934,
+      "mean_filtered_alternatives": 269.8309102744928
+    },
+    "music*genre:1": {
+      "queries": 18434,
+      "filtered_mrr": 0.8153884075312828,
+      "filtered_f0_mrr": 0.8082552530472911,
+      "raw_mrr": 0.44991917227073625,
+      "raw_f0_mrr": 0.43636373303624254,
+      "mean_filtered_alternatives": 4.513616144081588
+    },
+    "music*genre:2": {
+      "queries": 18434,
+      "filtered_mrr": 0.6827740302645078,
+      "filtered_f0_mrr": 0.5550427712741757,
+      "raw_mrr": 0.08306382369608839,
+      "raw_f0_mrr": 0.10352913240100708,
+      "mean_filtered_alternatives": 37.699034392969516
+    },
+    "music*instrument:0": {
+      "queries": 509,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 0.9633267845448589,
+      "raw_mrr": 0.7485265225933228,
+      "raw_f0_mrr": 0.7034381139489205,
+      "mean_filtered_alternatives": 0.7544204322200393
+    },
+    "music*instrument:1": {
+      "queries": 509,
+      "filtered_mrr": 0.9119388826221347,
+      "filtered_f0_mrr": 0.9119388826221347,
+      "raw_mrr": 0.006958229833023714,
+      "raw_f0_mrr": 0.006958229833023714,
+      "mean_filtered_alternatives": 339.1669941060904
+    },
+    "music*instrument:2": {
+      "queries": 509,
+      "filtered_mrr": 0.9930769950416316,
+      "filtered_f0_mrr": 0.9930769950416316,
+      "raw_mrr": 0.22099323362073836,
+      "raw_f0_mrr": 0.22099323362073836,
+      "mean_filtered_alternatives": 5.271119842829076
+    },
+    "olympics*olympic_athlete_affiliation:0": {
+      "queries": 368,
+      "filtered_mrr": 0.3435069280143807,
+      "filtered_f0_mrr": 0.3368341724841746,
+      "raw_mrr": 0.11890089073862815,
+      "raw_f0_mrr": 0.11759992329957826,
+      "mean_filtered_alternatives": 44.01902173913044
+    },
+    "olympics*olympic_athlete_affiliation:1": {
+      "queries": 368,
+      "filtered_mrr": 0.8019191452399277,
+      "filtered_f0_mrr": 0.689376662448393,
+      "raw_mrr": 0.6462035574612348,
+      "raw_f0_mrr": 0.5951840696420979,
+      "mean_filtered_alternatives": 2.0652173913043477
+    },
+    "olympics*olympic_athlete_affiliation:2": {
+      "queries": 368,
+      "filtered_mrr": 0.45413260198846606,
+      "filtered_f0_mrr": 0.3897957579025072,
+      "raw_mrr": 0.24262414695354637,
+      "raw_f0_mrr": 0.21026972533980992,
+      "mean_filtered_alternatives": 10.589673913043478
+    },
+    "olympics*olympic_city_bid:0": {
+      "queries": 4,
+      "filtered_mrr": 0.03680356108616789,
+      "filtered_f0_mrr": 0.14295393890786398,
+      "raw_mrr": 0.03679433099660681,
+      "raw_f0_mrr": 0.059620540032611996,
+      "mean_filtered_alternatives": 3.0
+    },
+    "olympics*olympic_city_bid:1": {
+      "queries": 4,
+      "filtered_mrr": 0.3333817782514614,
+      "filtered_f0_mrr": 0.2083817782514614,
+      "raw_mrr": 0.16671510219897315,
+      "raw_f0_mrr": 0.14588176886563983,
+      "mean_filtered_alternatives": 0.75
+    },
+    "olympics*olympic_demonstration_medal_honor:0": {
+      "queries": 1,
+      "filtered_mrr": 0.017391304347826087,
+      "filtered_f0_mrr": 0.0001938548027527382,
+      "raw_mrr": 0.017391304347826087,
+      "raw_f0_mrr": 0.0001938548027527382,
+      "mean_filtered_alternatives": 0.0
+    },
+    "olympics*olympic_demonstration_medal_honor:1": {
+      "queries": 1,
+      "filtered_mrr": 0.0001938548027527382,
+      "filtered_f0_mrr": 0.0001938548027527382,
+      "raw_mrr": 0.0001938548027527382,
+      "raw_f0_mrr": 0.0001938548027527382,
+      "mean_filtered_alternatives": 0.0
+    },
+    "olympics*olympic_demonstration_medal_honor:2": {
+      "queries": 1,
+      "filtered_mrr": 0.0056022408963585435,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 0.0056022408963585435,
+      "raw_f0_mrr": 1.0,
+      "mean_filtered_alternatives": 0.0
+    },
+    "olympics*olympic_event:0": {
+      "queries": 56,
+      "filtered_mrr": 0.7757742570712491,
+      "filtered_f0_mrr": 0.45170721421285503,
+      "raw_mrr": 0.06111635637945873,
+      "raw_f0_mrr": 0.04516196833467652,
+      "mean_filtered_alternatives": 19.678571428571427
+    },
+    "olympics*olympic_event:1": {
+      "queries": 56,
+      "filtered_mrr": 0.8076994434137291,
+      "filtered_f0_mrr": 0.48865902603133676,
+      "raw_mrr": 0.05701681912913181,
+      "raw_f0_mrr": 0.04387844066198348,
+      "mean_filtered_alternatives": 21.410714285714285
+    },
+    "olympics*olympic_games:0": {
+      "queries": 705,
+      "filtered_mrr": 0.9399988209492081,
+      "filtered_f0_mrr": 0.9399988209492081,
+      "raw_mrr": 0.6626923674289786,
+      "raw_f0_mrr": 0.6626923674289786,
+      "mean_filtered_alternatives": 2.348936170212766
+    },
+    "olympics*olympic_games:1": {
+      "queries": 705,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 0.11438283756702984,
+      "raw_f0_mrr": 0.11438283756702984,
+      "mean_filtered_alternatives": 71.32624113475177
+    },
+    "olympics*olympic_games:2": {
+      "queries": 705,
+      "filtered_mrr": 0.9888613393314036,
+      "filtered_f0_mrr": 0.9888613393314036,
+      "raw_mrr": 0.08819439736053072,
+      "raw_f0_mrr": 0.08819439736053072,
+      "mean_filtered_alternatives": 17.895035460992908
+    },
+    "olympics*olympic_medal_honor:0": {
+      "queries": 243,
+      "filtered_mrr": 0.46968653566785457,
+      "filtered_f0_mrr": 0.4302001941441856,
+      "raw_mrr": 0.0888047341179537,
+      "raw_f0_mrr": 0.11363440389737417,
+      "mean_filtered_alternatives": 29.308641975308642
+    },
+    "olympics*olympic_medal_honor:1": {
+      "queries": 243,
+      "filtered_mrr": 0.8962962962962959,
+      "filtered_f0_mrr": 0.8942386831275714,
+      "raw_mrr": 0.5268861454046645,
+      "raw_f0_mrr": 0.5266117969821679,
+      "mean_filtered_alternatives": 1.522633744855967
+    },
+    "olympics*olympic_medal_honor:2": {
+      "queries": 243,
+      "filtered_mrr": 0.6076133182045315,
+      "filtered_f0_mrr": 0.6076133182045315,
+      "raw_mrr": 0.1243529539081683,
+      "raw_f0_mrr": 0.1243529539081683,
+      "mean_filtered_alternatives": 19.098765432098766
+    },
+    "people*cause_of_death:0": {
+      "queries": 139,
+      "filtered_mrr": 0.9656286118281103,
+      "filtered_f0_mrr": 0.30388899395383484,
+      "raw_mrr": 0.11385024596401956,
+      "raw_f0_mrr": 0.05922850531827886,
+      "mean_filtered_alternatives": 11.892086330935252
+    },
+    "people*cause_of_death:1": {
+      "queries": 139,
+      "filtered_mrr": 0.9618886020928111,
+      "filtered_f0_mrr": 0.7152576703356636,
+      "raw_mrr": 0.018843209117920364,
+      "raw_f0_mrr": 0.013589018186178976,
+      "mean_filtered_alternatives": 58.48201438848921
+    },
+    "people*ethnicity:0": {
+      "queries": 664,
+      "filtered_mrr": 0.9878203130825689,
+      "filtered_f0_mrr": 0.9237228410460815,
+      "raw_mrr": 0.7280484861460378,
+      "raw_f0_mrr": 0.7041386042971397,
+      "mean_filtered_alternatives": 1.0828313253012047
+    },
+    "people*ethnicity:1": {
+      "queries": 664,
+      "filtered_mrr": 0.994979919678715,
+      "filtered_f0_mrr": 0.994979919678715,
+      "raw_mrr": 0.17001407304718572,
+      "raw_f0_mrr": 0.17001407304718572,
+      "mean_filtered_alternatives": 11.493975903614459
+    },
+    "people*ethnicity:2": {
+      "queries": 664,
+      "filtered_mrr": 0.9776931374049096,
+      "filtered_f0_mrr": 0.9796741363646483,
+      "raw_mrr": 0.041385074150340394,
+      "raw_f0_mrr": 0.04181255122876604,
+      "mean_filtered_alternatives": 248.9774096385542
+    },
+    "people*profession:0": {
+      "queries": 3562,
+      "filtered_mrr": 0.07675379423999516,
+      "filtered_f0_mrr": 0.012396599535584826,
+      "raw_mrr": 0.00243047030880552,
+      "raw_f0_mrr": 0.0006914701951365866,
+      "mean_filtered_alternatives": 1746.3888265019652
+    },
+    "people*profession:1": {
+      "queries": 3562,
+      "filtered_mrr": 0.19507803069298227,
+      "filtered_f0_mrr": 0.06814400310304015,
+      "raw_mrr": 0.04325453015741153,
+      "raw_f0_mrr": 0.0347992821429185,
+      "mean_filtered_alternatives": 14.485401459854014
+    },
+    "soccer*football_player_loan:0": {
+      "queries": 2,
+      "filtered_mrr": 0.002547919550657347,
+      "filtered_f0_mrr": 0.00019353596615161953,
+      "raw_mrr": 0.002509410288582183,
+      "raw_f0_mrr": 0.00019331142470520006,
+      "mean_filtered_alternatives": 6.0
+    },
+    "soccer*football_player_loan:1": {
+      "queries": 2,
+      "filtered_mrr": 0.625,
+      "filtered_f0_mrr": 0.625,
+      "raw_mrr": 0.625,
+      "raw_f0_mrr": 0.625,
+      "mean_filtered_alternatives": 0.0
+    },
+    "soccer*football_player_transfer:0": {
+      "queries": 2,
+      "filtered_mrr": 0.5012919896640827,
+      "filtered_f0_mrr": 0.5000969086151759,
+      "raw_mrr": 0.5012919896640827,
+      "raw_f0_mrr": 0.5000969086151759,
+      "mean_filtered_alternatives": 0.0
+    },
+    "soccer*football_player_transfer:1": {
+      "queries": 2,
+      "filtered_mrr": 0.00019383602201442177,
+      "filtered_f0_mrr": 0.00019383602201442177,
+      "raw_mrr": 0.0001937984496124031,
+      "raw_f0_mrr": 0.0001937984496124031,
+      "mean_filtered_alternatives": 1.0
+    },
+    "sports*competitor_competition_relationship:0": {
+      "queries": 13,
+      "filtered_mrr": 0.22023858269083688,
+      "filtered_f0_mrr": 0.22023858269083688,
+      "raw_mrr": 0.022596237428798942,
+      "raw_f0_mrr": 0.022596237428798942,
+      "mean_filtered_alternatives": 38.84615384615385
+    },
+    "sports*competitor_competition_relationship:1": {
+      "queries": 13,
+      "filtered_mrr": 0.8589743589743588,
+      "filtered_f0_mrr": 0.8589743589743588,
+      "raw_mrr": 0.38717948717948725,
+      "raw_f0_mrr": 0.38717948717948725,
+      "mean_filtered_alternatives": 1.5384615384615385
+    },
+    "sports*competitor_country_relationship:0": {
+      "queries": 6,
+      "filtered_mrr": 0.015365063056553628,
+      "filtered_f0_mrr": 0.24002708264191194,
+      "raw_mrr": 0.012334843392968165,
+      "raw_f0_mrr": 0.06355648817960376,
+      "mean_filtered_alternatives": 2.8333333333333335
+    },
+    "sports*competitor_country_relationship:1": {
+      "queries": 6,
+      "filtered_mrr": 0.2897470735101095,
+      "filtered_f0_mrr": 0.24530262906566505,
+      "raw_mrr": 0.09530261344836007,
+      "raw_f0_mrr": 0.0908363825115409,
+      "mean_filtered_alternatives": 2.8333333333333335
+    },
+    "sports*sport:0": {
+      "queries": 898,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 0.4623236822568656,
+      "raw_f0_mrr": 0.4623236822568656,
+      "mean_filtered_alternatives": 2.0
+    },
+    "sports*sport:1": {
+      "queries": 898,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 1.0,
+      "raw_f0_mrr": 1.0,
+      "mean_filtered_alternatives": 0.0
+    },
+    "sports*sport:2": {
+      "queries": 898,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 0.3121442712199955,
+      "raw_f0_mrr": 0.3121442712199955,
+      "mean_filtered_alternatives": 4.0
+    },
+    "sports*sport:3": {
+      "queries": 898,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 1.0,
+      "raw_f0_mrr": 1.0,
+      "mean_filtered_alternatives": 0.0
+    },
+    "sports*sport:4": {
+      "queries": 898,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 0.0021772118810794144,
+      "raw_f0_mrr": 0.0021772118810794144,
+      "mean_filtered_alternatives": 747.0
+    },
+    "sports*sports_league_draft_pick:0": {
+      "queries": 65,
+      "filtered_mrr": 0.08675565650365041,
+      "filtered_f0_mrr": 0.06414581755248977,
+      "raw_mrr": 0.03574117040388042,
+      "raw_f0_mrr": 0.03164740148014141,
+      "mean_filtered_alternatives": 26.96923076923077
+    },
+    "sports*sports_league_draft_pick:1": {
+      "queries": 65,
+      "filtered_mrr": 0.1808570323468652,
+      "filtered_f0_mrr": 0.1860074332425949,
+      "raw_mrr": 0.09089693840062532,
+      "raw_f0_mrr": 0.08872831338422014,
+      "mean_filtered_alternatives": 8.569230769230769
+    },
+    "theater*play:0": {
+      "queries": 14,
+      "filtered_mrr": 0.6817315593940043,
+      "filtered_f0_mrr": 0.6958188609813059,
+      "raw_mrr": 0.13278967818688855,
+      "raw_f0_mrr": 0.13653935987774674,
+      "mean_filtered_alternatives": 11.071428571428571
+    },
+    "theater*play:1": {
+      "queries": 14,
+      "filtered_mrr": 0.7046485260770974,
+      "filtered_f0_mrr": 0.698904924288556,
+      "raw_mrr": 0.14687681046464282,
+      "raw_f0_mrr": 0.14767161866415207,
+      "mean_filtered_alternatives": 17.0
+    },
+    "time*calendar:0": {
+      "queries": 14,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 0.09279059449866901,
+      "raw_f0_mrr": 0.09279059449866901,
+      "mean_filtered_alternatives": 11.0
+    },
+    "time*calendar:1": {
+      "queries": 14,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 0.09235836627140974,
+      "raw_f0_mrr": 0.09235836627140974,
+      "mean_filtered_alternatives": 11.0
+    },
+    "travel*transportation:0": {
+      "queries": 12,
+      "filtered_mrr": 0.9444444444444445,
+      "filtered_f0_mrr": 0.9444444444444445,
+      "raw_mrr": 0.35436507936507944,
+      "raw_f0_mrr": 0.35436507936507944,
+      "mean_filtered_alternatives": 1.9166666666666667
+    },
+    "travel*transportation:1": {
+      "queries": 12,
+      "filtered_mrr": 0.31218554224689193,
+      "filtered_f0_mrr": 0.262004534171147,
+      "raw_mrr": 0.015300479769698762,
+      "raw_f0_mrr": 0.01507746710565176,
+      "mean_filtered_alternatives": 60.916666666666664
+    },
+    "travel*travel_destination_monthly_climate:0": {
+      "queries": 41,
+      "filtered_mrr": 0.9715447154471545,
+      "filtered_f0_mrr": 0.9715447154471545,
+      "raw_mrr": 0.09265607139414139,
+      "raw_f0_mrr": 0.09265607139414139,
+      "mean_filtered_alternatives": 10.731707317073171
+    },
+    "travel*travel_destination_monthly_climate:1": {
+      "queries": 41,
+      "filtered_mrr": 0.9146341463414634,
+      "filtered_f0_mrr": 0.9146341463414634,
+      "raw_mrr": 0.01994397139750431,
+      "raw_f0_mrr": 0.01994397139750431,
+      "mean_filtered_alternatives": 53.09756097560975
+    },
+    "tv*tv_program:0": {
+      "queries": 423,
+      "filtered_mrr": 0.6127379761230862,
+      "filtered_f0_mrr": 0.4800564558244516,
+      "raw_mrr": 0.3880535331194023,
+      "raw_f0_mrr": 0.2750204899458706,
+      "mean_filtered_alternatives": 8.035460992907801
+    },
+    "tv*tv_program:1": {
+      "queries": 423,
+      "filtered_mrr": 0.47685365299393634,
+      "filtered_f0_mrr": 0.47741806934943326,
+      "raw_mrr": 0.12942144916781254,
+      "raw_f0_mrr": 0.12703442752103164,
+      "mean_filtered_alternatives": 28.43498817966903
+    },
+    "tv*tv_program:2": {
+      "queries": 423,
+      "filtered_mrr": 0.7948546064991905,
+      "filtered_f0_mrr": 0.7948546064991905,
+      "raw_mrr": 0.5286402595216533,
+      "raw_f0_mrr": 0.5286402595216533,
+      "mean_filtered_alternatives": 5.359338061465721
+    },
+    "wine*wine:0": {
+      "queries": 1,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 1.0,
+      "raw_f0_mrr": 1.0,
+      "mean_filtered_alternatives": 0.0
+    },
+    "wine*wine:1": {
+      "queries": 1,
+      "filtered_mrr": 1.0,
+      "filtered_f0_mrr": 1.0,
+      "raw_mrr": 1.0,
+      "raw_f0_mrr": 1.0,
+      "mean_filtered_alternatives": 0.0
+    },
+    "wine*wine:2": {
+      "queries": 1,
+      "filtered_mrr": 0.00012704058946833512,
+      "filtered_f0_mrr": 0.00019419361103019712,
+      "raw_mrr": 0.00012679092177000128,
+      "raw_f0_mrr": 0.00019362958660083262,
+      "mean_filtered_alternatives": 18.0
+    }
+  }
+}
