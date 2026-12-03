@@ -1,0 +1,11 @@
+hit_int: mode 1 D 64 H 4 F 128 NE 1 NM 2 ND 1 N 64 PD 12 r 2 B 16 NT 16 seed 1
+calibrate: tau 540416
+step 500: train loss 1144 val loss 1077 mse 423 groups 537 purity 793 tokblocks 204
+step 1000: train loss 1068 val loss 1049 mse 408 groups 518 purity 794 tokblocks 202
+step 1500: train loss 1073 val loss 1061 mse 411 groups 488 purity 787 tokblocks 198
+step 2000: train loss 1082 val loss 1074 mse 410 groups 535 purity 797 tokblocks 204
+step 2500: train loss 1072 val loss 1111 mse 422 groups 518 purity 798 tokblocks 202
+step 3000: train loss 1070 val loss 1070 mse 417 groups 493 purity 792 tokblocks 199
+step 3500: train loss 1062 val loss 1058 mse 409 groups 473 purity 794 tokblocks 196
+step 4000: train loss 1063 val loss 1070 mse 421 groups 448 purity 807 tokblocks 193
+sample: palette distance 1063

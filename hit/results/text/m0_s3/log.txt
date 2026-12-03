@@ -1,0 +1,74 @@
+hit_int: mode 0 D 32 H 4 F 64 NE 1 NM 2 ND 1 N 64 PD 12 r 2 B 32 NT 16 seed 3
+step 1000: train acc 401 val acc 392 bpb 3599 groups 1000 purity 1000 tokblocks 264
+step 2000: train acc 435 val acc 411 bpb 3417 groups 1000 purity 1000 tokblocks 264
+step 3000: train acc 446 val acc 416 bpb 3368 groups 1000 purity 1000 tokblocks 264
+step 4000: train acc 450 val acc 415 bpb 3353 groups 1000 purity 1000 tokblocks 264
+levels: 350 409 338 390 410 401 458 456 488 425 481 481 512 454 437 472
+sample confident T0:
+|# t 1             - )i      e   |
+|    int-st " z-              e  |
+|g   pt     = yih    X           |
+|} t eeo  h=0 s st u   0         |
+|#nttp e =:   i 0|e sd) zc  o   -|
+|#e  otR  ld t (tX, (nn       e  |
+|   ae trrtoe ,d                 |
+|   te t lo l   {t n      e      |
+|    wet Ln=n do   h= g ]  0     |
+|    let  e   p j               u|
+|  L   t k [     =               |
+|    leG j= = :  n  !  )2  [0  f |
+|    let pa=== a f   n   C     ] |
+|    l t c>=  e{     H           |
+|    let G =  ed ]l    m         |
+|    let  x     r s= _{=u 6_s)   |
+sample confident T2:
+|        }                       |
+|        }                       |
+|        }                       |
+|                                |
+|    }                           |
+|    } t                         |
+|        }                       |
+|    iet }                       |
+|        }                       |
+|        }                       |
+|        }                       |
+|                                |
+|    }                           |
+|    }                           |
+|    }                           |
+|    }e                          |
+sample random T0:
+|    i   id. tima oy erswwt naf m|
+| f  ke eestbln'oviu,msshapenms{e|
+|    pe u gk [vnmse.etltpnT(i o u|
+|   a f Xla , t sea"nnnn gtcsats |
+|# t xucsnbr(r:[acrri_ zpr)lenaup|
+|              r                 |
+|#     uuh t                     |
+|#r Nb =(eo=  s.Pmtd&rn[(il(lrbn |
+|    sst tn.raed_n oo:sa]""     "|
+|l t rp( 2n(t=,h=)ssp[sar  lprdpo|
+|   flpt(=e[o vs odk6udey"ae ea/[|
+|#  lmts e((=n(& lp >ts ,      l |
+|# tba :liy(cem  aa"p 1aicp4l po,|
+|# pact tn _e  7p( >i)tsm(  bc c+|
+|#pGh,rud rm c[(pscei=(t]uet6-r".|
+|   he(tloup(==ns  _(/en  arbuh+o|
+sample random T2:
+|                                |
+|                }               |
+|#                               |
+|#                               |
+|#                               |
+|#                               |
+|                                |
+|                                |
+|                                |
+|        r                       |
+|                                |
+|}                               |
+|                                |
+|    re u                        |
+|    }et                         |
+|    }                           |

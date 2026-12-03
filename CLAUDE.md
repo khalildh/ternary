@@ -134,6 +134,9 @@ Two main goals; prefer work that moves them, and connect side experiments to the
   strided windows, top-1 routing scaled by its probability, loss-free balancing, FiLM per depth, growing, path forcing)
   integer-only in tern `examples/lol_int.tern`, numpy spec `lol/intref.py`, backward vs JAX autodiff `lol/gradcheck.py`
   (`docs/lol.md`).
+  `hit/` — Hierarchical Diffusion Transformer (Wu, Wang, Guo et al. 2026: pixel diffusion whose middle blocks run on learned
+  groups of tokens: average-linkage merge tree, soft pooling / ungrouping, ratio loss) integer-only in tern
+  `examples/hit_int.tern`, numpy spec `hit/intref.py`, grouping backward vs JAX autodiff `hit/gradcheck.py` (`docs/hit.md`).
   The always-on loop (awake / reflect / sleep on a merged toy, gates on a pinned judge, a hash-chained ledger): `tfs/loop.py`,
   `tfs/loop_judge.py`, `examples/tfs_loop_gate.tern`, `examples/tfs_loop_day.tern` (`docs/tfs_loop.md`).
   `edit/` — fact editing: writing facts into the triadic FFN cubes of the integer hybrid (`python -m edit`;
