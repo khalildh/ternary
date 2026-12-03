@@ -120,14 +120,16 @@ def test_invalid_training_budget_is_rejected_before_rebinding(package,budget):
         bound_curriculum(m,m,curriculum(m),0,budget)
 
 
-def test_launch_experiment_selection_matches_production_round(package):
+@pytest.mark.parametrize('arm_name', ['short', 'long', 'extended'])
+def test_launch_experiment_selection_matches_production_round(package, arm_name):
     from scripts.webgpu_train.launch_tuning import ARMS, selected_records
     _, model = package
     data = curriculum(model)
-    arm = next(a for a in ARMS if a['name'] == 'extended')
+    arm = next(a for a in ARMS if a['name'] == arm_name)
+    budget = arm['examples_per_family']
     for index in (0, 2, 17):
-        experiment = selected_records(data, arm, index * 16)
-        production = bound_curriculum(model, model, data, index, 16)
+        experiment = selected_records(data, arm, index * budget)
+        production = bound_curriculum(model, model, data, index, budget)
         rows = [x['record'] for x in production['examples'] if x['record']['split'] == 'train']
         assert [r['teacher_record_sha256'] for r in rows] == [P.digest(x['record']) for x in experiment]
         assert all(r[k] == x['record'][k] for r, x in zip(rows, experiment)

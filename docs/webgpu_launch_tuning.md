@@ -1,5 +1,63 @@
 # M5c launch configuration study — 2026-12-03
 
+## Selected launch configuration
+
+Use **40 updates per donor**, four examples/windows from each of ten training
+skill families, and 1:1 language replay. Keep the original learning rate
+(`lr=67109` Q32), integer merge, and all quality thresholds.
+
+After the SHA coverage fix below, a 10-update setting still regressed language
+and big-text filesystem validation. The 40-update setting improved every
+validation family and reduced mean family validation loss by **16.748%**. The
+exact prospective public round 2 schedule passed the frozen heldout gate and
+the larger audits: **0.150% lower language loss** (512 windows, 63,535 scored
+tokens) and **1.570% lower SHA loss** (32 fresh complete histories, 3,866 scored
+tokens). Both paired bootstrap intervals excluded zero.
+
+A second consecutive 40-update round, starting from that candidate, also passed
+all 11 families. By contrast, the second consecutive 160-update round regressed
+three filesystem-related families and was rejected. A resource-guarded Mac
+continuation attempt stopped at its free-memory reserve; it was rerun only
+after the process had exited and system memory recovered. Its incomplete
+outputs were not treated as a result.
+
+The 40-update configuration is selected for shorter volunteer sessions and
+two consecutive successful rounds, rather than the largest single-round loss
+reduction. The longer 160-update cloud stress test matched **435 mutable files
+per shard** against the Mac and passed the frozen gate, with 751,000 CUDA kernel
+launches in 1,023.2 seconds. The learned-model/runtime content pin stayed fixed.
+Browser upload, cloud promotion, and preparation from the promoted checkpoint
+are separate end-to-end launch checks.
+
+## Follow-up: fix SHA training coverage
+
+Adding separately generated SHA training coverage resolved the observed
+retention failure on the Mac. The balanced configuration now has **160 updates
+per donor**, 16 examples/windows from each of ten skill families, and a 1:1
+language replay ratio. Learning rate and quality thresholds are unchanged.
+
+Both the selection run and the exact prospective public round 2 schedule
+improved all 11 validation families. The latter passed the unchanged frozen
+heldout gate. It also improved language loss by **0.308%** on the 512-window
+audit, and SHA loss by **8.473%** on **32 fresh complete SHA histories**. The
+paired bootstrap intervals were below zero for both audits.
+
+The SHA fuzzer generated 32 new training cases and 32 new final-audit cases.
+All 64 passed the exact compiled artifact verifier, including request/result
+and call-ledger checks. Full requested programs were disjoint from each other
+and the original train/development/final sets. The training cases yield 96
+contiguous policy windows, at most 201 tokens each. Every supervised source
+token occurs once; tokens, runtime masks, and origin labels are unchanged.
+The audit uses complete histories, not those shortened contexts. Windowing
+does not claim equivalence of short-context and full-history model states.
+
+This provides evidence of learning and retention, rather than a lower gate
+threshold. Cloud replay and browser qualification remain separate checks.
+Measurements and result hashes are in
+[the SHA follow-up report](reports/webgpu_launch_sha_coverage_20261203.json).
+
+## Initial comparison without SHA training
+
 The best tested setting was **144 updates per donor**, at the existing learning
 rate and a 1:1 skill/language replay schedule. It improved all 11 validation
 families, passed the unchanged frozen heldout gate, and improved a separate
@@ -87,18 +145,19 @@ python -m scripts.webgpu_train.local_tuning CAMPAIGN CONFIRM_OUTPUT \
 `launch_audit.py` prepares independent language windows and `launch_finalize.py`
 evaluates both checkpoints against the frozen gate and that audit.
 
-The campaign now supports a pinned `examples_per_family` budget (default 1,
+The campaign supports a pinned `examples_per_family` budget (default 1,
 range 1–64). Both local and cloud round preparation use the same schedule.
 The optional idle-journal migration permits only an explicitly selected budget
-change and preserves completed-round history; model bytes, data, learning rate,
-and quality policy must still match. No migration was applied to production.
+change and preserves completed-round history. A curriculum change additionally
+requires an explicit matching input pin. Model bytes, learning rate, and frozen
+quality policy must still match. No migration was applied in the initial study.
 
 A Linux image with budget 16 was built and its unchanged model-content pin was
 checked, but it was not deployed or GPU-qualified for this longer round.
 Production verification continues to be a cloud responsibility; these Mac
 experiments do not turn the Mac into the public verification server.
 
-All 38 focused campaign/service tests pass, including production/experiment
+All 46 focused campaign/service/window tests pass, including production/experiment
 schedule equivalence, train/validation separation, mask preservation, and
 rejection of unauthorized migration changes.
 

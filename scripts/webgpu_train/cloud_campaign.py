@@ -21,14 +21,15 @@ def model_content_pin(model):
     return P.digest({k:v for k,v in model.items() if k not in ('package_id','replay_pins','evaluation_pins')})
 
 
-def rebind_idle_journal(journal, old, new, *, examples_per_family=None):
+def rebind_idle_journal(journal, old, new, *, examples_per_family=None, curriculum_sha256=None):
     """Operator-only redeploy of identical model bytes after a finished round.
 
     Stop the old receiver first and archive the original journal. Active jobs
     and approved checkpoints require a separate migration; never discard them.
     ``old`` and ``new`` are authenticated inspect_campaign results.
     An explicit ``examples_per_family`` permits only that training-budget change;
-    data, learning rate, quality thresholds, and model bytes must still match.
+    learning rate, quality thresholds, and model bytes must still match. A new
+    curriculum additionally requires its explicit authenticated input pin.
     """
     if (journal['campaign_id'] != old['config']['campaign_id'] or
             journal['package_id'] != old['config']['package_id'] or
@@ -49,12 +50,18 @@ def rebind_idle_journal(journal, old, new, *, examples_per_family=None):
                 new_policy.get('examples_per_family') != examples_per_family):
             raise ValueError('explicit training-budget migration differs')
         old_policy['examples_per_family'] = examples_per_family
+    if curriculum_sha256 is not None:
+        if (not isinstance(curriculum_sha256, str) or not P.SHA.fullmatch(curriculum_sha256) or
+                new_policy['inputs'].get('curriculum.json') != curriculum_sha256):
+            raise ValueError('explicit curriculum migration differs')
+        old_policy['inputs']['curriculum.json'] = curriculum_sha256
     if old_policy != new_policy:
         raise ValueError('training data or quality policy changed')
     updated=copy.deepcopy(journal)
     updated.setdefault('deployments',[]).append(dict(campaign_id=journal['campaign_id'],
         package_id=journal['package_id'],completed_rounds=journal['round'],
-        examples_per_family=old['config'].get('examples_per_family',1)))
+        examples_per_family=old['config'].get('examples_per_family',1),
+        curriculum_sha256=old['config']['inputs'].get('curriculum.json')))
     updated.update(campaign_id=new['config']['campaign_id'],package_id=new['config']['package_id'])
     return updated
 

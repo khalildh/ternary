@@ -159,3 +159,23 @@ def test_explicit_budget_migration_preserves_gate_and_refuses_other_changes():
     changed=copy.deepcopy(new);changed['config']['opts']='different-lr'
     with pytest.raises(ValueError):rebind_idle_journal(journal,old,changed,examples_per_family=16)
     with pytest.raises(ValueError):rebind_idle_journal(journal,old,new,examples_per_family=4)
+
+
+def test_training_curriculum_migration_requires_exact_pin_and_preserves_gate():
+    from scripts.webgpu_train.cloud_campaign import rebind_idle_journal
+    old=dict(model_content_sha256='same',config=dict(campaign_id='old',package_id='base',
+        inputs={'curriculum.json':'a'*64,'heldout':'fixed','judge-dependencies.json':'old-code'},opts='same'))
+    new=copy.deepcopy(old);new['config'].update(campaign_id='new',package_id='repinned',examples_per_family=16)
+    new['config']['inputs']['curriculum.json']='b'*64
+    journal=dict(campaign_id='old',package_id='base',phase='ready',round=2,checkpoint=None,
+        verification=None,receiver=None,history=[{'outcome':{'promoted':False}}])
+    with pytest.raises(ValueError):rebind_idle_journal(journal,old,new,examples_per_family=16)
+    for wrong in ['c'*64,'invalid',True]:
+        with pytest.raises(ValueError):
+            rebind_idle_journal(journal,old,new,examples_per_family=16,curriculum_sha256=wrong)
+    migrated=rebind_idle_journal(journal,old,new,examples_per_family=16,curriculum_sha256='b'*64)
+    assert migrated['history']==journal['history'] and migrated['round']==2
+    assert migrated['deployments'][-1]['curriculum_sha256']=='a'*64
+    changed=copy.deepcopy(new);changed['config']['inputs']['heldout']='different'
+    with pytest.raises(ValueError):
+        rebind_idle_journal(journal,old,changed,examples_per_family=16,curriculum_sha256='b'*64)
