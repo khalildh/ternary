@@ -90,7 +90,9 @@ def verify(namespace: str, request_pin: str):
 @app.function(image=image, cpu=2, memory=12288, timeout=600,
               max_containers=1, scaledown_window=60)
 @modal.concurrent(max_inputs=16)
-@modal.web_server(8000, startup_timeout=180)
+# Approved checkpoints include the protected circuits and optimizer state.
+# Restoring their 3.6 GB content-addressed snapshot can exceed three minutes.
+@modal.web_server(8000, startup_timeout=600)
 def web():
     from http.server import ThreadingHTTPServer
     from scripts.webgpu_train.cloud_service import Service, handler

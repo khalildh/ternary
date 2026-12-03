@@ -274,3 +274,50 @@ The redesign is deployed on the same public URL. Its presentation image is
 `im-FEztVWSj0BE4ruSboJzROz`. Post-deployment checks confirmed the same package
 identity, round 2, two verified rounds, zero promotions, and byte-equivalent
 JSON for both completed-round records. The $0 spend policy was not changed.
+
+
+## December 3: selected configuration and first approved public round
+
+The full-model Mac Metal study selected 40 updates per donor, the original
+learning rate, and 1:1 skill/language replay after adding separately generated
+SHA coverage. Shorter rounds still regressed some families; a second 160-update
+round also regressed. Two consecutive 40-update native rounds passed all eleven
+families without weakening the gate. See [the configuration study](webgpu_launch_tuning.md).
+
+Two concurrent Mac WebGPU donors then completed the exact public round 2 jobs,
+using final candidate browser assets through a local diagnostic proxy. Actual
+jobs, data, uploads, replay, merge, and evaluation used the cloud service. Both
+40-update donors finished, with approximately 15 minutes of trainer time each.
+Their actual uploads matched all **435 mutable files per donor** under native
+T4 replay. The merged checkpoint passed all eleven heldout families: mean
+family loss fell **16.496%**, from **3.088648 to 2.579137 nats/token**. Cloud
+verification recorded 276,520 CUDA launches and an 843.7-second guarded run.
+These are teacher-forced losses, not generated tool-use success rates.
+
+The browser fix pages compact embedding gradients to OPFS during layer
+backward and releases them after embedding update. The 768 MiB heap limit is
+unchanged; the website requests 4 GB of available browser storage for scratch
+files. Earlier heap-fragmentation failures and the insufficient saturation-only
+fix remain in [the browser report](reports/webgpu_launch_browser_20261203.json).
+No physical iPhone was retested with this final build.
+
+The approved 3.6 GB checkpoint was durably saved. An idle runtime metadata
+upgrade preserved all **1,528 checkpoint files** byte-for-byte, all three round
+records, and the approved model. It changed only the authenticated execution
+and evaluator identities. The two earlier quality rejections remain visible.
+The final qualified image is `im-OjhByLLY1rfpMrRIVjPc28`; the public HTML overlay
+is `im-FI9I2o7uL4rumTbjIWJCCO`. Startup allows ten minutes to restore a complete
+approved checkpoint. The paid-spend cap, ongoing-round policy, and seven-day
+inactive artifact retention are unchanged.
+
+The new public container restored the approved checkpoint in **216.88 seconds**,
+then reported round 3 ready, three verified rounds, and one promotion. Served
+JS/Wasm hashes matched the qualified build and the paging glue matched the
+source byte-for-byte. The live dashboard showed the approved round separately
+from the two earlier rejections. The runtime upgrade’s dry run also caught and
+fixed remote environment setup and operational-journal float hashing before
+any mutation; the subsequent commit and readback succeeded.
+
+The next two donor jobs were prepared from the promoted checkpoint and reported
+ready with no assigned workers. No additional donation was started to obtain
+this readiness check.

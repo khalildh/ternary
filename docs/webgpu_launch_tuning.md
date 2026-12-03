@@ -29,6 +29,38 @@ launches in 1,023.2 seconds. The learned-model/runtime content pin stayed fixed.
 Browser upload, cloud promotion, and preparation from the promoted checkpoint
 are separate end-to-end launch checks.
 
+## Browser memory qualification
+
+The 40-update workload exposed fragmentation inside the fixed 768 MiB browser
+heap. The original browser build failed at updates 6 and 30 on the two shards.
+Counting saturation in 64-row blocks reduced temporaries, but the first shard
+still failed at update 24: its largest free span was smaller than the next
+clamp allocation despite free space elsewhere.
+
+The final runtime pages compact embedding gradients into OPFS during layer
+backward, restores them before input embedding backward, and releases them
+after the embedding update. This changes storage lifetime, not integer
+arithmetic. The heap limit remains 768 MiB and maximum Wasm memory 1 GiB.
+The site now asks for 4 GB of free browser storage to include scratch space.
+Eight native checkpoint/save/resume cases remained byte-exact, including
+partial gradient blocks and embedding-learning-rate variants.
+
+Two concurrent full-model WebGPU donors on the M4 Pro completed all 40 updates,
+validation, checkpoint serialization, and real public-cloud uploads. Their
+trainer runs took 882.3 and 891.1 seconds, with 71,216 and 71,222 GPU matrix
+multiplications. These runs used a local diagnostic asset proxy for the final
+browser build, with actual cloud jobs and uploads. They are two tabs on one Mac,
+not a new physical-iPhone qualification. The final Linux runtime independently
+matched all 435 mutable files per shard against the Mac and passed all 11
+heldout families on a T4.
+
+[Browser evidence](reports/webgpu_launch_browser_20261203.json) records the
+failed attempts as well as the completed donors. The real cloud replay subsequently matched 435 mutable files per donor. The
+merged checkpoint passed all 11 heldout families, reducing mean family loss
+from 3.088648 to 2.579137 nats/token (16.496%). The approved 3.6 GB checkpoint
+was saved to the private cloud artifact store. This heldout measurement is
+separate from the selection-set percentage above.
+
 ## Follow-up: fix SHA training coverage
 
 Adding separately generated SHA training coverage resolved the observed

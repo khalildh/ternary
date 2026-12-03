@@ -10,7 +10,8 @@ from pathlib import Path
 
 import modal
 
-image = modal.Image.from_id(os.environ['TERN_REBIND_IMAGE'])
+image = (modal.Image.from_id(os.environ['TERN_REBIND_IMAGE']) if modal.is_local()
+         else modal.Image.debian_slim(python_version='3.11'))
 app = modal.App('tern-m5c-runtime-rebind')
 store = modal.Dict.from_name('tern-m5c-public-pilot-dec01')
 NAMESPACE = 'm5c-dec01-pilot-v1'
@@ -31,7 +32,9 @@ def rebind(old, expected, commit=False):
                evaluation_pins=initial['evaluation_pins'],
                model_content_sha256=model_content_pin(initial))
     journal = store[NAMESPACE + '/journal']
-    if P.digest(journal) != expected:
+    # Operational journals include floating-point timings and telemetry; they
+    # are not integer-only browser contracts.
+    if digest(canonical(journal)) != expected:
         raise ValueError('journal changed before runtime rebind')
     artifacts = Artifacts(store, NAMESPACE)
     manifest = artifacts.manifest(journal['checkpoint'])
@@ -61,7 +64,7 @@ def rebind(old, expected, commit=False):
     artifact_raw = canonical(updated)
     checkpoint = digest(artifact_raw)
     proposed = rebind_completed_checkpoint(journal, old, new, active, rebound, checkpoint)
-    evidence = dict(old_journal_sha256=expected, new_journal_sha256=P.digest(proposed),
+    evidence = dict(old_journal_sha256=expected, new_journal_sha256=digest(canonical(proposed)),
                     old_package_id=active['package_id'], new_package_id=rebound['package_id'],
                     old_checkpoint=journal['checkpoint'], new_checkpoint=checkpoint,
                     unchanged_files=len(active['files']), round=journal['round'],
@@ -71,7 +74,7 @@ def rebind(old, expected, commit=False):
         # first; the one journal write is the only active-state transition.
         artifacts.put_bytes(raw)
         store[artifacts.key('manifest', checkpoint)] = artifact_raw
-        if P.digest(store[NAMESPACE + '/journal']) != expected:
+        if digest(canonical(store[NAMESPACE + '/journal'])) != expected:
             raise ValueError('receiver still writing; do not commit')
         store[NAMESPACE + '/runtime-rebind/' + P.digest(evidence)] = evidence
         store[NAMESPACE + '/journal'] = proposed

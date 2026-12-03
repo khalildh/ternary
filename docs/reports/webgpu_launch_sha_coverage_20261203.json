@@ -1,5 +1,5 @@
 {
-  "scope": "Native full-model Mac GPU training; unchanged heldout gate plus full-history fresh SHA and independent language audits; no browser or cloud completion claim",
+  "scope": "Native full-model Mac GPU configuration study; unchanged heldout gate plus full-history fresh SHA and independent language audits; full native CUDA parity checks. Browser promotion is recorded separately.",
   "teacher": {
     "all_policy_tokens_covered_once": true,
     "cases": 32,
@@ -401,5 +401,290 @@
       "leftover_owned_pids": []
     },
     "kernel_launches": 751000
+  },
+  "selected_runtime_cloud_qualification": {
+    "exit_code": 0,
+    "result": {
+      "exact_mac_shards": true,
+      "files_per_shard": [
+        435,
+        435
+      ],
+      "training": [
+        {
+          "shard": 0,
+          "steps": 40,
+          "seq": 196,
+          "seconds": 93.053525599,
+          "context_tokens": 4196,
+          "supervised_tokens": 3046
+        },
+        {
+          "shard": 1,
+          "steps": 40,
+          "seq": 196,
+          "seconds": 84.082874364,
+          "context_tokens": 4335,
+          "supervised_tokens": 3109
+        }
+      ],
+      "gate": {
+        "approved": true,
+        "regressed_families": [],
+        "macro_gain_passed": true
+      },
+      "base_scores": {
+        "actor.delegate.depth1": {
+          "loss": 4.606756096006568,
+          "tokens": 634,
+          "rows": 32
+        },
+        "actor.delegate.depth2": {
+          "loss": 4.0098769714300335,
+          "tokens": 1107,
+          "rows": 48
+        },
+        "big_text_filesystem": {
+          "loss": 2.6588321261935763,
+          "tokens": 144,
+          "rows": 4
+        },
+        "dictionary_varied": {
+          "loss": 2.5066006358076884,
+          "tokens": 164,
+          "rows": 4
+        },
+        "filesystem_varied": {
+          "loss": 2.331963848594009,
+          "tokens": 151,
+          "rows": 4
+        },
+        "json_varied": {
+          "loss": 2.3135635660301825,
+          "tokens": 161,
+          "rows": 4
+        },
+        "language.replay": {
+          "loss": 3.7728323157252657,
+          "tokens": 3892,
+          "rows": 32
+        },
+        "list_chain": {
+          "loss": 1.8563486735026042,
+          "tokens": 225,
+          "rows": 4
+        },
+        "numeric_varied": {
+          "loss": 2.5093693066668767,
+          "tokens": 186,
+          "rows": 4
+        },
+        "sha_retention": {
+          "loss": 5.033505007517424,
+          "tokens": 695,
+          "rows": 4
+        },
+        "spelling_varied": {
+          "loss": 2.3754808608799767,
+          "tokens": 146,
+          "rows": 4
+        }
+      },
+      "candidate_scores": {
+        "actor.delegate.depth1": {
+          "loss": 3.9323584379081846,
+          "tokens": 634,
+          "rows": 32
+        },
+        "actor.delegate.depth2": {
+          "loss": 3.446533533938855,
+          "tokens": 1107,
+          "rows": 48
+        },
+        "big_text_filesystem": {
+          "loss": 1.8715158038669162,
+          "tokens": 144,
+          "rows": 4
+        },
+        "dictionary_varied": {
+          "loss": 1.8533121434653677,
+          "tokens": 164,
+          "rows": 4
+        },
+        "filesystem_varied": {
+          "loss": 1.796012221582678,
+          "tokens": 151,
+          "rows": 4
+        },
+        "json_varied": {
+          "loss": 1.8381827218191964,
+          "tokens": 161,
+          "rows": 4
+        },
+        "language.replay": {
+          "loss": 3.770319641677841,
+          "tokens": 3892,
+          "rows": 32
+        },
+        "list_chain": {
+          "loss": 1.2002374267578124,
+          "tokens": 225,
+          "rows": 4
+        },
+        "numeric_varied": {
+          "loss": 1.864267082624538,
+          "tokens": 186,
+          "rows": 4
+        },
+        "sha_retention": {
+          "loss": 4.913178214752417,
+          "tokens": 695,
+          "rows": 4
+        },
+        "spelling_varied": {
+          "loss": 1.8845906714870506,
+          "tokens": 146,
+          "rows": 4
+        }
+      },
+      "scope": "full native cloud/Mac training parity and frozen quality gate; no public model promotion"
+    },
+    "guard": {
+      "returncode": 0,
+      "seconds": 457.571852681,
+      "min_free_percent": 97,
+      "peak_group_rss_kib": 3931228,
+      "stop_reason": null,
+      "leftover_owned_pids": [],
+      "observed_processes": {
+        "5": {
+          "rss_kib": 164136,
+          "identity": "Thu Dec 3 23:06:20 2026"
+        },
+        "206": {
+          "rss_kib": 2896,
+          "identity": "Thu Dec 3 23:06:40 2026"
+        },
+        "231": {
+          "rss_kib": 0,
+          "identity": "Thu Dec 3 23:06:40 2026"
+        },
+        "1061": {
+          "rss_kib": 1571360,
+          "identity": "Thu Dec 3 23:08:12 2026"
+        },
+        "1094": {
+          "rss_kib": 480,
+          "identity": "Thu Dec 3 23:08:13 2026"
+        },
+        "1106": {
+          "rss_kib": 2260,
+          "identity": "Thu Dec 3 23:08:14 2026"
+        },
+        "1120": {
+          "rss_kib": 3562776,
+          "identity": "Thu Dec 3 23:08:14 2026"
+        },
+        "1870": {
+          "rss_kib": 1583664,
+          "identity": "Thu Dec 3 23:09:36 2026"
+        },
+        "1885": {
+          "rss_kib": 2710504,
+          "identity": "Thu Dec 3 23:09:38 2026"
+        },
+        "2563": {
+          "rss_kib": 1406852,
+          "identity": "Thu Dec 3 23:10:53 2026"
+        },
+        "2642": {
+          "rss_kib": 0,
+          "identity": "Thu Dec 3 23:11:01 2026"
+        },
+        "2754": {
+          "rss_kib": 1425112,
+          "identity": "Thu Dec 3 23:11:13 2026"
+        },
+        "2778": {
+          "rss_kib": 0,
+          "identity": "Thu Dec 3 23:11:16 2026"
+        },
+        "2802": {
+          "rss_kib": 0,
+          "identity": "Thu Dec 3 23:11:18 2026"
+        },
+        "2826": {
+          "rss_kib": 0,
+          "identity": "Thu Dec 3 23:11:20 2026"
+        },
+        "2849": {
+          "rss_kib": 0,
+          "identity": "Thu Dec 3 23:11:22 2026"
+        },
+        "2935": {
+          "rss_kib": 0,
+          "identity": "Thu Dec 3 23:11:31 2026"
+        },
+        "2959": {
+          "rss_kib": 0,
+          "identity": "Thu Dec 3 23:11:34 2026"
+        },
+        "2986": {
+          "rss_kib": 0,
+          "identity": "Thu Dec 3 23:11:36 2026"
+        },
+        "3292": {
+          "rss_kib": 1427244,
+          "identity": "Thu Dec 3 23:12:10 2026"
+        },
+        "3551": {
+          "rss_kib": 0,
+          "identity": "Thu Dec 3 23:12:38 2026"
+        },
+        "3629": {
+          "rss_kib": 0,
+          "identity": "Thu Dec 3 23:12:46 2026"
+        },
+        "3741": {
+          "rss_kib": 0,
+          "identity": "Thu Dec 3 23:12:58 2026"
+        },
+        "3764": {
+          "rss_kib": 0,
+          "identity": "Thu Dec 3 23:13:00 2026"
+        },
+        "3788": {
+          "rss_kib": 1431428,
+          "identity": "Thu Dec 3 23:13:03 2026"
+        },
+        "3812": {
+          "rss_kib": 0,
+          "identity": "Thu Dec 3 23:13:05 2026"
+        },
+        "3835": {
+          "rss_kib": 0,
+          "identity": "Thu Dec 3 23:13:07 2026"
+        },
+        "3922": {
+          "rss_kib": 0,
+          "identity": "Thu Dec 3 23:13:16 2026"
+        },
+        "3946": {
+          "rss_kib": 0,
+          "identity": "Thu Dec 3 23:13:19 2026"
+        },
+        "3972": {
+          "rss_kib": 0,
+          "identity": "Thu Dec 3 23:13:21 2026"
+        },
+        "4281": {
+          "rss_kib": 0,
+          "identity": "Thu Dec 3 23:13:55 2026"
+        }
+      }
+    },
+    "kernel_launches": 276520,
+    "stderr_tail": "",
+    "logs": "5fdcd6f4cccbbd185a1613d0a0ab8d501965284327d713bc7ebe1aa3ef0abe85"
   }
 }
