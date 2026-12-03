@@ -1,0 +1,279 @@
+{
+  "variant": "block-trace",
+  "seed": 2,
+  "steps": 2000,
+  "iterations": 4,
+  "repeat_attention": true,
+  "trace_supervision": true,
+  "width": 16,
+  "dim": 32,
+  "names": 16,
+  "batch": 8,
+  "initial": {
+    "1": {
+      "correct": 0,
+      "trajectory_correct": 0,
+      "targets": 64,
+      "loss_q16": 18431650,
+      "accuracy": 0.0,
+      "trajectory_accuracy": 0.0,
+      "nats": 4.3944478034973145
+    },
+    "2": {
+      "correct": 0,
+      "trajectory_correct": 0,
+      "targets": 64,
+      "loss_q16": 15155896,
+      "accuracy": 0.0,
+      "trajectory_accuracy": 0.0,
+      "nats": 3.6134471893310547
+    },
+    "4": {
+      "correct": 0,
+      "trajectory_correct": 0,
+      "targets": 64,
+      "loss_q16": 13156838,
+      "accuracy": 0.0,
+      "trajectory_accuracy": 0.0,
+      "nats": 3.1368346214294434
+    },
+    "8": {
+      "correct": 0,
+      "trajectory_correct": 0,
+      "targets": 64,
+      "loss_q16": 12442848,
+      "accuracy": 0.0,
+      "trajectory_accuracy": 0.0,
+      "nats": 2.9666061401367188
+    },
+    "12": {
+      "correct": 0,
+      "trajectory_correct": 0,
+      "targets": 64,
+      "loss_q16": 12325382,
+      "accuracy": 0.0,
+      "trajectory_accuracy": 0.0,
+      "nats": 2.9386000633239746
+    }
+  },
+  "final": {
+    "1": {
+      "correct": 512,
+      "trajectory_correct": 512,
+      "targets": 512,
+      "loss_q16": 1724136,
+      "accuracy": 1.0,
+      "trajectory_accuracy": 1.0,
+      "nats": 0.051383256912231445
+    },
+    "2": {
+      "correct": 512,
+      "trajectory_correct": 512,
+      "targets": 512,
+      "loss_q16": 1613541,
+      "accuracy": 1.0,
+      "trajectory_accuracy": 1.0,
+      "nats": 0.04808726906776428
+    },
+    "4": {
+      "correct": 512,
+      "trajectory_correct": 512,
+      "targets": 512,
+      "loss_q16": 1623510,
+      "accuracy": 1.0,
+      "trajectory_accuracy": 1.0,
+      "nats": 0.04838436841964722
+    },
+    "8": {
+      "correct": 512,
+      "trajectory_correct": 512,
+      "targets": 512,
+      "loss_q16": 1722349,
+      "accuracy": 1.0,
+      "trajectory_accuracy": 1.0,
+      "nats": 0.051330000162124634
+    },
+    "12": {
+      "correct": 512,
+      "trajectory_correct": 512,
+      "targets": 512,
+      "loss_q16": 1853102,
+      "accuracy": 1.0,
+      "trajectory_accuracy": 1.0,
+      "nats": 0.05522674322128296
+    }
+  },
+  "later_attention_disabled": {
+    "1": {
+      "correct": 512,
+      "trajectory_correct": 512,
+      "targets": 512,
+      "loss_q16": 1724136,
+      "accuracy": 1.0,
+      "trajectory_accuracy": 1.0,
+      "nats": 0.051383256912231445
+    },
+    "2": {
+      "correct": 7,
+      "trajectory_correct": 7,
+      "targets": 512,
+      "loss_q16": 159645580,
+      "accuracy": 0.013671875,
+      "trajectory_accuracy": 0.013671875,
+      "nats": 4.757809042930603
+    },
+    "4": {
+      "correct": 1,
+      "trajectory_correct": 0,
+      "targets": 512,
+      "loss_q16": 149481204,
+      "accuracy": 0.001953125,
+      "trajectory_accuracy": 0.0,
+      "nats": 4.45488703250885
+    },
+    "8": {
+      "correct": 3,
+      "trajectory_correct": 0,
+      "targets": 512,
+      "loss_q16": 143199327,
+      "accuracy": 0.005859375,
+      "trajectory_accuracy": 0.0,
+      "nats": 4.267672508955002
+    },
+    "12": {
+      "correct": 6,
+      "trajectory_correct": 0,
+      "targets": 512,
+      "loss_q16": 136954506,
+      "accuracy": 0.01171875,
+      "trajectory_accuracy": 0.0,
+      "nats": 4.081562340259552
+    }
+  },
+  "training_seconds": 93.06121666706167,
+  "history": [
+    {
+      "step": 1,
+      "nats": 3.604616641998291,
+      "seconds": 0.041508707916364074
+    },
+    {
+      "step": 100,
+      "nats": 2.7385950088500977,
+      "seconds": 4.149740125052631
+    },
+    {
+      "step": 200,
+      "nats": 1.7152833938598633,
+      "seconds": 8.25937133305706
+    },
+    {
+      "step": 300,
+      "nats": 0.4934806823730469,
+      "seconds": 12.421103332890198
+    },
+    {
+      "step": 400,
+      "nats": 0.14311695098876953,
+      "seconds": 16.575150582939386
+    },
+    {
+      "step": 500,
+      "nats": 0.10396575927734375,
+      "seconds": 21.015135125024244
+    },
+    {
+      "step": 600,
+      "nats": 0.08922290802001953,
+      "seconds": 25.823904166929424
+    },
+    {
+      "step": 700,
+      "nats": 0.07761955261230469,
+      "seconds": 30.973108666948974
+    },
+    {
+      "step": 800,
+      "nats": 0.06630229949951172,
+      "seconds": 36.35972599987872
+    },
+    {
+      "step": 900,
+      "nats": 0.06346273422241211,
+      "seconds": 41.531540791969746
+    },
+    {
+      "step": 1000,
+      "nats": 0.0591425895690918,
+      "seconds": 46.731044417014346
+    },
+    {
+      "step": 1100,
+      "nats": 0.05943584442138672,
+      "seconds": 52.02832229202613
+    },
+    {
+      "step": 1200,
+      "nats": 0.05790996551513672,
+      "seconds": 56.50473108305596
+    },
+    {
+      "step": 1300,
+      "nats": 0.05455493927001953,
+      "seconds": 60.70646283286624
+    },
+    {
+      "step": 1400,
+      "nats": 0.05269002914428711,
+      "seconds": 65.01884441706352
+    },
+    {
+      "step": 1500,
+      "nats": 0.052697181701660156,
+      "seconds": 69.56626054202206
+    },
+    {
+      "step": 1600,
+      "nats": 0.05147123336791992,
+      "seconds": 74.30234070797451
+    },
+    {
+      "step": 1700,
+      "nats": 0.049540042877197266,
+      "seconds": 79.35836083302274
+    },
+    {
+      "step": 1800,
+      "nats": 0.04902982711791992,
+      "seconds": 83.75896208290942
+    },
+    {
+      "step": 1900,
+      "nats": 0.04931974411010742,
+      "seconds": 88.51948495791294
+    },
+    {
+      "step": 2000,
+      "nats": 0.049129486083984375,
+      "seconds": 93.06115533295088
+    }
+  ],
+  "input_batch_sha256": "3fcba8cc3d0c094b9fd7881d4b527ed900b12abfa7bbc170c51c397b1a7f7fb4",
+  "evaluation_sha256": "533d5b7eeed1fccad6ddcec6e2980f9f75ea98b0d3b2c4285c553793e4b7f9fc",
+  "distinct_training_examples": 16000,
+  "evaluation_examples": 512,
+  "overlap": 0,
+  "state_sha256": "c47bde1301d67760e572461b0cf2e34981a57be48961dba2bad01de4f014b1a4",
+  "parameters": 13920,
+  "trainable_parameters": 9504,
+  "supervised_targets": 64000,
+  "input_token_positions": 272000,
+  "matrix_macs_per_token": 57600,
+  "forward_batch_ms_median": 12.703666929155588,
+  "peak_rss_bytes": 76169216,
+  "platform": "macOS-26.1-arm64-arm-64bit",
+  "numpy": "2.4.6",
+  "integer_matmul_calls": 189908,
+  "arithmetic": "integer CPU matrices, fixed-point activations/gradients/SRM; floats only in reports",
+  "checkpoint_sha256": "a1e23ed76f9776827dbeb90a9b1aa6ff2a64a1ff06da91b9189bc120cff87646"
+}

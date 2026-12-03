@@ -1,0 +1,360 @@
+{
+  "shared": true,
+  "checkpoint_sha256": "228bc66bd22ae74b5851ea48e4cd916cc815c1a177cdaf59c818840e937acce4",
+  "checkpoint_unchanged": true,
+  "summary": {
+    "2": {
+      "inline": {
+        "total": 64,
+        "complete": 30,
+        "exact": 30,
+        "answer_correct": 49,
+        "halted": 64,
+        "errors": 0,
+        "child_counts": {
+          "2": 64
+        },
+        "prefix_histogram": {
+          "1": 29,
+          "2": 35
+        }
+      },
+      "token": {
+        "total": 64,
+        "complete": 60,
+        "exact": 60,
+        "answer_correct": 60,
+        "halted": 64,
+        "errors": 0,
+        "child_counts": {
+          "2": 64
+        },
+        "prefix_histogram": {
+          "2": 64
+        }
+      }
+    },
+    "4": {
+      "inline": {
+        "total": 64,
+        "complete": 10,
+        "exact": 10,
+        "answer_correct": 18,
+        "halted": 64,
+        "errors": 0,
+        "child_counts": {
+          "4": 64
+        },
+        "prefix_histogram": {
+          "1": 17,
+          "2": 13,
+          "3": 19,
+          "4": 15
+        }
+      },
+      "token": {
+        "total": 64,
+        "complete": 64,
+        "exact": 64,
+        "answer_correct": 64,
+        "halted": 64,
+        "errors": 0,
+        "child_counts": {
+          "4": 64
+        },
+        "prefix_histogram": {
+          "4": 64
+        }
+      }
+    },
+    "5": {
+      "inline": {
+        "total": 64,
+        "complete": 0,
+        "exact": 0,
+        "answer_correct": 20,
+        "halted": 64,
+        "errors": 0,
+        "child_counts": {
+          "4": 64
+        },
+        "prefix_histogram": {
+          "0": 28,
+          "1": 31,
+          "2": 4,
+          "3": 1
+        }
+      },
+      "token": {
+        "total": 64,
+        "complete": 0,
+        "exact": 0,
+        "answer_correct": 23,
+        "halted": 64,
+        "errors": 0,
+        "child_counts": {
+          "4": 64
+        },
+        "prefix_histogram": {
+          "0": 28,
+          "1": 30,
+          "2": 5,
+          "3": 1
+        }
+      }
+    },
+    "7": {
+      "inline": {
+        "total": 64,
+        "complete": 0,
+        "exact": 0,
+        "answer_correct": 11,
+        "halted": 64,
+        "errors": 0,
+        "child_counts": {
+          "4": 64
+        },
+        "prefix_histogram": {
+          "0": 44,
+          "1": 20
+        }
+      },
+      "token": {
+        "total": 64,
+        "complete": 0,
+        "exact": 0,
+        "answer_correct": 13,
+        "halted": 64,
+        "errors": 0,
+        "child_counts": {
+          "4": 64
+        },
+        "prefix_histogram": {
+          "0": 44,
+          "1": 18,
+          "2": 2
+        }
+      }
+    },
+    "8": {
+      "inline": {
+        "total": 64,
+        "complete": 1,
+        "exact": 1,
+        "answer_correct": 25,
+        "halted": 64,
+        "errors": 0,
+        "child_counts": {
+          "8": 64
+        },
+        "prefix_histogram": {
+          "1": 31,
+          "2": 12,
+          "3": 5,
+          "4": 7,
+          "5": 3,
+          "6": 2,
+          "7": 1,
+          "8": 3
+        }
+      },
+      "token": {
+        "total": 64,
+        "complete": 57,
+        "exact": 57,
+        "answer_correct": 57,
+        "halted": 64,
+        "errors": 0,
+        "child_counts": {
+          "8": 64
+        },
+        "prefix_histogram": {
+          "8": 64
+        }
+      }
+    },
+    "12": {
+      "inline": {
+        "total": 64,
+        "complete": 0,
+        "exact": 0,
+        "answer_correct": 30,
+        "halted": 64,
+        "errors": 0,
+        "child_counts": {
+          "8": 64
+        },
+        "prefix_histogram": {
+          "0": 59,
+          "1": 5
+        }
+      },
+      "token": {
+        "total": 64,
+        "complete": 0,
+        "exact": 0,
+        "answer_correct": 32,
+        "halted": 64,
+        "errors": 0,
+        "child_counts": {
+          "8": 64
+        },
+        "prefix_histogram": {
+          "0": 59,
+          "1": 5
+        }
+      }
+    },
+    "16": {
+      "inline": {
+        "total": 64,
+        "complete": 0,
+        "exact": 0,
+        "answer_correct": 19,
+        "halted": 64,
+        "errors": 0,
+        "child_counts": {
+          "8": 64
+        },
+        "prefix_histogram": {
+          "0": 47,
+          "1": 17
+        }
+      },
+      "token": {
+        "total": 64,
+        "complete": 0,
+        "exact": 0,
+        "answer_correct": 23,
+        "halted": 64,
+        "errors": 0,
+        "child_counts": {
+          "8": 64
+        },
+        "prefix_histogram": {
+          "0": 47,
+          "1": 17
+        }
+      }
+    }
+  },
+  "controls": [
+    {
+      "kind": "free_compiled_parity",
+      "calls": 2,
+      "mode": "inline",
+      "exact": true
+    },
+    {
+      "kind": "free_compiled_parity",
+      "calls": 4,
+      "mode": "inline",
+      "exact": true
+    },
+    {
+      "kind": "free_compiled_parity",
+      "calls": 5,
+      "mode": "inline",
+      "exact": true
+    },
+    {
+      "kind": "free_compiled_parity",
+      "calls": 7,
+      "mode": "inline",
+      "exact": true
+    },
+    {
+      "kind": "free_compiled_parity",
+      "calls": 8,
+      "mode": "inline",
+      "exact": true
+    },
+    {
+      "kind": "free_compiled_parity",
+      "calls": 12,
+      "mode": "inline",
+      "exact": true
+    },
+    {
+      "kind": "free_compiled_parity",
+      "calls": 16,
+      "mode": "inline",
+      "exact": true
+    },
+    {
+      "kind": "supplied_trace_infrastructure",
+      "calls": 16,
+      "mode": "inline",
+      "exact": true,
+      "filesystem": {
+        "0": 6
+      },
+      "tokens": 375
+    },
+    {
+      "kind": "free_compiled_parity",
+      "calls": 2,
+      "mode": "token",
+      "exact": true
+    },
+    {
+      "kind": "free_compiled_parity",
+      "calls": 4,
+      "mode": "token",
+      "exact": true
+    },
+    {
+      "kind": "free_compiled_parity",
+      "calls": 5,
+      "mode": "token",
+      "exact": true
+    },
+    {
+      "kind": "free_compiled_parity",
+      "calls": 7,
+      "mode": "token",
+      "exact": true
+    },
+    {
+      "kind": "free_compiled_parity",
+      "calls": 8,
+      "mode": "token",
+      "exact": true
+    },
+    {
+      "kind": "free_compiled_parity",
+      "calls": 12,
+      "mode": "token",
+      "exact": true
+    },
+    {
+      "kind": "free_compiled_parity",
+      "calls": 16,
+      "mode": "token",
+      "exact": true
+    },
+    {
+      "kind": "supplied_trace_infrastructure",
+      "calls": 16,
+      "mode": "token",
+      "exact": true,
+      "filesystem": {
+        "0": 6
+      },
+      "tokens": 391
+    }
+  ],
+  "graph_sizes": {
+    "inline": {
+      "constants_bytes": 8403800,
+      "recurrent_state_bytes": 618136
+    },
+    "token": {
+      "constants_bytes": 8403768,
+      "recurrent_state_bytes": 618136
+    }
+  },
+  "integer_matmuls": 2346471,
+  "episodes": 896,
+  "independent_parameters": 88192
+}

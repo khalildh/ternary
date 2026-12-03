@@ -1,0 +1,161 @@
+{
+  "summary": [
+    {
+      "seed": 1,
+      "interval": 1,
+      "calls": 2,
+      "examples": 64,
+      "complete": 64,
+      "transitions": 64,
+      "ordered_calls": 64,
+      "seconds": 20.097477291998075
+    },
+    {
+      "seed": 1,
+      "interval": 1,
+      "calls": 4,
+      "examples": 64,
+      "complete": 64,
+      "transitions": 64,
+      "ordered_calls": 64,
+      "seconds": 30.877148374998796
+    },
+    {
+      "seed": 1,
+      "interval": 1,
+      "calls": 5,
+      "examples": 64,
+      "complete": 64,
+      "transitions": 64,
+      "ordered_calls": 64,
+      "seconds": 50.69224170799862
+    },
+    {
+      "seed": 1,
+      "interval": 1,
+      "calls": 7,
+      "examples": 64,
+      "complete": 64,
+      "transitions": 64,
+      "ordered_calls": 64,
+      "seconds": 54.12695729099869
+    },
+    {
+      "seed": 1,
+      "interval": 1,
+      "calls": 8,
+      "examples": 64,
+      "complete": 64,
+      "transitions": 64,
+      "ordered_calls": 64,
+      "seconds": 60.02411033300086
+    },
+    {
+      "seed": 1,
+      "interval": 1,
+      "calls": 12,
+      "examples": 64,
+      "complete": 64,
+      "transitions": 64,
+      "ordered_calls": 64,
+      "seconds": 92.0791551250004
+    },
+    {
+      "seed": 1,
+      "interval": 1,
+      "calls": 16,
+      "examples": 64,
+      "complete": 64,
+      "transitions": 64,
+      "ordered_calls": 64,
+      "seconds": 120.26861550000103
+    },
+    {
+      "seed": 1,
+      "interval": 2,
+      "calls": 2,
+      "examples": 64,
+      "complete": 64,
+      "transitions": 64,
+      "ordered_calls": 64,
+      "seconds": 17.463984750000236
+    },
+    {
+      "seed": 1,
+      "interval": 2,
+      "calls": 4,
+      "examples": 64,
+      "complete": 64,
+      "transitions": 64,
+      "ordered_calls": 64,
+      "seconds": 33.54986112500046
+    },
+    {
+      "seed": 1,
+      "interval": 2,
+      "calls": 5,
+      "examples": 64,
+      "complete": 64,
+      "transitions": 64,
+      "ordered_calls": 64,
+      "seconds": 41.715543333000824
+    },
+    {
+      "seed": 1,
+      "interval": 2,
+      "calls": 7,
+      "examples": 64,
+      "complete": 64,
+      "transitions": 64,
+      "ordered_calls": 64,
+      "seconds": 53.43644316700011
+    },
+    {
+      "seed": 1,
+      "interval": 2,
+      "calls": 8,
+      "examples": 64,
+      "complete": 64,
+      "transitions": 64,
+      "ordered_calls": 64,
+      "seconds": 59.03689037499862
+    },
+    {
+      "seed": 1,
+      "interval": 2,
+      "calls": 12,
+      "examples": 64,
+      "complete": 64,
+      "transitions": 64,
+      "ordered_calls": 64,
+      "seconds": 88.12922891700146
+    },
+    {
+      "seed": 1,
+      "interval": 2,
+      "calls": 16,
+      "examples": 64,
+      "complete": 64,
+      "transitions": 64,
+      "ordered_calls": 64,
+      "seconds": 117.6062683750024
+    }
+  ],
+  "checkpoint_hashes": {
+    "1": "5aebc7d2c0cb64ea1c92bb9e8bf4c6285b05e4d3ada5d8cf733a6dcc6a706cc8"
+  },
+  "child_checkpoint_sha256": "228bc66bd22ae74b5851ea48e4cd916cc815c1a177cdaf59c818840e937acce4",
+  "checkpoints_unchanged": true,
+  "request_checkpoint_sha256": "f2ddfa27a53e7249bd8168e4c8638bb5df4e64b8af96a980d1694c75e272c31a",
+  "request_mode": "neural_payload_reader",
+  "arithmetic": "integer CPU",
+  "integer_operations": {
+    "matmuls": 4092928,
+    "sparse": 39936
+  },
+  "exact_child": false,
+  "training_updates": 0,
+  "explicit_state_checks": 7808,
+  "query_resets": 5120,
+  "forbidden_attention": 0
+}

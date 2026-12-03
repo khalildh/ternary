@@ -1,0 +1,98 @@
+{
+  "seed": 0,
+  "records": [
+    {
+      "amplitude": 0,
+      "fit": {
+        "epochs": 1,
+        "fit_errors": 0,
+        "classes": 8,
+        "budget_epochs": 500
+      },
+      "results": {
+        "1": {
+          "correct": 384,
+          "examples": 384,
+          "outputs_correct": 4608,
+          "outputs": 4608
+        },
+        "2": {
+          "correct": 384,
+          "examples": 384,
+          "outputs_correct": 4608,
+          "outputs": 4608
+        },
+        "4": {
+          "correct": 384,
+          "examples": 384,
+          "outputs_correct": 4608,
+          "outputs": 4608
+        }
+      }
+    },
+    {
+      "amplitude": 256,
+      "fit": {
+        "epochs": 1,
+        "fit_errors": 0,
+        "classes": 8,
+        "budget_epochs": 500
+      },
+      "results": {
+        "1": {
+          "correct": 384,
+          "examples": 384,
+          "outputs_correct": 4608,
+          "outputs": 4608
+        },
+        "2": {
+          "correct": 384,
+          "examples": 384,
+          "outputs_correct": 4608,
+          "outputs": 4608
+        },
+        "4": {
+          "correct": 384,
+          "examples": 384,
+          "outputs_correct": 4608,
+          "outputs": 4608
+        }
+      }
+    },
+    {
+      "amplitude": 16384,
+      "fit": {
+        "epochs": 1,
+        "fit_errors": 0,
+        "classes": 8,
+        "budget_epochs": 500
+      },
+      "results": {
+        "1": {
+          "correct": 384,
+          "examples": 384,
+          "outputs_correct": 4608,
+          "outputs": 4608
+        },
+        "2": {
+          "correct": 384,
+          "examples": 384,
+          "outputs_correct": 4608,
+          "outputs": 4608
+        },
+        "4": {
+          "correct": 384,
+          "examples": 384,
+          "outputs_correct": 4608,
+          "outputs": 4608
+        }
+      }
+    }
+  ],
+  "arithmetic": "integer CPU",
+  "sources": {
+    "triadic/tiny_signal_encoder_control.py": "1563dfeb7b5340a036b1e82eee782df4c201321c1dca81ea72d214b49a3bc9a1",
+    "triadic/tiny_signal_reset.py": "9bbc63c72abc932a0473db2660d42ec3c14da7b7aa3b051c703847fb58863f8b"
+  },
+  "checkpoint_sha256": "04950a6abda49a3a32bd66638608c79ebd0c8bcd7ea5d6a4331fce4483c1b0f5"
+}

@@ -1,0 +1,197 @@
+{
+  "table": [
+    {
+      "calls": 2,
+      "internal": {
+        "correct": 190,
+        "examples": 192,
+        "transitions": 190,
+        "ordered_calls": 190
+      },
+      "discrete": {
+        "correct": 192,
+        "examples": 192,
+        "transitions": 192,
+        "ordered_calls": 192
+      },
+      "hybrid": {
+        "correct": 192,
+        "examples": 192,
+        "transitions": 192,
+        "ordered_calls": 192
+      }
+    },
+    {
+      "calls": 4,
+      "internal": {
+        "correct": 20,
+        "examples": 192,
+        "transitions": 20,
+        "ordered_calls": 21
+      },
+      "discrete": {
+        "correct": 192,
+        "examples": 192,
+        "transitions": 192,
+        "ordered_calls": 192
+      },
+      "hybrid": {
+        "correct": 192,
+        "examples": 192,
+        "transitions": 192,
+        "ordered_calls": 192
+      }
+    },
+    {
+      "calls": 5,
+      "internal": {
+        "correct": 0,
+        "examples": 192,
+        "transitions": 0,
+        "ordered_calls": 1
+      },
+      "discrete": {
+        "correct": 192,
+        "examples": 192,
+        "transitions": 192,
+        "ordered_calls": 192
+      },
+      "hybrid": {
+        "correct": 192,
+        "examples": 192,
+        "transitions": 192,
+        "ordered_calls": 192
+      }
+    },
+    {
+      "calls": 7,
+      "internal": {
+        "correct": 0,
+        "examples": 192,
+        "transitions": 0,
+        "ordered_calls": 0
+      },
+      "discrete": {
+        "correct": 192,
+        "examples": 192,
+        "transitions": 192,
+        "ordered_calls": 192
+      },
+      "hybrid": {
+        "correct": 192,
+        "examples": 192,
+        "transitions": 192,
+        "ordered_calls": 192
+      }
+    },
+    {
+      "calls": 8,
+      "internal": {
+        "correct": 0,
+        "examples": 192,
+        "transitions": 0,
+        "ordered_calls": 0
+      },
+      "discrete": {
+        "correct": 192,
+        "examples": 192,
+        "transitions": 192,
+        "ordered_calls": 192
+      },
+      "hybrid": {
+        "correct": 192,
+        "examples": 192,
+        "transitions": 192,
+        "ordered_calls": 192
+      }
+    },
+    {
+      "calls": 12,
+      "internal": {
+        "correct": 0,
+        "examples": 192,
+        "transitions": 0,
+        "ordered_calls": 0
+      },
+      "discrete": {
+        "correct": 192,
+        "examples": 192,
+        "transitions": 192,
+        "ordered_calls": 192
+      },
+      "hybrid": {
+        "correct": 192,
+        "examples": 192,
+        "transitions": 192,
+        "ordered_calls": 192
+      }
+    },
+    {
+      "calls": 16,
+      "internal": {
+        "correct": 0,
+        "examples": 192,
+        "transitions": 0,
+        "ordered_calls": 0
+      },
+      "discrete": {
+        "correct": 192,
+        "examples": 192,
+        "transitions": 192,
+        "ordered_calls": 192
+      },
+      "hybrid": {
+        "correct": 192,
+        "examples": 192,
+        "transitions": 192,
+        "ordered_calls": 192
+      }
+    }
+  ],
+  "episodes": 4032,
+  "seeds": [
+    0,
+    1,
+    2
+  ],
+  "explicit_state_checks": 42489,
+  "query_resets": 15360,
+  "forbidden_attention": 0,
+  "checkpoint_unchanged": true,
+  "errors": {
+    "predicted node is not an executable instruction": 675,
+    "child returned malformed numeric payload": 9,
+    "no predicted halt within 33 transitions": 170
+  },
+  "errors_by_interval": {
+    "0": {
+      "predicted node is not an executable instruction": 675,
+      "child returned malformed numeric payload": 9,
+      "no predicted halt within 33 transitions": 170
+    },
+    "1": {},
+    "2": {}
+  },
+  "successful_hybrid_operations": {
+    "calc:add": 732,
+    "sort:max": 1023,
+    "vm:fib": 1515,
+    "fs:write": 2472,
+    "calc:sub": 630,
+    "sort:min": 1170,
+    "vm:sum": 819,
+    "calc:mul": 507,
+    "fs:read": 1323,
+    "fs:delete": 177
+  },
+  "sources": {
+    "tfs/latent_actor_chains.py": "3a684201265a7b6c96ccb2f08cb5dfeab281aeecd7f3b5db59900bee24a1bf0a",
+    "triadic/query_loop.py": "53e2a3d0cbe524589dd37cdb2950acef690a643eedbcdde5ca809c2dac4f1e99",
+    "triadic/hybrid_step_loops.py": "09c5cdc7001ddaa19152056a307cdac2c01de1830de7e55caa13000ad04fb451",
+    "tfs/actor_mid.py": "200d3d4605c357c2c3693a8d35b0d92c1d93347a576924f24139cf38c8665482",
+    "tfs/region.py": "f50c95f221add2997ada791389a7034ecfed33c267b511a07f5238f76e0df0a5",
+    "examples/wire/actor_multi_skill_net.tern": "bace439c4215d851368471505870f3701a5c0fc5b44e7341b1dd1d0b6370880a",
+    "tests/test_latent_actor_chains.py": "cd7bce7f61c8b8a418ac11ff61dbca76af5c537db0ae2e09f9e0a01415baba29"
+  },
+  "dataset_sha256": "c5294c43026a9c3b757dd11fd5d0d9f98df16561baa1e9d4b65d9a1749323274"
+}

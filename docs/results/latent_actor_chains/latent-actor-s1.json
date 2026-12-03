@@ -1,0 +1,229 @@
+{
+  "summary": [
+    {
+      "seed": 1,
+      "interval": 0,
+      "calls": 2,
+      "examples": 64,
+      "complete": 63,
+      "transitions": 63,
+      "ordered_calls": 63,
+      "seconds": 11.619822832999489
+    },
+    {
+      "seed": 1,
+      "interval": 0,
+      "calls": 4,
+      "examples": 64,
+      "complete": 3,
+      "transitions": 3,
+      "ordered_calls": 3,
+      "seconds": 31.805090000001655
+    },
+    {
+      "seed": 1,
+      "interval": 0,
+      "calls": 5,
+      "examples": 64,
+      "complete": 0,
+      "transitions": 0,
+      "ordered_calls": 1,
+      "seconds": 53.122571625001
+    },
+    {
+      "seed": 1,
+      "interval": 0,
+      "calls": 7,
+      "examples": 64,
+      "complete": 0,
+      "transitions": 0,
+      "ordered_calls": 0,
+      "seconds": 78.68261962500037
+    },
+    {
+      "seed": 1,
+      "interval": 0,
+      "calls": 8,
+      "examples": 64,
+      "complete": 0,
+      "transitions": 0,
+      "ordered_calls": 0,
+      "seconds": 92.60355200000049
+    },
+    {
+      "seed": 1,
+      "interval": 0,
+      "calls": 12,
+      "examples": 64,
+      "complete": 0,
+      "transitions": 0,
+      "ordered_calls": 0,
+      "seconds": 96.8538320000007
+    },
+    {
+      "seed": 1,
+      "interval": 0,
+      "calls": 16,
+      "examples": 64,
+      "complete": 0,
+      "transitions": 0,
+      "ordered_calls": 0,
+      "seconds": 95.52855075000116
+    },
+    {
+      "seed": 1,
+      "interval": 1,
+      "calls": 2,
+      "examples": 64,
+      "complete": 64,
+      "transitions": 64,
+      "ordered_calls": 64,
+      "seconds": 11.414326124999207
+    },
+    {
+      "seed": 1,
+      "interval": 1,
+      "calls": 4,
+      "examples": 64,
+      "complete": 64,
+      "transitions": 64,
+      "ordered_calls": 64,
+      "seconds": 21.33045787499941
+    },
+    {
+      "seed": 1,
+      "interval": 1,
+      "calls": 5,
+      "examples": 64,
+      "complete": 64,
+      "transitions": 64,
+      "ordered_calls": 64,
+      "seconds": 29.508328542000527
+    },
+    {
+      "seed": 1,
+      "interval": 1,
+      "calls": 7,
+      "examples": 64,
+      "complete": 64,
+      "transitions": 64,
+      "ordered_calls": 64,
+      "seconds": 38.73669258299924
+    },
+    {
+      "seed": 1,
+      "interval": 1,
+      "calls": 8,
+      "examples": 64,
+      "complete": 64,
+      "transitions": 64,
+      "ordered_calls": 64,
+      "seconds": 42.03000045900262
+    },
+    {
+      "seed": 1,
+      "interval": 1,
+      "calls": 12,
+      "examples": 64,
+      "complete": 64,
+      "transitions": 64,
+      "ordered_calls": 64,
+      "seconds": 63.13490733299841
+    },
+    {
+      "seed": 1,
+      "interval": 1,
+      "calls": 16,
+      "examples": 64,
+      "complete": 64,
+      "transitions": 64,
+      "ordered_calls": 64,
+      "seconds": 84.54554470800213
+    },
+    {
+      "seed": 1,
+      "interval": 2,
+      "calls": 2,
+      "examples": 64,
+      "complete": 64,
+      "transitions": 64,
+      "ordered_calls": 64,
+      "seconds": 11.454633999997895
+    },
+    {
+      "seed": 1,
+      "interval": 2,
+      "calls": 4,
+      "examples": 64,
+      "complete": 64,
+      "transitions": 64,
+      "ordered_calls": 64,
+      "seconds": 21.42360424999788
+    },
+    {
+      "seed": 1,
+      "interval": 2,
+      "calls": 5,
+      "examples": 64,
+      "complete": 64,
+      "transitions": 64,
+      "ordered_calls": 64,
+      "seconds": 26.576671500002703
+    },
+    {
+      "seed": 1,
+      "interval": 2,
+      "calls": 7,
+      "examples": 64,
+      "complete": 64,
+      "transitions": 64,
+      "ordered_calls": 64,
+      "seconds": 36.75230949999968
+    },
+    {
+      "seed": 1,
+      "interval": 2,
+      "calls": 8,
+      "examples": 64,
+      "complete": 64,
+      "transitions": 64,
+      "ordered_calls": 64,
+      "seconds": 41.89223737499924
+    },
+    {
+      "seed": 1,
+      "interval": 2,
+      "calls": 12,
+      "examples": 64,
+      "complete": 64,
+      "transitions": 64,
+      "ordered_calls": 64,
+      "seconds": 62.99384262500098
+    },
+    {
+      "seed": 1,
+      "interval": 2,
+      "calls": 16,
+      "examples": 64,
+      "complete": 64,
+      "transitions": 64,
+      "ordered_calls": 64,
+      "seconds": 85.21035145900169
+    }
+  ],
+  "checkpoint_hashes": {
+    "1": "5aebc7d2c0cb64ea1c92bb9e8bf4c6285b05e4d3ada5d8cf733a6dcc6a706cc8"
+  },
+  "child_checkpoint_sha256": "228bc66bd22ae74b5851ea48e4cd916cc815c1a177cdaf59c818840e937acce4",
+  "checkpoints_unchanged": true,
+  "arithmetic": "integer CPU",
+  "integer_operations": {
+    "matmuls": 5286974,
+    "sparse": 15302
+  },
+  "exact_child": false,
+  "training_updates": 0,
+  "explicit_state_checks": 13958,
+  "query_resets": 5120,
+  "forbidden_attention": 0
+}

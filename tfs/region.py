@@ -49,6 +49,9 @@ class NumericCircuit:
         self.inputs = dict(zip(self.net.fnames, self.net.fw))
 
     def __call__(self, **features):
+        if getattr(self,'fast',False):
+            from .reglu_cpu import evaluate
+            return dict(zip(self.net.names,evaluate(*self.program(tuple(features)),*features.values())))
         arrays = np.broadcast_arrays(*[np.asarray(v, np.int64) for v in features.values()])
         shape = arrays[0].shape
         vals = self.net.inputs(np.zeros(arrays[0].size, np.int64))
@@ -57,6 +60,20 @@ class NumericCircuit:
         for depth in range(1, self.net.depth + 1):
             self.net.ops(depth, vals)
         return {n: vals[w].reshape(shape) for n, w in self.net.names.items()}
+
+    def program(self,features):
+        """Generic scalar ReGLU program; no tool semantics in the evaluator."""
+        if not hasattr(self,'programs'):self.programs={}
+        if features not in self.programs:
+            net=self.net
+            def sparse(side):
+                rows,idx,coeff=side;order=np.argsort(rows,kind='stable')
+                ptr=np.r_[0,np.cumsum(np.bincount(rows,minlength=len(net.op_w)))]
+                return ptr,idx[order],coeff[order]
+            self.programs[features]=[net.inputs(np.zeros(1,np.int64))[:,0],
+                np.array([self.inputs[n] for n in features]),net.op_w,*sparse(net.op_l),
+                *sparse(net.op_g),np.array(list(net.names.values()))]
+        return self.programs[features]
 
 
 class Nets:

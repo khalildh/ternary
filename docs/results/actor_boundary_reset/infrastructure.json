@@ -1,0 +1,28 @@
+[
+  {
+    "model": "control",
+    "supplied": true,
+    "calls": 16,
+    "tokens": 442,
+    "resets": 0,
+    "replayed_tokens": 0,
+    "filesystem": {
+      "0": 6
+    },
+    "exact_final_context_logits": true,
+    "forbidden_attention": 0
+  },
+  {
+    "model": "reset",
+    "supplied": true,
+    "calls": 16,
+    "tokens": 442,
+    "resets": 16,
+    "replayed_tokens": 880,
+    "filesystem": {
+      "0": 6
+    },
+    "exact_final_context_logits": true,
+    "forbidden_attention": 0
+  }
+]

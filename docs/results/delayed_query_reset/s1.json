@@ -1,0 +1,366 @@
+{
+  "seed": 1,
+  "steps": 3000,
+  "history": [
+    {
+      "step": 1,
+      "loss": 1.1005582014719646,
+      "seconds": 0.1558655410008214
+    },
+    {
+      "step": 250,
+      "loss": 0.02242700258890788,
+      "seconds": 52.62119037500088
+    },
+    {
+      "step": 500,
+      "loss": 0.006020029385884603,
+      "seconds": 103.96909616599987
+    },
+    {
+      "step": 750,
+      "loss": 0.005227327346801758,
+      "seconds": 154.64286037500096
+    },
+    {
+      "step": 1000,
+      "loss": 0.005065202713012695,
+      "seconds": 207.2466268750013
+    },
+    {
+      "step": 1250,
+      "loss": 0.005016644795735677,
+      "seconds": 257.4715386250009
+    },
+    {
+      "step": 1500,
+      "loss": 0.00606687863667806,
+      "seconds": 306.14756945800036
+    },
+    {
+      "step": 1750,
+      "loss": 0.005201816558837891,
+      "seconds": 356.3606301660002
+    },
+    {
+      "step": 2000,
+      "loss": 0.0050466060638427734,
+      "seconds": 408.17900675000055
+    },
+    {
+      "step": 2250,
+      "loss": 0.004998922348022461,
+      "seconds": 461.3507795000005
+    },
+    {
+      "step": 2500,
+      "loss": 0.004960298538208008,
+      "seconds": 514.4256807910006
+    },
+    {
+      "step": 2750,
+      "loss": 0.004945039749145508,
+      "seconds": 561.9254667500009
+    },
+    {
+      "step": 3000,
+      "loss": 0.00493005911509196,
+      "seconds": 574.088509833
+    }
+  ],
+  "results": {
+    "internal/0": {
+      "seen_nuisance": {
+        "complete": 384,
+        "examples": 384,
+        "answers_correct": 1152,
+        "answers": 1152,
+        "teacher_agreement": 384
+      },
+      "heldout_nuisance": {
+        "complete": 384,
+        "examples": 384,
+        "answers_correct": 1152,
+        "answers": 1152,
+        "teacher_agreement": 384
+      }
+    },
+    "behavior/1": {
+      "seen_nuisance": {
+        "complete": 384,
+        "examples": 384,
+        "answers_correct": 1152,
+        "answers": 1152,
+        "teacher_agreement": 384
+      },
+      "heldout_nuisance": {
+        "complete": 384,
+        "examples": 384,
+        "answers_correct": 1152,
+        "answers": 1152,
+        "teacher_agreement": 384
+      }
+    },
+    "behavior/2": {
+      "seen_nuisance": {
+        "complete": 384,
+        "examples": 384,
+        "answers_correct": 1152,
+        "answers": 1152,
+        "teacher_agreement": 384
+      },
+      "heldout_nuisance": {
+        "complete": 384,
+        "examples": 384,
+        "answers_correct": 1152,
+        "answers": 1152,
+        "teacher_agreement": 384
+      }
+    },
+    "behavior/4": {
+      "seen_nuisance": {
+        "complete": 384,
+        "examples": 384,
+        "answers_correct": 1152,
+        "answers": 1152,
+        "teacher_agreement": 384
+      },
+      "heldout_nuisance": {
+        "complete": 384,
+        "examples": 384,
+        "answers_correct": 1152,
+        "answers": 1152,
+        "teacher_agreement": 384
+      }
+    },
+    "qbi_binary/1": {
+      "seen_nuisance": {
+        "complete": 48,
+        "examples": 384,
+        "answers_correct": 576,
+        "answers": 1152,
+        "teacher_agreement": 48
+      },
+      "heldout_nuisance": {
+        "complete": 48,
+        "examples": 384,
+        "answers_correct": 576,
+        "answers": 1152,
+        "teacher_agreement": 48
+      }
+    },
+    "qbi_binary/2": {
+      "seen_nuisance": {
+        "complete": 58,
+        "examples": 384,
+        "answers_correct": 680,
+        "answers": 1152,
+        "teacher_agreement": 58
+      },
+      "heldout_nuisance": {
+        "complete": 62,
+        "examples": 384,
+        "answers_correct": 682,
+        "answers": 1152,
+        "teacher_agreement": 62
+      }
+    },
+    "qbi_binary/4": {
+      "seen_nuisance": {
+        "complete": 129,
+        "examples": 384,
+        "answers_correct": 845,
+        "answers": 1152,
+        "teacher_agreement": 129
+      },
+      "heldout_nuisance": {
+        "complete": 128,
+        "examples": 384,
+        "answers_correct": 846,
+        "answers": 1152,
+        "teacher_agreement": 128
+      }
+    },
+    "centroids/1": {
+      "seen_nuisance": {
+        "complete": 336,
+        "examples": 384,
+        "answers_correct": 1104,
+        "answers": 1152,
+        "teacher_agreement": 336
+      },
+      "heldout_nuisance": {
+        "complete": 336,
+        "examples": 384,
+        "answers_correct": 1104,
+        "answers": 1152,
+        "teacher_agreement": 336
+      }
+    },
+    "centroids/2": {
+      "seen_nuisance": {
+        "complete": 336,
+        "examples": 384,
+        "answers_correct": 1104,
+        "answers": 1152,
+        "teacher_agreement": 336
+      },
+      "heldout_nuisance": {
+        "complete": 336,
+        "examples": 384,
+        "answers_correct": 1104,
+        "answers": 1152,
+        "teacher_agreement": 336
+      }
+    },
+    "centroids/4": {
+      "seen_nuisance": {
+        "complete": 352,
+        "examples": 384,
+        "answers_correct": 1120,
+        "answers": 1152,
+        "teacher_agreement": 352
+      },
+      "heldout_nuisance": {
+        "complete": 352,
+        "examples": 384,
+        "answers_correct": 1120,
+        "answers": 1152,
+        "teacher_agreement": 352
+      }
+    },
+    "centroids32/1": {
+      "seen_nuisance": {
+        "complete": 384,
+        "examples": 384,
+        "answers_correct": 1152,
+        "answers": 1152,
+        "teacher_agreement": 384
+      },
+      "heldout_nuisance": {
+        "complete": 384,
+        "examples": 384,
+        "answers_correct": 1152,
+        "answers": 1152,
+        "teacher_agreement": 384
+      }
+    },
+    "centroids32/2": {
+      "seen_nuisance": {
+        "complete": 384,
+        "examples": 384,
+        "answers_correct": 1152,
+        "answers": 1152,
+        "teacher_agreement": 384
+      },
+      "heldout_nuisance": {
+        "complete": 384,
+        "examples": 384,
+        "answers_correct": 1152,
+        "answers": 1152,
+        "teacher_agreement": 384
+      }
+    },
+    "centroids32/4": {
+      "seen_nuisance": {
+        "complete": 384,
+        "examples": 384,
+        "answers_correct": 1152,
+        "answers": 1152,
+        "teacher_agreement": 384
+      },
+      "heldout_nuisance": {
+        "complete": 384,
+        "examples": 384,
+        "answers_correct": 1152,
+        "answers": 1152,
+        "teacher_agreement": 384
+      }
+    }
+  },
+  "codecs": {
+    "behavior": {
+      "classes": 8,
+      "signatures": [
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          1
+        ],
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          0,
+          1,
+          1
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          1,
+          0
+        ],
+        [
+          1,
+          1,
+          1
+        ]
+      ],
+      "attempts": [
+        {
+          "quadratic": false,
+          "epochs": 1,
+          "wrong": 0
+        }
+      ]
+    },
+    "qbi_binary": {
+      "classes": 8,
+      "bits": 3,
+      "steps": 3000,
+      "history": [
+        {
+          "step": 1,
+          "sse": 336519,
+          "values": 1088
+        },
+        {
+          "step": 3000,
+          "sse": 231096,
+          "values": 1088
+        }
+      ]
+    },
+    "centroids": {
+      "classes": 8,
+      "iterations": 6,
+      "occupied": 8
+    },
+    "centroids32": {
+      "classes": 32,
+      "iterations": 8,
+      "occupied": 32
+    }
+  },
+  "arithmetic": "integer CPU",
+  "source_sha256": "c4ff45a10135ffacd538a8b065939f2ffb202acdbb6db3110bff25080f9e8106",
+  "teacher_state_sha256": "d262533f8e8798eb50a1e376583b2492443f5be975778f6613f5223423ffffff",
+  "scope": "Frozen teacher; QBI binary linear reconstruction/STE adaptation; centroids hard unsupervised prototype baseline inspired by SR-RNN, not published stochastic joint training; no claim of faithful paper reproduction"
+}

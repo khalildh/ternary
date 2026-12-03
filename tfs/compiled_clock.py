@@ -71,6 +71,7 @@ class Clock:
         if mode not in ('inline','token','zero'):raise ValueError('delivery mode')
         if cfg.V!=nets.vocabulary:raise ValueError('clock vocabulary mismatch')
         self.actors,self.skill,self.nets,self.mode=actors,skill,nets,mode
+        self.skill_state=np.zeros(len(skill.state_names),np.int64)
         self.permission_name='skill_live' if mode=='token' or skill.inline_stage=='eq' else 'skill_publish'
         self.registry,self.trace,self.override=registry,trace,override
         self.base=HD.Decoder(cfg,params,tmax=nets.capacity)
@@ -103,7 +104,8 @@ class Clock:
     def observe_block(self,layer,residual):self.blocks.append((self.base.pos,layer,residual.copy()))
 
     def evaluate_skill(self):
-        result=self.skill(self.current['tail'],self.live,self.mode)
+        result=self.skill(self.current['tail'],self.live,self.mode,state=self.skill_state)
+        self.skill_state=np.array([result['next_'+n] for n in self.skill.state_names],np.int64)
         self.skill_calls+=1
         if result['valid']:
             value=result['sum'];owner=int(self.current['owner'][0])

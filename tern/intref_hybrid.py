@@ -2244,6 +2244,10 @@ class Trainer:
             return self.cfg
         return with_window(self.cfg, win[0][l], win[1])
 
+    def depth_sources(self, l):
+        """Earlier layer states available to learned depth attention."""
+        return dattn_sources(l, getattr(self, "dattn", 0))
+
     def mat_list(self):
         """mat_names with the output gates when the trainer has them (self.gate)."""
         out = mat_names(self.cfg)
@@ -2356,7 +2360,7 @@ class Trainer:
             q = q_quant(q, cfg, getattr(self, "qlevels", 0))
             k = kv_quant(k, cfg)
             da = getattr(self, "dattn", 0)
-            srcs = dattn_sources(l, da)
+            srcs = self.depth_sources(l)
             if srcs:                                # depth attention: v~ over the sources' (k, v~^) (depth_mix)
                 L["dsrc"] = [(bank[js][0], bank[js][1]) for js in srcs]
                 L["dq"], L["dk"], L["dv"] = qkv[:, :D], qkv[:, D:2 * D], qkv[:, 2 * D:]
@@ -2474,7 +2478,7 @@ class Trainer:
                     dv, dvs, dqd, dkd, dks = depth_mix_bwd(dv, L["dq"], L["dk"], L["dv"], L["dsrc"], L["dp"], cfg,
                                                            self.dmix)
                     dq, dk = satc(dq + dqd), satc(dk + dkd)
-                    for js, a, b in zip(dattn_sources(l, self.dattn), dvs, dks):
+                    for js, a, b in zip(self.depth_sources(l), dvs, dks):
                         dvt[js] = satc(dvt.get(js, 0) + a)
                         dkt[js] = satc(dkt.get(js, 0) + b)
             dqkv = gqa_reduce(np.concatenate([dq, dk, dv], axis=-1), cfg)

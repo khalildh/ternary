@@ -1,0 +1,30 @@
+{
+  "steps": 6000,
+  "seed": 0,
+  "buckets": {
+    "16": {
+      "available_pairs": 3107,
+      "pair_draws": 6000,
+      "unique_pairs_seen": 2634,
+      "pairs_unseen": 473
+    },
+    "32": {
+      "available_pairs": 256,
+      "pair_draws": 6000,
+      "unique_pairs_seen": 256,
+      "pairs_unseen": 0
+    },
+    "64": {
+      "available_pairs": 1536,
+      "pair_draws": 6000,
+      "unique_pairs_seen": 1505,
+      "pairs_unseen": 31
+    },
+    "128": {
+      "available_pairs": 1024,
+      "pair_draws": 6000,
+      "unique_pairs_seen": 1023,
+      "pairs_unseen": 1
+    }
+  }
+}

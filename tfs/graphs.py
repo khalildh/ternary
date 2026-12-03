@@ -165,6 +165,15 @@ def oracle(node, values):
         if node.op in SO.ARGOPS and not 0 <= xs[1] <= 999:
             return None
         return SO.result(node.op, items, xs[1] if node.op in SO.ARGOPS else None)
+    if node.skill == "fs":
+        a,b=xs
+        files=values.setdefault("_fs",{})
+        if node.op=="write" and 0<=a<=30 and 0<=b<4:
+            files[b]=a;return b
+        if node.op=="read" and b==0 and a in files:return files[a]
+        if node.op=="delete" and b==0 and a in files:
+            del files[a];return 0
+        return None
     if node.skill == "vm":
         n = xs[0]
         if node.op == "sum":
@@ -352,6 +361,45 @@ def random_graph(rng, length, skills=SKILLS, depth=0, nd=4, p_ref=0.7, p_lit=0.1
 
 
 # ---- rendering -------------------------------------------------------------------------------------------------------
+
+def bounded_actor_chain(rng, length, maximum=9):
+    """Capability-constrained graph fuzzer for the recurrent actor toy.
+
+    Same Graph/Node, independent oracles and shape splitting as the general
+    fuzzer; explicit filesystem state witnesses accompany accepted nodes.
+    Filesystem motifs and VM programs are mandatory for lengths >= 4.
+    """
+    if not 1 <= length <= 16 or not 1 <= maximum <= 30:
+        raise ValueError('bounded actor profile: lengths 1..16, values 0..30')
+    profile=(('calc','add'),('calc','sub'),('calc','mul'),('sort','min'),('sort','max'),
+             ('fs','write'),('fs','read'),('fs','delete'),('vm','sum'),('vm','fib'))
+    for attempt in range(2000):
+        nodes=[];values={};start=int(rng.integers(maximum+1))
+        forced={}
+        if length>=4:
+            at=int(rng.integers(length-1));forced[at]=('fs','write');forced[at+1]=('fs','read')
+            slot=int(rng.choice([j for j in range(length) if j not in forced]))
+            forced[slot]=('vm',str(rng.choice(['sum','fib'])))
+        for i in range(1,length+1):
+            accepted=False
+            for trial in range(200):
+                skill,op=forced.get(i-1,profile[int(rng.integers(len(profile)))])
+                left=start if i==1 else ('ref',i-1,1)
+                right=int(rng.integers(maximum+1))
+                if skill=='fs':right=int(rng.integers(4)) if op=='write' else 0
+                if skill=='vm':right=0
+                args=[[left,right]] if skill=='sort' else ([left] if skill=='vm' else [left,right])
+                node=Node(skill,op,args)
+                before=dict(values.get('_fs',{}));trial_values={**values,'_fs':before.copy()}
+                value=oracle(node,trial_values)
+                scalar=value[0] if isinstance(value,list) and len(value)==1 else value
+                if isinstance(scalar,int) and 0<=scalar<=maximum:
+                    node.value=value;node.fs_before=before;nodes.append(node)
+                    values[i]=value;values['_fs']=trial_values['_fs'];accepted=True;break
+            if not accepted:break
+        if len(nodes)==length:return Graph(nodes)
+    raise RuntimeError('could not sample bounded actor graph')
+
 
 def pick(rng, xs):
     return xs[int(rng.integers(len(xs)))]

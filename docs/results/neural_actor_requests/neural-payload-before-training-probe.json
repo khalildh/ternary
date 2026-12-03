@@ -1,0 +1,8 @@
+{
+  "examples": 128,
+  "correct": 47,
+  "terminal_correct": 32,
+  "request_correct": 15,
+  "records_file": "neural-payload-before-training-probe.json.gz",
+  "records_count": 128
+}

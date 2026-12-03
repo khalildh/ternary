@@ -1,0 +1,12 @@
+{
+  "boundary_transition_cases": 29760,
+  "tests": {
+    "boundary_protocol_cache_and_context": 7,
+    "control_native_gradients_and_updates": 2,
+    "reset_native_gradients_and_updates": 2,
+    "legacy_native_trainer": 4
+  },
+  "integer_cpu": true,
+  "supplied_16_call_traces": 2,
+  "checkpoint_hashes_unchanged_all_four_evaluations": true
+}

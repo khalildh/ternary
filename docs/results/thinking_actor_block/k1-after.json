@@ -1,0 +1,40 @@
+{
+  "iterations": 1,
+  "frames": {
+    "root_request_step1": {
+      "correct": 73,
+      "examples": 73
+    },
+    "root_finish_step1": {
+      "correct": 13,
+      "examples": 26
+    },
+    "root_finish_step2": {
+      "correct": 13,
+      "examples": 28
+    },
+    "root_request_step2": {
+      "correct": 45,
+      "examples": 45
+    },
+    "child_step1": {
+      "correct": 29,
+      "examples": 29
+    }
+  },
+  "pc": [
+    {
+      "correct": 73,
+      "examples": 73
+    },
+    {
+      "correct": 45,
+      "examples": 45
+    }
+  ],
+  "integer_operations": {
+    "matmuls": 448,
+    "sparse": 357
+  },
+  "checkpoint_sha256": "a2b271ab4b9d0b85f71a07938850dbe5f10fa8939694025236894652c606771d"
+}

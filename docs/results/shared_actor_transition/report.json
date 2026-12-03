@@ -1,0 +1,363 @@
+{
+  "arithmetic": "CPU integer; integer initialization; no training",
+  "comparisons": [
+    {
+      "mode": "inline",
+      "family": "leaf",
+      "supplied_trace": true,
+      "tokens": 9,
+      "skill_evaluations": 9,
+      "valid_skill_events": 1,
+      "forbidden_attention": 0,
+      "state_sha256": "f9009e5be0f56377cbdb0a07bdfce939abc1244844eab612094908a31daa936b",
+      "exact": true
+    },
+    {
+      "mode": "inline",
+      "family": "nested",
+      "supplied_trace": true,
+      "tokens": 52,
+      "skill_evaluations": 52,
+      "valid_skill_events": 1,
+      "forbidden_attention": 0,
+      "state_sha256": "1106811ccb1c9ad01a750a9c744b0a9c6042a1ca18f8fb7cd96d7d54948a24b1",
+      "exact": true
+    },
+    {
+      "mode": "inline",
+      "family": "chain",
+      "supplied_trace": true,
+      "tokens": 52,
+      "skill_evaluations": 52,
+      "valid_skill_events": 2,
+      "forbidden_attention": 0,
+      "state_sha256": "8d6208b070c187734e317eea5899afe5832e75798ae36427bc4214408d1de0cb",
+      "exact": true
+    },
+    {
+      "mode": "inline",
+      "family": "siblings",
+      "supplied_trace": true,
+      "tokens": 55,
+      "skill_evaluations": 55,
+      "valid_skill_events": 2,
+      "forbidden_attention": 0,
+      "state_sha256": "2fc49e457f884f23005bdbb355e829b2c97cc72822c678316347bb103a3a6ae9",
+      "exact": true
+    },
+    {
+      "mode": "inline",
+      "family": "deep",
+      "supplied_trace": true,
+      "tokens": 64,
+      "skill_evaluations": 64,
+      "valid_skill_events": 0,
+      "forbidden_attention": 0,
+      "state_sha256": "f81b4c926be09de851d6869c9d81df0712b1ea7f026d5f1be7a7111f01ae4686",
+      "exact": true
+    },
+    {
+      "mode": "inline",
+      "family": "leaf",
+      "supplied_trace": false,
+      "tokens": 31,
+      "skill_evaluations": 31,
+      "valid_skill_events": 0,
+      "forbidden_attention": 0,
+      "state_sha256": "cb743fdfa4884af218c600da4c5033ed4a7229c9ad822491970bdf66941c9e81",
+      "exact": true
+    },
+    {
+      "mode": "inline",
+      "family": "nested",
+      "supplied_trace": false,
+      "tokens": 80,
+      "skill_evaluations": 80,
+      "valid_skill_events": 0,
+      "forbidden_attention": 0,
+      "state_sha256": "b782df692662fc5182e6fd22998132a6598acc9bd704831a0abd95d31543dd6f",
+      "exact": true
+    },
+    {
+      "mode": "inline",
+      "family": "chain",
+      "supplied_trace": false,
+      "tokens": 80,
+      "skill_evaluations": 80,
+      "valid_skill_events": 0,
+      "forbidden_attention": 0,
+      "state_sha256": "c8e0f61fb71ce3d5ecd7ecfe58e1f6800b58fcd9ee9d6d83ab3024b379cdc27d",
+      "exact": true
+    },
+    {
+      "mode": "inline",
+      "family": "siblings",
+      "supplied_trace": false,
+      "tokens": 80,
+      "skill_evaluations": 80,
+      "valid_skill_events": 0,
+      "forbidden_attention": 0,
+      "state_sha256": "4af31a028c4c796fb6eea6ec4df3937193734db8cc19c80da3f2e9697f706db8",
+      "exact": true
+    },
+    {
+      "mode": "inline",
+      "family": "deep",
+      "supplied_trace": false,
+      "tokens": 80,
+      "skill_evaluations": 80,
+      "valid_skill_events": 0,
+      "forbidden_attention": 0,
+      "state_sha256": "d67c96cbadd341e8fa2cc71955ba1f660c300f07a814d8117440c1ae98368bfe",
+      "exact": true
+    },
+    {
+      "mode": "token",
+      "family": "leaf",
+      "supplied_trace": true,
+      "tokens": 10,
+      "skill_evaluations": 10,
+      "valid_skill_events": 1,
+      "forbidden_attention": 0,
+      "state_sha256": "2fe7f9221816864407f1e1e292b07c81b0187dcd4c8d55e023d8302993f5c5df",
+      "exact": true
+    },
+    {
+      "mode": "token",
+      "family": "nested",
+      "supplied_trace": true,
+      "tokens": 53,
+      "skill_evaluations": 53,
+      "valid_skill_events": 1,
+      "forbidden_attention": 0,
+      "state_sha256": "e41ff676e6f329a1e736f1c6deb58739d0dca4575c26e86295f8f980fbf7b02b",
+      "exact": true
+    },
+    {
+      "mode": "token",
+      "family": "chain",
+      "supplied_trace": true,
+      "tokens": 54,
+      "skill_evaluations": 54,
+      "valid_skill_events": 2,
+      "forbidden_attention": 0,
+      "state_sha256": "bb4e1690c9953309c692cd3a08aa0f554210e736c4a348bfceb3c86a4a279a59",
+      "exact": true
+    },
+    {
+      "mode": "token",
+      "family": "siblings",
+      "supplied_trace": true,
+      "tokens": 57,
+      "skill_evaluations": 57,
+      "valid_skill_events": 2,
+      "forbidden_attention": 0,
+      "state_sha256": "f5fbd4df7a38bb289936b88ecc49df1c7abc84e9028de7290819c4c7157678ad",
+      "exact": true
+    },
+    {
+      "mode": "token",
+      "family": "deep",
+      "supplied_trace": true,
+      "tokens": 64,
+      "skill_evaluations": 64,
+      "valid_skill_events": 0,
+      "forbidden_attention": 0,
+      "state_sha256": "f81b4c926be09de851d6869c9d81df0712b1ea7f026d5f1be7a7111f01ae4686",
+      "exact": true
+    },
+    {
+      "mode": "token",
+      "family": "leaf",
+      "supplied_trace": false,
+      "tokens": 80,
+      "skill_evaluations": 80,
+      "valid_skill_events": 1,
+      "forbidden_attention": 0,
+      "state_sha256": "b2e96e7d009320ab30ea11a27c116926cdee8e911d3d8edacbabf6d465d32f96",
+      "exact": true
+    },
+    {
+      "mode": "token",
+      "family": "nested",
+      "supplied_trace": false,
+      "tokens": 80,
+      "skill_evaluations": 80,
+      "valid_skill_events": 0,
+      "forbidden_attention": 0,
+      "state_sha256": "b782df692662fc5182e6fd22998132a6598acc9bd704831a0abd95d31543dd6f",
+      "exact": true
+    },
+    {
+      "mode": "token",
+      "family": "chain",
+      "supplied_trace": false,
+      "tokens": 80,
+      "skill_evaluations": 80,
+      "valid_skill_events": 0,
+      "forbidden_attention": 0,
+      "state_sha256": "c8e0f61fb71ce3d5ecd7ecfe58e1f6800b58fcd9ee9d6d83ab3024b379cdc27d",
+      "exact": true
+    },
+    {
+      "mode": "token",
+      "family": "siblings",
+      "supplied_trace": false,
+      "tokens": 80,
+      "skill_evaluations": 80,
+      "valid_skill_events": 0,
+      "forbidden_attention": 0,
+      "state_sha256": "4af31a028c4c796fb6eea6ec4df3937193734db8cc19c80da3f2e9697f706db8",
+      "exact": true
+    },
+    {
+      "mode": "token",
+      "family": "deep",
+      "supplied_trace": false,
+      "tokens": 80,
+      "skill_evaluations": 80,
+      "valid_skill_events": 0,
+      "forbidden_attention": 0,
+      "state_sha256": "d67c96cbadd341e8fa2cc71955ba1f660c300f07a814d8117440c1ae98368bfe",
+      "exact": true
+    },
+    {
+      "mode": "zero",
+      "family": "leaf",
+      "supplied_trace": true,
+      "tokens": 10,
+      "skill_evaluations": 10,
+      "valid_skill_events": 0,
+      "forbidden_attention": 0,
+      "state_sha256": "2fe7f9221816864407f1e1e292b07c81b0187dcd4c8d55e023d8302993f5c5df",
+      "exact": true
+    },
+    {
+      "mode": "zero",
+      "family": "nested",
+      "supplied_trace": true,
+      "tokens": 53,
+      "skill_evaluations": 53,
+      "valid_skill_events": 0,
+      "forbidden_attention": 0,
+      "state_sha256": "e41ff676e6f329a1e736f1c6deb58739d0dca4575c26e86295f8f980fbf7b02b",
+      "exact": true
+    },
+    {
+      "mode": "zero",
+      "family": "chain",
+      "supplied_trace": true,
+      "tokens": 54,
+      "skill_evaluations": 54,
+      "valid_skill_events": 0,
+      "forbidden_attention": 0,
+      "state_sha256": "bb4e1690c9953309c692cd3a08aa0f554210e736c4a348bfceb3c86a4a279a59",
+      "exact": true
+    },
+    {
+      "mode": "zero",
+      "family": "siblings",
+      "supplied_trace": true,
+      "tokens": 57,
+      "skill_evaluations": 57,
+      "valid_skill_events": 0,
+      "forbidden_attention": 0,
+      "state_sha256": "f5fbd4df7a38bb289936b88ecc49df1c7abc84e9028de7290819c4c7157678ad",
+      "exact": true
+    },
+    {
+      "mode": "zero",
+      "family": "deep",
+      "supplied_trace": true,
+      "tokens": 64,
+      "skill_evaluations": 64,
+      "valid_skill_events": 0,
+      "forbidden_attention": 0,
+      "state_sha256": "f81b4c926be09de851d6869c9d81df0712b1ea7f026d5f1be7a7111f01ae4686",
+      "exact": true
+    },
+    {
+      "mode": "zero",
+      "family": "leaf",
+      "supplied_trace": false,
+      "tokens": 31,
+      "skill_evaluations": 31,
+      "valid_skill_events": 0,
+      "forbidden_attention": 0,
+      "state_sha256": "cb743fdfa4884af218c600da4c5033ed4a7229c9ad822491970bdf66941c9e81",
+      "exact": true
+    },
+    {
+      "mode": "zero",
+      "family": "nested",
+      "supplied_trace": false,
+      "tokens": 80,
+      "skill_evaluations": 80,
+      "valid_skill_events": 0,
+      "forbidden_attention": 0,
+      "state_sha256": "b782df692662fc5182e6fd22998132a6598acc9bd704831a0abd95d31543dd6f",
+      "exact": true
+    },
+    {
+      "mode": "zero",
+      "family": "chain",
+      "supplied_trace": false,
+      "tokens": 80,
+      "skill_evaluations": 80,
+      "valid_skill_events": 0,
+      "forbidden_attention": 0,
+      "state_sha256": "c8e0f61fb71ce3d5ecd7ecfe58e1f6800b58fcd9ee9d6d83ab3024b379cdc27d",
+      "exact": true
+    },
+    {
+      "mode": "zero",
+      "family": "siblings",
+      "supplied_trace": false,
+      "tokens": 80,
+      "skill_evaluations": 80,
+      "valid_skill_events": 0,
+      "forbidden_attention": 0,
+      "state_sha256": "4af31a028c4c796fb6eea6ec4df3937193734db8cc19c80da3f2e9697f706db8",
+      "exact": true
+    },
+    {
+      "mode": "zero",
+      "family": "deep",
+      "supplied_trace": false,
+      "tokens": 80,
+      "skill_evaluations": 80,
+      "valid_skill_events": 0,
+      "forbidden_attention": 0,
+      "state_sha256": "d67c96cbadd341e8fa2cc71955ba1f660c300f07a814d8117440c1ae98368bfe",
+      "exact": true
+    }
+  ],
+  "integer_matmuls": 155072,
+  "timing": {
+    "four_banks": {
+      "seconds": [
+        1.3418540000002395,
+        1.4906614999999874,
+        1.3789230839993252
+      ],
+      "median_seconds": 1.3789230839993252,
+      "nodes": 606,
+      "constant_bytes": 4920536,
+      "state_bytes": 195600,
+      "ticks": 313
+    },
+    "shared": {
+      "seconds": [
+        1.2169589589993848,
+        1.2597695419990487,
+        1.2445314159995178
+      ],
+      "median_seconds": 1.2445314159995178,
+      "nodes": 586,
+      "constant_bytes": 3080024,
+      "state_bytes": 195600,
+      "ticks": 313
+    }
+  },
+  "state_abi_unchanged": true
+}

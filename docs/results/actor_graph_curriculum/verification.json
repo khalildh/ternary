@@ -1,0 +1,14 @@
+{
+  "cpu_only": true,
+  "integer_arithmetic": true,
+  "targeted_tests": {
+    "existing_actor_and_training": 20,
+    "combined_curriculum_and_circuits": 8,
+    "four_bucket_gradients_and_updates": 2
+  },
+  "bounded_circuit_checks": 49972,
+  "free_compiled_parity": 28,
+  "supplied_16_call_traces": 4,
+  "checkpoint_hashes_unchanged": true,
+  "training_fit_reproduction_exact": true
+}

@@ -1,0 +1,10 @@
+{
+  "targeted_cpu_tests": 25,
+  "runtime_recurrence_tests": 23,
+  "native_gradient_optimizer_tests": 2,
+  "archive_episodes_verified": 2688,
+  "generated_root_tokens": 173952,
+  "source_hashes_verified": true,
+  "generated_frames_match_fixed_formatter": 2688,
+  "gpu_used": false
+}

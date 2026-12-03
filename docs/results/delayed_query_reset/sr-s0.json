@@ -1,0 +1,354 @@
+{
+  "seed": 0,
+  "steps": 2000,
+  "history": [
+    {
+      "step": 1,
+      "loss": 1.3468557993570964,
+      "centroid_update_l1": 7329673287
+    },
+    {
+      "step": 250,
+      "loss": 0.4410008986790975,
+      "centroid_update_l1": 1220853357
+    },
+    {
+      "step": 500,
+      "loss": 0.4240324894587199,
+      "centroid_update_l1": 536593540
+    },
+    {
+      "step": 750,
+      "loss": 0.41748225688934326,
+      "centroid_update_l1": 670298787
+    },
+    {
+      "step": 1000,
+      "loss": 0.44487857818603516,
+      "centroid_update_l1": 704391287
+    },
+    {
+      "step": 1250,
+      "loss": 0.4605857928593953,
+      "centroid_update_l1": 673445624
+    },
+    {
+      "step": 1500,
+      "loss": 0.4264882405598958,
+      "centroid_update_l1": 601105295
+    },
+    {
+      "step": 1750,
+      "loss": 0.4449514150619507,
+      "centroid_update_l1": 252217002
+    },
+    {
+      "step": 2000,
+      "loss": 0.46397149562835693,
+      "centroid_update_l1": 1077713685
+    }
+  ],
+  "results": {
+    "soft/1": {
+      "seen_nuisance": {
+        "complete": 48,
+        "examples": 384,
+        "answers_correct": 576,
+        "answers": 1152
+      },
+      "heldout_nuisance": {
+        "complete": 48,
+        "examples": 384,
+        "answers_correct": 576,
+        "answers": 1152
+      }
+    },
+    "soft/2": {
+      "seen_nuisance": {
+        "complete": 64,
+        "examples": 384,
+        "answers_correct": 634,
+        "answers": 1152
+      },
+      "heldout_nuisance": {
+        "complete": 64,
+        "examples": 384,
+        "answers_correct": 636,
+        "answers": 1152
+      }
+    },
+    "soft/4": {
+      "seen_nuisance": {
+        "complete": 8,
+        "examples": 384,
+        "answers_correct": 512,
+        "answers": 1152
+      },
+      "heldout_nuisance": {
+        "complete": 8,
+        "examples": 384,
+        "answers_correct": 512,
+        "answers": 1152
+      }
+    },
+    "hard/1": {
+      "seen_nuisance": {
+        "complete": 192,
+        "examples": 384,
+        "answers_correct": 960,
+        "answers": 1152
+      },
+      "heldout_nuisance": {
+        "complete": 192,
+        "examples": 384,
+        "answers_correct": 960,
+        "answers": 1152
+      }
+    },
+    "hard/2": {
+      "seen_nuisance": {
+        "complete": 192,
+        "examples": 384,
+        "answers_correct": 960,
+        "answers": 1152
+      },
+      "heldout_nuisance": {
+        "complete": 192,
+        "examples": 384,
+        "answers_correct": 960,
+        "answers": 1152
+      }
+    },
+    "hard/4": {
+      "seen_nuisance": {
+        "complete": 32,
+        "examples": 384,
+        "answers_correct": 304,
+        "answers": 1152
+      },
+      "heldout_nuisance": {
+        "complete": 32,
+        "examples": 384,
+        "answers_correct": 304,
+        "answers": 1152
+      }
+    }
+  },
+  "centroids": [
+    [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      392,
+      -4224,
+      3269,
+      14620,
+      -90,
+      4,
+      528,
+      237,
+      -263,
+      649,
+      -658,
+      -1879,
+      -1790,
+      853,
+      519,
+      178,
+      -283
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      449,
+      10731,
+      -8758,
+      -5454,
+      335,
+      201,
+      437,
+      -76,
+      -678,
+      1073,
+      -225,
+      -2882,
+      -3067,
+      1158,
+      2439,
+      -2042,
+      92
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      134,
+      -9868,
+      -7546,
+      -4860,
+      294,
+      75,
+      -102,
+      531,
+      -907,
+      1270,
+      -955,
+      -3145,
+      -2258,
+      1785,
+      721,
+      -2158,
+      -321
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      274,
+      8288,
+      -6532,
+      -3569,
+      655,
+      340,
+      721,
+      469,
+      -116,
+      657,
+      -291,
+      -1229,
+      -2575,
+      916,
+      2263,
+      -1430,
+      536
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -103,
+      8216,
+      13815,
+      4747,
+      110,
+      -118,
+      803,
+      -274,
+      -103,
+      -184,
+      -671,
+      -2145,
+      -2650,
+      1094,
+      594,
+      974,
+      214
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -498,
+      -8992,
+      13283,
+      -1426,
+      -225,
+      -355,
+      -202,
+      -345,
+      -820,
+      498,
+      -790,
+      -3079,
+      -1476,
+      1457,
+      -874,
+      769,
+      -417
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      250,
+      -7641,
+      -5114,
+      -2554,
+      -39,
+      -204,
+      -438,
+      189,
+      -917,
+      1157,
+      -708,
+      -1827,
+      -836,
+      1602,
+      285,
+      -1031,
+      -388
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      57,
+      7174,
+      -5638,
+      -2651,
+      696,
+      285,
+      595,
+      266,
+      -119,
+      624,
+      -256,
+      -116,
+      -2057,
+      925,
+      2070,
+      -915,
+      718
+    ]
+  ],
+  "arithmetic": "integer CPU",
+  "source_sha256": {
+    "triadic/state_regularized_query.py": "2930fe2d7a28ab589be2afbca9aa5acedd4aafa29df067305bfa259808182504",
+    "triadic/delayed_query_reset.py": "c4ff45a10135ffacd538a8b065939f2ffb202acdbb6db3110bff25080f9e8106"
+  },
+  "teacher_checkpoint_sha256": "04950a6abda49a3a32bd66638608c79ebd0c8bcd7ea5d6a4331fce4483c1b0f5",
+  "scope": "SR equations 3/5 integer adaptation; eight centroids; frozen teacher initialization then 2000 extra joint task updates; trained interval2; soft mixtures are not an eight-discrete-state bottleneck; hard evaluation is"
+}
