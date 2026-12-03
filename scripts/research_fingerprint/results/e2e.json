@@ -1,0 +1,32 @@
+{
+ "none": {
+  "retrieval_r1": null,
+  "answer_top1": 0.0,
+  "answer_logprob": -6.31708655701459
+ },
+ "oracle": {
+  "retrieval_r1": 1.0,
+  "answer_top1": 0.40625,
+  "answer_logprob": -2.498678097183393
+ },
+ "bm25": {
+  "retrieval_r1": 0.25,
+  "answer_top1": 0.05,
+  "answer_logprob": -6.139667300989079
+ },
+ "minilm": {
+  "retrieval_r1": 0.8125,
+  "answer_top1": 0.35,
+  "answer_logprob": -3.3098088788273152
+ },
+ "fingerprint": {
+  "retrieval_r1": 0.30625,
+  "answer_top1": 0.125,
+  "answer_logprob": -5.535826814729344
+ },
+ "dense_resid": {
+  "retrieval_r1": 0.38125,
+  "answer_top1": 0.15,
+  "answer_logprob": -5.368159553224778
+ }
+}

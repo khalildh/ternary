@@ -60,6 +60,8 @@ Two main goals; prefer work that moves them, and connect side experiments to the
   `scripts/mcp_tern.sh`). `lens/tern/`: the tools in tern: the hookable forward of the integer hybrid
   (`hybrid_forward.tern`, `hooks.tern`; Python wrapper `lens/tern_forward.py` `TernHybridRef`, bit-exact with
   `lens/patching.py` `HybridRef`; `docs/lens_tern.md`), the MCP server.
+  Neuron-ID fingerprints as a memory index (top / bottom neuron IDs of the prefill, matched by overlap) on the HF
+  95M model vs BM25 / MiniLM: `scripts/research_fingerprint/`, `docs/neuron_fingerprints.md`.
   `chat/<module>.py` are shims for the old paths (`python -m chat.<module>` still works).
 - `docs/LANGUAGE.md` — the language reference (executable: tested by `tests/test_docs.py`).
   `llms.txt` indexes the docs for agents. `docs/integer_*.md`, `docs/data_parallel.md`: integer
