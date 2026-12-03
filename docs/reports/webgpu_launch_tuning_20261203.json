@@ -1,0 +1,287 @@
+{
+  "scope": "Full M5c on Mac Metal; two independent native shards per run; equal-weight native merge; no public promotion",
+  "arms": {
+    "short": {
+      "configuration": {
+        "name": "short",
+        "examples_per_family": 1,
+        "language_ratio": 1,
+        "lr": 67109
+      },
+      "training": [
+        {
+          "shard": 0,
+          "steps": 9,
+          "seq": 128,
+          "seconds": 6.8989222919917665,
+          "context_tokens": 829,
+          "supervised_tokens": 614
+        },
+        {
+          "shard": 1,
+          "steps": 9,
+          "seq": 140,
+          "seconds": 5.706182041962165,
+          "context_tokens": 1034,
+          "supervised_tokens": 782
+        }
+      ],
+      "macro_loss_change_percent": -1.5109744264460656,
+      "family_loss_change_percent": {
+        "actor.delegate.depth1": -1.58646109021634,
+        "actor.delegate.depth2": -1.4112304132888442,
+        "big_text_filesystem": -3.070538802025735,
+        "dictionary_varied": -0.27665835404674377,
+        "filesystem_varied": -1.1743064199756348,
+        "json_varied": -4.061747960945816,
+        "language.replay": 0.08623083906271756,
+        "list_chain": -4.720178287833587,
+        "numeric_varied": -3.2882976902316674,
+        "sha_retention": 0.16425087935740823,
+        "spelling_varied": -0.8731591313165699
+      },
+      "regressed_families": [
+        "language.replay",
+        "sha_retention"
+      ],
+      "result_sha256": "8a53c33e332134092090cddf424158eda3595dbbbd44e52fe8b12e9f9bd08fb5"
+    },
+    "long": {
+      "configuration": {
+        "name": "long",
+        "examples_per_family": 4,
+        "language_ratio": 1,
+        "lr": 67109
+      },
+      "training": [
+        {
+          "shard": 0,
+          "steps": 36,
+          "seq": 140,
+          "seconds": 13.994401290954556,
+          "context_tokens": 3681,
+          "supervised_tokens": 2782
+        },
+        {
+          "shard": 1,
+          "steps": 36,
+          "seq": 167,
+          "seconds": 13.730614124971908,
+          "context_tokens": 3718,
+          "supervised_tokens": 2669
+        }
+      ],
+      "macro_loss_change_percent": -12.843222928388853,
+      "family_loss_change_percent": {
+        "actor.delegate.depth1": -12.189457465191412,
+        "actor.delegate.depth2": -10.822628644680387,
+        "big_text_filesystem": -21.4109087617952,
+        "dictionary_varied": -24.91420507546399,
+        "filesystem_varied": -15.277686682043345,
+        "json_varied": -24.314292448639286,
+        "language.replay": -0.15457145858887023,
+        "list_chain": -28.626448407748473,
+        "numeric_varied": -13.96523762268017,
+        "sha_retention": 0.15821613378736998,
+        "spelling_varied": -12.750176133899071
+      },
+      "regressed_families": [
+        "sha_retention"
+      ],
+      "result_sha256": "957627289a48f30646979f30cad5d698f13ef6c655dbbcc35c1e798ac472d01c"
+    },
+    "long_low_lr": {
+      "configuration": {
+        "name": "long_low_lr",
+        "examples_per_family": 4,
+        "language_ratio": 1,
+        "lr": 16777
+      },
+      "training": [
+        {
+          "shard": 0,
+          "steps": 36,
+          "seq": 140,
+          "seconds": 13.111441957997158,
+          "context_tokens": 3681,
+          "supervised_tokens": 2782
+        },
+        {
+          "shard": 1,
+          "steps": 36,
+          "seq": 167,
+          "seconds": 11.953517125046346,
+          "context_tokens": 3718,
+          "supervised_tokens": 2669
+        }
+      ],
+      "macro_loss_change_percent": -3.1884206870751663,
+      "family_loss_change_percent": {
+        "actor.delegate.depth1": -3.8935824208010117,
+        "actor.delegate.depth2": -3.075029017330555,
+        "big_text_filesystem": -7.2301836334833,
+        "dictionary_varied": -8.68611374954591,
+        "filesystem_varied": 0.8601919318290241,
+        "json_varied": -4.1844748327233505,
+        "language.replay": -0.11663351429659352,
+        "list_chain": -5.1245418106940726,
+        "numeric_varied": -5.1360131567307565,
+        "sha_retention": 0.325269691919039,
+        "spelling_varied": -1.8003027880379663
+      },
+      "regressed_families": [
+        "filesystem_varied",
+        "sha_retention"
+      ],
+      "result_sha256": "50463f1edc6fc6dd6ee560d746c701d33828ca49180dee556da13fec3c37d1f9"
+    },
+    "long_language": {
+      "configuration": {
+        "name": "long_language",
+        "examples_per_family": 2,
+        "language_ratio": 3,
+        "lr": 67109
+      },
+      "training": [
+        {
+          "shard": 0,
+          "steps": 36,
+          "seq": 140,
+          "seconds": 12.976511500019114,
+          "context_tokens": 4185,
+          "supervised_tokens": 3635
+        },
+        {
+          "shard": 1,
+          "steps": 36,
+          "seq": 128,
+          "seconds": 11.662744708999526,
+          "context_tokens": 4140,
+          "supervised_tokens": 3659
+        }
+      ],
+      "macro_loss_change_percent": -6.135068397584476,
+      "family_loss_change_percent": {
+        "actor.delegate.depth1": -5.946999861213564,
+        "actor.delegate.depth2": -5.5047284786993504,
+        "big_text_filesystem": -7.924096060144803,
+        "dictionary_varied": -14.081043752565648,
+        "filesystem_varied": -9.905693907714596,
+        "json_varied": -11.185494685477693,
+        "language.replay": -0.14225767963116365,
+        "list_chain": -14.134941715047644,
+        "numeric_varied": -7.460123406086194,
+        "sha_retention": 0.15206566962908674,
+        "spelling_varied": -2.95486927582993
+      },
+      "regressed_families": [
+        "sha_retention"
+      ],
+      "result_sha256": "7bc0308f95f817cce58053bda11574a35095b644599ae39d6eaf529c5a835775"
+    },
+    "extended": {
+      "configuration": {
+        "name": "extended",
+        "examples_per_family": 16,
+        "language_ratio": 1,
+        "lr": 67109
+      },
+      "training": [
+        {
+          "shard": 0,
+          "steps": 144,
+          "seq": 167,
+          "seconds": 42.03209758398589,
+          "context_tokens": 14943,
+          "supervised_tokens": 11086
+        },
+        {
+          "shard": 1,
+          "steps": 144,
+          "seq": 200,
+          "seconds": 43.509263874962926,
+          "context_tokens": 15036,
+          "supervised_tokens": 11331
+        }
+      ],
+      "macro_loss_change_percent": -41.57783973358343,
+      "family_loss_change_percent": {
+        "actor.delegate.depth1": -60.42278117109245,
+        "actor.delegate.depth2": -58.20513854387366,
+        "big_text_filesystem": -54.206744895467594,
+        "dictionary_varied": -58.170979489860095,
+        "filesystem_varied": -33.2511902813185,
+        "json_varied": -46.067920247418904,
+        "language.replay": -0.2109074181950943,
+        "list_chain": -76.93339893950215,
+        "numeric_varied": -60.253325447840325,
+        "sha_retention": -0.16543137850840717,
+        "spelling_varied": -43.96820410752246
+      },
+      "regressed_families": [],
+      "result_sha256": "e7322a6402bc6fa4c6ce0a7de1efa75043722c389787f82bd4144f53a89faea7"
+    }
+  },
+  "first_heldout_gate": {
+    "approved": true,
+    "regressed_families": [],
+    "macro_gain_passed": true
+  },
+  "independent_language_audit": {
+    "tokens": 63535,
+    "windows": 512,
+    "base_loss": 3.5173431992089896,
+    "candidate_loss": 3.5092286174543315,
+    "delta_nats": -0.00811458175465848,
+    "relative_change_percent": -0.23070201840079685,
+    "paired_block_bootstrap_95_percent_delta_nats": [
+      -0.010487603964140666,
+      -0.006046112184459991
+    ],
+    "blocks": 16
+  },
+  "prospective_round2_confirmation": {
+    "offset": 32,
+    "seed_index": 2,
+    "training": [
+      {
+        "shard": 0,
+        "steps": 144,
+        "seq": 216,
+        "seconds": 45.80767491704319,
+        "context_tokens": 15050,
+        "supervised_tokens": 11140
+      },
+      {
+        "shard": 1,
+        "steps": 144,
+        "seq": 216,
+        "seconds": 48.85184975003358,
+        "context_tokens": 15172,
+        "supervised_tokens": 11367
+      }
+    ],
+    "gate": {
+      "approved": false,
+      "regressed_families": [
+        "sha_retention"
+      ],
+      "macro_gain_passed": true
+    },
+    "family_loss_change_percent": {
+      "actor.delegate.depth1": -70.94348957542192,
+      "actor.delegate.depth2": -68.31871927000259,
+      "big_text_filesystem": -60.60803395902293,
+      "dictionary_varied": -58.0033416351459,
+      "filesystem_varied": -33.5775263341605,
+      "json_varied": -44.211070589462324,
+      "language.replay": -0.19964571721636792,
+      "list_chain": -76.47540320334198,
+      "numeric_varied": -59.93579798701138,
+      "sha_retention": 0.051187351227510725,
+      "spelling_varied": -45.5736229096226
+    },
+    "result_sha256": "6ac38d866920df8c65c27ac3ea33bca4f64bcba0971534f8b182869e8907a9ab"
+  },
+  "final_audit_sha256": "e08d24a963f37a1319549676637d946a824fb0c98d1745f4c8ab9be82ba7cd61"
+}

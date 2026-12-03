@@ -140,3 +140,22 @@ def test_public_history_uses_verified_receipts_not_device_claims():
     previous=status['round_history'][0]
     assert previous['verified'] and not previous['promoted'] and previous['macro_gain_passed']
     assert all(w['native_replay_verified'] and w['replay_file_count']==1 for w in previous['workers'].values())
+
+
+def test_explicit_budget_migration_preserves_gate_and_refuses_other_changes():
+    from scripts.webgpu_train.cloud_campaign import rebind_idle_journal
+    old=dict(model_content_sha256='same',config=dict(campaign_id='old',package_id='base',
+        inputs={'heldout':'fixed','judge-dependencies.json':'old-code'},opts='same-training'))
+    new=copy.deepcopy(old);new['config'].update(campaign_id='new',package_id='repinned',examples_per_family=16)
+    new['config']['inputs']['judge-dependencies.json']='new-code'
+    journal=dict(campaign_id='old',package_id='base',phase='ready',round=2,
+        checkpoint=None,verification=None,receiver=None,history=[{'outcome':{'promoted':False}}])
+    with pytest.raises(ValueError):rebind_idle_journal(journal,old,new)
+    result=rebind_idle_journal(journal,old,new,examples_per_family=16)
+    assert result['round']==2 and result['history']==journal['history']
+    for key in ['heldout','judge-config.json']:
+        changed=copy.deepcopy(new);changed['config']['inputs'][key]='different'
+        with pytest.raises(ValueError):rebind_idle_journal(journal,old,changed,examples_per_family=16)
+    changed=copy.deepcopy(new);changed['config']['opts']='different-lr'
+    with pytest.raises(ValueError):rebind_idle_journal(journal,old,changed,examples_per_family=16)
+    with pytest.raises(ValueError):rebind_idle_journal(journal,old,new,examples_per_family=4)

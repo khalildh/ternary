@@ -88,3 +88,47 @@ def test_browser_profile_is_part_of_campaign_authority(tmp_path, monkeypatch):
     (tmp_path / "campaign.json").write_text(json.dumps(config))
     with pytest.raises(ValueError, match="unsupported campaign browser profile"):
         check_config(tmp_path, config["campaign_id"])
+
+
+def test_long_round_keeps_masks_and_uses_fresh_consecutive_examples(package):
+    _, source = package
+    records=[]
+    for family in ('actor.delegate.depth1','actor.delegate.depth2','numeric','language.replay'):
+        for index in range(128):
+            identity=f'{family}-{index}'
+            r=record(source,'train',identity,identity);r['family']=family;records.append(r)
+    r=record(source,'valid','validation','validation');r['family']='language.replay';records.append(r)
+    data=select(source,records)
+    first=bound_curriculum(source,source,data,0,16)
+    second=bound_curriculum(source,source,data,1,16)
+    training=lambda c:[x['record'] for x in c['examples'] if x['record']['split']=='train']
+    a,b=training(first),training(second)
+    assert len(a)==96 and sum(r['family']=='language.replay' for r in a)==48
+    assert {r['teacher_record_sha256'] for r in a}.isdisjoint({r['teacher_record_sha256'] for r in b})
+    originals={P.digest(r):r for r in records}
+    for r in a+b:
+        old=originals[r['teacher_record_sha256']]
+        assert old['split']=='train'
+        assert all(r[k]==old[k] for k in ('token_ids','loss_mask','origins'))
+    assert len([x for x in first['examples'] if x['record']['split']=='valid'])==1
+
+
+@pytest.mark.parametrize('budget',[0,-1,65,True,1.5])
+def test_invalid_training_budget_is_rejected_before_rebinding(package,budget):
+    _,m=package
+    with pytest.raises(ValueError,match='training budget'):
+        bound_curriculum(m,m,curriculum(m),0,budget)
+
+
+def test_launch_experiment_selection_matches_production_round(package):
+    from scripts.webgpu_train.launch_tuning import ARMS, selected_records
+    _, model = package
+    data = curriculum(model)
+    arm = next(a for a in ARMS if a['name'] == 'extended')
+    for index in (0, 2, 17):
+        experiment = selected_records(data, arm, index * 16)
+        production = bound_curriculum(model, model, data, index, 16)
+        rows = [x['record'] for x in production['examples'] if x['record']['split'] == 'train']
+        assert [r['teacher_record_sha256'] for r in rows] == [P.digest(x['record']) for x in experiment]
+        assert all(r[k] == x['record'][k] for r, x in zip(rows, experiment)
+                   for k in ('token_ids', 'loss_mask', 'origins'))

@@ -72,6 +72,8 @@ def check_config(root, expected_id):
                "unsupported campaign browser profile")
     P._require(type(config.get('workers_per_round',1)) is int and config.get('workers_per_round',1) in (1,2),
                'campaign supports one or two donor shards')
+    repetitions = config.get('examples_per_family', 1)
+    P._require(type(repetitions) is int and 1 <= repetitions <= 64, 'invalid per-family training budget')
     for name, pin in config["inputs"].items():
         P._relative(name)
         P._require(evaluation_file_pin(root / name) == pin, "campaign input changed: " + name)
@@ -127,7 +129,8 @@ def prepare(source, curriculum, heldout, trainer, tool, web, output, *, curricul
     return config
 
 
-def bound_curriculum(source, current, curriculum, index):
+def bound_curriculum(source, current, curriculum, index, examples_per_family=1):
+    P._require(type(examples_per_family) is int and 1 <= examples_per_family <= 64, 'invalid per-family training budget')
     protected = lambda m: {k: v for k, v in m["files"].items() if v["role"] == "protected"}
     P._require(protected(source) == protected(current) and source["capabilities"] == current["capabilities"],
                "teacher binding changed across checkpoints")
@@ -139,8 +142,10 @@ def bound_curriculum(source, current, curriculum, index):
     # The gate remains frozen; replay frequency addresses observed retention.
     work = [f for f in families if f != "language.replay"]
     schedule = []
-    for slot, family in enumerate(work):
-        schedule.extend(((family, index), ("language.replay", index * len(work) + slot)))
+    for repetition in range(examples_per_family):
+        position = index * examples_per_family + repetition
+        for slot, family in enumerate(work):
+            schedule.extend(((family, position), ("language.replay", position * len(work) + slot)))
     for family, position in schedule:
         choices = [x for x in curriculum["examples"] if x["record"]["split"] == "train" and x["record"]["family"] == family]
         selected.append(choices[position % len(choices)])
@@ -207,7 +212,7 @@ def run_round(request_path, expected_request):
     initial = P.check_package(root / "package", config["package_id"])
     P._require(current["replay_pins"] == initial["replay_pins"] and current["evaluation_pins"] == initial["evaluation_pins"],
                "campaign replay/evaluator changed")
-    curriculum = bound_curriculum(read(root / "source-package.json"), current, read(root / "curriculum.json"), request["round"])
+    curriculum = bound_curriculum(read(root / "source-package.json"), current, read(root / "curriculum.json"), request["round"], config.get("examples_per_family", 1))
     os.environ["TERN_AGENT_CAMPAIGN_JUDGE_CONFIG"] = str(root / "judge-config.json")
     options = dict(
         expected_package_id=current["package_id"], trainer=root / "native/hybrid_int_train", tool=root / "native/crowd_llm_tool",

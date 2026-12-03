@@ -139,7 +139,8 @@ class Service:
             directory.mkdir()
             current = P.check_package(self.package, self.journal['package_id'])
             curriculum = bound_curriculum(json.loads((self.root / 'source-package.json').read_text()), current,
-                json.loads((self.root / 'curriculum.json').read_text()), self.journal['round'])
+                json.loads((self.root / 'curriculum.json').read_text()), self.journal['round'],
+                self.config.get('examples_per_family',1))
             children = []
             for i, shard in enumerate(split_curriculum(curriculum)):
                 if self.preparing:
