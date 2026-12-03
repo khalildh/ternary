@@ -22,7 +22,9 @@ import hashlib
 import os
 import re
 import shutil
+import shlex
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -44,26 +46,60 @@ LINK_FLAGS = ["-sMEMORY64=1", "-pthread", "-sPTHREAD_POOL_SIZE=8", "-sDEFAULT_PT
               "-sJSPI=1", "--pre-js", str(HERE / "wasm_pre.js"), "--pre-js", str(HERE / "wasm_webgpu.js"), "-lm"]
 # (JSPI: the runtime waits for WebGPU's promises, tern/wasm_webgpu.js; Chrome 137+, Node 24)
 
-# The 32-bit build (bits=32), for browsers without 64-bit WebAssembly memory (Safari, so every iPhone browser): the
+# The 32-bit build (bits=32), for browsers without 64-bit WebAssembly memory: the
 # same wasm64 code, lowered to wasm32 by Binaryen (Emscripten's MEMORY64=2), so C's pointers and every layout the
-# compiled code relies on stay 64-bit; memory is capped (MAX_MB32: iPhones limit a page's memory). It has no JSPI
-# (Safari has none), so the GPU is off (TERN_WASM_NO_JSPI: matmuls on the CPU, gpu kernel launches fail), and SIMD only
-# if this Binaryen can lower its loads (simd_lowers()).
+# compiled code relies on stay 64-bit. The legacy default caps memory at MAX_MB32
+# and disables GPU suspension. TERN_WASM_ASYNC=asyncify enables WebGPU without
+# native JSPI; jspi is also available independently of memory width. SIMD is used
+# only if this Binaryen can lower its loads (simd_lowers()).
 MAX_MB32 = 1024
 
 
+def async_mode(bits=64):
+    mode = os.environ.get("TERN_WASM_ASYNC", "jspi" if bits == 64 else "none")
+    if mode not in ("jspi", "asyncify", "none"):
+        raise ValueError("TERN_WASM_ASYNC must be jspi, asyncify or none")
+    return mode
+
+
+def pthreads_enabled():
+    mode = os.environ.get("TERN_WASM_PTHREADS", "1")
+    if mode not in ("0", "1"):
+        raise ValueError("TERN_WASM_PTHREADS must be 0 or 1")
+    return mode == "1"
+
+
 def compile_flags(bits=64):
-    if bits == 64:
-        return list(CFLAGS)
-    return ([f.replace("-sMEMORY64=1", "-sMEMORY64=2") for f in CFLAGS if f != "-msimd128" or simd_lowers()]
-            + ["-DTERN_WASM_NO_JSPI"])
+    flags = (list(CFLAGS) if bits == 64 else
+             [f.replace("-sMEMORY64=1", "-sMEMORY64=2") for f in CFLAGS if f != "-msimd128" or simd_lowers()])
+    if not pthreads_enabled(): flags = [f for f in flags if f != "-pthread"]
+    if async_mode(bits) == "none": flags.append("-DTERN_WASM_NO_JSPI")
+    return flags
 
 
 def link_flags(bits=64):
-    if bits == 64:
-        return list(LINK_FLAGS)
-    return [f.replace("-sMEMORY64=1", "-sMEMORY64=2").replace("-sMAXIMUM_MEMORY=16GB", f"-sMAXIMUM_MEMORY={MAX_MB32}MB")
-            for f in LINK_FLAGS if f != "-sJSPI=1"]
+    mode = async_mode(bits)
+    flags = [f for f in LINK_FLAGS if f != "-sJSPI=1"]
+    if not pthreads_enabled():
+        flags = [f for f in flags if f != "-pthread" and
+                 not f.startswith(("-sPTHREAD_", "-sDEFAULT_PTHREAD_"))]
+    if bits == 32:
+        limit = int(os.environ.get("TERN_WASM_MAX_MB", MAX_MB32))
+        if not 64 <= limit <= 4096: raise ValueError("32-bit memory limit must be 64..4096 MiB")
+        flags = [f.replace("-sMEMORY64=1", "-sMEMORY64=2").replace("-sMAXIMUM_MEMORY=16GB", f"-sMAXIMUM_MEMORY={limit}MB") for f in flags]
+        if limit > 2048:
+            # Emscripten 6.0.13 excludes MEMORY64=2 from CAN_ADDRESS_2GB,
+            # although its JS uses 32-bit shifts. Run its own AST pass before
+            # growable-heap instrumentation, so high pointers stay unsigned.
+            flags += ["--js-transform", shlex.join([sys.executable, str(HERE / "wasm_unsigned.py"),
+                       EMCC, EM_CONFIG, node() or "node"])]
+    if mode == "jspi": flags.append("-sJSPI=1")
+    elif mode == "asyncify":
+        # Optimize the *linked* Asyncify transform too. Optimizing C objects
+        # alone leaves enormous unwind/rewind control-flow graphs for browser
+        # compilers (the full trainer exhausts V8's optimization arena).
+        flags += ["-O2", "-sASYNCIFY=1", "-sASYNCIFY_STACK_SIZE=262144", "--post-js", str(HERE / "wasm_async.js")]
+    return flags
 
 
 _SIMD_PROBE = r"""
@@ -1527,10 +1563,14 @@ def assembly(src, path=None):
 
 def build(src, out, path=None, keep_c=False, env="node", bits=64):
     """A tern program compiled (compiler.py's assembly), translated to C, and linked with the runtime into out
-    (out.js + out.wasm) for env ("node" or "web": ENV_FLAGS); bits=32: the 32-bit build (no GPU). Returns out.
+    (out.js + out.wasm) for env ("node" or "web": ENV_FLAGS); bits=32: 32-bit memory. Returns out.
     keep_c: the C files stay in out.tern-c/."""
     out = Path(out)
     files = translate(assembly(src, path))
+    split_bytes = int(os.environ.get("TERN_WASM_SPLIT_BYTES", "0"))
+    if split_bytes:
+        from .wasm_split import split_units
+        files = split_units(files, split_bytes)
     if keep_c:
         d = out.with_suffix(".tern-c")
         d.mkdir(parents=True, exist_ok=True)
@@ -1550,7 +1590,7 @@ def main(argv=None):
     ap.add_argument("--run", action="store_true", help="run it under Node after building")
     ap.add_argument("--keep-c", action="store_true", help="keep the translated C (in out.tern-c/)")
     ap.add_argument("--web", action="store_true", help="for a browser page (in-memory files, TernProgram()) instead of Node")
-    ap.add_argument("--wasm32", action="store_true", help="the 32-bit build (Safari, iPhones: no GPU; docs/wasm.md)")
+    ap.add_argument("--wasm32", action="store_true", help="32-bit memory (GPU needs TERN_WASM_ASYNC; docs/wasm.md)")
     ap.add_argument("args", nargs="*")
     a = ap.parse_args(argv)
     why = available()

@@ -56,12 +56,18 @@ let S_F = 7
 fn state(W: tensor[ptrit, 2], seed) -> TState { return state_frac(W, seed, 0) }
 
 fn state_frac(W: tensor[ptrit, 2], seed, frac) -> TState {
+    return state_shape(shape(W)[0], shape(W)[1], seed, frac)
+}
+
+# Checkpoint loaders already validated the weights. Their optimizer state needs
+# only dimensions; packing an entire embedding just to ask its shape is wasteful.
+fn state_shape(rows, cols, seed, frac) -> TState {
     if frac < 0 | frac > 5 { panic("trit_update: accumulator fraction bits must be in 0..5") }
     let s = ints_zeros(S_F + 1)
     s[S_SEED] = seed
     s[S_F] = frac
-    return TState { acc: [zeros("int8", [shape(W)[0], shape(W)[1]])], r2: [zeros("int128", [1])], s: s,
-                    rows: shape(W)[0], cols: shape(W)[1] }
+    return TState { acc: [zeros("int8", [rows, cols])], r2: [zeros("int128", [1])], s: s,
+                    rows: rows, cols: cols }
 }
 
 # fold one step's sum of squares into the EMAs: r2 <- r2 - r2 >> 7 + msq >> 7 (msq = (sumsq << 8) / N, Q8),
@@ -95,7 +101,7 @@ fn params(st: TState, eta, gamma) {
         if S < 0 {
             S = 0
         } else {
-            K = cast(floordiv(shl(wide(eta), S + 8), rms), "int64")[0]
+            K = cast(min(floordiv(shl(wide(eta), S + 8), rms), HI32), "int64")[0]   # (< 2^31 by the loop: a bound, not a clip)
         }
     }
     let s = st.s
@@ -108,7 +114,115 @@ fn params(st: TState, eta, gamma) {
 
 # One step of the update on W in place from the gradient G (rows, cols); returns the trits that moved.
 fn update(W: tensor[ptrit, 2], st: TState, G: tensor[int64, 2], eta, gamma) -> int {
-    return step(W, st, G, eta, gamma, "trit_update")
+    return step(W, st, G, eta, gamma, "trit_update", 1, 0)
+}
+
+# The hybrid already stores gradients as int32. Scale inside the fused update
+# instead of allocating a full int64 gradient table first.
+fn update_scaled32(W: tensor[ptrit, 2], st: TState, G: tensor[int32, 2], eta, gamma, gmul) -> int {
+    if gmul < 0 | gmul > 65536 { panic("trit_update: gradient multiplier outside 0..65536") }
+    return step(W, st, G, eta, gamma, "trit_update", gmul, 16)
+}
+
+# The exact dense update when row r's gradient is G[index[r]]. A compact table
+# can map untouched vocabulary rows to one zero row. Every weight still takes
+# its decay and its original row-major random draw; only gradient storage differs.
+fn update_indexed32(W: tensor[ptrit, 2], st: TState, G: tensor[int32, 2], index: tensor[int64, 1], eta, gamma, gmul) -> int {
+    return update_indexed_blocks32(W, st, [G], index, eta, gamma, gmul)
+}
+
+# Split compact tables avoid needing one large contiguous allocation. Row order,
+# zero-row aliases, random counters and the single global EMA remain unchanged.
+fn update_indexed_blocks32(W: tensor[ptrit, 2], st: TState, G: list[tensor[int32, 2]], index: tensor[int64, 1], eta, gamma, gmul) -> int {
+    assert(len(G) > 0, "indexed gradient blocks")
+    let rows = 0
+    for i in 0..len(G) {
+        assert(shape(G[i])[1] == st.cols & (i == len(G) - 1 | shape(G[i])[0] == shape(G[0])[0]), "indexed block shape")
+        assert(shape(G[i])[0] <= shape(G[0])[0], "indexed last block shape")
+        rows = rows + shape(G[i])[0]
+    }
+    assert(gmul >= 0 & gmul <= 65536, "indexed update multiplier")
+    assert(shape(W)[0] == st.rows & shape(W)[1] == st.cols & shape(G[0])[1] == st.cols & len(index) == st.rows,
+           "indexed update shape")
+    assert(st.rows * st.cols < 1073741824, "indexed update weight count")
+    if st.rows * st.cols == 0 { return update_scaled32(W, st, zeros("int32", [st.rows, st.cols]), eta, gamma, gmul) }
+    assert(tmin(index) >= 0 & tmax(index) < rows, "indexed update row")
+    let t = st.s[S_T] + 1
+    st.s[S_T] = t
+    if t == 1 {
+        let total = zeros("int128", [1])
+        let start = 0
+        while start < st.rows {
+            let end = min(start + 256, st.rows)
+            total = total + indexed_sq(G, index[start..end], gmul)
+            start = end
+        }
+        ema(st, total)
+    }
+    params(st, eta, gamma)
+    let linear = zeros("int64", [256 * st.cols])
+    for i in 0..len(linear) { linear[i] = i }
+    let local = reshape(linear, [256, st.cols])
+    let total = zeros("int128", [1])
+    let flips = 0
+    let start = 0
+    while start < st.rows {
+        let end = min(start + 256, st.rows)
+        let (sq, moved) = indexed_block(W, st, G, index, [start, end], gamma, gmul, local)
+        total = total + sq
+        flips = flips + moved
+        start = end
+    }
+    if t >= 2 { ema(st, total) }
+    st.s[S_FLIPS] = st.s[S_FLIPS] + flips
+    return flips
+}
+
+fn gather_indexed32(G: list[tensor[int32, 2]], index: tensor[int64, 1]) -> tensor[int32, 2] {
+    if len(G) == 1 { return take(G[0], index) }
+    let stride = shape(G[0])[0]
+    let out = zeros("int32", [len(index), shape(G[0])[1]])
+    for i in 0..len(index) {
+        let block = floordiv(index[i], stride)
+        assign(out[i], G[block][index[i] - block * stride])
+    }
+    return out
+}
+
+fn indexed_sq(G: list[tensor[int32, 2]], index: tensor[int64, 1], gmul) -> tensor[int128, 1] {
+    let g = rshr(cast(gather_indexed32(G, index), "int64") * gmul, 16)
+    return tsum(reshape(tsum(cast(g * g, "int128")), [1, len(index)]))
+}
+
+# A function per bounded block is also a WASM GC safepoint.
+fn indexed_block(W: tensor[ptrit, 2], st: TState, G: list[tensor[int32, 2]], index: tensor[int64, 1], bounds: list[int],
+                 gamma, gmul, local: tensor[int64, 2]) {
+    let start = bounds[0]
+    let end = bounds[1]
+    let F = st.s[S_F]
+    let K = st.s[S_K]
+    let S = st.s[S_S]
+    let h = 0
+    if S > 0 { h = bit_shl(1, S - 1) }
+    let A = st.acc[0][start..end]
+    let weights = W[start..end]
+    let gradient = gather_indexed32(G, index[start..end])
+    let random = rand32_at(local[0..end-start] + start * st.cols, st.s[S_SEED], st.s[S_T])
+    let lo = -4 * bit_shl(1, F)
+    let hi = min(4 * bit_shl(1, F), 127)
+    let (sq, flips) = fused {
+        let w = cast(weights, "trit")
+        let g = rshr(cast(gradient, "int64") * gmul, 16)
+        let u = cast(clamp(floordiv(cast(A, "int64") * (ONE - gamma), bit_shl(1, F)) + rshr(g * K - h, S),
+                           -1073741824, 1073741824), "int32")
+        let nt = w - (gt(u, TH) - lt(u, -TH))
+        let moved = ne(nt, w)
+        let rh = cast(floordiv(random, bit_shl(1, 16 + F)), "int32")
+        assign(A, cast(clamp(floordiv(where(moved, 0, u) + rh, bit_shl(1, 16 - F)), lo, hi), "int8"))
+        assign(weights, nt)
+        (tsum(cast(g * g, "int128")), tsum(tsum(cast(moved, "int64"))))
+    }
+    return (tsum(reshape(sq, [1, end - start])), flips)
 }
 
 # The same with G = sum_t s_t tau[t] (x) x[t] (tau: ternary errors (T, rows), s: per-token scales (T), x:
@@ -126,10 +240,10 @@ fn update_fused(W: tensor[ptrit, 2], st: TState, tau: tensor[trit, 2], s: tensor
     let m = tmax(tmax(abs(v)))
     if tmax(tmax(v)) > 32767 | tmin(tmin(v)) < -32768 { panic("trit_update_fused: s * x does not fit int16") }
     if m * T >= 2147483648 { panic("trit_update_fused: gradient may overflow int32") }
-    return step(W, st, transpose(tau) @ v, eta, gamma, "trit_update_fused")
+    return step(W, st, transpose(tau) @ v, eta, gamma, "trit_update_fused", 1, 0)
 }
 
-fn step(W: tensor[ptrit, 2], st: TState, G: tensor[int64, 2], eta, gamma, what) -> int {
+fn step(W: tensor[ptrit, 2], st: TState, G, eta, gamma, what, factor, shift) -> int {
     let R = st.rows
     let C = st.cols
     if shape(W)[0] != R | shape(W)[1] != C {
@@ -151,7 +265,10 @@ fn step(W: tensor[ptrit, 2], st: TState, G: tensor[int64, 2], eta, gamma, what) 
     # m: max |G| as max(G, -1 - G), bounded (no int64 value wraps into an int): G must be in [-2^31, 2^31), so
     # every G^2 < 2^62 is an int64; their sum, up to 2^92, is exact in int128
     if t == 1 {   # no running estimate yet: this step's statistics first, a pass of its own (as the builtin's)
-        let (m1, sq1) = fused { (tmax(tmax(min(max(G, -1 - G), P32))), tsum(cast(G * G, "int128"))) }
+        let (m1, sq1) = fused {
+            let g = rshr(cast(G, "int64") * factor, shift)
+            (tmax(tmax(min(max(g, -1 - g), P32))), tsum(cast(g * g, "int128")))
+        }
         if m1 > HI32 { panic(format("{}: gradient must fit int32", what)) }
         ema(st, tsum(reshape(sq1, [1, R])))   # (per-row int128 sums, then their sum)
     }
@@ -163,12 +280,13 @@ fn step(W: tensor[ptrit, 2], st: TState, G: tensor[int64, 2], eta, gamma, what) 
     let h = 0                         # floor(v / 2^S) = rshr(v - 2^(S-1), S)
     if S > 0 { h = bit_shl(1, S - 1) }
     let A = st.acc[0]
-    if st.s[S_F] > 0 { return step_frac(W, st, G, gamma, what) }
+    if st.s[S_F] > 0 { return step_frac(W, st, G, gamma, what, factor, shift) }
     # ONE pass over the weights: the packed trits, the int8 accumulators and G are read once; the new trits and
     # levels are written in place; the range check, the sum of squares and the flip count are side reductions.
     let (m, sq, flips) = fused {
         let w = cast(W, "trit")
-        let g = cast(cast(G, "int32"), "int64")    # (G is range-checked below: the same values, 32-bit products)
+        let raw = rshr(cast(G, "int64") * factor, shift)
+        let g = cast(cast(raw, "int32"), "int64")    # (range-checked below: the same values, 32-bit products)
         # u: the decayed accumulator plus the normalized pressure, Q16 levels: A (1 - gamma) + floor(G K / 2^S),
         # clamped to [-2^30, 2^30] (the builtin saturates the pressure, then u, to int32: either way |u| >= 2^30
         # is far beyond the threshold (level 2) and rounds to the clip (level 4): the same trits and levels, and
@@ -181,7 +299,7 @@ fn step(W: tensor[ptrit, 2], st: TState, G: tensor[int64, 2], eta, gamma, what) 
         let rh = cast(floordiv(rand32([R, C], s[S_SEED], t), 65536), "int32")
         assign(A, cast(clamp(floordiv(where(moved, 0, u) + rh, 65536), -4, 4), "int8"))
         assign(W, nt)
-        (tmax(tmax(min(max(G, -1 - G), P32))), tsum(cast(g * g, "int128")), tsum(tsum(cast(moved, "int64"))))
+        (tmax(tmax(min(max(raw, -1 - raw), P32))), tsum(cast(g * g, "int128")), tsum(tsum(cast(moved, "int64"))))
     }
     return step_end(st, m, sq, flips, t, what)
 }
@@ -199,7 +317,7 @@ fn step_end(st: TState, m, sq: tensor[int128, 1], flips, t, what) -> int {
 # The same pass with the accumulators at F = frac fractional bits (units of 2^-F levels): A (1 - gamma) is
 # floor(A (2^16 - gamma) / 2^F) in Q16, the stochastic rounding takes 16 - F random bits and keeps
 # floor((u + r) / 2^(16 - F)), clipped to -4 2^F .. min(4 2^F, 127). (At F = 0 it is the pass above.)
-fn step_frac(W: tensor[ptrit, 2], st: TState, G: tensor[int64, 2], gamma, what) -> int {
+fn step_frac(W: tensor[ptrit, 2], st: TState, G, gamma, what, factor, shift) -> int {
     let R = st.rows
     let C = st.cols
     let F = st.s[S_F]
@@ -213,7 +331,8 @@ fn step_frac(W: tensor[ptrit, 2], st: TState, G: tensor[int64, 2], gamma, what) 
     let hi = min(4 * bit_shl(1, F), 127)
     let (m, sq, flips) = fused {
         let w = cast(W, "trit")
-        let g = cast(cast(G, "int32"), "int64")
+        let raw = rshr(cast(G, "int64") * factor, shift)
+        let g = cast(cast(raw, "int32"), "int64")
         let u = cast(clamp(floordiv(cast(A, "int64") * (ONE - gamma), bit_shl(1, F)) + rshr(g * K - h, S),
                            -1073741824, 1073741824), "int32")
         let nt = w - (gt(u, TH) - lt(u, -TH))
@@ -221,7 +340,7 @@ fn step_frac(W: tensor[ptrit, 2], st: TState, G: tensor[int64, 2], gamma, what) 
         let rh = cast(floordiv(rand32([R, C], st.s[S_SEED], t), bit_shl(1, 16 + F)), "int32")
         assign(A, cast(clamp(floordiv(where(moved, 0, u) + rh, bit_shl(1, 16 - F)), lo, hi), "int8"))
         assign(W, nt)
-        (tmax(tmax(min(max(G, -1 - G), P32))), tsum(cast(g * g, "int128")), tsum(tsum(cast(moved, "int64"))))
+        (tmax(tmax(min(max(raw, -1 - raw), P32))), tsum(cast(g * g, "int128")), tsum(tsum(cast(moved, "int64"))))
     }
     return step_end(st, m, sq, flips, t, what)
 }

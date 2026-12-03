@@ -1,0 +1,108 @@
+hit_int: mode 2 D 32 H 4 F 64 NE 1 NM 2 ND 1 N 64 PD 12 r 2 B 32 NT 16 seed 3
+step 1000: train acc 405 val acc 391 bpb 3587 groups 500 purity 864 tokblocks 200
+step 2000: train acc 430 val acc 398 bpb 3442 groups 500 purity 864 tokblocks 200
+step 3000: train acc 440 val acc 410 bpb 3383 groups 500 purity 864 tokblocks 200
+step 4000: train acc 445 val acc 413 bpb 3355 groups 500 purity 864 tokblocks 200
+levels: 354 400 339 376 415 404 453 450 486 435 462 470 516 463 435 476
+groups 0:
+|____return norm                 |
+|aaaaaaaabbbbbbbbccccccccdddddddd|
+|____                ________    |
+|eeeeeeeeffffffffgggggggghhhhhhhh|
+|# TRAIN ____D OUT UP____S DO____|
+|iiiiiiiijjjjjjjjkkkkkkkkllllllll|
+|# Fits exactly the supervised ta|
+|mmmmmmmmnnnnnnnnoooooooopppppppp|
+|import h____d_in____del as H____|
+|qqqqqqqqrrrrrrrrsssssssstttttttt|
+|impo____rain_fil________les ____|
+|uuuuuuuuvvvvvvvvwwwwwwwwxxxxxxxx|
+|let a = args()      ____        |
+|yyyyyyyyzzzzzzzzaaaaaaaabbbbbbbb|
+|assert(len(a) == 6, "try____nigr|
+|ccccccccddddddddeeeeeeeeffffffff|
+groups 1:
+|let m = 1                       |
+|aaaaaaaabbbbbbbbccccccccdddddddd|
+|____swap____alse                |
+|eeeeeeeeffffffffgggggggghhhhhhhh|
+|if l____) > ____            ____|
+|iiiiiiiijjjjjjjjkkkkkkkkllllllll|
+|    ________e_in____7])     ____|
+|mmmmmmmmnnnnnnnnoooooooopppppppp|
+|    ____parse_int(a[8])         |
+|qqqqqqqqrrrrrrrrsssssssstttttttt|
+|    ____ = a[9] == "swap____    |
+|uuuuuuuuvvvvvvvvwwwwwwwwxxxxxxxx|
+|}           ____                |
+|yyyyyyyyzzzzzzzzaaaaaaaabbbbbbbb|
+|____K = ____(p - 1) / 2     ____|
+|ccccccccddddddddeeeeeeeeffffffff|
+sample confident T0:
+|#                               |
+|    r r Bnt hn             m    |
+|f   l te   _( 0( 0i 0p  a  a -, |
+|s theio r sa((( ht      +c,fu  r|
+|# e  e                          |
+|}  eP   i (  o    t             |
+|   bla eeel se    i f   ars   t |
+|   tpetur _n   y=ot rla kdss s -|
+|}                               |
+|#                               |
+|  F i ea                        |
+|    le  Tn P  1 VS    p.  i N  z|
+|   sPnmion =((i l     .Q  At    |
+|#     s c   _b    :   i(2 et,  e|
+|}    it & a 0mn r*   )          |
+|}   to   y     t   W  ,{ e      |
+sample confident T2:
+|        }                       |
+|        }                       |
+|    }   }                       |
+|    }   }                       |
+|    }   }                       |
+|    }   }                       |
+|        }                       |
+|    }   }                       |
+|    }   }                       |
+|    }   }                       |
+|    }   }                       |
+|    }   }                       |
+|    }   }                       |
+|    }   }                       |
+|        }                       |
+|    }   }                       |
+sample random T0:
+|fa  l  ngc(       t     xt n"1 e|
+| k  po oettfln puju.mrrhPpenep{:|
+|l 2erm u mm"=wnlse.ftmupk, c p u|
+| ein f dod [ t sfa&onnn ises:tp |
+|#eueyvdrrgsascefapoia zqr"lfoavr|
+|# n_rta "t0y  p    W ("at,nv    |
+|# (ee vuoav>rsts                |
+|#r ee c]ltea t=eotgLone>ln]nsip(|
+|    strcto.rdleen opWteeeh2l  ah|
+|i t rp( _p)t:.i[(ssrasar ,orrepo|
+|   olss/Xe\o ut(ofnbuefw"ce"ea4a|
+|a  oltt(h :an " or5ftr , a n  n |
+|#eth# ,iiy:egp (de,r _emfrcn.trg|
+|# qeat so ei  .p, an/troa: ne"ia|
+|#pal(rud sl ec(rsehndDtguitadtci|
+|#  he+tnouo)acos  b,,io  nsouo<r|
+sample random T2:
+|                                |
+|                                |
+|                }               |
+|                                |
+|        }   }                   |
+|        }                       |
+|            }   }               |
+|                                |
+|                                |
+|                                |
+|        r                       |
+|    }                           |
+|}                               |
+|}   }                           |
+|      t                         |
+|    }   r                       |

@@ -192,3 +192,25 @@ def test_checker_and_runtime_errors(tmp_path):
         assert code == 1 and msg in out, (src, out)
         got, code2 = compiled(src, tmp_path)
         assert code2 != 0 and msg in got, (src, got)
+
+
+@native
+def test_assign_wide_views_and_saturation(tmp_path):
+    src = build("a", extremes(np.random.default_rng(91), 25)) + '''
+let b = zeros("int128", [5, 5])
+assign(transpose(b), reshape(a, [5, 5]))
+print(b)
+assign(b[1..5], b[0..4])
+print(b)
+let narrow = zeros("int64", [5, 5])
+assign(narrow, cast(b, "int64"))
+print(narrow)
+let small = zeros("int8", [5, 5])
+assign(transpose(small), cast(b, "int8"))
+print(small)
+assign(b[2..4], tensor([-17], "int128"))
+print(b)
+'''
+    expected = interpret(src)
+    assert expected[1] == 0
+    assert compiled(src, tmp_path, {"TERN_GC_STRESS": "1"}) == expected

@@ -1,0 +1,165 @@
+# Score the *same* sparse candidate sets with a small trained transformer.
+# Each story is read independently. The transformer sees <=64 recent tokens;
+# sparse retrieval can still use relative features out to 256 positions.
+# Usage: TERN_COMPILER=python uv run python -m tern.compiler \
+#   examples/eval_tinystories_candidate_transformer.tern --run -- DATA_DIR [CHECKPOINTS]
+
+import hybrid_model as HM
+
+let argv = args()
+assert(len(argv) == 1 | len(argv) == 2, "pass compact DATA_DIR and optional checkpoint list")
+let data = argv[0]
+let checkpoints = [250, 500, 750]
+if len(argv) == 2 {
+    checkpoints = []
+    for field in split(argv[1], ",") { push(checkpoints, parse_int(field)) }
+}
+let vocab = 2574
+let dim = 64
+let cfg = HM.cfg_of(tensor([vocab, dim, 1, 4, 16, 1, 1, 64], "int64"))
+let model = HM.ctx(cfg)
+
+fn read_stories(path: str) -> list[list[int]] {
+    let stories: list[list[int]] = []
+    for line in split(trim(read_file(path)), "\n") {
+        let ids: list[int] = []
+        for field in split(trim(line), " ") { if len(field) > 0 { push(ids, parse_int(field)) } }
+        if len(ids) > 1 { push(stories, ids) }
+    }
+    return stories
+}
+
+fn features(story: list[int], pos: int, width: int) -> list[int] {
+    let result: list[int] = []
+    for lag in [1, 2, 3, 4, 8, 16, 32, 64, 128, 256] {
+        if lag <= width & lag <= pos { push(result, lag * 2574 + story[pos - lag]) }
+    }
+    if pos >= 2 { push(result, 15000000 + story[pos - 2] * 2574 + story[pos - 1]) }
+    return result
+}
+
+fn candidates(fs: list[int], postings: map[int, list[int]]) -> list[int] {
+    let found: set[int] = set_new()
+    let out: list[int] = []
+    for f in fs {
+        for token in map_get_or(postings, f, []) {
+            if -set_has(found, token) { set_add(found, token); push(out, token) }
+        }
+    }
+    return out
+}
+
+let train = read_stories(data + "/train.compact.tokens")
+let valid = read_stories(data + "/valid.compact.tokens")
+let postings: map[int, list[int]] = map_new()
+let linked: set[int] = set_new()
+for story in train {
+    for pos in 2..len(story) {
+        let target = story[pos]
+        for f in features(story, pos, 256) {
+            let key = f * vocab + target
+            if -set_has(linked, key) {
+                set_add(linked, key)
+                let row = map_get_or(postings, f, [])
+                push(row, target)
+                map_set(postings, f, row)
+            }
+        }
+    }
+}
+print(format("INDEX links={} train_stories={} valid_stories={}", len(linked), len(train), len(valid)))
+
+for checkpoint in checkpoints {
+    let params = load_tensor(data + format("/params_{}.npy", checkpoint), "float32", 1)
+    let head = transpose(reshape(params[0..vocab * dim], [vocab, dim]))
+    let queries = [0, 0, 0]
+    let covered = [0, 0, 0]
+    let correct = [0, 0, 0]
+    let candidate_total = [0, 0, 0]
+    let full_correct = 0
+    let started = clock_ns()
+    for story in valid {
+        let start = 0
+        while start < len(story) - 1 {
+            let window = ints_zeros(64)
+            for i in 0..64 { if start + i < len(story) { window[i] = story[start + i] } }
+            gpu_batch_begin()
+            HM.hidden(model, params, tensor_of(window), HM.no_over())
+            let logits = reshape(model.HF, [64, dim]) @ head
+            gpu_batch_end()
+            let values = to_floats(reshape(logits, [64 * vocab]))
+            let lo = 16
+            if start > 0 { lo = start + 33 }
+            let hi = min(start + 65, len(story))
+            for pos in lo..hi {
+                let row = pos - start - 1
+                let target = story[pos]
+                let all_best = -1
+                let all_value = -1000000000.0
+                for token in 0..vocab {
+                    let value = values[row * vocab + token]
+                    if value > all_value { all_best = token; all_value = value }
+                }
+                if all_best == target { full_correct = full_correct + 1 }
+                for wi in 0..3 {
+                    let width = [16, 64, 256][wi]
+                    let options = candidates(features(story, pos, width), postings)
+                    let best = -1
+                    let best_value = -1000000000.0
+                    for option in options {
+                        let value = values[row * vocab + option]
+                        if value > best_value | (value == best_value & option < best) {
+                            best = option; best_value = value
+                        }
+                        if option == target { covered[wi] = covered[wi] + 1 }
+                    }
+                    if best == target { correct[wi] = correct[wi] + 1 }
+                    candidate_total[wi] = candidate_total[wi] + len(options)
+                    queries[wi] = queries[wi] + 1
+                }
+            }
+            if start == 0 { start = 32 } else { start = start + 32 }
+        }
+    }
+    for wi in 0..3 {
+        print(format("EVAL checkpoint={} width={} queries={} covered={} correct={} full_correct={} candidates_total={} elapsed_ns={}",
+                     checkpoint, [16, 64, 256][wi], queries[wi], covered[wi], correct[wi],
+                     full_correct, candidate_total[wi], clock_ns() - started))
+    }
+}
+
+let final_checkpoint = checkpoints[len(checkpoints) - 1]
+let final_params = load_tensor(data + format("/params_{}.npy", final_checkpoint), "float32", 1)
+let final_head = transpose(reshape(final_params[0..vocab * dim], [vocab, dim]))
+for prompt_index in 0..min(3, len(valid)) {
+    let generated: list[int] = []
+    for i in 0..16 { push(generated, valid[prompt_index][i]) }
+    let started = clock_ns()
+    for _ in 0..100 {
+        let start = max(0, len(generated) - 64)
+        let window = ints_zeros(64)
+        for i in start..len(generated) { window[i - start] = generated[i] }
+        gpu_batch_begin()
+        HM.hidden(model, final_params, tensor_of(window), HM.no_over())
+        let logits = reshape(model.HF, [64, dim]) @ final_head
+        gpu_batch_end()
+        let values = to_floats(reshape(logits, [64 * vocab]))
+        let row = len(generated) - start - 1
+        let options = candidates(features(generated, len(generated), 256), postings)
+        let best = -1
+        let best_value = -1000000000.0
+        for option in options {
+            let value = values[row * vocab + option]
+            if value > best_value | (value == best_value & option < best) {
+                best = option; best_value = value
+            }
+        }
+        if best < 0 { break }
+        push(generated, best)
+    }
+    let continuation: list[str] = []
+    for i in 16..len(generated) { push(continuation, str(generated[i])) }
+    print(format("GENERATE checkpoint={} prompt={} tokens={} ns={} ids={}",
+                 final_checkpoint, prompt_index, len(continuation), clock_ns() - started,
+                 join(continuation, ",")))
+}

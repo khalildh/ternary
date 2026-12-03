@@ -1,0 +1,207 @@
+# Trace to rule (docs/looped_wire.md): recover the maze block's per-cell rule from traces of a reference program,
+# instead of writing it by hand.
+#
+# The reference is plain breadth-first search from the goal (distances, each cell's parent: the first neighbour,
+# in the order down, left, right, up, one step closer) and the path from the start along the parents. Its trace is
+# what each cell knows after t passes of a synchronous process: visited once t >= its distance (then its distance
+# code and its pointer), on the path from pass D + 1 + i (i its index along the path from the start; D the start's
+# distance). From many mazes the (cell's state, the four neighbours' states) -> next state pairs form a table. The
+# table is a rule only if it is a function (one next state per input), and that depends on how the distance is
+# encoded: this tries 1 + distance mod m for m = 2, 3, 4 and the full distance. For the encoding that works with the
+# fewest values, the table is compared with maze_rule.tern on every input it saw.
+#
+#     uv run python -m tern.compiler examples/wire/trace_rule.tern && ./examples/wire/trace_rule [N] [SIDE]
+import maze_block
+import maze_rule
+from maze_block import Maze
+
+let DR = [1, 0, 0, -1]
+let DC = [0, -1, 1, 0]
+
+type Trace = { side: int, kind: list[int], dist: list[int], par: list[int], pathat: list[int], tmax: int }
+
+fn _fdiv(a: int, b: int) -> int {
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+
+fn _mod(a: int, m: int) -> int { return a - m * _fdiv(a, m) }
+
+# the reference: BFS from the goal on the padded grid (a ring of walls), parents, the path
+fn trace(m: Maze) -> Trace {
+    let G = m.side + 2
+    let kind: list[int] = []
+    for r in 0..G {
+        for c in 0..G {
+            let k = 1
+            if r >= 1 && r <= m.side && c >= 1 && c <= m.side { k = maze_block.kind_of(m.q[(r - 1) * m.side + c - 1]) }
+            push(kind, k)
+        }
+    }
+    let dist: list[int] = []
+    let par: list[int] = []
+    let pathat: list[int] = []
+    let goal = 0
+    let start = 0
+    for i in 0..G * G {
+        push(dist, -1)
+        push(par, 0)
+        push(pathat, -1)
+        if kind[i] == 3 { goal = i }
+        if kind[i] == 2 { start = i }
+    }
+    dist[goal] = 0
+    let q = [goal]
+    let qi = 0
+    while qi < len(q) {
+        let x = q[qi]
+        qi = qi + 1
+        let r = _fdiv(x, G)
+        let c = x - r * G
+        for h in 0..4 {
+            let y = (r + DR[h]) * G + c + DC[h]
+            if kind[y] != 1 && dist[y] < 0 {
+                dist[y] = dist[x] + 1
+                push(q, y)
+            }
+        }
+    }
+    let tmax = 0
+    for i in 0..G * G {
+        if dist[i] > 0 {
+            let r = _fdiv(i, G)
+            let c = i - r * G
+            let done = false
+            for h in 0..4 {
+                let y = (r + DR[h]) * G + c + DC[h]
+                if done == false && dist[y] == dist[i] - 1 {
+                    par[i] = h + 1
+                    done = true
+                }
+            }
+        }
+    }
+    let D = dist[start]
+    let x = start
+    let i = 0
+    while x != goal {
+        pathat[x] = D + 1 + i
+        let r = _fdiv(x, G)
+        let c = x - r * G
+        let h = par[x] - 1
+        x = (r + DR[h]) * G + c + DC[h]
+        i = i + 1
+    }
+    pathat[goal] = D + 1 + i
+    for v in dist { tmax = max(tmax, v) }
+    return Trace { side: G, kind: kind, dist: dist, par: par, pathat: pathat, tmax: max(tmax, pathat[goal]) + 2 }
+}
+
+# a cell's state after t passes, with the distance encoded by enc (m > 0: 1 + dist mod m; 0: dist + 1): (d, p, path)
+fn state(tr: Trace, i: int, t: int, m: int) -> (int, int, int) {
+    let d = 0
+    let p = 0
+    if tr.dist[i] >= 0 && tr.dist[i] <= t {
+        if m > 0 { d = 1 + _mod(tr.dist[i], m) } else { d = tr.dist[i] + 1 }
+        p = tr.par[i]
+    }
+    let pa = 0
+    if tr.pathat[i] >= 0 && t >= tr.pathat[i] { pa = 1 }
+    return (d, p, pa)
+}
+
+# the table's key: the cell's kind and state, then the four neighbours' (d, p, path)
+fn key(tr: Trace, i: int, t: int, m: int) -> str {
+    let G = tr.side
+    let r = _fdiv(i, G)
+    let c = i - r * G
+    let (d, p, pa) = state(tr, i, t, m)
+    let parts = [format("{},{},{},{}", tr.kind[i], d, p, pa)]
+    for h in 0..4 {
+        let (nd, np, npa) = state(tr, (r + DR[h]) * G + c + DC[h], t, m)
+        push(parts, format("{},{},{}", nd, np, npa))
+    }
+    return join(parts, "|")
+}
+
+type Table = { next: map[str, str], conflicts: list[int], pairs: list[int] }
+
+fn table(trs: list[Trace], m: int) -> Table {
+    let tb = Table { next: map_new(), conflicts: [0], pairs: [0] }
+    for tr in trs {
+        let G = tr.side
+        for t in 0..tr.tmax {
+            for i in 0..G * G {
+                let r = _fdiv(i, G)
+                let c = i - r * G
+                if r >= 1 && r < G - 1 && c >= 1 && c < G - 1 {
+                    let k = key(tr, i, t, m)
+                    let (d2, p2, pa2) = state(tr, i, t + 1, m)
+                    let v = format("{},{},{}", d2, p2, pa2)
+                    tb.pairs[0] = tb.pairs[0] + 1
+                    let old = map_get_or(tb.next, k, "")
+                    if old == "" {
+                        map_set(tb.next, k, v)
+                    } else {
+                        if old != v { tb.conflicts[0] = tb.conflicts[0] + 1 }
+                    }
+                }
+            }
+        }
+    }
+    return tb
+}
+
+fn ints(s: str) -> list[int] {
+    let out: list[int] = []
+    for x in split(s, ",") { push(out, parse_int(x)) }
+    return out
+}
+
+# the table against maze_rule.tern: inputs where the rule's next state differs from the traced one
+fn against_rule(tb: Table) -> int {
+    let bad = 0
+    for (k, v) in map_items(tb.next) {
+        let parts = split(k, "|")
+        let me = ints(parts[0])
+        let nb: list[list[int]] = []
+        for h in 0..4 { push(nb, ints(parts[1 + h])) }
+        let kind = me[0]
+        let d = me[1]
+        let p = me[2]
+        let pa = me[3]
+        let d2 = maze_rule.step_d(kind, d, nb[0][0], nb[1][0], nb[2][0], nb[3][0])
+        let p2 = maze_rule.step_p(kind, d, p, nb[0][0], nb[1][0], nb[2][0], nb[3][0])
+        let back = [4, 3, 2, 1]
+        let ls: list[int] = []
+        for h in 0..4 { push(ls, maze_rule.link(nb[h][2], nb[h][1], back[h])) }
+        let pa2 = maze_rule.step_path(kind, d, pa, ls[0], ls[1], ls[2], ls[3])
+        if format("{},{},{}", d2, p2, pa2) != v { bad = bad + 1 }
+    }
+    return bad
+}
+
+fn main() {
+    let a = args()
+    let n = 40
+    let side = 15
+    if len(a) > 0 { n = parse_int(a[0]) }
+    if len(a) > 1 { side = parse_int(a[1]) }
+    let ms = maze_block.gen_mazes(side, n, 5)
+    let trs: list[Trace] = []
+    for m in ms { push(trs, trace(m)) }
+    print(format("{} generated {} x {} mazes, traced by breadth-first search", n, side, side))
+    for m in [1, 2, 3, 4, 0] {
+        let tb = table(trs, m)
+        let name = format("1 + distance mod {}", m)
+        if m == 0 { name = "the full distance + 1" }
+        print(format("  {}: {} (state, neighbours) -> next pairs, {} distinct inputs, {} conflicting (a rule: {})",
+                     name, tb.pairs[0], len(map_keys(tb.next)), tb.conflicts[0], tb.conflicts[0] == 0))
+        if m == 3 {
+            print(format("    against maze_rule.tern: {} of {} inputs differ", against_rule(tb), len(map_keys(tb.next))))
+        }
+    }
+}
+
+main()

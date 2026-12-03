@@ -1,0 +1,13 @@
+import hybrid_int_model as H
+let P = tensor([[-32768, -128, 32767], [0, 1, -1]], "int16")
+let e = tensor([1, 2], "int64")
+let M = tensor([[-9, 2, 4], [8, -3, 5]], "int16")
+let old = H.mat_of(P, e, 71)
+assign(old.M, M)
+let loaded = H.mat_loaded(P, e, M + 0, 71)
+assert(old.P == loaded.P & old.W == loaded.W & old.M == loaded.M & old.G == loaded.G & old.e == loaded.e, "matrix state")
+assert(old.st.r2 == loaded.st.r2 & old.st.t == loaded.st.t & old.st.c == loaded.st.c, "rule state")
+assert_list_eq(old.st.seeds, loaded.st.seeds)
+assign(loaded.M, 0)
+assert(old.M == M, "momentum alias isolation")
+print("loaded momentum matches resumed state")

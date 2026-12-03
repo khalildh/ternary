@@ -1,0 +1,70 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>M5c phone training test</title>
+<style>body{font:17px/1.5 system-ui;max-width:700px;margin:20px auto;padding:20px;background:#10141c;color:#eef2fa}button{font:inherit;padding:12px;margin:8px 8px 8px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere}#status{font-weight:600}</style>
+<h1>Test the full M5c model</h1>
+<p>This experimental test transfers about 447 MiB of compressed model data, stores about 1.1 GB of model files, and uses additional browser storage while training. Available space is checked before starting. It runs one training step, then checks all 435 saved weight and optimizer files against the Mac's reference.</p>
+<p>Matrix multiplications run on your GPU; other calculations run in WebAssembly. This tests the complete transformer with the existing training example. It does not run the compiled actors or tools during training.</p>
+<p>Keep this page open. Your phone may become warm, or Safari may close the page if memory runs out. This test does not submit an update to the public training campaign.</p>
+<p>Starting sends your browser version, progress stages and test results to the temporary development server. Model files stay in browser-private storage and are removed after a successful run. Verified downloads are kept after interruptions so you can resume. Active downloads have no ten-minute cutoff; the test pauses if no chunk is verified for five minutes. Training has its own ten-minute limit. Stop and clear removes retained test files.</p>
+<button id="run">Download and test M5c</button><button id="stop" disabled>Stop and clear test files</button>
+<p id="status">Ready when you are.</p><p id="elapsed"></p><pre id="log"></pre><pre id="res"></pre>
+<script>
+let worker,runName=sessionStorage.getItem('m5c-test-directory'),timer;
+let lastDownloadProgress=0,trainingStarted=null,downloadProgress=null;
+const $=id=>document.getElementById(id);
+let progress;
+try{progress=JSON.parse(sessionStorage.getItem('m5c-test-progress'))}catch(e){}
+if(progress?.run!==runName)progress=null;
+if(runName){
+ $('stop').disabled=false;$('stop').textContent='Clear previous test files';$('run').disabled=false;$('run').textContent='Resume download and test';
+ $('status').textContent='The previous test was interrupted before a result was recorded. Last recorded stage: '+(progress?.text||'unknown (the earlier page did not save progress)')+'.';
+ $('log').textContent='This message does not prove training completed. A page reload, browser termination or memory pressure can leave this marker. The exact cause is unknown. Resume to reuse verified downloads, or clear the test files.';
+}
+function remember(text,stage){
+ progress={run:runName,text,stage:stage||progress?.stage||'starting',time:new Date().toISOString()};
+ try{sessionStorage.setItem('m5c-test-progress',JSON.stringify(progress))}catch(e){}
+}
+async function report(result){
+ clearInterval(timer);
+ window.result=result;$('res').textContent=JSON.stringify(result,null,2);
+ try{const r=await fetch('/report',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({userAgent:navigator.userAgent,...result})});if(!r.ok)throw Error(r.status);$('res').textContent+='\nReceipt: '+(await r.json()).receipt}catch(e){$('res').textContent+='\nCould not send receipt: '+e}
+}
+async function clearFiles(){if(runName){const root=await navigator.storage.getDirectory();try{await root.removeEntry(runName,{recursive:true})}catch(e){if(e.name!=='NotFoundError')throw e}runName=null;sessionStorage.removeItem('m5c-test-directory');sessionStorage.removeItem('m5c-test-progress')}}
+$('run').onclick=()=>{
+ $('run').disabled=true;$('stop').disabled=false;$('stop').textContent='Stop and clear test files';$('status').textContent='Downloading the model…';$('log').textContent='';$('res').textContent='';window.result=null;progress=null;
+ worker=new Worker('/opfs_worker.js');
+ const started=Date.now();lastDownloadProgress=started;trainingStarted=null;downloadProgress=null;
+ timer=setInterval(async()=>{
+  $('elapsed').textContent='Elapsed: '+Math.round((Date.now()-started)/1000)+' seconds';
+  if(!worker)return;
+  const downloading=trainingStarted===null;
+  if(Date.now()-(downloading?lastDownloadProgress:trainingStarted)<(downloading?300000:600000))return;
+  worker.terminate();worker=null;$('run').disabled=false;$('run').textContent='Resume download and test';
+  $('status').textContent=downloading?'Download paused after five minutes without verified progress. Saved chunks are retained.':'Training and verification exceeded ten minutes. Saved downloads are retained.';
+  await report({ok:false,timedOut:true,timeoutKind:downloading?'download-stalled':'training',retainedInputs:!!runName,run:runName,lastPhase:progress,download:downloadProgress});
+ },1000);
+ worker.onmessage=async e=>{
+  const m=e.data;
+  if(m.type==='directory'){runName=m.name;sessionStorage.setItem('m5c-test-directory',runName);remember('Preparing browser storage','staging');return}
+  if(m.type==='download-progress'){
+   lastDownloadProgress=Date.now();downloadProgress=m;
+   remember('Verified '+Math.round(m.verifiedBytes/1048576)+' MiB of '+Math.round(m.totalBytes/1048576)+' MiB ('+Math.round(m.reusedBytes/1048576)+' MiB reused).','downloading');return;
+  }
+  if(m.type==='phase'){
+   if(m.stage!=='downloading'&&m.stage!=='staging'&&trainingStarted===null)trainingStarted=Date.now();
+   remember(m.text,m.stage);$('status').textContent=m.text;return;
+  }
+  if(m.type==='line'){remember(m.text);$('status').textContent=m.text;$('log').textContent+=m.text+'\n';return}
+  if(m.type==='result'){
+   worker.terminate();worker=null;$('stop').disabled=!(m.result.retainedInputs||m.result.cleanupError);
+   $('run').disabled=false;$('run').textContent=m.result.retainedInputs?'Resume download and test':'Download and test M5c';
+   if(!m.result.retainedInputs&&!m.result.cleanupError){runName=null;sessionStorage.removeItem('m5c-test-directory');sessionStorage.removeItem('m5c-test-progress')}
+   $('status').textContent=m.result.ok?'Passed: the saved update matches the reference.':m.result.lastPhase?.stage==='downloading'&&m.result.retainedInputs?'Download interrupted. Verified chunks are saved; tap Resume download and test.':'The full-model test did not pass.';
+   await report(m.result);
+  }
+ };
+ worker.onerror=async e=>{worker.terminate();worker=null;$('run').disabled=false;$('run').textContent='Resume download and test';$('status').textContent='The browser stopped the training worker.';await report({ok:false,error:e.message,retainedInputs:!!runName,run:runName,lastPhase:progress})};
+ worker.postMessage({type:'start',diagnostics:true,resume:runName});
+};
+$('stop').onclick=async()=>{$('run').disabled=true;worker?.terminate();worker=null;$('stop').disabled=true;$('status').textContent='Stopped. Clearing this test’s files…';try{await clearFiles();$('status').textContent='Stopped and cleared.';$('run').disabled=false;$('run').textContent='Download and test M5c'}catch(e){$('stop').disabled=false;$('status').textContent='Stopped; file cleanup failed: '+e}await report({ok:false,stopped:true})};
+</script></html>

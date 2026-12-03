@@ -1,0 +1,222 @@
+# Learned two-edge relation-path rules for JF17K binary links.
+# Integer-only Tern training and filtered validation ranking.
+type Fact = { role: int, value: int, cues: list[int] }
+
+fn modpos(a: int, b: int) -> int {
+    let r = a % b
+    if r < 0 { return r+b }
+    return r
+}
+fn sign(x: int) -> int {
+    if x > 0 { return 1 }
+    if x < 0 { return -1 }
+    return 0
+}
+fn clip(x: int, limit: int) -> int { return max(-limit, min(limit, x)) }
+fn read_facts(path: str, values: int) -> list[Fact] {
+    let lines = split(trim(read_file(path)), "\n")
+    let n = parse_int(lines[0]); assert(len(lines) == n+1, "fact count")
+    let out: list[Fact] = []
+    for i in 0..n {
+        let p = split(lines[i+1], " ")
+        let m = parse_int(p[2]); assert(len(p) == 3+2*m, "fact width")
+        let cues: list[int] = []
+        for j in 0..m { push(cues, parse_int(p[3+2*j])*values+parse_int(p[4+2*j])) }
+        push(out, Fact { role: parse_int(p[0]), value: parse_int(p[1]), cues: cues })
+    }
+    return out
+}
+fn read_kinds(path: str) -> list[int] {
+    let lines = split(trim(read_file(path)), "\n")
+    let n = parse_int(lines[0]); assert(len(lines) == n+1, "kind count")
+    let out: list[int] = []
+    for i in 0..n {
+        let k = 2
+        if lines[i+1] == "h" { k = 0 }
+        if lines[i+1] == "t" { k = 1 }
+        push(out, k)
+    }
+    return out
+}
+fn read_filters(path: str) -> list[list[int]] {
+    let lines = split(trim(read_file(path)), "\n")
+    let n = parse_int(lines[0]); assert(len(lines) == n+1, "filter count")
+    let out: list[list[int]] = []
+    for i in 0..n {
+        let p = split(lines[i+1], " ")
+        let m = parse_int(p[0]); assert(len(p) == m+1, "filter width")
+        let row: list[int] = []
+        for j in 0..m { push(row, parse_int(p[j+1])) }
+        push(out, row)
+    }
+    return out
+}
+fn bucket(count: int) -> int {
+    let result = 0; let limit = 1
+    for _ in 0..12 { if count >= limit { result = result+1 }; limit = limit*2 }
+    return result
+}
+fn edge_key(source: int, role: int, target: int, values: int, roles: int) -> int {
+    return (source*roles+role)*values+target
+}
+fn path_key(role: int, r1: int, r2: int, roles: int) -> int {
+    return (role*roles+r1)*roles+r2
+}
+type Model = { out: map[int,list[int]], prior: map[int,int],
+               support: map[int,int], total: map[int,int], exact: set[int] }
+fn predict(q: Fact, domain: list[int], filters: list[int], model: Model,
+           config: list[int]) -> list[int] {
+    let out = model.out; let prior = model.prior; let support = model.support
+    let total = model.total; let exact = model.exact
+    let values = config[0]; let roles = config[1]; let entity_count = config[2]
+    let min_support = config[3]
+    let known = modpos(q.cues[0],values)
+    let paths: map[int,int] = map_new()
+    let raw_target_paths = 0
+    let first = map_get_or(out,known,[])
+    if len(first) <= 256 {
+        for e1 in first {
+            let middle = modpos(e1,values); let r1 = e1/values
+            let second = map_get_or(out,middle,[])
+            if len(second) <= 256 {
+                for e2 in second {
+                    let candidate = modpos(e2,values); let r2 = e2/values
+                    if candidate == q.value { raw_target_paths = raw_target_paths+1 }
+                    if candidate != known {
+                        let pk = path_key(q.role,r1,r2,roles)
+                        let sup = map_get_or(support,pk,0)
+                        let all = map_get_or(total,r1*roles+r2,0)
+                        if sup >= min_support & all >= 2*min_support {
+                            let weight = 1024*sup/all
+                            if weight > 0 {
+                                map_set(paths,candidate,map_get_or(paths,candidate,0)+weight)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let active: set[int] = set_new()
+    for candidate in domain { set_add(active,candidate) }
+    for candidate in map_keys(paths) { set_add(active,candidate) }
+    set_add(active,q.value)
+    let excluded: set[int] = set_new()
+    for candidate in filters { set_add(excluded,candidate) }
+    let own_path = map_get_or(paths,q.value,0)
+    let own_prior = bucket(map_get_or(prior,q.role*values+q.value,0))
+    let own_direct = 0
+    if set_has(exact,edge_key(known,q.role,q.value,values,roles)) { own_direct = 1 }
+    let own = [own_path, 10000*own_direct+own_path+own_prior,
+               10000*own_direct+4*own_path+own_prior]
+    let greater = [0,0,0]; let tied = [0,0,0]
+    let nactive = len(set_items(active))
+    for candidate in set_items(active) {
+        if candidate != q.value & -set_has(excluded,candidate) {
+            let ps = map_get_or(paths,candidate,0)
+            let p = bucket(map_get_or(prior,q.role*values+candidate,0))
+            let direct = 0
+            if set_has(exact,edge_key(known,q.role,candidate,values,roles)) { direct = 1 }
+            let scores = [ps,10000*direct+ps+p,10000*direct+4*ps+p]
+            for i in 0..3 {
+                if scores[i] > own[i] { greater[i] = greater[i]+1 }
+                if scores[i] == own[i] { tied[i] = tied[i]+1 }
+            }
+        }
+    }
+    let outside = entity_count-nactive
+    let filtered_outside = 0
+    for candidate in filters {
+        if -set_has(active,candidate) { filtered_outside = filtered_outside+1 }
+    }
+    let ans: list[int] = []
+    for i in 0..3 {
+        if own[i] == 0 { tied[i] = tied[i]+outside-filtered_outside }
+        if own[i] < 0 { greater[i] = greater[i]+outside-filtered_outside }
+        push(ans,2+2*greater[i]+tied[i])
+    }
+    push(ans,own_path)
+    push(ans,raw_target_paths)
+    return ans
+}
+let argv = args()
+assert(len(argv) == 6, "DATA VALUES ROLES ENTITIES EVAL_LIMIT MIN_SUPPORT")
+let data = argv[0]; let values = parse_int(argv[1]); let roles = parse_int(argv[2])
+let entity_count = parse_int(argv[3]); let eval_limit = parse_int(argv[4])
+let min_support = parse_int(argv[5]); assert(min_support > 0, "support")
+let facts = read_facts(data+"/train.facts.txt",values)
+let kinds = read_kinds(data+"/train.kind.txt")
+assert(len(facts) == len(kinds), "training alignment")
+let out: map[int,list[int]] = map_new()
+let pair_roles: map[int,list[int]] = map_new()
+let prior: map[int,int] = map_new()
+let domains: map[int,list[int]] = map_new()
+let exact: set[int] = set_new()
+for i in 0..len(facts) {
+    if kinds[i] < 2 {
+        let f = facts[i]
+        let source = modpos(f.cues[0],values)
+        let target = f.value
+        let e = edge_key(source,f.role,target,values,roles)
+        if -set_has(exact,e) {
+            set_add(exact,e)
+            let neighbors = map_get_or(out,source,[])
+            push(neighbors,f.role*values+target)
+            map_set(out,source,neighbors)
+            let prs = map_get_or(pair_roles,source*values+target,[])
+            push(prs,f.role); map_set(pair_roles,source*values+target,prs)
+        }
+        let pkey = f.role*values+target
+        if map_get_or(prior,pkey,0) == 0 {
+            let domain = map_get_or(domains,f.role,[])
+            push(domain,target); map_set(domains,f.role,domain)
+        }
+        map_set(prior,pkey,map_get_or(prior,pkey,0)+1)
+    }
+}
+print(format("BUILD facts={} edges={} nodes={}",len(facts),len(set_items(exact)),len(map_keys(out))))
+let total: map[int,int] = map_new(); let support: map[int,int] = map_new()
+let enumerated = 0
+for source in map_keys(out) {
+    let first = map_get_or(out,source,[])
+    if len(first) <= 256 {
+        for e1 in first {
+            let middle = modpos(e1,values); let r1 = e1/values
+            let second = map_get_or(out,middle,[])
+            if len(second) <= 256 {
+                for e2 in second {
+                    let target = modpos(e2,values); let r2 = e2/values
+                    if target != source {
+                        let pk = r1*roles+r2
+                        map_set(total,pk,map_get_or(total,pk,0)+1)
+                        for role in map_get_or(pair_roles,source*values+target,[]) {
+                            let key = path_key(role,r1,r2,roles)
+                            map_set(support,key,map_get_or(support,key,0)+1)
+                        }
+                        enumerated = enumerated+1
+                    }
+                }
+            }
+        }
+    }
+}
+print(format("TRAIN paths={} path_types={} supported_rules={}",enumerated,len(map_keys(total)),len(map_keys(support))))
+let model = Model { out: out, prior: prior, support: support,
+                    total: total, exact: exact }
+let valid = read_facts(data+"/valid.facts.txt",values)
+let valid_kinds = read_kinds(data+"/valid.kind.txt")
+let filters = read_filters(data+"/valid.filter.txt")
+let n = 0; let sums = [0,0,0]
+for i in 0..len(valid) {
+    if valid_kinds[i] < 2 & len(valid[i].cues) == 1 & n < eval_limit {
+        let q = valid[i]
+        let ranks = predict(q,map_get_or(domains,q.role,[]),filters[i],model,
+                            [values,roles,entity_count,min_support])
+        for m in 0..3 { sums[m] = sums[m]+2000000/ranks[m] }
+        print(format("QUERY index={} kind={} role={} path={} direct1={} direct4={} target_path_score={} raw_target_paths={}",
+                     i,valid_kinds[i],q.role,ranks[0],ranks[1],ranks[2],ranks[3],ranks[4]))
+        n = n+1
+    }
+}
+print(format("SUMMARY queries={} path_sum={} direct1_sum={} direct4_sum={}",
+             n,sums[0],sums[1],sums[2]))

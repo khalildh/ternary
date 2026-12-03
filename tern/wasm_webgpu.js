@@ -70,11 +70,15 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
 
   const gpu = {device: null, pipeline: null, reason: "not initialized", calls: 0};
 
-  // a fresh (non-shared) copy of n bytes of WebAssembly memory at ptr (WebGPU may refuse SharedArrayBuffer views)
-  const bytes = (ptr, n) => new Uint8Array(wasmMemory.buffer, Number(ptr), Number(n)).slice();
+  // writeBuffer snapshots its input synchronously. Unthreaded WASM can upload
+  // a view directly; shared memory retains the compatible copied-input path.
+  const bytes = (ptr, n) => {
+    const view = new Uint8Array(wasmMemory.buffer, Number(ptr), Number(n));
+    return typeof SharedArrayBuffer !== "undefined" && view.buffer instanceof SharedArrayBuffer ? view.slice() : view;
+  };
 
   // a, bt: Uint8Array of la (lb) planes; returns Uint32Array of (lo, hi) words, (batches, M, N)
-  async function run(a, bt, batches, M, N, K4, la, lb) {
+  async function run(a, bt, batches, M, N, K4, la, lb, destination = null) {
     const d = gpu.device;
     const mk = (size, usage) => d.createBuffer({size: Math.max(16, Math.ceil(size / 16) * 16), usage});
     const S = GPUBufferUsage;
@@ -82,6 +86,8 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     const outBytes = batches * M * N * 8;
     const bufC = mk(outBytes, S.STORAGE | S.COPY_SRC), bufR = mk(outBytes, S.MAP_READ | S.COPY_DST);
     const bufP = mk(32, S.UNIFORM | S.COPY_DST);
+    gpu.matmulDevicePeakBytes = Math.max(gpu.matmulDevicePeakBytes || 0,
+      bufA.size + bufB.size + bufC.size + bufR.size + bufP.size);
     try {
       d.queue.writeBuffer(bufA, 0, a);
       d.queue.writeBuffer(bufB, 0, bt);
@@ -98,9 +104,12 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
       enc.copyBufferToBuffer(bufC, 0, bufR, 0, Math.ceil(outBytes / 16) * 16);
       d.queue.submit([enc.finish()]);
       await bufR.mapAsync(GPUMapMode.READ);
-      const out = new Uint32Array(bufR.getMappedRange().slice(0, outBytes));
-      bufR.unmap();
-      return out;
+      try {
+        const out = new Uint32Array(bufR.getMappedRange(), 0, outBytes / 4);
+        if (destination === null) return out.slice(); // self-test keeps its result
+        // Resolve memory after the await: a growth may have replaced its buffer.
+        new Uint32Array(wasmMemory.buffer, Number(destination), out.length).set(out);
+      } finally { bufR.unmap(); }
     } finally {
       for (const b of [bufA, bufB, bufC, bufR, bufP]) b.destroy();
     }
@@ -139,18 +148,31 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
                        "maxComputeInvocationsPerWorkgroup", "maxComputeWorkgroupSizeX", "maxComputeWorkgroupSizeY",
                        "maxComputeWorkgroupSizeZ", "maxComputeWorkgroupStorageSize", "maxBindingsPerBindGroup"])
         if (L[k] !== undefined) want[k] = L[k];
-      const sg = adapter.features.has("subgroups");
+      // Capability-restricted qualification also runs on desktop hardware: do
+      // not request the feature at all, rather than merely hiding its result.
+      const env = Module["tern_env"] || {};
+      const capMB = Number(env["TERN_WEBGPU_MAX_BUFFER_MB"] || 0);
+      if (Number.isFinite(capMB) && capMB > 0) {
+        const cap = Math.floor(capMB * 1048576);
+        for (const key of ["maxBufferSize", "maxStorageBufferBindingSize"])
+          want[key] = Math.min(want[key], cap);
+      }
+      const sg = adapter.features.has("subgroups") && env["TERN_WEBGPU_SUBGROUPS"] !== "0";
       // (timestamp-query: gpu.prof, the per-kernel GPU times of a profiling run)
       const features = [...(sg ? ["subgroups"] : []), ...(adapter.features.has("timestamp-query") ? ["timestamp-query"] : [])];
       gpu.device = await adapter.requestDevice({requiredLimits: want, requiredFeatures: features});
       gpu.timestamps = gpu.device.features.has("timestamp-query");
       // (tests: TERN_WEBGPU_PACK=1 runs every kernel that has a packed module on it)
       gpu.forcePack = !!(Module["tern_env"] && Module["tern_env"]["TERN_WEBGPU_PACK"] === "1");
+      const batchMB = Number(Module["tern_env"]?.["TERN_GPU_BATCH_MB"] || 0);
+      if (Number.isFinite(batchMB) && batchMB > 0) gpu.batchBytes = batchMB * 1048576;
+      const poolMB = Number(Module["tern_env"]?.["TERN_GPU_POOL_MB"] || 0);
+      if (Number.isFinite(poolMB) && poolMB > 0) gpu.poolMB = poolMB;
       // tern's simdgroups have 32 lanes: kernels using subgroup operations run where subgroups have exactly 32
       const info = adapter.info || {};
       gpu.subgroups32 = sg && info.subgroupMinSize === 32 && info.subgroupMaxSize === 32;
       gpu.subgroupSizes = sg ? `${info.subgroupMinSize}..${info.subgroupMaxSize}` : "none";
-      gpu.maxBinding = adapter.limits.maxStorageBufferBindingSize;
+      gpu.maxBinding = gpu.device.limits.maxStorageBufferBindingSize;
       gpu.maxStorage = gpu.device.limits.maxStorageBuffersPerShaderStage;
       // the merge of a secondary binding's changed words (gpu.queue): E[eo + i] = S[i] where S[i] != O[i]
       gpu.merge = gpu.device.createComputePipeline({layout: "auto", compute: {entryPoint: "main", module:
@@ -199,8 +221,7 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     const na = la * batches * M * K4 * 4, nb = lb * batches * N * K4 * 4, nc = batches * M * N * 8;
     if (Math.max(na, nb, nc) > gpu.maxBinding || batches > 65535 || Math.ceil(M / 8) > 65535 || Math.ceil(N / 8) > 65535)
       return 0;
-    const out = await run(bytes(A, na), bytes(Bt, nb), batches, M, N, K4, la, lb);
-    new Uint32Array(wasmMemory.buffer, Number(C), batches * M * N * 2).set(out);
+    await run(bytes(A, na), bytes(Bt, nb), batches, M, N, K4, la, lb, C);
     gpu.calls++;
     return 1;
   };
@@ -390,7 +411,7 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
 
   // Queue one launch (sync: no wait). 0: queued; 2: an error (err: the message); 3: a buffer partly overlaps device
   // copies (the caller ends the batch's copies, gpu.flushAll, and retries); 4: the kernel's module isn't compiled
-  // yet (the caller awaits gpu.prepare and retries).
+  // yet (the caller awaits gpu.prepare and retries); 5: release device copies at the working-set budget.
   // bufs: per buffer parameter 4 int64s (host address, bytes, written by the kernel, element size)
   gpu.queue = function (src, mname, tname, nb, bufs, words, nwords, g, err, errlen) {
     const say = (code, msg) => (stringToUTF8(String(msg), Number(err), Number(errlen)), code);
@@ -418,6 +439,20 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     for (let i = 0; i < nb; i++) {
       const a = Number(BF[4 * i]);
       lo.push(a), hi.push(a + Number(BF[4 * i + 1])), wr.push(BF[4 * i + 2] !== 0n), es.push(Number(BF[4 * i + 3]));
+    }
+    // Native Metal already flushes bounded batches. Without this on WebGPU,
+    // device copies keep otherwise-dead activations rooted for the entire step,
+    // including activations intentionally discarded by layer recomputation.
+    // A single dispatch may need more than the budget: never split its math.
+    const liveBytes = () => B.res.reduce((n, e) => n + e.buf.size, 0) + B.later.reduce((n, b) => n + b.size, 0);
+    if (gpu.batchBytes > 0 && B.res.length) {
+      let additional = 0;
+      for (let i = 0; i < nb; i++)
+        if (hi[i] > lo[i] && !find(lo[i], hi[i])) additional += round(hi[i] - lo[i], 16);
+      if (liveBytes() + additional > gpu.batchBytes) {
+        stats.memoryFlushes = (stats.memoryFlushes || 0) + 1;
+        return 5;
+      }
     }
     // every buffer's device copy first (a partial overlap: the caller flushes and retries)
     const ents = [];
@@ -552,6 +587,7 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     }
     for (let i = 0; i < nb; i++) if (wr[i] && ents[i]) ents[i].dirty = true;
     stats.launches++;
+    stats.deviceWorkingPeakBytes = Math.max(stats.deviceWorkingPeakBytes || 0, liveBytes());
     gpu.launches = (gpu.launches || 0) + 1;
     if (++B.nq >= SUBMIT_EVERY) submit();
     stats.encodeMs += performance.now() - t0;
@@ -596,12 +632,6 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     const d = gpu.device;
     const t0 = performance.now();
     endPass();
-    const stg = [];
-    for (const e of list) {
-      const n = round(e.hi - e.lo, 4), r = d.createBuffer({size: Math.max(16, n), usage: S().MAP_READ | S().COPY_DST});
-      encoder().copyBufferToBuffer(e.buf, 0, r, 0, n);
-      stg.push([e, r]);
-    }
     const fl = B.fails.splice(0);
     const fstg = [];
     for (const [fb, fo, name] of fl) {
@@ -615,17 +645,8 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     let verr = null;
     if (B.errScope) { verr = await d.popErrorScope(); B.errScope = false; }
     const t1 = performance.now();
-    await Promise.all([...stg.map(([, r]) => r.mapAsync(GPUMapMode.READ)), ...fstg.map(([r]) => r.mapAsync(GPUMapMode.READ)),
-                       d.queue.onSubmittedWorkDone()]);
+    await Promise.all([...fstg.map(([r]) => r.mapAsync(GPUMapMode.READ)), d.queue.onSubmittedWorkDone()]);
     stats.waitMs += performance.now() - t1;
-    for (const [e, r] of stg) {
-      const n = e.hi - e.lo;
-      new Uint8Array(mem(), e.lo, n).set(new Uint8Array(r.getMappedRange(), 0, n));
-      if (gpu.debug) console.log("download", e.lo, n, new Int8Array(mem(), e.lo, Math.min(n, 8)).join(","));
-      r.destroy();
-      e.dirty = false;
-      stats.down += n;
-    }
     let fail = null;
     for (const [r, name] of fstg) {
       const w = new Uint32Array(r.getMappedRange(), 0, 4);
@@ -639,6 +660,55 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     for (const b of B.failBufs.slice(0, -1)) b.destroy();
     B.failBufs = B.fail ? [B.fail] : [];
     for (const b of B.later.splice(0)) toPool(b);
+    // One reusable staging buffer, including when a single tensor exceeds the budget.
+    // Mapping every dirty tensor together doubled the full-model device footprint.
+    // Pack small tensors into each wave so the bound does not require one wait per tensor.
+    const requested = Number(gpu.readbackBytes ?? (64 * 1048576));
+    const cap = Math.max(16, Math.floor((Number.isFinite(requested) && requested > 0 ? requested : 64 * 1048576) / 16) * 16);
+    const size = Math.min(cap, round(list.reduce((n, e) => n + round(e.hi - e.lo, 4), 0), 16));
+    let staging = null;
+    try {
+      if (!verr && size) {
+        staging = d.createBuffer({size, usage: S().MAP_READ | S().COPY_DST});
+        stats.readbackPeakBytes = Math.max(stats.readbackPeakBytes || 0, size);
+        let index = 0, offset = 0;
+        while (index < list.length) {
+          const pieces = [];
+          let used = 0;
+          d.pushErrorScope("validation");
+          const copy = d.createCommandEncoder();
+          while (index < list.length && used < size) {
+            const e = list[index], remaining = e.hi - e.lo - offset;
+            const n = Math.min(remaining, size - used), aligned = round(n, 4);
+            if (n) {
+              copy.copyBufferToBuffer(e.buf, offset, staging, used, aligned);
+              pieces.push({e, offset, at: used, n});
+            }
+            used += aligned;
+            offset += n;
+            if (offset === e.hi - e.lo) { index++; offset = 0; }
+          }
+          d.queue.submit([copy.finish()]);
+          const copyError = await d.popErrorScope();
+          if (copyError) throw new Error(copyError.message);
+          const wait = performance.now();
+          await staging.mapAsync(GPUMapMode.READ);
+          stats.waitMs += performance.now() - wait;
+          const mapped = new Uint8Array(staging.getMappedRange());
+          for (const {e, offset: off, at, n} of pieces) {
+            new Uint8Array(mem(), e.lo + off, n).set(mapped.subarray(at, at + n));
+            if (off + n === e.hi - e.lo) e.dirty = false;
+            stats.down += n;
+          }
+          staging.unmap();
+          stats.readbackWaves = (stats.readbackWaves || 0) + 1;
+        }
+      }
+    } catch (error) {
+      verr = error;
+    } finally {
+      if (staging) staging.destroy();
+    }
     stats.flushMs += performance.now() - t0;
     if (verr) return say(2, "the GPU command failed: " + verr.message);
     if (fail !== null) return say(1, fail);

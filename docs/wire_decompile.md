@@ -274,6 +274,22 @@ always the code: the pruned piecewise net ends in a product whose piecewise-line
 has more kinks than the product has atoms, so it prints as products (22 operators) instead of the
 7-arm lookup the unpruned net gave.
 
+## Data domains and large learned nets
+
+A net whose inputs are real data (images) has a box of input ranges far too large to enumerate, and intervals
+cannot see that a gate is off on every real input. `dc_opts_points(pts)` makes the domain a list of points: every
+atom's values are vectors over those points (mode 2), so ranges are exact on them, and the code is claimed equal to
+the net there, not on the box (`dc_lift_check` on the same points). Semantic re-expression and tables, which need the
+box, are off in that mode. Used on MNIST nets with all 70,000 images as points ([written_digits.md](written_digits.md)).
+
+Two rendering rules keep learned nets over many inputs at their own size (`DC_WIDE = 16`): a relu whose argument has
+more terms keeps its sign (the canonical `relu(-g) = relu(g) - g` would copy g into every form reading the unit) and is
+rendered plainly, so it is shared as one atom; and an affine value with more terms read twice or more is a `let`. A
+784-pixel MLP of 64 units went from 1 line of 1,055,506 operators to 66 lines and 60,596 (its 64 pixel sums, their
+total, the scores over `max(64 * v_k - total, 0)`), exact on 70,000 / 70,000 images. An atom's inputs are a bit mask
+up to `DC_SUPBITS = 62` inputs; with more they are "many" (-1) and the steps that need the inputs (semantic,
+tables) are skipped.
+
 ## Where it breaks down
 
 - **It needs the structure the compiler leaves.** The idioms are exact algebraic patterns on
@@ -312,8 +328,8 @@ write_file("check_f.tern", dc_check_source(d, "f_dec", pts, dc_eval(raw, pts)))
 - `Raw { n, inputs, consts: [(wire, value)], steps: [[Unit { out, left, gate }]], outs }`: any
   net of ReGLU steps can be built directly; terms are `(wire, coefficient)`, coefficients any
   integers (not only trits).
-- `Opts { exact_limit, table_limit, tables }`: domain points for exact ranges (40000), for tables
-  (256), tables on / off.
+- `Opts { exact_limit, table_limit, tables, points }`: domain points for exact ranges (40000), for tables
+  (256), tables on / off, a data domain (`dc_opts_points(pts)`; empty: the box of the declared ranges).
 - `dc_analyze(raw, ins, opts)` gives the atom state and the outputs as affine forms (stages 1-2),
   for other renderers; `dc_aff_at(D, x, point)` evaluates a form at one point.
 - `trit_train.tern`: `tt_new_net`, `tt_train` (coordinate descent on trits, optional annealing),

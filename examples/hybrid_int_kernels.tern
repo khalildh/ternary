@@ -2439,7 +2439,11 @@ gpu kernel immg(A: buf[float16], B: buf[float16], C: buf[int32], RA: buf[int64],
                         let ocol = int64(cc0 + nl)
                         let ci = select(tcf == 1, ocol * int64(ldc) + orow, orow * int64(ldc) + ocol)
                         let a = int64(acc[(4 * i + j) * 2 + e])
-                        if mode == 0 {
+                        if mode == 3 {
+                            # Raw gathered dW in token order, in the final
+                            # gradient buffer (ROWS maps members to token IDs).
+                            C[int64(ROWS[ocol]) * int64(ldc) + orow] = int32(a)
+                        } else if mode == 0 {
                             C[ci] = int32(a)
                         } else if mode == 1 {
                             let y = rshr(a * rshr(RA[orow] * CE[bn0 + nl], s1), s2)
@@ -2724,7 +2728,7 @@ gpu kernel uquantg(L: buf[int32], FA: buf[int64], KM: buf[int64], ROWS: buf[int3
 # S + POS[v]: G = PG[p D + d], z = G M'_p, s = k_p + 20 - 24 - 24, satc(rdivs(shift(z, s), 127)) into GF[v D + d]; a
 # token of a group no row targets (GP[g] = 0): 0
 gpu kernel dw_convg(PG: buf[int32], KM: buf[int64], POS: buf[int32], GRP: buf[int32], GP: buf[int32], GF: buf[int32],
-                    V: uint32, D: uint32, S: uint32, SAT: buf[atomic_uint32]) group 256 {
+                    V: uint32, D: uint32, S: uint32, SAT: buf[atomic_uint32], inplace: uint32) group 256 {
     let i = global_id()
     let ns: uint32 = 0
     if i < V * D {
@@ -2735,7 +2739,9 @@ gpu kernel dw_convg(PG: buf[int32], KM: buf[int64], POS: buf[int32], GRP: buf[in
             GF[i] = 0
         } else {
             let p = g * S + uint32(POS[v])
-            let z = int64(PG[p * D + d]) * KM[3 * p + 2]
+            let raw = int32(0)
+            if inplace == 1 { raw = GF[i] } else { raw = PG[p * D + d] }
+            let z = int64(raw) * KM[3 * p + 2]
             let s = KM[3 * p] + 20 - 24 - 24
             if s >= 0 {
                 z = bit_shl(clamp(z, -1125899906842624, 1125899906842624), s)
@@ -3519,7 +3525,7 @@ gpu kernel ereset(tok: buf[int64], ESL: buf[atomic_uint32], N: uint32) group 256
 # neither: SQ 0, RF[v] = 0, its G not written (the rule reads it as 0: rule16e)
 gpu kernel egrow(PG: buf[int32], KM: buf[int64], POS: buf[int32], GRP: buf[int32], GP: buf[int32], ESL: buf[uint32],
                  DE: buf[int64], GF: buf[int32], SQ: buf[int64], RF: buf[int32], V: uint32, D: uint32, S: uint32,
-                 ro: uint32, SAT: buf[atomic_uint32]) group 256 {
+                 ro: uint32, SAT: buf[atomic_uint32], inplace: uint32) group 256 {
     let acc = local("int64", 2)
     let r = floordiv(global_id(), 32)
     if r >= V { return }
@@ -3544,7 +3550,9 @@ gpu kernel egrow(PG: buf[int32], KM: buf[int64], POS: buf[int32], GRP: buf[int32
     while j < D {
         let x = int64(0)
         if ing {
-            let z = int64(PG[p * D + j]) * km
+            let raw = int32(0)
+            if inplace == 1 { raw = GF[r * D + j] } else { raw = PG[p * D + j] }
+            let z = int64(raw) * km
             if s >= 0 {
                 z = bit_shl(clamp(z, -1125899906842624, 1125899906842624), s)
             } else {

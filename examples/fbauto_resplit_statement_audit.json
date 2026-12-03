@@ -1,0 +1,44 @@
+{
+  "source_statement_count": 11213,
+  "runs": {
+    "903101": {
+      "split_counts": {
+        "train": 6778,
+        "valid": 2255,
+        "test": 2180
+      },
+      "source_test_overlap_in_new_test": 425,
+      "source_valid_overlap_in_new_test": 467,
+      "source_train_overlap_in_new_test": 1288,
+      "disjoint_splits": true,
+      "per_relation_counts_preserved": true,
+      "union_matches_source": true
+    },
+    "903102": {
+      "split_counts": {
+        "train": 6778,
+        "valid": 2255,
+        "test": 2180
+      },
+      "source_test_overlap_in_new_test": 424,
+      "source_valid_overlap_in_new_test": 456,
+      "source_train_overlap_in_new_test": 1300,
+      "disjoint_splits": true,
+      "per_relation_counts_preserved": true,
+      "union_matches_source": true
+    },
+    "903103": {
+      "split_counts": {
+        "train": 6778,
+        "valid": 2255,
+        "test": 2180
+      },
+      "source_test_overlap_in_new_test": 439,
+      "source_valid_overlap_in_new_test": 431,
+      "source_train_overlap_in_new_test": 1310,
+      "disjoint_splits": true,
+      "per_relation_counts_preserved": true,
+      "union_matches_source": true
+    }
+  }
+}

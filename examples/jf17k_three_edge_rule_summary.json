@@ -1,0 +1,107 @@
+{
+  "task": "JF17K all binary masked-role queries, filtered all 28645 entities",
+  "source": "Fixed FB-AUTO corrected three-edge rule, min support 10",
+  "build": {
+    "facts": 155748,
+    "edges": 101460,
+    "nodes": 24513,
+    "paths": 20163856,
+    "path_types": 22752,
+    "supported_rules": 14100
+  },
+  "valid": {
+    "subject": {
+      "queries": 8768,
+      "three_edge_rule_mrr": 0.3799827272095939,
+      "three_edge_path_only_mrr": 0.3574129397534319,
+      "frozen_w2_mrr": 0.31518080689652045,
+      "frozen_qw1_mrr": 0.3017545207717792,
+      "raw_target_path_coverage": 7136,
+      "positive_target_path_coverage": 7042
+    },
+    "object": {
+      "queries": 8768,
+      "three_edge_rule_mrr": 0.32449781387019366,
+      "three_edge_path_only_mrr": 0.3110645601649708,
+      "frozen_w2_mrr": 0.2616605257461002,
+      "frozen_qw1_mrr": 0.2447684687594914,
+      "raw_target_path_coverage": 7128,
+      "positive_target_path_coverage": 7042
+    },
+    "all": {
+      "queries": 17536,
+      "three_edge_rule_mrr": 0.35224027053989376,
+      "three_edge_path_only_mrr": 0.3342387499592014,
+      "frozen_w2_mrr": 0.2884206663213103,
+      "frozen_qw1_mrr": 0.2732614947656353,
+      "raw_target_path_coverage": 14264,
+      "positive_target_path_coverage": 14084
+    }
+  },
+  "test": {
+    "subject": {
+      "queries": 10417,
+      "three_edge_rule_mrr": 0.37478680978760504,
+      "three_edge_path_only_mrr": 0.35076154631083606,
+      "frozen_w2_mrr": 0.31263922380190734,
+      "frozen_qw1_mrr": 0.29917910836332373,
+      "raw_target_path_coverage": 8404,
+      "positive_target_path_coverage": 8293,
+      "frozen_selected_mrr": 0.31498118693969973
+    },
+    "object": {
+      "queries": 10417,
+      "three_edge_rule_mrr": 0.3297349414918578,
+      "three_edge_path_only_mrr": 0.3165103512632561,
+      "frozen_w2_mrr": 0.26812359356824766,
+      "frozen_qw1_mrr": 0.2534183213867509,
+      "raw_target_path_coverage": 8455,
+      "positive_target_path_coverage": 8359,
+      "frozen_selected_mrr": 0.27202035704391153
+    },
+    "all": {
+      "queries": 20834,
+      "three_edge_rule_mrr": 0.35226087563973135,
+      "three_edge_path_only_mrr": 0.33363594878704605,
+      "frozen_w2_mrr": 0.2903814086850775,
+      "frozen_qw1_mrr": 0.2762987148750373,
+      "raw_target_path_coverage": 16859,
+      "positive_target_path_coverage": 16652,
+      "frozen_selected_mrr": 0.29350077199180563
+    }
+  },
+  "ablations": {
+    "valid": {
+      "no_direct_support_mrr": 0.3476689065034484,
+      "unweighted_mrr": 0.2679653016579625
+    },
+    "test": {
+      "no_direct_support_mrr": 0.3471820821879348,
+      "unweighted_mrr": 0.2659122939807214
+    },
+    "no_direct_build": {
+      "facts": 155748,
+      "edges": 101460,
+      "nodes": 24513,
+      "paths": 20163856,
+      "path_types": 22752,
+      "supported_rules": 4179
+    },
+    "unweighted_build": {
+      "facts": 155748,
+      "edges": 101460,
+      "nodes": 24513,
+      "paths": 20163856,
+      "path_types": 22752,
+      "supported_rules": 14100
+    }
+  },
+  "test_delta_vs_frozen_selected_95_percent_statement_bootstrap": [
+    0.05445747103885288,
+    0.06288192359541522
+  ],
+  "test_delta_vs_unweighted_95_percent_statement_bootstrap": [
+    0.08310820800116438,
+    0.0896003511146271
+  ]
+}

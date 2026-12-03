@@ -13,10 +13,13 @@ SPECS={'div63':('div',63),'div32':('div',32),'sqrt63':('sqrt',63),
        'gain':('gain',0),'setup':('setup',0),'round32':('round32',0),'exp':('exp',0)}
 
 
-def export(directory, *, round_bits=40, checked=False):
-    """round_bits: round32's input width (33..63; PR #429's option; 40, the default, is the shipped circuit). checked:
-    round32 and gain also output `fault`, 1 for an input outside their decomposition's domain (down_fault in
-    arithmetic_net.tern) instead of a silently wrong value; off by default, so the shipped circuits are unchanged."""
+def export(directory, *, round_bits=63, checked=False):
+    """Export round32 with a 33..63-bit input width (63 by default).
+
+    Explicit round_bits=40 reproduces the historical width. With checked=True,
+    round32 and gain also output a fault for inputs outside their decomposition
+    domain. Fault outputs are disabled by default.
+    """
     if type(round_bits) is not int or not 33 <= round_bits <= 63:
         raise ValueError('round_bits must be 33..63')
     directory=Path(directory);directory.mkdir(parents=True,exist_ok=True)

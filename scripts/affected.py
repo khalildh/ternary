@@ -3,6 +3,7 @@
     uv run python scripts/affected.py                 # this branch's changes (vs. the merge base with origin/main)
     uv run python scripts/affected.py FILE...         # these files (paths relative to the repository)
     uv run python scripts/affected.py --why FILE...   # also how each test was reached
+    uv run python scripts/affected.py --ci "$GITHUB_OUTPUT"   # CI: also the tier and the test files needing the Mac
 
 Tiers:
   full      a change under CORE (the language, its runtime and compilers, the test harness, the dependencies),
@@ -45,8 +46,10 @@ REPO = Path(__file__).resolve().parent.parent
 
 # Changes here can affect any test: the full tier.
 CORE = ("tern/", "tests/conftest.py", "tests/nogpu/", "pyproject.toml", "uv.lock", ".python-version")
+# Read by no code (the CI workflows): a change here reaches no test, and its name ("ci", "full") is no reference.
+NO_REACH = (".github/",)
 # Never scanned as sources (large, generated, or not part of the repository's code).
-SKIP_DIRS = {".git", ".venv", "data", "runs", "build", "__pycache__", "node_modules", ".claude", "target",
+SKIP_DIRS = {".git", ".github", ".venv", "data", "runs", "build", "__pycache__", "node_modules", ".claude", "target",
              ".pytest_cache"}
 SOURCE_SUFFIXES = {".py", ".tern", ".sh"}
 # Top-level directories too general to stand for "the experiment" (rule 5): their files go by the other rules.
@@ -62,11 +65,17 @@ def git(*args):
         return ""
 
 
+def base():
+    """The merge base with origin/main (or main): the commit the branch's changes are measured from. "" when git
+    can't tell."""
+    return (git("merge-base", "HEAD", "origin/main") or git("merge-base", "HEAD", "main")).strip()
+
+
 def changed_files():
-    """Files this branch changes: against the merge base with origin/main (or main), plus uncommitted and
-    untracked ones. Empty on main itself or when git can't tell."""
-    base = (git("merge-base", "HEAD", "origin/main") or git("merge-base", "HEAD", "main")).strip()
-    out = git("diff", "--name-only", base) if base else ""
+    """Files this branch changes: against base(), plus uncommitted and untracked ones. Empty on main itself or
+    when git can't tell."""
+    base_ = base()
+    out = git("diff", "--name-only", base_) if base_ else ""
     out += git("diff", "--name-only", "HEAD") + git("ls-files", "--others", "--exclude-standard")
     return sorted(set(out.split()))
 
@@ -158,7 +167,9 @@ class Repo:
         name = f.rsplit("/", 1)[-1]
         stem = name.rsplit(".", 1)[0]
         paths = [f"\0{f}\0", f"/{f}\0"]
-        bare = [f"\0{name}\0"] + ([f"\0{stem}\0"] if not f.endswith(".py") else [])
+        # (a bare stem names a program or data file, not a .py one or a text: "merging" is a word, not docs/merging.md)
+        by_stem = not f.endswith(".py") and Path(f).suffix.lower() not in TEXT_SUFFIXES
+        bare = [f"\0{name}\0"] + ([f"\0{stem}\0"] if by_stem else [])
         shared = self.name_count.get(name, 0) > 1
         top = f.split("/", 1)[0]
         parts = f.split("/")[:-1]
@@ -219,11 +230,36 @@ def is_test(rel):
     return rel.startswith("tests/") and rel.rsplit("/", 1)[-1].startswith("test_") and rel.endswith(".py")
 
 
+def all_tests(repo=REPO):
+    return sorted(str(p.relative_to(repo)) for p in (repo / "tests").glob("test_*.py"))
+
+
+def shard(tests, k, n, repo=REPO):
+    """The k-th (1-based) of n shards of the test files: largest first, each to the lightest shard so far (bytes of
+    source as the stand-in for run time), so the shards take about as long."""
+    loads, parts = [0] * n, [[] for _ in range(n)]
+    for t in sorted(tests, key=lambda t: (-(repo / t).stat().st_size, t)):
+        i = loads.index(min(loads))
+        loads[i] += (repo / t).stat().st_size
+        parts[i].append(t)
+    return sorted(parts[k - 1])
+
+
+# A test file needs the Mac (CI's macOS job) when it names one of these: MLX and Metal skip on Linux, Mach-O and
+# ternc (compiler.build() uses it only on macOS arm64) don't exist there.
+MAC_MARKERS = re.compile(r"\bmlx\b|METAL|[Mm]etal|darwin|ternc|Mach-O|macho|\.metallib|sandbox-exec|codesign")
+
+
+def mac_tests(tests, repo=REPO):
+    return [t for t in tests if MAC_MARKERS.search((repo / t).read_text(errors="replace"))]
+
+
 def select(changed, repo=None):
     """(tier, test files, why): why maps each selected test file to the chain of files that reached it."""
     changed = [f for f in changed if f]
     if not changed:
         return "full", [], {"": ["nothing changed against main: the full suite"]}
+    changed = [f for f in changed if not f.startswith(NO_REACH)]
     core = [f for f in changed if is_core(f)]
     if core:
         return "full", [], {"": [f"{core[0]} is under {', '.join(CORE)}" + (f" (+{len(core) - 1} more)" if len(core) > 1 else "")]}
@@ -259,9 +295,16 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("files", nargs="*", help="changed files (default: this branch's changes)")
     ap.add_argument("--why", action="store_true", help="show the chain that reached each test file")
+    ap.add_argument("--ci", metavar="FILE", help="append tier=, tests= and mac_tests= lines (the test files that "
+                    "need the Mac, MAC_MARKERS) to FILE ($GITHUB_OUTPUT)")
     args = ap.parse_args()
     changed = args.files or changed_files()
     tier, tests, why = select(changed)
+    if args.ci:
+        mac = mac_tests(all_tests() if tier == "full" else tests)
+        with open(args.ci, "a") as f:
+            f.write(f"tier={tier}\ntests={len(tests)}\nmac_tests={' '.join(mac)}\n")
+        print(f"mac tests: {len(mac)}")
     print(f"tier: {tier} ({len(changed)} changed files)")
     if tier == "full":
         print("  " + why[""][0])

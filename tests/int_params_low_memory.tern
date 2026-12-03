@@ -1,0 +1,33 @@
+import int_params as IP
+
+# Cross both 32-row boundaries and exercise both hash layouts and update rules.
+for rule in [0, 1] {
+    IP.set_rule(rule, 58982, 64881)
+    for single in [0, 1] {
+        let seeds = [97]
+        if single == 0 {
+            seeds = []
+            for i in 0..65 { push(seeds, i + 97) }
+        }
+        for nolag in [0, 1] {
+            let st = IP.pstate(65, seeds)
+            let p = cast(floordiv(rand32([65, 7], 23, 1), 65536) - 32768, "int16")
+            let m = cast(floordiv(rand32([65, 7], 25, 1), 65536) - 32768, "int16")
+            let e = zeros("int64", [65]) + 65536
+            for step in 0..3 {
+                let g = cast(floordiv(rand32([65, 7], 31, step), 4) - 536870912, "int32")
+                let mul = 65536
+                if step == 1 { mul = 12345 }
+                let (s1, p1, e1, clips) = IP.embed16m(st, p, e, g, [67109, 123, nolag, mul], m)
+                st = s1
+                p = p1
+                e = e1
+                print(to_ints(p))
+                print(to_ints(m))
+                print(to_ints(e))
+                print(to_ints(cast(st.r2, "int64")))
+                print([st.c, st.t, clips])
+            }
+        }
+    }
+}

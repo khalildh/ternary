@@ -1,0 +1,61 @@
+{
+  "source_prior_log": "examples/jf17k_pair_walk_energy_results.txt.gz",
+  "source_probe_log": "examples/jf17k_cue_intersection_probe_results.txt.gz",
+  "design_queries": 5001,
+  "heldout_queries": 33972,
+  "new_modes": [
+    "ic1",
+    "ic2",
+    "ic3"
+  ],
+  "by_kind": {
+    "subject": {
+      "design_queries": 1978,
+      "heldout_queries": 13297,
+      "heldout_statements": 13297,
+      "original_mode": "w2",
+      "new_mode": "ic2",
+      "design_original_mrr": 0.3988671961148527,
+      "design_new_mrr": 0.3357513930360347,
+      "heldout_original_mrr": 0.4079091130127565,
+      "heldout_new_mrr": 0.3512437740135438,
+      "heldout_delta": -0.05666533899921272,
+      "statement_bootstrap_95_percent": [
+        -0.06234739464227095,
+        -0.05098699836423898
+      ]
+    },
+    "object": {
+      "design_queries": 1978,
+      "heldout_queries": 13297,
+      "heldout_statements": 13297,
+      "original_mode": "w2",
+      "new_mode": "ic3",
+      "design_original_mrr": 0.3496930024159417,
+      "design_new_mrr": 0.29198773596214267,
+      "heldout_original_mrr": 0.37066774710679706,
+      "heldout_new_mrr": 0.30569366823135613,
+      "heldout_delta": -0.06497407887544093,
+      "statement_bootstrap_95_percent": [
+        -0.06838979104823845,
+        -0.0616155815876243
+      ]
+    },
+    "qualifier": {
+      "design_queries": 1045,
+      "heldout_queries": 7378,
+      "heldout_statements": 5690,
+      "original_mode": "f1",
+      "new_mode": "ic3",
+      "design_original_mrr": 0.5235000256184222,
+      "design_new_mrr": 0.5417966194404048,
+      "heldout_original_mrr": 0.5462811589657285,
+      "heldout_new_mrr": 0.5633230835283041,
+      "heldout_delta": 0.017041924562575583,
+      "statement_bootstrap_95_percent": [
+        0.013819142161965524,
+        0.02041870484595276
+      ]
+    }
+  }
+}

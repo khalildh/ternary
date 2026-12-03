@@ -1,0 +1,210 @@
+# The circuit-search step rule (docs/looped_wire.md "A search block that improves itself"): one pass of a
+# brute-force search for a one-unit circuit, per token, in plain tern. examples/wire/search_block.tern compiles it
+# into a looped block, as maze_block.tern does the maze rule.
+#
+# A token is one (candidate, domain point) pair. The candidate computes
+#     out = s * (a0 x0 + a1 x1 + beta) * relu(c0 x0 + c1 x1 + gamma) + t0 x0 + t1 x1 + b
+# (class A of minsearch.tern with at most one unit: s = 0 is no unit). The batch holds every (a0, a1, beta, c0,
+# c1, gamma) side by side (the embedding); the block steps through (s, t0, t1, b) itself, with an odometer.
+# Each setting takes three passes (the phase ph):
+#   ph 0  every token writes mis = [out != y] for its point
+#   ph 1  the group head has summed mis over the candidate's tokens: hit = [that sum == 0]
+#   ph 2  the halt head has summed hit over the batch: a hit stops the search (done = 1); otherwise the odometer
+#         advances (b, then t1, t0, s, each carrying into the next), and its last setting ends it (done = 2)
+# s runs 0, 1, -1, so every circuit without a unit is tried before any with one; a search that knows 0 units is
+# ruled out starts at s = 1. With col = 1 (collecting) a hit does not stop the block: every setting is checked and
+# the runner keeps the hit with the fewest trits (the tie-break among circuits with the fewest units).
+#
+# The small functions (next_ph .. any_hit) are the pieces the block searches for in itself: search_block.tern
+# finds their minimum circuits with this very block, writes them back into a copy of this source with reglu /
+# relu, and compiles the smaller block from it.
+
+fn relu(x) {
+    if x > 0 {
+        return x
+    }
+    return 0
+}
+
+fn reglu(l, g) {
+    if g > 0 {
+        return l * g
+    }
+    return 0
+}
+
+# ---- the small pieces ----------------------------------------------------------------------------
+
+# ph 0..2: 0, 1, 2, 0
+fn next_ph(ph) {
+    if ph == 2 {
+        return 0
+    }
+    return ph + 1
+}
+
+# t -1..1: -1, 0, 1, -1
+fn next_trit(t) {
+    if t == 1 {
+        return -1
+    }
+    return t + 1
+}
+
+# t -1..1: 1 at the last value
+fn last_trit(t) {
+    if t == 1 {
+        return 1
+    }
+    return 0
+}
+
+# b -8..8: -8 .. 8, -8
+fn next_b(b) {
+    if b == 8 {
+        return -8
+    }
+    return b + 1
+}
+
+# b -8..8: 1 at the last value
+fn last_b(b) {
+    if b == 8 {
+        return 1
+    }
+    return 0
+}
+
+# s -1..1 in the order 0, 1, -1, 0
+fn next_s(s) {
+    if s == 0 {
+        return 1
+    }
+    if s == 1 {
+        return -1
+    }
+    return 0
+}
+
+# s -1..1: 1 at the last value (-1)
+fn last_s(s) {
+    if s == -1 {
+        return 1
+    }
+    return 0
+}
+
+# n >= 0, the group head's read: 1 when no token of the candidate mismatched
+fn no_miss(n) {
+    if n > 0 {
+        return 0
+    }
+    return 1
+}
+
+# n >= 0, the halt head's read: 1 when some candidate hit
+fn any_hit(n) {
+    if n > 0 {
+        return 1
+    }
+    return 0
+}
+
+# ---- the step ------------------------------------------------------------------------------------
+
+fn lin2(a0, x0, a1, x1, k) {
+    return a0 * x0 + a1 * x1 + k
+}
+
+fn cand_out(s, l, g, lin) {
+    return s * reglu(l, g) + lin
+}
+
+fn step_mis(ph, mis, out, y) {
+    if ph == 0 {
+        if out != y {
+            return 1
+        }
+        return 0
+    }
+    return mis
+}
+
+fn step_hit(ph, hit, gsum) {
+    if ph == 1 {
+        return no_miss(gsum)
+    }
+    return hit
+}
+
+# whether the odometer moves on at the end of this setting: no hit yet, or col = 1 (collecting: every setting is
+# checked, and the runner reads each setting's hits)
+fn moves(ph, done, asum, col) {
+    if ph == 2 && done == 0 && (col == 1 || any_hit(asum) == 0) {
+        return 1
+    }
+    return 0
+}
+
+# the odometer's carries: into t1 (b wraps), into t0, into s, and out of s (the last setting)
+fn c_b(mv, b) {
+    if mv == 1 {
+        return last_b(b)
+    }
+    return 0
+}
+
+fn c_t(cin, t) {
+    if cin == 1 && last_trit(t) == 1 {
+        return 1
+    }
+    return 0
+}
+
+fn c_s(cin, s) {
+    if cin == 1 && last_s(s) == 1 {
+        return 1
+    }
+    return 0
+}
+
+fn step_b(mv, b) {
+    if mv == 1 {
+        return next_b(b)
+    }
+    return b
+}
+
+fn step_t(cin, t) {
+    if cin == 1 {
+        return next_trit(t)
+    }
+    return t
+}
+
+fn step_s(cin, s) {
+    if cin == 1 {
+        return next_s(s)
+    }
+    return s
+}
+
+fn step_done(ph, done, asum, cend, col) {
+    if done != 0 {
+        return done
+    }
+    if ph == 2 && col == 0 && any_hit(asum) == 1 {
+        return 1
+    }
+    if cend == 1 {
+        return 2
+    }
+    return 0
+}
+
+fn step_ph(ph, done) {
+    if done != 0 {
+        return ph
+    }
+    return next_ph(ph)
+}

@@ -1,0 +1,302 @@
+# Frozen WD50K role-gated signed-path design on WikiPeople-n entities.
+# TERN_COMPILER=python uv run python -m tern.compiler \
+#   examples/wikipeople_signed_typed_paths.tern --run -- DATA_DIR VALUE_COUNT ROLE_COUNT ENTITY_COUNT
+# All graph construction, fitting, selection, and ranking run in Tern.
+
+type Fact = { role: int, value: int, cues: list[int] }
+fn modpos(a: int, b: int) -> int {
+    let r = a % b
+    if r < 0 { return r+b }
+    return r
+}
+fn read_facts(path: str, values: int) -> list[Fact] {
+    let lines = split(trim(read_file(path)), "\n")
+    let n = parse_int(lines[0]); assert(len(lines) == n+1, "fact count")
+    let out: list[Fact] = []
+    for i in 0..n {
+        let p = split(lines[i+1], " ")
+        let m = parse_int(p[2]); assert(len(p) == 3+2*m, "fact width")
+        let cues: list[int] = []
+        for j in 0..m { push(cues, parse_int(p[3+2*j])*values+parse_int(p[4+2*j])) }
+        push(out, Fact { role: parse_int(p[0]), value: parse_int(p[1]), cues: cues })
+    }
+    return out
+}
+fn read_kinds(path: str) -> list[int] {
+    let lines = split(trim(read_file(path)), "\n")
+    let n = parse_int(lines[0]); assert(len(lines) == n+1, "kind count")
+    let out: list[int] = []
+    for i in 0..n {
+        let value = 2
+        if lines[i+1] == "h" { value = 0 }
+        if lines[i+1] == "t" { value = 1 }
+        assert(lines[i+1] == "h" | lines[i+1] == "t" | lines[i+1] == "q", "kind")
+        push(out, value)
+    }
+    return out
+}
+fn read_filters(path: str) -> list[list[int]] {
+    let lines = split(trim(read_file(path)), "\n")
+    let n = parse_int(lines[0]); assert(len(lines) == n+1, "filter count")
+    let out: list[list[int]] = []
+    for i in 0..n {
+        let parts = split(lines[i+1], " ")
+        let m = parse_int(parts[0]); assert(len(parts) == m+1, "filter width")
+        let row: list[int] = []
+        for j in 0..m { push(row, parse_int(parts[j+1])) }
+        push(out, row)
+    }
+    return out
+}
+fn bucket(count: int) -> int {
+    let result = 0; let limit = 1
+    for _ in 0..8 {
+        if count >= limit { result = result+1 }
+        limit = limit*2
+    }
+    return result
+}
+fn path_bucket(count: int) -> int {
+    let result = 0; let limit = 1
+    for _ in 0..12 {
+        if count >= limit { result = result+1 }
+        limit = limit*2
+    }
+    return result
+}
+fn count_key(role: int, cue: int, value: int, values: int, roles: int) -> int {
+    return (role*roles*values+cue)*values+value
+}
+fn add_edge(adj: map[int, list[int]], seen: set[int], a: int, b: int, values: int) {
+    if a != b {
+        let lo = min(a,b); let hi = max(a,b)
+        let key = lo*values+hi
+        if -set_has(seen, key) {
+            set_add(seen, key)
+            let first = map_get_or(adj, a, [])
+            push(first, b); map_set(adj, a, first)
+            let second = map_get_or(adj, b, [])
+            push(second, a); map_set(adj, b, second)
+        }
+    }
+}
+fn graph_scores(adj: map[int, list[int]], known: int) -> map[int, int] {
+    let scores: map[int, int] = map_new()
+    for middle in map_get_or(adj, known, []) {
+        let neighbors = map_get_or(adj, middle, [])
+        let contribution = 1024/(len(neighbors)+1)
+        if contribution > 0 {
+            for candidate in neighbors {
+                if candidate != known {
+                    map_set(scores, candidate,
+                            map_get_or(scores, candidate, 0)+contribution)
+                }
+            }
+        }
+    }
+    return scores
+}
+fn typed_scores(adj: map[int, list[int]], known: int,
+                target_role: int, values: int) -> map[int, int] {
+    let scores: map[int, int] = map_new()
+    for middle in map_get_or(adj, known, []) {
+        let neighbors = map_get_or(adj, middle, [])
+        let contribution = 1024/(len(neighbors)+1)
+        if contribution > 0 {
+            for endpoint in neighbors {
+                if endpoint != known & endpoint-modpos(endpoint, values) == target_role*values {
+                    let candidate = modpos(endpoint, values)
+                    map_set(scores, candidate,
+                            map_get_or(scores, candidate, 0)+contribution)
+                }
+            }
+        }
+    }
+    return scores
+}
+fn base_scores(query: Fact, candidate: int, prior: map[int, int],
+               counts: map[int, int], values: int, roles: int) -> list[int] {
+    let p = bucket(map_get_or(prior, query.role*values+candidate, 0))
+    let h = bucket(map_get_or(counts,
+                count_key(query.role, query.cues[0], candidate, values, roles), 0))
+    let q = 0
+    for i in 1..len(query.cues) {
+        q = q+bucket(map_get_or(counts,
+                  count_key(query.role, query.cues[i], candidate, values, roles), 0))
+    }
+    return [8*h+2*q+p, 2*q+p]
+}
+fn ranks(query: Fact, domain: list[int], prior: map[int, int], counts: map[int, int],
+         adj: map[int, list[int]], typed_adj: map[int, list[int]],
+         config: list[int], filtered: list[int]) -> list[int] {
+    let values = config[0]; let roles = config[1]; let entity_count = config[2]
+    let known = modpos(query.cues[0], values)
+    let graph = graph_scores(adj, known)
+    let typed = typed_scores(typed_adj, query.cues[0], query.role, values)
+    let active: set[int] = set_new()
+    for candidate in domain { set_add(active, candidate) }
+    for candidate in map_keys(graph) { set_add(active, candidate) }
+    for candidate in map_keys(typed) { set_add(active, candidate) }
+    let scores: list[map[int, int]] = [map_new(), map_new(), map_new(), map_new(),
+                                       map_new(), map_new(), map_new(), map_new()]
+    for candidate in set_items(active) {
+        let base = base_scores(query, candidate, prior, counts, values, roles)
+        let path = path_bucket(map_get_or(graph, candidate, 0))
+        let typed_path = path_bucket(map_get_or(typed, candidate, 0))
+        for mode in 0..8 {
+            let typed_weight = 0
+            let variant = modpos(mode, 4)
+            if variant == 1 { typed_weight = -1 }
+            if variant == 2 { typed_weight = -2 }
+            if variant == 3 { typed_weight = -4 }
+            let untyped_weight = 0
+            if mode >= 4 { untyped_weight = 1 }
+            map_set(scores[mode], candidate,
+                    base[1]+untyped_weight*path+typed_weight*typed_path)
+        }
+    }
+    let out: list[int] = []
+    let total = len(set_items(active))
+    for mode in 0..8 {
+        let own = map_get_or(scores[mode], query.value, 0)
+        let greater = 0; let tied = 0; let filtered_outside = 0
+        for candidate in set_items(active) {
+            if candidate != query.value & -has(filtered, candidate) {
+                let s = map_get_or(scores[mode], candidate, 0)
+                if s > own { greater = greater+1 }
+                if s == own { tied = tied+1 }
+            }
+        }
+        if own <= 0 {
+            for candidate in filtered {
+                if -set_has(active, candidate) { filtered_outside = filtered_outside+1 }
+            }
+            let outside = entity_count-total
+            if -set_has(active, query.value) { outside = outside-1 }
+            if own < 0 { greater = greater+outside-filtered_outside
+            } else { tied = tied+outside-filtered_outside }
+        }
+        push(out, 2+2*greater+tied)
+    }
+    return out
+}
+
+let argv = args(); assert(len(argv) == 4, "pass DATA_DIR VALUE_COUNT ROLE_COUNT ENTITY_COUNT")
+let data = argv[0]; let values = parse_int(argv[1]); let roles = parse_int(argv[2])
+let entity_count = parse_int(argv[3])
+let training = read_facts(data+"/train.facts.txt", values)
+let training_kinds = read_kinds(data+"/train.kind.txt")
+assert(len(training) == len(training_kinds), "training kind alignment")
+let domains: map[int, list[int]] = map_new()
+let prior: map[int, int] = map_new(); let counts: map[int, int] = map_new()
+let adj: map[int, list[int]] = map_new(); let seen_edges: set[int] = set_new()
+let typed_adj: map[int, list[int]] = map_new(); let typed_seen: set[int] = set_new()
+for index in 0..len(training) {
+    let fact = training[index]
+    let code = fact.role*values+fact.value
+    let before = map_get_or(prior, code, 0)
+    if before == 0 {
+        let domain = map_get_or(domains, fact.role, [])
+        push(domain, fact.value); map_set(domains, fact.role, domain)
+    }
+    map_set(prior, code, before+1)
+    for cue in fact.cues {
+        let key = count_key(fact.role, cue, fact.value, values, roles)
+        map_set(counts, key, map_get_or(counts, key, 0)+1)
+    }
+    if training_kinds[index] == 1 {
+        let entities = [fact.value]
+        for cue in fact.cues {
+            let value = modpos(cue, values)
+            if value < entity_count { push(entities, value) }
+        }
+        let typed_entities = [fact.role*values+fact.value]
+        for cue in fact.cues {
+            if modpos(cue, values) < entity_count { push(typed_entities, cue) }
+        }
+        for i in 0..len(entities) {
+            for j in i+1..len(entities) {
+                add_edge(adj, seen_edges, entities[i], entities[j], values)
+            }
+        }
+        for i in 0..len(typed_entities) {
+            for j in i+1..len(typed_entities) {
+                add_edge(typed_adj, typed_seen, typed_entities[i],
+                         typed_entities[j], roles*values)
+            }
+        }
+    }
+}
+print(format("BUILD train={} factors={} graph_edges={} nodes={} typed_edges={} typed_nodes={}",
+             len(training), len(map_keys(counts)), len(set_items(seen_edges)),
+             len(map_keys(adj)), len(set_items(typed_seen)), len(map_keys(typed_adj))))
+let gate = [0, 0]
+let role_delta: map[int, int] = map_new()
+let role_n: map[int, int] = map_new()
+let role_gate: map[int, int] = map_new()
+let val_sums = [0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0]
+for split_name in ["valid", "test"] {
+    let eval = read_facts(data+"/"+split_name+".facts.txt", values)
+    let kinds = read_kinds(data+"/"+split_name+".kind.txt")
+    let filters = read_filters(data+"/"+split_name+".filter.txt")
+    assert(len(eval) == len(kinds) & len(eval) == len(filters), "evaluation alignment")
+    let start = clock_ns(); let index = 0
+    let gate_sum = 0; let gate_h1 = 0; let gate_h10 = 0
+    for query in eval {
+        let kind = kinds[index]
+        if kind < 2 {
+            let domain = map_get_or(domains, query.role, [])
+            let result = ranks(query, domain, prior, counts, adj, typed_adj,
+                               [values, roles, entity_count], filters[index])
+            print(format("DETAIL split={} index={} kind={} role={} arity={} q0={} u1={} u1tn1={} u1tn2={}",
+                         split_name, index, kind, query.role, len(query.cues)+1,
+                         result[0], result[4], result[5], result[6]))
+            if split_name == "valid" {
+                for mode in 0..8 {
+                    val_sums[kind*8+mode] = val_sums[kind*8+mode]+(2000000/result[mode])
+                }
+                map_set(role_delta, query.role,
+                        map_get_or(role_delta, query.role, 0)
+                        +(2000000/result[5])-(2000000/result[4]))
+                map_set(role_n, query.role, map_get_or(role_n, query.role, 0)+1)
+            } else {
+                let selected_mode = 4
+                if map_get_or(role_gate, query.role, 0) == 1 { selected_mode = 5 }
+                let selected = result[selected_mode]
+                gate_sum = gate_sum+(2000000/selected)
+                if selected == 2 { gate_h1 = gate_h1+1 }
+                if selected <= 20 { gate_h10 = gate_h10+1 }
+                print(format("QUERY index={} kind={} role={} arity={} q0={} tn1={} tn2={} tn4={} u1={} u1tn1={} u1tn2={} u1tn4={} selected_mode={} selected={}",
+                             index, kind, query.role, len(query.cues)+1,
+                             result[0], result[1], result[2], result[3],
+                             result[4], result[5], result[6], result[7], selected_mode, selected))
+            }
+        }
+        index = index+1
+    }
+    print(format("SUMMARY split={} queries={} elapsed_ns={} selected_sum={} hits1={} hits10={}",
+                 split_name, index, clock_ns()-start, gate_sum, gate_h1, gate_h10))
+    if split_name == "valid" {
+        let selected_roles = 0
+        for role in map_keys(role_n) {
+            if map_get_or(role_n, role, 0) >= 10 & map_get_or(role_delta, role, 0) > 0 {
+                map_set(role_gate, role, 1)
+                selected_roles = selected_roles+1
+            }
+        }
+        print(format("ROLE_GATE selected={} seen={} minimum_valid_queries=10",
+                     selected_roles, len(map_keys(role_n))))
+        for kind in 0..2 {
+            let best = 0
+            for mode in 1..8 {
+                if val_sums[kind*8+mode] > val_sums[kind*8+best] { best = mode }
+            }
+            gate[kind] = best
+            print(format("SELECT kind={} mode={} q0={} tn1={} tn2={} tn4={} u1={} u1tn1={} u1tn2={} u1tn4={}",
+                         kind, best, val_sums[kind*8], val_sums[kind*8+1],
+                         val_sums[kind*8+2], val_sums[kind*8+3], val_sums[kind*8+4],
+                         val_sums[kind*8+5], val_sums[kind*8+6], val_sums[kind*8+7]))
+        }
+    }
+}

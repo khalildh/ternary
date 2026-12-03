@@ -1,46 +1,95 @@
 {
   "format": "packed-recurrent-reglu-v1",
-  "source_commit": "55d0b2b255c039eb16904f6fbb0b93b1b703a0c1",
+  "round32_input_bits": 63,
+  "source_commit": "065192d631ef338a385d62ef1767b48185237c28",
   "checkpoint_sha256": "1d8e9ace2a7e405e4c331d5ee22e2d412976f4218da08252bcbd625532974b9d",
   "artifacts": {
     "inline": {
       "file": "inline.npz",
-      "sha256": "f01d9db286da21189c7cdbbd790a2d74487f5c4e8266f5c7e47f844b68815a37",
-      "bytes": 38679082,
-      "source_artifact_sha256": "40911e11e913484639161f4aff6373bba20beaa304004534dcb0c29a3dfe892b",
-      "program_sha256": "403804a7199b7c64393e65c37386f5ff651159d254b3ddf3c0207d0e39335aa1",
+      "sha256": "436eef04f98ba341eceb5720f51fcaf9c599e5833a19bc9a9255d41b03b0896e",
+      "bytes": 39393871,
+      "program_sha256": "9779e82bb445e8044f73a1c0cf1d993e006395b3889689b61ae7d3cd3ebc1d57",
       "roundtrip_arrays_exact": true,
-      "unpacked_array_bytes": 442752712,
-      "packed_array_bytes": 136745556,
-      "workspace_bytes": 48729200,
-      "scalar_gates": 5908241,
-      "nonzero_coefficients": 15593046
+      "unpacked_array_bytes": 450913480,
+      "packed_array_bytes": 139259393,
+      "workspace_bytes": 49603568,
+      "scalar_gates": 6017537,
+      "nonzero_coefficients": 15884502,
+      "provenance": {
+        "nodes.json": {
+          "bytes": 166545,
+          "sha256": "07c8b0d3af565352440938b95e5a216c44dc4fc5162f7b17030824bc9f335772",
+          "remote_file": "releases/round63-9779e82bb445/provenance/inline/nodes.json"
+        },
+        "provenance.npz": {
+          "bytes": 512858,
+          "sha256": "9509e552de2dc44c8800052e8e5ee0d01354311e0ba33891e7b5d4a6b95b460b",
+          "remote_file": "releases/round63-9779e82bb445/provenance/inline/provenance.npz"
+        }
+      },
+      "remote_file": "releases/round63-9779e82bb445/inline.npz"
     },
     "token": {
       "file": "token.npz",
-      "sha256": "29bd7cf792489168e3d9ee64b9cd0aaf80a57633c8afddda7299cc448a470b28",
-      "bytes": 38669950,
-      "source_artifact_sha256": "342fa74ffd7cf3cbcb12eec23ea84c652c4573d21f923c591668982a16ca648f",
-      "program_sha256": "98047b0bd6a041987efd03f5cf06f4f985d1bd085d7b23be21d733da7af3f3c6",
+      "sha256": "2030d308cf2e6442520ad49a8540b500ec631eb34b0cf4afd2518b68ef159c43",
+      "bytes": 39380321,
+      "program_sha256": "8c76ec5f1af159c198989b232004e70e48aed7cb739812dc2935a24834908044",
       "roundtrip_arrays_exact": true,
-      "unpacked_array_bytes": 442583616,
-      "packed_array_bytes": 136696375,
-      "workspace_bytes": 48717296,
-      "scalar_gates": 5906754,
-      "nonzero_coefficients": 15585452
+      "unpacked_array_bytes": 450744384,
+      "packed_array_bytes": 139210212,
+      "workspace_bytes": 49591664,
+      "scalar_gates": 6016050,
+      "nonzero_coefficients": 15876908,
+      "provenance": {
+        "nodes.json": {
+          "bytes": 165621,
+          "sha256": "20ee9b49f1a93f901aef5e7d19016d8123025249bef9dd3f860cc8126c4914bc",
+          "remote_file": "releases/round63-9779e82bb445/provenance/token/nodes.json"
+        },
+        "provenance.npz": {
+          "bytes": 513050,
+          "sha256": "79d6ae1d74171e202188b5e8c1525f8e3a1934362718ade8b71a9d41d8a5ace2",
+          "remote_file": "releases/round63-9779e82bb445/provenance/token/provenance.npz"
+        }
+      },
+      "remote_file": "releases/round63-9779e82bb445/token.npz"
     },
     "zero": {
       "file": "zero.npz",
-      "sha256": "7e915aeac78dc18a0124b7fab6d3ee1629a61157baf5f989f20cb67a7fb7ad5b",
-      "bytes": 38672060,
-      "source_artifact_sha256": "d7bdb44fe0962fdaa12045b2c82497eb7a12150238bf9f9ac9b7e32f73d88ad3",
-      "program_sha256": "276e116416c250161cd6b64a9e1834b9c79684cf798b5cab6a5c5eafa0183947",
+      "sha256": "2608e8d6b9b8224b39d876542a2b81866ae54f1df4ea934818c85a27f3669c4d",
+      "bytes": 39383902,
+      "program_sha256": "6639c98842dcd88de04957993a88937624bbbc0768053c36dc6c4db478cca514",
       "roundtrip_arrays_exact": true,
-      "unpacked_array_bytes": 442639760,
-      "packed_array_bytes": 136713675,
-      "workspace_bytes": 48723328,
-      "scalar_gates": 5907508,
-      "nonzero_coefficients": 15587453
+      "unpacked_array_bytes": 450800528,
+      "packed_array_bytes": 139227512,
+      "workspace_bytes": 49597696,
+      "scalar_gates": 6016804,
+      "nonzero_coefficients": 15878909,
+      "provenance": {
+        "nodes.json": {
+          "bytes": 166692,
+          "sha256": "96b6affd4756672b627e2fd33ae364eb20cadbdd49c860eb48892b00e7cc0754",
+          "remote_file": "releases/round63-9779e82bb445/provenance/zero/nodes.json"
+        },
+        "provenance.npz": {
+          "bytes": 513055,
+          "sha256": "f17352c8e9266a1e2bc7716a1843743ee3f049a067cda358f26dc6ccb48b2050",
+          "remote_file": "releases/round63-9779e82bb445/provenance/zero/provenance.npz"
+        }
+      },
+      "remote_file": "releases/round63-9779e82bb445/zero.npz"
     }
+  },
+  "build_sources": {
+    "examples/wire/arithmetic_net.tern": "e0930feb51e413b5029bd635e1693dcc73bfed96eafea2e8fbf4f99118655e62",
+    "tfs/arithmetic_circuits.py": "0a637208fffd8390dc633cc4672ca200171081db38f996e95de4fee553d335da",
+    "tfs/lower_arithmetic.py": "bc4172b77d8b98ef75d185ef1f1f6255703ffff768821c20f92ae52d2d3a7686",
+    "tfs/lower_reglu.py": "dd9a9c6bd5f6530acac74725bf3a4196152ac67bd00c6a86b181b61e5ca48e76",
+    "tfs/reglu_lens.py": "e7efde6434e425137c61d4bcab47c21093f1995a0a99131e95acfd9bd2ee9a73",
+    "tfs/reglu_release.py": "346b44df7849156861bf8a4dcb556194fb46cf0583c5126721ef10ceacacdde9"
+  },
+  "huggingface": {
+    "repo_id": "loveofdoing/ternary-recurrent-reglu",
+    "revision": "16e57f53e695fd057025304083f511964eaa53b7"
   }
 }

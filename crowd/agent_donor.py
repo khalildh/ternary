@@ -10,6 +10,7 @@ import gzip
 import importlib
 import inspect
 import json
+import re
 import secrets
 import shutil
 import threading
@@ -44,7 +45,8 @@ class AgentCoordinator:
 
     def __init__(self, package, dataset, directory, *, expected_package_id, trainer, tool,
                  evaluator, evaluator_path, evaluation_files, steps=1, seq=4, seed=3, opts="", ttl=1800,
-                 web="", max_package_bytes=64 << 20, verification_schedule="inline"):
+                 web="", max_package_bytes=64 << 20, verification_schedule="inline", replay_device="cpu",
+                 upload_chunk_bytes=0):
         P._require(verification_schedule in ("inline", "staged"), "unsupported verification schedule")
         self.verification_schedule = verification_schedule
         raw = json.loads((Path(package) / P.MANIFEST).read_text())
@@ -70,7 +72,12 @@ class AgentCoordinator:
         self.dir = Path(directory)
         P._require(not self.dir.exists(), "round directory exists; use a new bounded round directory")
         self.dir.mkdir(parents=True)
-        self.a = SimpleNamespace(mode="full", web=web, trust_proxy=False, max_upload=max_package_bytes * 2)
+        # Fixed circuits are never uploadable. Bound expanded updates by the
+        # mutable inventory plus metadata, independently of the full package.
+        self.max_expanded_upload = sum(e["size"] for e in m["files"].values()
+                                       if e["role"] in ("learned", "optimizer")) + (8 << 20)
+        compressed_limit = min(max_package_bytes * 2, 512 << 20, self.max_expanded_upload + (1 << 20))
+        self.a = SimpleNamespace(mode="full", web=web, trust_proxy=False, max_upload=compressed_limit)
         self.current, self.saved = self.dir / "current", self.dir / "saved"
         P.snapshot(package, self.current)
         P.snapshot(package, self.saved)
@@ -83,6 +90,13 @@ class AgentCoordinator:
         self.traffic = {k: 0 for k in ("state_full", "state_delta", "data", "base", "upload")}
         self.outcome, self.worker_claims = None, {}
         self.limits = {"job": L.RateLimit(120, 60), "upload": L.RateLimit(6, 60)}
+        self.limits["chunk"] = L.RateLimit(120, 60)
+        self.chunk_upload = None
+        self.chunk_receipt = None
+        if upload_chunk_bytes:
+            from crowd.agent_upload import ChunkUpload
+            self.chunk_upload = ChunkUpload(self.dir / "upload.part", chunk_bytes=upload_chunk_bytes,
+                                            max_bytes=self.a.max_upload)
         self.jobs = self.dir / "jobs"
         self.jobs.mkdir()
         self.job_id = "protected-" + secrets.token_hex(12)
@@ -92,7 +106,8 @@ class AgentCoordinator:
         self.contract = P.make_job(self.current, self.data, job_id=self.job_id, steps=steps, seq=seq,
                                    seed=seed, expires_at=int(time.time()) + ttl,
                                    curriculum_sha256=P.digest(curriculum), opts=opts,
-                                   verification_schedule=verification_schedule)
+                                   verification_schedule=verification_schedule, replay_device=replay_device,
+                                   upload_chunk_bytes=upload_chunk_bytes)
         (self.dir / "job.json").write_bytes(P.canonical(self.contract))
         self.names = self.contract["allowed_files"]
         self.state_names = sorted(p.name for p in self.saved.iterdir() if p.is_file())
@@ -101,6 +116,67 @@ class AgentCoordinator:
         self.data_bundle = J.bundle(self.data)
         (self.jobs / (self.job_id + ".bundle")).write_bytes(self.data_bundle)
         self._event("ready", package_id=self.package_id, job_sha256=self.contract["job_sha256"])
+
+    @classmethod
+    def resume_staged(cls, directory, *, expected_job_sha256, expected_pending_sha256,
+                      expected_package_id, trainer, tool, evaluator, evaluator_path, evaluation_files):
+        """Reopen one operator-pinned handoff in a fresh process, without unpacking it again.
+
+        The caller supplies pins recorded by the original trusted coordinator.
+        No HTTP endpoint may select those pins or invoke this entry point.
+        Native replay, mutable-file validation and the external judge remain mandatory.
+        """
+        self = cls.__new__(cls)
+        self.dir = Path(directory)
+        self.contract = json.loads((self.dir / "job.json").read_text())
+        pending = json.loads((self.dir/'pending.json').read_text())
+        P._require(P.digest(pending) == expected_pending_sha256, 'staged handoff pin changed')
+        admitted_at = pending.get('admitted_at')
+        P._require(admitted_at is None or type(admitted_at) is int and 0 < admitted_at < self.contract['expires_at'],
+                   'invalid staged admission time')
+        self.job_id = self.contract["job_id"]
+        P._require(re.fullmatch(r"protected-[0-9a-f]{24}", self.job_id), "invalid staged job directory")
+        self.saved, self.current = self.dir / "saved", self.dir / "current"
+        self.data = self.dir / "jobs" / self.job_id
+        self.manifest = P.validate_job(self.contract, self.saved, self.data, opted_in=True,
+            expected_job_sha256=expected_job_sha256, current_package_id=expected_package_id, now=admitted_at)
+        P._require(self.contract.get("verification_schedule") == "staged", "job is not staged")
+        self.trainer, self.tool = Path(trainer), Path(tool)
+        pins = self.manifest["evaluation_pins"]
+        P._require(J.file_sha(self.trainer) == self.manifest["replay_pins"]["trainer_sha256"] and
+                   J.file_sha(self.tool) == self.manifest["replay_pins"]["tool_sha256"], "native executable pins differ")
+        self.evaluator, self.evaluator_path = evaluator, Path(evaluator_path)
+        source = inspect.getsourcefile(evaluator)
+        P._require(source and Path(source).resolve() == self.evaluator_path.resolve() and
+                   J.file_sha(self.evaluator_path) == pins["judge_sha256"] and
+                   P.digest(dict(module=evaluator.__module__, qualname=evaluator.__qualname__)) ==
+                   pins["judge_entrypoint_sha256"], "staged evaluator differs")
+        self.evaluation_files = {k: Path(p) for k, p in evaluation_files.items()}
+        P._require({"judge_dependencies_sha256", "judge_config_sha256", "heldout_sha256"} <=
+                   self.evaluation_files.keys(), "external evaluation inputs missing")
+        self._check_evaluation_files(pins)
+        P._require(P.SHA.fullmatch(expected_pending_sha256), "invalid staged handoff pin")
+        self.pending_pin = expected_pending_sha256
+        pending = self.dir / "pending.json"
+        P._require(pending.stat().st_size <= 1 << 20 and
+                   P.digest(json.loads(pending.read_text())) == self.pending_pin, "staged handoff pin changed")
+        self.verification_schedule, self.package_id = "staged", expected_package_id
+        self.pending, self.busy, self.done = True, False, False
+        self.verification_failure, self.outcome = None, None
+        self.lock = threading.RLock()
+        self.max_expanded_upload = sum(e["size"] for e in self.manifest["files"].values()
+                                      if e["role"] in ("learned", "optimizer")) + (8 << 20)
+        self.a = SimpleNamespace(max_upload=min(512 << 20, self.max_expanded_upload + (1 << 20)))
+        events = self.dir / "agent-events.jsonl"
+        P._require(events.stat().st_size <= 16 << 20, "staged event log exceeds budget")
+        self.events = [json.loads(line) for line in events.read_text().splitlines()]
+        # A killed verifier may have left an incomplete candidate or judge logs.
+        # They have no authority; only the guarded outcome can advance the journal.
+        P.restore(self.saved, self.current, expected_id=expected_package_id)
+        for name in ("candidate", "campaign-judge-base", "campaign-judge-candidate"):
+            path = self.dir / name
+            if path.exists(): shutil.rmtree(path)
+        return self
 
     def _check_evaluation_files(self, pins):
         for key, path in self.evaluation_files.items():
@@ -182,7 +258,40 @@ class AgentCoordinator:
                     f"steps {j['steps']}\nseq {j['seq']}\nargs {' '.join(args)}\n"
                     f"agent_contract /api/llm/agent/job/{self.job_id}\nagent_contract_sha {j['job_sha256']}\n"
                     f"agent_package_id {j['package_id']}\n"
-                    f"agent_assets /llm/agent/package/{j['package_id']}/\n")
+                    f"agent_assets /llm/agent/package/{j['package_id']}/\n" +
+                    (f"upload_ticket {self.chunk_upload.ticket}\n" if self.chunk_upload else ""))
+
+    def chunk_submit(self, path, query, name, body):
+        """HTTP transport only; final bytes enter the unchanged submit verifier."""
+        with self.lock:
+            if self.chunk_upload and self.chunk_receipt and path == "/api/llm/agent/finish":
+                try:
+                    self.chunk_upload.authenticate(query.get("ticket", [""])[0])
+                    owner, digest, result = self.chunk_receipt
+                    P._require(name == owner and body == b"finish" and query.get("sha256", [""])[0] == digest
+                               and query.get("job", [""])[0] == self.job_id, "completed upload identity differs")
+                    return result
+                except ValueError as error:
+                    return "rejected: " + str(error)
+            if (not self.chunk_upload or name not in self.assigned or self.done or self.busy or self.pending
+                    or self.verification_failure is not None or query.get("job", [""])[0] != self.job_id
+                    or time.time() >= self.contract["expires_at"]):
+                return "rejected: inactive or unassigned chunk upload"
+            try:
+                ticket = query.get("ticket", [""])[0]
+                digest = query.get("sha256", [""])[0]
+                if path == "/api/llm/agent/chunk":
+                    count = self.chunk_upload.put(ticket, int(query.get("offset", ["-1"])[0]),
+                                                  int(query.get("total", ["-1"])[0]), digest, body)
+                    return "stored " + str(count)
+                P._require(path == "/api/llm/agent/finish" and body == b"finish", "invalid upload finish")
+                data = self.chunk_upload.finish(ticket, digest)
+                result = self.submit(name, self.job_id, data)
+                self.chunk_receipt = (name, digest, result)
+                self.chunk_upload.clear()
+                return result
+            except (ValueError, OSError) as error:
+                return "rejected: " + str(error)
 
     def submit(self, name, jid, body, ms=0, tok_s=0):
         with self.lock:
@@ -192,10 +301,11 @@ class AgentCoordinator:
             self.busy = True
         update, candidate = self.dir / "update", self.dir / "candidate"
         try:
+            P._require(len(body) <= self.a.max_upload, "protected compressed upload exceeds budget")
             metadata = {}
             unpack = zlib.decompressobj(31)
-            raw = unpack.decompress(body, self.a.max_upload + 1)
-            P._require(len(raw) <= self.a.max_upload and unpack.eof and not unpack.unused_data,
+            raw = unpack.decompress(body, self.max_expanded_upload + 1)
+            P._require(len(raw) <= self.max_expanded_upload and unpack.eof and not unpack.unused_data,
                        "protected upload compressed size/format exceeds budget")
             names, manifest = L.apply_delta(raw, self.saved, update, metadata=metadata)
             P._require(sorted(names) == self.names and len(names) == len(set(names)), "protected upload inventory differs")
@@ -213,7 +323,8 @@ class AgentCoordinator:
                                   current_package_id=self.manifest["package_id"])
                 pending = dict(format="tern-agent-staged-update-v1", job_sha256=self.contract["job_sha256"],
                                package_id=self.manifest["package_id"], provenance=provenance,
-                               upload_sha256=J.sha256_bytes(body))
+                               upload_sha256=J.sha256_bytes(body), admitted_at=int(time.time()))
+                P._require(pending['admitted_at'] < self.contract['expires_at'], 'upload admission expired')
                 with (self.dir / "staged-upload.bundle.gz").open("xb") as stream:
                     stream.write(body)
                 with (self.dir / "pending.json").open("xb") as stream:
@@ -232,10 +343,11 @@ class AgentCoordinator:
             self._cleanup(update, candidate)
 
     def _verify_and_decide(self, update, candidate, provenance, body):
+        admitted_at = json.loads((self.dir/'pending.json').read_text()).get('admitted_at') if self.pending_pin else None
         result = P.verify_and_merge(self.contract, self.saved, self.data, update, provenance, candidate,
                                     trainer=self.trainer, tool=self.tool,
                                     expected_job_sha256=self.contract["job_sha256"],
-                                    current_package_id=self.manifest["package_id"])
+                                    current_package_id=self.manifest["package_id"], now=admitted_at)
         self._event("native-replay-merged", **result)
         P._require(J.file_sha(self.evaluator_path) == self.manifest["evaluation_pins"].get("judge_sha256"),
                    "pinned external evaluator changed")
@@ -350,6 +462,8 @@ def main(argv=None):
     ap.add_argument("--seed", type=int, default=3)
     ap.add_argument("--opts", default="")
     ap.add_argument("--ttl", type=int, default=1800)
+    ap.add_argument("--replay-device", choices=("cpu", "gpu"), default="cpu")
+    ap.add_argument("--upload-chunk-mb", type=int, default=0)
     ap.add_argument("--max-package-mb", type=int, default=64)
     ap.add_argument("--port", type=int, default=8771)
     a = ap.parse_args(argv)
@@ -360,7 +474,8 @@ def main(argv=None):
                           evaluation_files={"judge_dependencies_sha256": a.judge_dependencies,
                                             "judge_config_sha256": a.judge_config, "heldout_sha256": a.heldout},
                           web=a.web, steps=a.steps, seq=a.seq, seed=a.seed, opts=a.opts, ttl=a.ttl,
-                          max_package_bytes=a.max_package_mb << 20)
+                          max_package_bytes=a.max_package_mb << 20, replay_device=a.replay_device,
+                          upload_chunk_bytes=a.upload_chunk_mb << 20)
     server = ThreadingHTTPServer(("127.0.0.1", a.port), L.make_handler(co))
     print(f"Same-host protected donor: http://127.0.0.1:{a.port}/train-agent (explicit opt-in)", flush=True)
     try:

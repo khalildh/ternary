@@ -25,6 +25,7 @@ type Circuit = {
     inputs: list[int],
     consts: map[int, int],           # value -> constant cell
     ladder: map[int, int],           # x * 64 + k -> the wire 3^k * x
+    shared: map[str, int],           # w_reglu_shared's table: an operation's normalized terms -> its wire
 }
 
 type Layer = { wl: tensor[trit, 2], wg: tensor[trit, 2], idx: tensor[int64, 1] }
@@ -40,7 +41,7 @@ type Net = {
 fn w_new() -> Circuit {
     let c = Circuit {
         kind: [], left: [], gate: [], depth: [], cval: [], inputs: [],
-        consts: map_new(), ladder: map_new(),
+        consts: map_new(), ladder: map_new(), shared: map_new(),
     }
     w_const(c, 1)                    # wire 0: the constant 1, the gate of every plain sum
     return c
@@ -193,6 +194,27 @@ fn _norm_fast(c: Circuit, terms: list[(int, int)], k: int) -> list[(int, int)] {
     for t in terms { push(out, t) }
     push(out, (kw, 1))
     return out
+}
+
+# w_reglu, but an operation identical to one built before through this function (the same normalized left and
+# gate terms) is that operation's wire: identical units are computed once (hash-consing). w_reglu itself always
+# builds a new operation (deliberate copies).
+fn w_reglu_shared(c: Circuit, lt: list[(int, int)], lk: int, gt_: list[(int, int)], gk: int) -> int {
+    let l = _norm_fast(c, lt, lk)
+    let g = _norm_fast(c, gt_, gk)
+    let key = format("{}|{}", sorted_terms(l), sorted_terms(g))
+    let w = map_get_or(c.shared, key, -1)
+    if w >= 0 { return w }
+    let o = _op(c, l, g)
+    map_set(c.shared, key, o)
+    return o
+}
+
+fn sorted_terms(ts: list[(int, int)]) -> list[(int, int)] {
+    let s: list[(int, int)] = []
+    for t in ts { push(s, t) }
+    sort_by(s, _cmp_wire)
+    return s
 }
 
 # sum of coef * wire + k

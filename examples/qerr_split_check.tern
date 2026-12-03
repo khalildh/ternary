@@ -1,0 +1,149 @@
+# Checks that the error quantizers of int_tensor.tern (qerr8, qerr8w, qerr3), which test the stochastic rounding
+# r m < X 2^32 as floor(r / 2^16) m + floor((r mod 2^16) m / 2^16) < X 2^16 (every intermediate below 2^48),
+# return exactly what the earlier form with r m and X 2^32 (up to 2^63) returned: the comparison alone on edge
+# values of r, m, X, then the three functions against copies of their earlier versions on random and edge errors.
+# Prints "mismatches: 0" when everything agrees (tests/test_train_int_tensor.py, interpreted and compiled).
+#
+# uv run python -m tern examples/qerr_split_check.tern [trials]
+
+import int_tensor as I
+
+let P32 = 4294967296
+
+# ---------------------------------------------------------------- the earlier versions (r m < X 2^32)
+
+fn old_qerr8(e: tensor[int32, 2], seed, ctr) -> (tensor[int8, 2], tensor[int64, 1]) {
+    let m = tmax(abs(cast(e, "int64")))
+    let mm = I.col(max(m, 1))
+    let q0 = cast(floordiv(abs(cast(e, "int64")) * 127, mm), "int8")
+    let r = rand32([shape(e)[0], shape(e)[1]], seed, ctr)
+    return (cast(sign(cast(e, "int64")) * where(lt(r * mm, shl(abs(cast(e, "int64")) * 127 - cast(q0, "int64") * mm, 32)),
+                                                cast(q0, "int64") + 1, cast(q0, "int64")), "int8"), m)
+}
+
+fn old_qerr8w(e: tensor[int32, 2], a: tensor[int64, 1], seed, ctr) -> tensor[int8, 2] {
+    let ca = I.col(a)
+    let u = cast(rshr(cast(e, "int64") * ca, max(0, I.ibitlen(tmax(tmax(abs(cast(e, "int64") * ca)))) - 30)), "int32")
+    let m = max(tmax(tmax(abs(cast(u, "int64")))), 1)
+    let q0 = cast(floordiv(abs(cast(u, "int64")) * 127, m), "int8")
+    let r = rand32([shape(e)[0], shape(e)[1]], seed, ctr)
+    return cast(sign(cast(u, "int64")) * where(lt(r * m, shl(abs(cast(u, "int64")) * 127 - cast(q0, "int64") * m, 32)),
+                                              cast(q0, "int64") + 1, cast(q0, "int64")), "int8")
+}
+
+fn old_qerr3(e: tensor[int32, 2], a: tensor[int64, 1], seed, ctr) -> (tensor[trit, 2], tensor[int64, 1], int) {
+    let N = shape(e)[0]
+    let n = shape(e)[1]
+    let r = rand32([N * n + N], seed, ctr)
+    let me = tmax(abs(cast(e, "int64")))
+    let m = I.col(max(me, 1))
+    let tau = cast(sign(cast(e, "int64")) * cast(lt(reshape(r[0..N * n], [N, n]) * m, shl(abs(cast(e, "int64")), 32)), "int64"),
+                   "trit")
+    let p = rshr(me * a, 16)
+    let P = tmax(p)
+    if P == 0 { return (tau, p * 0, 0) }
+    let num = p * 258
+    let s0 = floordiv(num, P)
+    return (tau, where(lt(floordiv(r[N * n..N * n + N], 65536) * P, shl(num - s0 * P, 16)), s0 + 1, s0), P)
+}
+
+# ---------------------------------------------------------------- the comparison alone
+
+fn cmp_old(r, m, x) { return lt(r * m, shl(x, 32)) }
+fn cmp_new(r, m, x) { return lt(floordiv(r, 65536) * m + floordiv((r - floordiv(r, 65536) * 65536) * m, 65536), shl(x, 16)) }
+
+# every (r, m, X) with r from rs, m from ms, X in {0, 1, m - 1, m, m + 1, 2^31 - 1, r m / 2^32 - 1 .. + 1}, 0 <= X < 2^31
+# (the earlier form wraps at X 2^32 >= 2^63; the sites have X < m <= 2^31, or X = |e| <= 2^31 - 1)
+fn check_cmp() {
+    let rs = [0, 1, 2, 65535, 65536, 65537, 2147483647, 2147483648, P32 - 65537, P32 - 65536, P32 - 2, P32 - 1, 123456789, 3000000001]
+    let ms = [1, 2, 3, 127, 65535, 65536, 65537, 1073741824, 2147483646, 2147483647, 2147483648, 987654321]
+    let R = []
+    let M = []
+    let X = []
+    for r in rs {
+        for m in ms {
+            let b = floordiv(r * m, P32)
+            for x in [0, 1, m - 1, m, m + 1, 2147483647, b - 1, b, b + 1] {
+                if x >= 0 && x < 2147483648 {
+                    push(R, r)
+                    push(M, m)
+                    push(X, x)
+                }
+            }
+        }
+    }
+    let tr = tensor(R, "int64")
+    let tm = tensor(M, "int64")
+    let tx = tensor(X, "int64")
+    return tsum(cast(ne(cmp_old(tr, tm, tx), cmp_new(tr, tm, tx)), "int64"))
+}
+
+# random r < 2^32, m in [1, 2^31], X in [0, m) (the remainders of qerr8 / qerr8w): n elements from rand32
+fn check_cmp_random(n, seed) {
+    let r = rand32([n], seed, 0)
+    let m = floordiv(rand32([n], seed, 1), 2) + 1
+    let x = floordiv(rand32([n], seed, 2) * m, 4294967296)
+    return tsum(cast(ne(cmp_old(r, m, x), cmp_new(r, m, x)), "int64"))
+}
+
+# ---------------------------------------------------------------- the quantizers
+
+fn rnd_e(N, n, big) -> tensor[int32, 2] {
+    let v = []
+    for i in 0..N * n {
+        match rand_int(0, 4) {
+            0 => push(v, 0)
+            1 => push(v, rand_int(-3, 3))
+            _ => push(v, rand_int(-big, big))
+        }
+    }
+    return cast(reshape(tensor(v, "int64"), [N, n]), "int32")
+}
+
+fn rnd_a(N) -> tensor[int64, 1] {
+    let v = []
+    for i in 0..N { push(v, rand_int(0, 16777216)) }
+    return tensor(v, "int64")
+}
+
+fn diff_quant(e: tensor[int32, 2], a: tensor[int64, 1], seed, ctr) {
+    let bad = 0
+    let (q, m) = I.qerr8(e, seed, ctr)
+    let (q1, m1) = old_qerr8(e, seed, ctr)
+    if q != q1 | m != m1 { bad = bad + 1 }
+    if I.qerr8w(e, a, seed, ctr) != old_qerr8w(e, a, seed, ctr) { bad = bad + 1 }
+    let (t, s, p) = I.qerr3(e, a, seed, ctr)
+    let (t1, s1, p1) = old_qerr3(e, a, seed, ctr)
+    if t != t1 | s != s1 | p != p1 { bad = bad + 1 }
+    return bad
+}
+
+let trials = match len(args()) > 0 { true => parse_int(args()[0]), _ => 60 }
+rand_seed(12345)
+let bad = check_cmp() + check_cmp_random(200000, 5) + check_cmp_random(200000, 6)
+print("comparison mismatches:", bad)
+let HI = 2147483647
+let bigs = [1, 3, 127, 65535, 16777216, HI]
+for k in 0..trials {
+    let N = rand_int(1, 6)
+    let n = rand_int(1, 40)
+    let big = bigs[k - floordiv(k, len(bigs)) * len(bigs)]
+    bad = bad + diff_quant(rnd_e(N, n, big), rnd_a(N), rand_int(0, 1000000000000), rand_int(0, 1000))
+}
+# edges: all zero, |e| = m everywhere (q0 = 127, rem = 0), single nonzero 1, +-(2^31 - 1), m = 1
+let edges = [
+    [[0, 0, 0], [0, 0, 0]],
+    [[5, -5, 5], [-7, 7, 7]],
+    [[1, 0, 0], [0, -1, 0]],
+    [[HI, -HI, 1], [-HI, 2, HI]],
+    [[HI, HI - 1, -(HI - 2)], [1, -1, 0]],
+    [[1, -1, 1], [-1, 1, 1]],
+]
+for E in edges {
+    let e = cast(tensor(E, "int64"), "int32")
+    for c in 0..20 {
+        bad = bad + diff_quant(e, tensor([65536, 16777215], "int64"), 7 + c * 1000003, c)
+        bad = bad + diff_quant(e, tensor([0, 0], "int64"), 99, c)
+    }
+}
+print("mismatches:", bad)

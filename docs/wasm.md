@@ -39,16 +39,40 @@ uv run python -m crowd.server ...                       # serves /train (the bro
 
 ### The 32-bit build: Safari and iPhones
 
-Safari has no 64-bit WebAssembly memory, and every iPhone browser (Chrome and Firefox included) is Safari's engine.
-So there is a second build: `build(..., bits=32)`, `python -m tern.wasm prog.tern --wasm32`.
-- **The same code, lowered.** It is Emscripten's `MEMORY64=2`: clang compiles the same wasm64 code, with C's
-  pointers and every struct layout 64-bit, and Binaryen lowers the result to 32-bit memory. So nothing in the
-  runtime, the translator or the offsets the compiled code uses changes.
-  - The cost is the 4 GB address space. The build caps memory at `MAX_MB32` (1 GB), because iPhones limit a page's
-    memory.
-- **No GPU.** It doesn't link JSPI, which Safari doesn't have, as far as I know. Without JSPI, WebAssembly can't
-  wait for WebGPU. With `TERN_WASM_NO_JSPI`, the matmuls stay on the CPU, and a `gpu kernel` launch fails with
-  "no GPU in the 32-bit WebAssembly build".
+For browsers that reject Memory64, use `build(..., bits=32)` or
+`python -m tern.wasm prog.tern --wasm32`. Detect browser capabilities rather than
+assuming them from a phone model or browser name.
+- **The same code, lowered.** Emscripten's `MEMORY64=2` compiles C with 64-bit
+  pointers and struct layouts, then lowers memory addressing to 32 bits. Compiled
+  Tern's offsets stay unchanged. Emscripten 6.0.13 still supports this mode but
+  warns that it is deprecated; replacing it requires preserving those layouts.
+- **Memory and GPU suspension are independent.** The legacy 32-bit default stays
+  CPU-only, capped at 1 GiB. Set `TERN_WASM_ASYNC=asyncify` to enable the existing
+  WebGPU runtime without native JSPI. Set `TERN_WASM_ASYNC=jspi` when the browser
+  supports JSPI, or `none` to disable GPU suspension explicitly.
+- **Asyncify must be optimized at link time.** The builder uses `-O2` for the
+  generated unwind/rewind code. Optimized C objects alone were insufficient:
+  the full trainer exhausted V8's compiler arena even on a missing-file error
+  path. The post-JS wrapper waits for every suspension before `callMain` resolves.
+- **Optional smaller generated functions.** `TERN_WASM_SPLIT_BYTES=32768` splits
+  large translated functions at labels before compiling C. This targets browser
+  JIT compilation overhead; it does not change model tensors or their arithmetic.
+  Local chunk transitions carry ARM condition flags explicitly, while original
+  function IDs and resume IDs remain unchanged. Resume tables avoid rebuilding a
+  large sparse switch in the wrapper. The setting is a C-source byte target, not
+  a hard cap on final machine code: one indivisible label block can exceed it.
+  It defaults to 0 (disabled); enabled values range from 1024 to 1048576.
+- **Memory is still limited.** `TERN_WASM_MAX_MB` sets the 32-bit linear-memory
+  ceiling (64–4096 MiB, default 1024). `TERN_WASM_HEAP_MB` reserves the Tern heap
+  within that ceiling. Neither setting guarantees that a phone can supply that
+  much RAM; model state, GPU buffers and browser storage staging must also fit.
+- **Addresses above 2 GiB need unsigned JS indices.** Emscripten 6.0.13 omits
+  `MEMORY64=2` from its `CAN_ADDRESS_2GB` calculation. For a 32-bit limit above
+  2048 MiB, `wasm_unsigned.py` runs the installed Emscripten `unsignPointers`
+  AST pass before growable-heap instrumentation. `wasm_unsigned_atomics.cjs`
+  also fixes heap indices passed to `Atomics`, which that pass omits. Signed
+  tensor values are unchanged. This fixes Asyncify metadata and pthread waits
+  at high addresses without modifying the installed toolchain.
 - **SIMD only where Binaryen can lower it.** Binaryen 125 (Emscripten 4.0.23, as here) can't lower wasm64's SIMD
   loads (`load_splat`, `load_zero`, `load_lane`, `store_lane`), which SIMDe's kernels use, though Binaryen's current
   source can.
@@ -59,6 +83,11 @@ So there is a second build: `build(..., bits=32)`, `python -m tern.wasm prog.ter
   positions and the crowd job against native on both builds, and checks the 32-bit build's memory is 32-bit.
 - **The coordinator builds both.** `/train` picks `/web/` (64-bit, WebGPU) where the browser has 64-bit memory and
   JSPI, else `/web32/`. `/train?wasm32=1` forces the 32-bit build, to try what iPhones get on any browser.
+  This is the small crowd-tool page, **not** the full M5c `/train-agent` campaign.
+  The latter still serves its existing pinned Memory64 build.
+
+The full M5c memory32/Asyncify qualification, memory reductions, reproduction
+commands and remaining phone limitations are in [m5c_webgpu_mobile.md](m5c_webgpu_mobile.md).
 
 ### Threads: the runtime's kernels, not the tern code
 
@@ -235,8 +264,10 @@ once, and each job calls `main` again. Headless Chromium, as the only worker, tr
   instead of collecting. The heap is 512 MB.
 - **Speed.** About 1.6× native for the training job, on the same cores (above). The 32-bit build without SIMD is
   about 1.5× slower again.
-- **Safari / iPhones:** the 32-bit build, CPU only (above). Untested on a real iPhone. iOS also enables threads only
-  on an HTTPS page, so a LAN `http://` address won't work.
+- **Safari / iPhones:** memory32 with optional Asyncify WebGPU (above); actual GPU
+  features and memory limits still need device qualification. Full M5c is untested
+  on a real iPhone. Use a cross-origin-isolated HTTPS page; a LAN `http://` address
+  is insufficient.
 - **Tested** on the programs of `tests/test_wasm.py` and the crowd-training tool, not yet on the whole differential
   suite of the compilers.
 

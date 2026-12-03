@@ -77,6 +77,8 @@ def test_checker_hints(src, message, hint):
     ("let x = unknown\nif x { print(1) }", "condition is unknown", "match"),
     ("let l = [1]\nprint(l[1])", "index 1 out of range", "short-circuit"),
     ("print(1 / 0)", "division by zero", "divisor"),
+    ("print(floordiv(7, 0))", "division by zero", "divisor"),
+    ("print(floordiv(1.5, 2))", "floordiv() needs two ints or an integer tensor", "floor(x / y)"),
     ("print(logic(1))", "logic() needs a trit", "sign(n)"),
     ("print(1 + 1.5)", "'+' between int and float", "float(n)"),
     ("let i = 0\nfor i { }", "expected end of statement", "lo..hi"),

@@ -15,6 +15,20 @@
 (function (g) {
   "use strict";
   const enc = new TextEncoder(), dec = new TextDecoder();
+  function storedBytes() {
+    if (!g.AgentBytes && typeof module !== 'undefined' && module.exports) g.AgentBytes=require('./byte_sources.js');
+    if (!g.AgentBytes && typeof importScripts === 'function') importScripts('/static/byte_sources.js');
+    if (!g.AgentBytes) throw Error('storage byte source support unavailable');
+    return g.AgentBytes;
+  }
+  function transport() {
+    storedBytes();
+    if (!g.AgentTransport && typeof module !== 'undefined' && module.exports) g.AgentTransport=require('./storage_transport.js');
+    if (!g.AgentTransport && typeof importScripts === 'function') importScripts('/static/storage_transport.js');
+    if (!g.AgentTransport) throw Error('storage transport unavailable');
+    return g.AgentTransport;
+  }
+  const byteSize = b => b instanceof Uint8Array ? b.length : storedBytes().size(b);
 
   function field(text, key) {
     for (const line of text.split("\n")) {
@@ -196,6 +210,7 @@
   }
 
   async function sha256hex(u8) {
+    if (!(u8 instanceof Uint8Array)) return storedBytes().sha256(u8);
     const d = await crypto.subtle.digest("SHA-256", u8);
     return [...new Uint8Array(d)].map(b => b.toString(16).padStart(2, "0")).join("");
   }
@@ -206,7 +221,7 @@
   }
   async function manifest(files) {
     const h = {};
-    for (const [n, b] of files) h[n] = [b.length, await sha256hex(b)];
+    for (const [n, b] of files) h[n] = [byteSize(b), await sha256hex(b)];
     return manifestText(h);
   }
   const manifestSha = async files => sha256hex(enc.encode(await manifest(files)));
@@ -234,6 +249,7 @@
 
   // The worker loop. root: the coordinator's URL ("" in a page); dirs: {base, state, data, run} on io's file system.
   async function run(root, name, io, dirs, opts = {}) {
+    if (io.storage && typeof io.writeChunks !== 'function') throw Error('storage worker requires streaming writes');
     const dv = io.device || {device: "unknown", adapter: ""};
     const who = "worker=" + encodeURIComponent(name);
     const devq = `&device=${encodeURIComponent(dv.device)}&adapter=${encodeURIComponent((dv.adapter || "").slice(0, 120))}` +
@@ -260,27 +276,89 @@
     };
     const fetchState = async (round, from, want, url) => {
       const r = await fetchOk(url);
-      down += Number(r.headers.get("Content-Length") || 0);
-      const next = new Map(), h = {};
+      // Observe the existing stream without buffering a second checkpoint.
+      // HTTP content decoding can make Content-Length differ from body bytes.
+      const length = Number(r.headers.get("Content-Length"));
+      const coding = (r.headers.get("Content-Encoding") || "identity").toLowerCase();
+      const total = coding === "identity" && Number.isSafeInteger(length) && length > 0 ? length : null;
+      const started = Date.now();
+      let received = 0, lastProgress = -Infinity;
+      const progress = force => {
+        const now = Date.now();
+        if (!force && now - lastProgress < 1000) return;
+        lastProgress = now;
+        const elapsedMs = Math.max(0, now - started);
+        const knownTotal = total && received <= total ? total : null;
+        const percent = knownTotal ? received / knownTotal * 100 : null;
+        // Average transfer rate avoids a jumpy estimate from individual chunks.
+        // Wait for a short sample before estimating; this covers download only.
+        const remainingSeconds = knownTotal && received === knownTotal ? 0 :
+          knownTotal && received > 0 && elapsedMs >= 2000 ?
+            Math.ceil((knownTotal - received) * elapsedMs / received / 1000) : null;
+        const duration = seconds => seconds < 60 ? `${seconds}s` :
+          seconds < 3600 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` :
+            `${Math.floor(seconds / 3600)}h ${Math.ceil(seconds % 3600 / 60)}m`;
+        const amount = (received / 1048576).toFixed(1) +
+          (knownTotal ? ` / ${(knownTotal / 1048576).toFixed(1)} MiB (${percent.toFixed(1)}%)` : " MiB received");
+        const eta = remainingSeconds === 0 ? "download complete" : remainingSeconds !== null ?
+          `about ${duration(remainingSeconds)} left to download` :
+          knownTotal ? "estimating time left…" : "time left unavailable (total size unknown)";
+        io.say("status", {text: `round ${round}: downloading state: ${amount} — ${eta} (${Math.round(elapsedMs / 1000)}s elapsed)`,
+          download: {receivedBytes: received, totalBytes: knownTotal, elapsedMs, percent, remainingSeconds}});
+      };
+      progress(true);
+      const body = r.body.pipeThrough(new TransformStream({
+        transform(chunk, controller) { received += chunk.byteLength; down += chunk.byteLength; progress(false); controller.enqueue(chunk); },
+        flush() { progress(true); },
+      }));
+      let next = new Map();const h = {};
       await io.mkdir(dirs.state);
-      for await (const e of streamEntries(r.body)) {
-        const ob = from !== null ? state.get(e.name) : undefined;
-        const nb = applyEntry(e, ob);
-        if (nb !== ob) await io.writeFile(`${dirs.state}/${e.name}`, nb);
-        next.set(e.name, nb);
-        h[e.name] = [nb.length, await sha256hex(nb)];
+      if (io.storage) {
+        next = await transport().importState(body, from !== null ? state : null,
+          (n,chunks)=>io.writeChunks(`${dirs.state}/${n}`,chunks),io.storageLimits);
+        let checked = 0, lastChecked = -Infinity;
+        io.say("status", {text: `round ${round}: checking downloaded checkpoint: 0 / ${next.size} files`});
+        for (const [n,b] of next) {
+          h[n]=[byteSize(b),await sha256hex(b)];checked++;
+          if (checked === next.size || Date.now() - lastChecked >= 1000) {
+            lastChecked = Date.now();
+            io.say("status", {text: `round ${round}: checking downloaded checkpoint: ${checked} / ${next.size} files`});
+          }
+        }
+      } else {
+        for await (const e of streamEntries(body)) {
+          const ob = from !== null ? state.get(e.name) : undefined;
+          const nb = applyEntry(e, ob);
+          if (nb !== ob) await io.writeFile(`${dirs.state}/${e.name}`, nb);
+          next.set(e.name, nb);
+          h[e.name] = [nb.length, await sha256hex(nb)];
+        }
       }
       if (from !== null)
         for (const n of state.keys()) if (!next.has(n)) await io.rmrf(`${dirs.state}/${n}`);
       if (await sha256hex(enc.encode(manifestText(h))) !== want) throw new Error(`round ${round}: the state fails its SHA-256`);
       return next;
     };
+    let waitStarted = null, lastWaitStatus = -Infinity;
     while (!opts.stopped || !opts.stopped()) {
+      if (waitStarted === null) io.say('status', {text:'Requesting a training job from the server…'});
       const job = await (await fetchOk(`${root}/api/llm/job?${who}${devq}`)).text();
       if (field(job, "done")) { io.say("done", {text: field(job, "reason")}); return jobs; }
       const wait = field(job, "wait");
-      if (wait) { await sleep(Number(wait)); continue; }
+      if (wait) {
+        const now = Date.now();
+        if (waitStarted === null) waitStarted = now;
+        if (now - lastWaitStatus >= 10000) {
+          io.say('status', {text:`Waiting for an available training round. The server has not assigned work to this device yet (${Math.floor((now - waitStarted) / 1000)}s waiting; checking every ${Number(wait) / 1000}s).`,
+            waitingForJob:true, elapsedMs:now - waitStarted});
+          lastWaitStatus = now;
+        }
+        await sleep(Number(wait)); continue;
+      }
+      waitStarted = null; lastWaitStatus = -Infinity;
+      io.say('status', {text:'Training job assigned; checking its instructions…'});
       const id = field(job, "job"), round = field(job, "state"), mode = field(job, "mode");
+      if (io.storage && mode !== 'full') throw Error('storage donor currently requires full-weight jobs');
       if (opts.requireProtectedAgent === true && !field(job, "agent_contract"))
         throw new Error("protected job contract is required before state, data or trainer use");
       let agent = null, agentManifest = null;
@@ -298,7 +376,8 @@
       }
       // Protected browser setup is deferred until the required contract is
       // present/pinned, before any model state or data is downloaded.
-      if (io.prepare) await io.prepare();
+      if (io.setJob) io.setJob({id, ticket:field(job,'upload_ticket'), progressUrl:field(job,'progress_url')});
+      if (io.prepare) await io.prepare(agentManifest);
       if (mode === "lora" && !base) {
         io.say("status", {text: "downloading the base checkpoint (once)"});
         const b = await gunzip(await bytes(`${root}/llm/base`));
@@ -328,6 +407,7 @@
           }
         }
         state = next, stateRound = round, stateSha = want;
+        if (io.collect) await io.collect();
         io.say("status", {text: `round ${round}: the state, ${((down - d0) / 1e6).toFixed(1)} MB in ${((Date.now() - t0) / 1000).toFixed(1)} s`});
       }
       const data = await bytes(`${root}${field(job, "data")}`);
@@ -336,45 +416,55 @@
       const jobData = unbundle(data);
       await writeDir(dirs.data, jobData);
       if (agent) {
-        for (const n of Object.keys(agentManifest.files)) if (!state.has(n)) {
+        for (const n of g.AgentPackage.trainingFiles(agentManifest)) if (!state.has(n)) {
           const b = await bytes(root + field(job, "agent_assets") + n.split("/").map(encodeURIComponent).join("/"));
           down += b.length;
           await writeDir(dirs.state, new Map([[n, b]]));
-          state.set(n, b);
+          state.set(n, io.storage ? await look(`${dirs.state}/${n}`) : b);
         }
         await g.AgentPackage.validateJob(agent, agentManifest, state, jobData, {
           optedIn: opts.optedIn, expectedJobSha256: field(job, "agent_contract_sha"),
           currentPackageId: field(job, "agent_package_id"),
         });
-        io.say("status", {text: `job ${id}: protected package, curriculum and mutable allowlist verified`});
+        const checked = agentManifest.format === "tern-agent-session2-package-v1" ?
+          "protected training files, runtime declarations, curriculum and mutable allowlist verified" :
+          "protected package, curriculum and mutable allowlist verified";
+        io.say("status", {text: `job ${id}: ${checked}`});
       }
       await io.rmrf(dirs.run);
       const args = agent ? g.AgentPackage.trainingArgs(agent, dirs) :
         field(job, "args").split(" ").map(x => x.replace("{run}", dirs.run).replace("{state}", dirs.state)
         .replace("{data}", dirs.data).replace("{base}", dirs.base));
       io.say("job", {id, round, job_sha256: agent ? agent.job_sha256 : null,
+        steps: Number(field(job, "steps")),
         package_id: agent ? agent.package_id : null, text: `job ${id}: training ${field(job, "steps")} steps`});
       const t0 = Date.now();
-      const r = await io.train(args, agent ? {job_sha256: agent.job_sha256, package_id: agent.package_id} : undefined);
+      const r = await io.train(args, agent ? {job_sha256: agent.job_sha256, package_id: agent.package_id,
+        steps:agent.steps, allowed_files:agent.allowed_files} : undefined);
       const ms = Date.now() - t0;
       // (a host that moved the state's bytes to the trainer and back, llm_worker.js: the bytes as they came back; a
       // file that didn't come back means downloading the state again next round)
       try {
-        for (const n of [...state.keys()]) if (state.get(n).buffer.detached) state.set(n, await look(`${dirs.state}/${n}`));
+        for (const n of [...state.keys()]) if (state.get(n) instanceof Uint8Array && state.get(n).buffer.detached)
+          state.set(n, await look(`${dirs.state}/${n}`));
       } catch (e) {
         state = new Map(), stateRound = null;
       }
       if (r.code) throw new Error(`the trainer exited with ${r.code}: ${r.lines.slice(-5).join(" | ")}`);
+      io.say('status', {text:'Checking the trained checkpoint and preparing the upload…'});
       // the result: its manifest (every file's hash), then the files the job asks for, as a delta from the round's
       const out = `${dirs.run}/step_${String(field(job, "steps")).padStart(5, "0")}`;
       const skip = field(job, "skip").split(" ").filter(Boolean);
       const produced = (await io.listDir(out)).sort();
       const names = agent ? agent.allowed_files : produced, h = {};
-      if (agent && names.some(n => !produced.includes(n))) throw new Error("trainer omitted allowed optimizer/learned state");
-      for (const n of names) { const b = await look(`${out}/${n}`); h[n] = [b.length, await sha256hex(b)]; }
+      if (agent && names.some(n => !produced.includes(n))) {
+        const missing = names.filter(n => !produced.includes(n));
+        throw new Error(`trainer omitted ${missing.length} allowed optimizer/learned state files (${missing.slice(0,5).join(', ')}); ${r.lines.slice(-8).join(' | ')}`);
+      }
+      for (const n of names) { const b = await look(`${out}/${n}`); h[n] = [byteSize(b), await sha256hex(b)]; }
       let provenance = null;
       if (agent) {
-        await g.AgentPackage.checkPackage(agentManifest, state, agent.package_id);
+        await g.AgentPackage.checkPackage(agentManifest, state, agent.package_id, {forTraining:true});
         const update = new Map();
         for (const n of names) update.set(n, await look(`${out}/${n}`));
         const receipt = await g.AgentPackage.validateUpdate(agent, state, update);
@@ -382,26 +472,70 @@
           worker_id: name, opted_in: true, evidence_class: "fixture", update_sha256: receipt.updateSha256, device_claim: dv};
       }
       const man = enc.encode(manifestText(h));
-      const gz = gzipWriter();
-      await gz.write(enc.encode(`MANIFEST ${man.length} manifest\n`));
-      await gz.write(man);
-      if (provenance) {
-        const pb = enc.encode(g.AgentPackage.canonical(provenance));
-        await gz.write(enc.encode(`PROVENANCE ${pb.length} agent-provenance\n`));
-        await gz.write(pb);
+      async function* uploadChunks() {
+        yield enc.encode(`MANIFEST ${man.length} manifest\n`);yield man;
+        if (provenance) {
+          const pb=enc.encode(g.AgentPackage.canonical(provenance));
+          yield enc.encode(`PROVENANCE ${pb.length} agent-provenance\n`);yield pb;
+        }
+        for (const n of names) {
+          if (skip.some(s=>n.endsWith(s))) continue;
+          if (io.storage) yield* transport().delta(n,await look(`${out}/${n}`),state.get(n),h[n][1]);
+          else {
+            const [hd,b]=deltaEntry(n,await look(`${out}/${n}`),state.get(n));
+            yield hd;if(b)yield b;
+          }
+        }
       }
-      for (const n of names) {
-        if (skip.some(s => n.endsWith(s))) continue;
-        const [hd, b] = deltaEntry(n, await look(`${out}/${n}`), state.get(n));
-        await gz.write(hd);
-        if (b) await gz.write(b);
+      let body;
+      if (io.storage) {
+        body=await io.writeChunks(`${dirs.run}/donation.gz`,
+          transport().chunksOf(transport().readable(uploadChunks()).pipeThrough(new CompressionStream('gzip'))));
+      } else {
+        const gz=gzipWriter();for await(const chunk of uploadChunks())await gz.write(chunk);body=await gz.finish();
       }
-      const body = await gz.finish();
       const tps = r.lines.map(l => /\| (\d+) tok\/s/.exec(l)).filter(Boolean).map(m => Number(m[1])).pop() || 0;
-      const reply = await (await fetchOk(`${root}/api/llm/result?${who}&job=${encodeURIComponent(id)}&ms=${ms}&tok_s=${tps}`,
-        {method: "POST", body, headers: {"Content-Type": "application/octet-stream"}})).text();
+      let reply;
+      if (agent && agent.upload_chunk_bytes) {
+        const ticket = field(job, "upload_ticket");
+        if (!ticket) throw new Error("chunked job omitted its upload ticket");
+        const query = `${who}&job=${encodeURIComponent(id)}&ticket=${encodeURIComponent(ticket)}`;
+        for (let offset = 0; offset < body.size; offset += agent.upload_chunk_bytes) {
+          if (opts.stopped && opts.stopped()) throw new Error("upload stopped");
+          const part = body.slice(offset, offset + agent.upload_chunk_bytes);
+          const hash = await sha256hex(new Uint8Array(await part.arrayBuffer()));
+          const url = `${root}/api/llm/agent/chunk?${query}&offset=${offset}&total=${body.size}&sha256=${hash}`;
+          let answer;
+          for (let attempt = 0; ; attempt++) {
+            try {
+              answer = await (await fetchOk(url, {method:"POST", body:part})).text();
+              break;
+            } catch (error) {
+              if (attempt >= 2 || opts.stopped && opts.stopped()) throw error;
+              await sleep(500 * (attempt + 1));
+            }
+          }
+          if (!answer.startsWith("stored ")) throw new Error(answer.trim());
+          io.say("status", {text:`job ${id}: uploaded ${Math.min(offset + part.size, body.size)} / ${body.size} bytes`});
+        }
+        const hash = await sha256hex(body);
+        for (let attempt = 0; ; attempt++) {
+          try {
+            reply = await (await fetchOk(`${root}/api/llm/agent/finish?${query}&sha256=${hash}`,
+              {method:"POST", body:"finish"})).text();
+            break;
+          } catch (error) {
+            if (attempt >= 2) throw error;
+            await sleep(500 * (attempt + 1));
+          }
+        }
+      } else {
+        reply = await (await fetchOk(`${root}/api/llm/result?${who}&job=${encodeURIComponent(id)}&ms=${ms}&tok_s=${tps}`,
+          {method: "POST", body, headers: {"Content-Type": "application/octet-stream"}})).text();
+      }
       jobs++;
       await io.rmrf(dirs.run);
+      if (io.collect) await io.collect();
       const val = r.lines.filter(l => l.startsWith("val ")).pop() || "";
       io.say("result", {id, round, ms, upload: body.size, reply: reply.trim(), val, tok_s: tps, down,
         job_sha256: agent ? agent.job_sha256 : null, update_sha256: provenance ? provenance.update_sha256 : null});

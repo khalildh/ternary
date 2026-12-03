@@ -1,0 +1,184 @@
+{
+  "scope": "Full M5c 18-step browser training and exact native replay; physical iPhone completion remains unverified",
+  "previous_failure": {
+    "step": 6,
+    "requested_kib": 85312,
+    "free_kib": 144608,
+    "largest_free_kib": 62352,
+    "heap_mib": 768
+  },
+  "gradient_blocks": {
+    "rows": 256,
+    "max_m5c_bytes": 786432,
+    "global_clipping_preserved": true,
+    "global_optimizer_preserved": true
+  },
+  "browser": {
+    "steps": 18,
+    "sequence_tokens": 128,
+    "training_tokens": 2304,
+    "gpu_matmuls": 9720,
+    "trainer_ms": 293644,
+    "training_seconds": 284.033275,
+    "compressed_upload_bytes": 144439526,
+    "wasm_memory_bytes": 944570368,
+    "update_sha256": "fc5f1dd3f262f8f4d2c629774a1540193f001ef8b4b7b410a09bed2c36f0f6eb"
+  },
+  "native_replay": {
+    "verified": true,
+    "files": 435,
+    "sha256": "fc5f1dd3f262f8f4d2c629774a1540193f001ef8b4b7b410a09bed2c36f0f6eb"
+  },
+  "campaign_gate": {
+    "approved": true,
+    "scope": "frozen heldout policy loss; not a generated tool-use benchmark",
+    "macro_gain_passed": true,
+    "regressed_families": [],
+    "scores": {
+      "base": {
+        "actor.delegate.depth1": {
+          "loss_sum_q16": 206431160,
+          "tokens": 634
+        },
+        "actor.delegate.depth2": {
+          "loss_sum_q16": 304759308,
+          "tokens": 1107
+        },
+        "big_text_filesystem": {
+          "loss_sum_q16": 27702059,
+          "tokens": 144
+        },
+        "dictionary_varied": {
+          "loss_sum_q16": 30700558,
+          "tokens": 164
+        },
+        "filesystem_varied": {
+          "loss_sum_q16": 26166453,
+          "tokens": 151
+        },
+        "json_varied": {
+          "loss_sum_q16": 26305776,
+          "tokens": 161
+        },
+        "language.replay": {
+          "loss_sum_q16": 963117729,
+          "tokens": 3892
+        },
+        "list_chain": {
+          "loss_sum_q16": 30693261,
+          "tokens": 225
+        },
+        "numeric_varied": {
+          "loss_sum_q16": 33187600,
+          "tokens": 186
+        },
+        "sha_retention": {
+          "loss_sum_q16": 229735704,
+          "tokens": 695
+        },
+        "spelling_varied": {
+          "loss_sum_q16": 23747109,
+          "tokens": 146
+        }
+      },
+      "candidate": {
+        "actor.delegate.depth1": {
+          "loss_sum_q16": 191409905,
+          "tokens": 634
+        },
+        "actor.delegate.depth2": {
+          "loss_sum_q16": 290909966,
+          "tokens": 1107
+        },
+        "big_text_filesystem": {
+          "loss_sum_q16": 25091888,
+          "tokens": 144
+        },
+        "dictionary_varied": {
+          "loss_sum_q16": 26940703,
+          "tokens": 164
+        },
+        "filesystem_varied": {
+          "loss_sum_q16": 23076965,
+          "tokens": 151
+        },
+        "json_varied": {
+          "loss_sum_q16": 24411094,
+          "tokens": 161
+        },
+        "language.replay": {
+          "loss_sum_q16": 962321670,
+          "tokens": 3892
+        },
+        "list_chain": {
+          "loss_sum_q16": 27372975,
+          "tokens": 225
+        },
+        "numeric_varied": {
+          "loss_sum_q16": 30588449,
+          "tokens": 186
+        },
+        "sha_retention": {
+          "loss_sum_q16": 229263670,
+          "tokens": 695
+        },
+        "spelling_varied": {
+          "loss_sum_q16": 22729209,
+          "tokens": 146
+        }
+      }
+    }
+  },
+  "phone": {
+    "last_known_phase": "saving E.m.npy",
+    "gpu_matmuls": 1852,
+    "validation_loss": 2.0461861746651784,
+    "completed": false,
+    "matching_os_crash_report": false
+  },
+  "tests": {
+    "pytest_passed": 16,
+    "coverage": [
+      "dense versus blocked indexed optimizer in interpreter and native code, six fractional settings, extreme gradients and zero gradients",
+      "eight complete native save/resume comparisons across two vocabulary sizes, paged/contiguous and scale updates on/off",
+      "five compact-gradient/backward compatibility cases",
+      "real browser asynchronous success, exit(7), return(9)",
+      "mobile reload and save-stage retention regression",
+      "bounded deferred-copy assembly, short writes, metadata relocation, scratch truncation, invalid ranges, and handle cleanup",
+      "native one-shot deferred checkpoint assembly versus direct save"
+    ],
+    "full_premerge_check": "skipped at user request"
+  },
+  "final_build": {
+    "js": "8c41b1fa135322668694e7fbdb4b8ada702433a79daa50e17f3bfa1f2dbe6f2e",
+    "wasm": "8dde902f509bf22aaea2dd078bfc45970ff930099a41f30ba2a84917aaa97a82"
+  },
+  "campaign_build_js_sha256": "fea14ddb939579a1360236c945a55f1dc21fe2e4e82acc0c1e2253a90b2fb536",
+  "build_note": "The 18-step private campaign used blocked gradients before deferred checkpoint copies. The final build adds deferred byte-copy assembly; separately qualified against all 435 native files in full-model browser runs.",
+  "private_promotion": true,
+  "final_state_package": "6db9ef887a4c93c70069a1742209a61f0bc2b56e9866ef35bd08f909e51132b4",
+  "campaign_build_wasm_sha256": "1ef680640e771f07428e618b7c01a0145a95e52caf75bf0ba11a394bea3cebfb",
+  "webkit": {
+    "engine": "Playwright WebKit 27.2 v2388 on macOS, not physical iPhone",
+    "reference_files": 435,
+    "same_files": 435,
+    "gpu_matmuls": 1852,
+    "trainer_seconds": 31.21916,
+    "assembly_seconds": 1.066,
+    "peak_process_mib_before": 1857.4875564575195,
+    "peak_process_mib_after": 1476.830825805664,
+    "save_phase_peak_mib_before": 1857.4875564575195,
+    "save_phase_peak_mib_after": 1365.1904983520508,
+    "measurement": "proc_pid_rusage physical footprint sampled every 250ms; one full before/after run, not an iOS memory measurement"
+  },
+  "rejected_experiments": [
+    "Bounded sync input handles did not lower WebKit peak memory.",
+    "Yielding during writes did not lower WebKit peak memory."
+  ],
+  "chrome": {
+    "reference_files": 435,
+    "same_files": 435,
+    "gpu_matmuls": 1852,
+    "trainer_seconds": 29.358764999866487
+  }
+}

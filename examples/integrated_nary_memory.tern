@@ -1,0 +1,273 @@
+# Integrated sparse-cell and learned-factor N-ary memory.
+# Run: TERN_COMPILER=python uv run python -m tern.compiler examples/integrated_nary_memory.tern --run
+# All training, storage, decoding, and evaluation below are Tern code.
+
+fn modpos(a: int, b: int) -> int { let r = a % b; if r < 0 { return r + b }; return r }
+fn divpos(a: int, b: int) -> int { return (a - modpos(a, b)) / b }
+fn pow2(n: int) -> int { let v = 1; for _ in 0..n { v = v * 2 }; return v }
+fn bit(x: int, i: int) -> int { return modpos(divpos(x, pow2(i)), 2) }
+fn parity(x: int, mask: int, n: int) -> int {
+    let p = 0
+    for i in 0..n { if bit(mask, i) == 1 { p = modpos(p + bit(x, i), 2) } }
+    return p
+}
+fn valid(task: str, x: int, n: int, table: list[int]) -> logic {
+    if task == "parity5" || task == "parity8" { return parity(x, pow2(n) - 1, n) == 0 }
+    if task == "double8" {
+        return parity(x, 15, n) == 0 && parity(x, 240, n) == 0
+    }
+    if task == "copy8" { return bit(x, 0) == bit(x, 7) }
+    if task == "random8" { return bit(x, 7) == table[modpos(x, 128)] }
+    assert(false, "unknown task")
+    return false
+}
+fn learn_factors(training: list[int], n: int) -> list[int] {
+    let pivots: list[int] = []
+    for _ in 0..n { push(pivots, 0) }
+    let anchor = training[0]
+    for x in training {
+        let residual = bit_xor(x, anchor)
+        for reverse in 0..n {
+            let i = n - 1 - reverse
+            if bit(residual, i) == 1 {
+                if pivots[i] == 0 { pivots[i] = residual; break }
+                residual = bit_xor(residual, pivots[i])
+            }
+        }
+    }
+    let factors: list[int] = []
+    for free in 0..n {
+        if pivots[free] == 0 {
+            let mask = pow2(free)
+            for i in 0..n {
+                if pivots[i] != 0 && parity(pivots[i], mask, n) == 1 {
+                    mask = mask + pow2(i)
+                }
+            }
+            let sign = parity(anchor, mask, n)
+            for x in training { assert(parity(x, mask, n) == sign, "bad learned factor") }
+            push(factors, mask + 65536 * sign)
+        }
+    }
+    return factors
+}
+fn factor_accepts(x: int, n: int, factors: list[int]) -> logic {
+    if len(factors) == 0 { return false } # No learned rule means abstain.
+    for code in factors {
+        if parity(x, modpos(code, 65536), n) != divpos(code, 65536) { return false }
+    }
+    return true
+}
+
+# Every binary role value has a width-8, sparsity-2 signed code. Bit 0 uses
+# coordinates (0,1), bit 1 (1,2); a role-dependent rotation preserves overlap.
+# The shared coordinate creates interference while the differing signs retain
+# information. Each write chooses one of the two active coordinates per role.
+fn coordinate(role: int, value: int, branch: int) -> int {
+    let offset = modpos(3 * role, 8)
+    if value == 0 { return modpos(offset + branch, 8) }
+    return modpos(offset + branch + 1, 8)
+}
+fn code_sign(value: int, branch: int) -> int {
+    if value == 1 && branch == 1 { return -1 }
+    return 1
+}
+fn cell_address(x: int, branches: int, n: int) -> int {
+    let key = 0
+    let stride = 1
+    for i in 0..n {
+        key = key + stride * coordinate(i, bit(x, i), bit(branches, i))
+        stride = stride * 8
+    }
+    return key
+}
+fn cell_sign(x: int, branches: int, n: int) -> int {
+    let sign = 1
+    for i in 0..n { sign = sign * code_sign(bit(x, i), bit(branches, i)) }
+    return sign
+}
+fn write_cells(training: list[int], n: int, writes: int, seed: int) -> map[int, int] {
+    let cells: map[int, int] = map_new()
+    rand_seed(seed)
+    for x in training {
+        for _ in 0..writes {
+            let branches = rand_int(0, pow2(n) - 1)
+            let key = cell_address(x, branches, n)
+            map_set(cells, key, map_get_or(cells, key, 0) + cell_sign(x, branches, n))
+        }
+    }
+    return cells
+}
+fn drop_cells(cells: map[int, int], seed: int, loss_percent: int) -> map[int, int] {
+    let kept: map[int, int] = map_new()
+    rand_seed(seed)
+    for (key, value) in map_items(cells) {
+        if rand_int(0, 99) >= loss_percent { map_set(kept, key, value) }
+    }
+    return kept
+}
+fn tensor_score(x: int, n: int, cells: map[int, int]) -> int {
+    let score = 0
+    for branches in 0..pow2(n) {
+        let key = cell_address(x, branches, n)
+        score = score + cell_sign(x, branches, n) * map_get_or(cells, key, 0)
+    }
+    return score
+}
+fn training_threshold(training: list[int], n: int, cells: map[int, int]) -> int {
+    let minimum = tensor_score(training[0], n, cells)
+    for x in training {
+        let score = tensor_score(x, n, cells)
+        if score < minimum { minimum = score }
+    }
+    return minimum
+}
+
+fn cue_of(target: int, n: int, missing: int, errors: int, seed: int) -> list[int] {
+    let positions: list[int] = []
+    for i in 0..n { push(positions, i) }
+    rand_seed(seed)
+    shuffle(positions)
+    let cue: list[int] = []
+    for i in 0..n { push(cue, bit(target, i)) }
+    for j in 0..missing { cue[positions[j]] = -1 }
+    if errors == 1 {
+        let i = positions[missing]
+        cue[i] = 1 - cue[i]
+    }
+    return cue
+}
+fn cue_distance(x: int, cue: list[int], n: int) -> int {
+    let errors = 0
+    for i in 0..n {
+        if cue[i] >= 0 && bit(x, i) != cue[i] { errors = errors + 1 }
+    }
+    return errors
+}
+fn counts(tp: int, fp: int, missed: int) -> str {
+    return format("{}/{}/{}", tp, fp, missed)
+}
+
+# Aggregate true/false positive and false negative counts across eight held-out
+# target-derived cues. The exact training set is consulted only for output labels.
+fn evaluate(task: str, n: int, table: list[int], training: list[int], heldout: list[int],
+            factors: list[int], cells: map[int, int], params: list[int]) {
+    let missing = params[0]; let errors = params[1]; let seed = params[2]
+    let loss = params[3]; let threshold = params[4]
+    let observed: set[int] = set_new()
+    for x in training { set_add(observed, x) }
+    let factor_tp = 0; let factor_fp = 0; let factor_fn = 0
+    let tensor_tp = 0; let tensor_fp = 0; let tensor_fn = 0
+    let combined_tp = 0; let combined_fp = 0; let combined_fn = 0
+    let combined_seen = 0; let combined_unrecorded = 0
+    let unseen_truth = 0; let unseen_factor_tp = 0; let unseen_tensor_tp = 0
+    let unseen_combined_tp = 0; let unseen_combined_fp = 0
+    let heldout_truth = 0; let heldout_factor = 0; let heldout_tensor = 0; let heldout_combined = 0
+    let truth_total = 0
+    let factor_ns = 0; let tensor_ns = 0
+    let start = clock_ns()
+    for q in 0..min(8, len(heldout)) {
+        let cue = cue_of(heldout[q], n, missing, errors, 29000 + seed * 1000 + q * 10 + missing * 2 + errors)
+        for x in 0..pow2(n) {
+            if cue_distance(x, cue, n) <= errors {
+                let truth = valid(task, x, n, table)
+                let factor_start = clock_ns()
+                let f = factor_accepts(x, n, factors)
+                factor_ns = factor_ns + clock_ns() - factor_start
+                let tensor_start = clock_ns()
+                let t = tensor_score(x, n, cells) >= threshold
+                tensor_ns = tensor_ns + clock_ns() - tensor_start
+                # The factor path never waits for a tensor proposal. Sparse
+                # evidence can add a candidate, but cannot remove a factor hit.
+                let c = f || t
+                if truth { truth_total = truth_total + 1 }
+                if f && truth { factor_tp = factor_tp + 1 }
+                if f && -truth { factor_fp = factor_fp + 1 }
+                if -f && truth { factor_fn = factor_fn + 1 }
+                if t && truth { tensor_tp = tensor_tp + 1 }
+                if t && -truth { tensor_fp = tensor_fp + 1 }
+                if -t && truth { tensor_fn = tensor_fn + 1 }
+                if c && truth { combined_tp = combined_tp + 1 }
+                if c && -truth { combined_fp = combined_fp + 1 }
+                if -c && truth { combined_fn = combined_fn + 1 }
+                if c {
+                    if set_has(observed, x) { combined_seen = combined_seen + 1 } else {
+                        combined_unrecorded = combined_unrecorded + 1
+                    }
+                }
+                if -set_has(observed, x) {
+                    if truth {
+                        unseen_truth = unseen_truth + 1
+                        if f { unseen_factor_tp = unseen_factor_tp + 1 }
+                        if t { unseen_tensor_tp = unseen_tensor_tp + 1 }
+                        if c { unseen_combined_tp = unseen_combined_tp + 1 }
+                    } else {
+                        if c { unseen_combined_fp = unseen_combined_fp + 1 }
+                    }
+                }
+                if x == heldout[q] {
+                    heldout_truth = heldout_truth + 1
+                    if f { heldout_factor = heldout_factor + 1 }
+                    if t { heldout_tensor = heldout_tensor + 1 }
+                    if c { heldout_combined = heldout_combined + 1 }
+                }
+            }
+        }
+    }
+    let elapsed = clock_ns() - start
+    assert(combined_tp >= factor_tp && combined_fn <= factor_fn,
+           "tensor proposals limited factor return-all")
+    assert(combined_seen + combined_unrecorded == combined_tp + combined_fp,
+           "observed/unrecorded labels do not partition returned answers")
+    assert(unseen_combined_tp + unseen_combined_fp == combined_unrecorded,
+           "unrecorded labels do not partition returned answers")
+    print(format("RESULT task={} seed={} roles={} missing={} errors={} cell_loss={} queries={} truth={} factors={} tensor={} combined={} heldout={}/{}/{} unseen_truth={} unseen_hits={}/{}/{} unseen_false={} observed_labels={} unrecorded_labels={} query_ms={} factor_ms={} tensor_ms={} cells={} factors_count={}",
+                 task, seed, n, missing, errors, loss, min(8, len(heldout)), truth_total,
+                 counts(factor_tp, factor_fp, factor_fn), counts(tensor_tp, tensor_fp, tensor_fn),
+                 counts(combined_tp, combined_fp, combined_fn), heldout_factor, heldout_tensor,
+                 heldout_combined, unseen_truth, unseen_factor_tp, unseen_tensor_tp,
+                 unseen_combined_tp, unseen_combined_fp, combined_seen, combined_unrecorded,
+                 float(elapsed) / 1000000.0,
+                 float(factor_ns) / 1000000.0, float(tensor_ns) / 1000000.0,
+                 len(map_items(cells)), len(factors)))
+    assert(heldout_truth == min(8, len(heldout)), "query excluded its source tuple")
+}
+
+let tasks = ["parity5", "parity8", "double8", "copy8", "random8"]
+for task in tasks {
+    let n = 8
+    if task == "parity5" { n = 5 }
+    for seed in 0..3 {
+        let table: list[int] = []
+        rand_seed(20261119)
+        for _ in 0..128 { push(table, rand_int(0, 1)) }
+        let valid_states: list[int] = []
+        for x in 0..pow2(n) { if valid(task, x, n, table) { push(valid_states, x) } }
+        rand_seed(11000 + seed + 100 * n + len(task))
+        shuffle(valid_states)
+        let train_count = len(valid_states) / 2
+        let training = valid_states[0..train_count]
+        let heldout = valid_states[train_count..len(valid_states)]
+        let factors = learn_factors(training, n)
+        let cells = write_cells(training, n, 32, 17000 + seed + 100 * n + len(task))
+        let damaged = drop_cells(cells, 19000 + seed + 100 * n + len(task), 20)
+        # The smallest stored-positive score is a training-only cutoff. Cell
+        # deletion recalibrates from the same training tuples, without truth
+        # labels or held-out score information.
+        let threshold = training_threshold(training, n, cells)
+        let damaged_threshold = training_threshold(training, n, damaged)
+        print(format("MODEL task={} seed={} roles={} valid={} stored={} heldout={} factor_codes={} cells={} damaged_cells={} thresholds={}/{}",
+                     task, seed, n, len(valid_states), len(training), len(heldout), factors,
+                     len(map_items(cells)), len(map_items(damaged)), threshold, damaged_threshold))
+        let missings = [1, 3]
+        if n == 5 { missings = [1, 2] }
+        for missing in missings {
+            for errors in 0..2 {
+                evaluate(task, n, table, training, heldout, factors, cells,
+                         [missing, errors, seed, 0, threshold])
+                evaluate(task, n, table, training, heldout, factors, damaged,
+                         [missing, errors, seed, 20, damaged_threshold])
+            }
+        }
+    }
+}

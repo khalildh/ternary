@@ -1,0 +1,74 @@
+{
+  "date": "2026-11-28",
+  "phone_failure": {
+    "userAgent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.6.1 Mobile/15E148 Safari/604.1",
+    "ok": false,
+    "error": "TypeError: Load failed",
+    "out": "",
+    "run": "tern-mobile-qualification-3a04111a-c954-4175-906b-3d10159684c9",
+    "lastPhase": {
+      "stage": "downloading",
+      "text": "Downloading checkpoint files to browser storage.",
+      "time": "2026-11-28T14:02:00.787Z"
+    }
+  },
+  "matching_server_evidence": {
+    "time_utc": "2026-11-28T14:08:34Z",
+    "path": "/state/E.tacc.npy",
+    "error": "timeout: no recent network activity",
+    "transport": "cloudflared QUIC; connection re-established at 14:08:35Z"
+  },
+  "desktop_full_run": {
+    "ok": true,
+    "code": 0,
+    "secs": 17.47590000009537,
+    "trainingLaunches": 0,
+    "trainingMatmuls": 298,
+    "subgroups": "none",
+    "maxBinding": 1073741824,
+    "matmulDevicePeakBytes": 82930720,
+    "parity": {
+      "same": 435,
+      "total": 435,
+      "different": []
+    },
+    "wasmMemoryBytes": 4189454336,
+    "stats": {
+      "launches": 0,
+      "batches": 0,
+      "up": 0,
+      "down": 0,
+      "flushMs": 0,
+      "waitMs": 0,
+      "encodeMs": 0,
+      "packCopies": 0,
+      "evicted": 0
+    },
+    "out": "two-level head: 246 groups of 729 tokens (/state/groups.npy)\nRoPE: YaRN for 8192 positions of a model trained on 1024\nqueries: quantized per head vector, levels -4..4\nattention: 60 of 96 heads local (windows [512]), sinks 1\nfine-tuning /state (cfg <ints [179334, 768, 12, 8, ...] len 12>), its optimizer state\netrit: the trit update's state of /state (step 328302)\netrit: E ternary (96798474 of 137728512 nonzero), trit update egamma=0.000125 etau=0.05 efrac=5 elr=0: eta 328 gamma 8 (Q16) frac 5, row scales frozen\nhybrid (integer): 1 steps x 313 tokens, warmup 0, lr 67109 (Q32), wsd (decay over the last 0 steps), gain decay off, checkpoints every 1 steps, cpu\nloss masks: train /job/train.mask.bin, valid /job/valid.mask.bin\nstep 1 | train 3.250449209502249 | 11s | 29 tok/s | gmul 5100 | sat 21 0 0\nval 1 | tokens 313 | 2.0461861746651784 | 10.63098496s",
+    "run": "tern-mobile-qualification-049df6bb-ae9f-4f40-8d46-b3281a652500",
+    "lastPhase": {
+      "stage": "verifying",
+      "text": "Trainer returned. Comparing saved checkpoint files.",
+      "time": "2026-11-28T14:17:06.505Z"
+    }
+  },
+  "desktop_guard": {
+    "returncode": 0,
+    "seconds": 28.192335290834308,
+    "min_free_percent": 31,
+    "peak_group_rss_kib": 127792,
+    "stop_reason": null,
+    "leftover_owned_pids": [],
+    "observed_processes": {
+      "4750": {
+        "rss_kib": 68544,
+        "identity": "Sat Nov 28 09:16:41 2026"
+      }
+    }
+  },
+  "limits": [
+    "The phone failed while downloading; no model or GPU training executed in that attempt.",
+    "Exact desktop checkpoint parity after transport changes does not establish phone training memory fit.",
+    "The previous worker deleted inputs on failure, so this old attempt cannot be resumed. New failures retain verified chunks."
+  ]
+}

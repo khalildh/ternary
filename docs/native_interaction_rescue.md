@@ -108,11 +108,21 @@ book score. No layer-2-normalizer rescue is claimed in this study.
 
 ## Numerical bounds are part of the model contract
 
-The compiled `round32` circuit accepts a bounded 40-bit input. Replacing the
+The original study's compiled `round32` circuit accepts a bounded 40-bit input. Replacing the
 quantizer maximum with a much smaller donor value can send intact inputs outside
 that contract. Native and lowered programs can still agree with each other while
 differing from the unbounded high-level arithmetic expression. This is not a
 learned mechanism.
+
+The default is now 63 bits, with regenerated program hashes and provenance.
+All five excluded substitutions were rerun within this wider domain: structured,
+ReGLU and native C agree across 1,516 checked ticks, including four natural
+controls. Answers remain correct; intervention scores and final states change.
+The original invalid records remain archived, and the valid reruns are separate
+evidence. See [the widening report](round63_interventions.md) and
+[rerun summary](results/round63_interventions/summary.json). Historical 40-bit
+artifacts are pinned by `manifest-round40.json`; recorded assignment IDs must
+not be applied to the new program without remapping through its provenance.
 
 The diagnostic study retains such runs, records the actual input and bound, and
 excludes them from semantic equivalence and mediation claims. Confirmation omits

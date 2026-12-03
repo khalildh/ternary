@@ -1,0 +1,61 @@
+{
+  "source_prior_log": "examples/jf17k_pair_walk_energy_results.txt.gz",
+  "source_probe_log": "examples/jf17k_cross_relation_probe_results.txt.gz",
+  "design_queries": 5001,
+  "heldout_queries": 33972,
+  "new_modes": [
+    "cr1",
+    "cr2",
+    "crq"
+  ],
+  "by_kind": {
+    "subject": {
+      "design_queries": 1978,
+      "heldout_queries": 13297,
+      "heldout_statements": 13297,
+      "original_mode": "w2",
+      "new_mode": "cr2",
+      "design_original_mrr": 0.3988671961148527,
+      "design_new_mrr": 0.40754100096468654,
+      "heldout_original_mrr": 0.4079091130127565,
+      "heldout_new_mrr": 0.41552507794164617,
+      "heldout_delta": 0.0076159649288896625,
+      "statement_bootstrap_95_percent": [
+        0.006404541121828055,
+        0.00895909898169412
+      ]
+    },
+    "object": {
+      "design_queries": 1978,
+      "heldout_queries": 13297,
+      "heldout_statements": 13297,
+      "original_mode": "w2",
+      "new_mode": "cr2",
+      "design_original_mrr": 0.3496930024159417,
+      "design_new_mrr": 0.3561631408067936,
+      "heldout_original_mrr": 0.37066774710679706,
+      "heldout_new_mrr": 0.37746359750729996,
+      "heldout_delta": 0.006795850400502901,
+      "statement_bootstrap_95_percent": [
+        0.005336571842749256,
+        0.008203489680352099
+      ]
+    },
+    "qualifier": {
+      "design_queries": 1045,
+      "heldout_queries": 7378,
+      "heldout_statements": 5690,
+      "original_mode": "f1",
+      "new_mode": "cr1",
+      "design_original_mrr": 0.5235000256184222,
+      "design_new_mrr": 0.5211902867655547,
+      "heldout_original_mrr": 0.5462811589657285,
+      "heldout_new_mrr": 0.5508949148610566,
+      "heldout_delta": 0.004613755895328087,
+      "statement_bootstrap_95_percent": [
+        0.0021482516153780522,
+        0.007156735002300747
+      ]
+    }
+  }
+}

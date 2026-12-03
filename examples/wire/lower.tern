@@ -1,0 +1,718 @@
+# lower: compile integer tern functions into wire circuits (docs/looped_wire.md).
+#
+# The source is ordinary tern, parsed by tparse (the tern parser written in tern), so the functions a circuit is
+# built from are the ones the interpreter runs and the prover proves theorems about. The subset:
+#   - parameters and values are ints; comparisons and && || & | give 0 / 1 (false / true);
+#   - let, assignment, if / else if / else, return; calls of the file's other functions (inlined);
+#   - int literals, true / false, unary -, + - *, == != < <= > >=;
+#   - for loops with constant bounds (`for i in 0..4`, `for x in xs`), unrolled; list literals of ints, read by
+#     constant index (a loop variable folds), `len`, and written by `xs[i] = v`;
+#   - assert / invariant: dropped unless they fold (a constant false is an error);
+#   - reglu(l, g) and relu(x): one unit each (hand-written or searched pieces, minsearch.tern).
+# No while (a loop of data-dependent length has no fixed depth: it becomes the looped block's passes), no records,
+# no recursion.
+#
+# Shallow circuits. Every int is a linear form, sum of c_i wire_i + k: + - and constant multiples cost nothing,
+# they only change the terms that a later ReGLU unit reads (its two inputs take any such form). The nonlinear
+# steps are one layer each:
+#   x >= y   relu(x - y + 1) - relu(x - y)                 x == y   relu(d + 1) - relu(d) - relu(d) + relu(d - 1)
+#   a && b && ..   relu(sum - (n - 1))      a || b || ..   sum - relu(sum - 1)       (0 / 1 operands, one unit)
+#   x * y    x relu(y) - x relu(-y)                         c ? on : off   off + (on - off) relu(c)
+# A function's returns do not chain: each return i is taken where its path condition pc_i (the conjunction of
+# the branch conditions above it, one relu) holds and no earlier one's does, so the result is
+#   sum_i v_i relu(pc_i - sum_{j < i} pc_j)
+# in one more layer, however many returns there are (a loop that returns on the first match is a one-hot choice,
+# not a chain of selects). After an if whose one branch always returns, the code below runs on the other
+# branch's values with no select. Independent work shares layers by itself (w_compile puts each operation one
+# layer after its latest input). Constants fold, so branches on known values cost nothing.
+#
+#     import lower
+#     let pr = lower.lw_parse(read_file("rule.tern"), "rule.tern")
+#     let c = wire.w_new()
+#     let out = lower.lw_call(c, pr, "step", [wire.w_input(c), wire.w_input(c)])
+import wire
+import tparse
+import sexpr
+from sexpr import SX, SNode, SList, SInt, SBool, SStr, SNil
+from wire import Circuit
+
+type Prog = { names: list[str], fns: list[SX], file: str }
+
+# The functions of a source file (theorems and other statements are ignored here: the file's own import or run
+# proves its theorems).
+fn lw_parse(src: str, file: str) -> Prog {
+    let r = tparse.parse(src, file)
+    let stmts = match r {
+        Ok(a) => sexpr.items(a)
+        Err((msg, l, col)) => _fail(format("{}:{}:{}: {}", file, l, col, msg))
+    }
+    let names: list[str] = []
+    let fns: list[SX] = []
+    for s in stmts {
+        if sexpr.kind(s) == "Func" {
+            push(names, sexpr.str_of(sexpr.field(s, 0)))
+            push(fns, s)
+        }
+    }
+    return Prog { names: names, fns: fns, file: file }
+}
+
+fn _fail(msg: str) -> list[SX] {
+    panic("lower: " + msg)
+    return []
+}
+
+fn _die(msg: str) -> int {
+    panic("lower: " + msg)
+    return 0
+}
+
+# Overrides (lw_set_overrides): replacement source for some functions, e.g. minimum circuits written with reglu
+# (minsearch.minimize). A call of an overridden name lowers the replacement's body instead of the program's.
+let OVERRIDE: list[Prog] = []
+
+fn lw_set_overrides(src: str) {
+    while len(OVERRIDE) > 0 { pop(OVERRIDE) }
+    if src != "" { push(OVERRIDE, lw_parse(src, "overrides")) }
+}
+
+fn _func(pr: Prog, name: str) -> SX {
+    for o in OVERRIDE {
+        for i in 0..len(o.names) {
+            if o.names[i] == name { return o.fns[i] }
+        }
+    }
+    for i in 0..len(pr.names) {
+        if pr.names[i] == name { return pr.fns[i] }
+    }
+    panic(format("lower: no function {} in {}", name, pr.file))
+    return SNil
+}
+
+fn _at(x: SX) -> str { return format("{}:{}:{}", "", sexpr.line(x), sexpr.col(x)) }
+
+# Hash-consing (lw_set_cse(true)): a unit identical to one already built (the same terms) is shared, so a
+# comparison that several functions make on the same values is computed once. Off by default.
+let CSE = [false]
+
+fn lw_set_cse(on: logic) { CSE[0] = on }
+
+# ---- linear forms --------------------------------------------------------------------------------
+
+# sum of coef * wire + k; the terms sorted by wire, one per wire, no zero coefficients
+type Lin = { t: list[(int, int)], k: int }
+
+fn _lc(k: int) -> Lin {
+    let none: list[(int, int)] = []
+    return Lin { t: none, k: k }
+}
+
+fn _lw(c: Circuit, w: int) -> Lin {
+    if c.kind[w] == 1 { return _lc(c.cval[w]) }
+    return Lin { t: [(w, 1)], k: 0 }
+}
+
+fn _by_wire(a: (int, int), b: (int, int)) -> trit { return a.0 <=> b.0 }
+
+fn _lnorm(ts: list[(int, int)], k: int) -> Lin {
+    let s: list[(int, int)] = []
+    for t in ts { push(s, t) }
+    sort_by(s, _by_wire)
+    let out: list[(int, int)] = []
+    for t in s {
+        let m = len(out)
+        if m > 0 && out[m - 1].0 == t.0 {
+            out[m - 1] = (t.0, out[m - 1].1 + t.1)
+        } else {
+            push(out, t)
+        }
+    }
+    let fin: list[(int, int)] = []
+    for t in out {
+        if t.1 != 0 { push(fin, t) }
+    }
+    return Lin { t: fin, k: k }
+}
+
+fn _ladd(a: Lin, b: Lin) -> Lin { return _lnorm(concat(a.t, b.t), a.k + b.k) }
+
+fn _lscale(a: Lin, s: int) -> Lin {
+    if s == 0 { return _lc(0) }
+    let ts: list[(int, int)] = []
+    for t in a.t { push(ts, (t.0, t.1 * s)) }
+    return Lin { t: ts, k: a.k * s }
+}
+
+fn _lsub(a: Lin, b: Lin) -> Lin { return _ladd(a, _lscale(b, -1)) }
+fn _lk(a: Lin, k: int) -> Lin { return Lin { t: a.t, k: a.k + k } }
+fn _isc(a: Lin) -> logic { return len(a.t) == 0 }
+
+fn _leq(a: Lin, b: Lin) -> logic {
+    if a.k != b.k || len(a.t) != len(b.t) { return false }
+    for i in 0..len(a.t) {
+        if a.t[i].0 != b.t[i].0 || a.t[i].1 != b.t[i].1 { return false }
+    }
+    return true
+}
+
+# a wire holding the form (no new operation for a constant or a lone wire)
+fn _wire_of(c: Circuit, a: Lin) -> int {
+    if _isc(a) { return wire.w_const(c, a.k) }
+    if a.k == 0 && len(a.t) == 1 && a.t[0].1 == 1 { return a.t[0].0 }
+    let f = _flat(c, a)
+    return wire.w_lin(c, f.t, f.k)
+}
+
+# Terms with coefficients beyond +-1 written as copies: 2x is x + x' where x' is a second unit computing the
+# same thing in the same layer (an input gets an identity unit), so the form stays trits without wire's 3^k
+# ladder, which costs two more layers. Coefficients past MAX_COPIES still take the ladder.
+let MAX_COPIES = 4
+
+fn _flat(c: Circuit, a: Lin) -> Lin {
+    let ts: list[(int, int)] = []
+    for (w, k) in a.t {
+        let m = k
+        if m < 0 { m = -k }
+        if m == 1 || m > MAX_COPIES {
+            push(ts, (w, k))
+        } else {
+            let sg = 1
+            if k < 0 { sg = -1 }
+            push(ts, (w, sg))
+            for j in 1..m { push(ts, (_copy_n(c, w, j), sg)) }
+        }
+    }
+    return Lin { t: ts, k: a.k }
+}
+
+# the j-th copy of w, built once per circuit (kept in the circuit's shared table): every form that needs 2 w, 3 w ..
+# reads the same copies
+fn _copy_n(c: Circuit, w: int, j: int) -> int {
+    let key = format("copy|{}|{}", w, j)
+    let x = map_get_or(c.shared, key, -1)
+    if x >= 0 { return x }
+    let y = _copy_of(c, w)
+    map_set(c.shared, key, y)
+    return y
+}
+
+fn _copy_of(c: Circuit, w: int) -> int {
+    if c.kind[w] == 2 { return wire.w_reglu(c, c.left[w], 0, c.gate[w], 0) }
+    return wire.w_lin(c, [(w, 1)], 0)
+}
+
+# left * relu(gate): one ReGLU unit (folded when either side is constant)
+fn _rg(c: Circuit, left: Lin, gate: Lin) -> Lin {
+    if _isc(gate) {
+        if gate.k <= 0 { return _lc(0) }
+        return _lscale(left, gate.k)
+    }
+    if _isc(left) && left.k == 0 { return _lc(0) }
+    let l = _flat(c, left)
+    let g = _flat(c, gate)
+    if CSE[0] { return Lin { t: [(wire.w_reglu_shared(c, l.t, l.k, g.t, g.k), 1)], k: 0 } }
+    return Lin { t: [(wire.w_reglu(c, l.t, l.k, g.t, g.k), 1)], k: 0 }
+}
+
+fn _relu(c: Circuit, a: Lin) -> Lin { return _rg(c, _lc(1), a) }
+
+# ---- the nonlinear steps: one layer each ---------------------------------------------------------
+
+fn _bit(t: logic) -> Lin {
+    if t { return _lc(1) }
+    return _lc(0)
+}
+
+fn _ge(c: Circuit, x: Lin, y: Lin) -> Lin {
+    let d = _lsub(x, y)
+    if _isc(d) { return _bit(d.k >= 0) }
+    return _lsub(_relu(c, _lk(d, 1)), _relu(c, d))
+}
+
+fn _gt(c: Circuit, x: Lin, y: Lin) -> Lin {
+    let d = _lsub(x, y)
+    if _isc(d) { return _bit(d.k > 0) }
+    return _lsub(_relu(c, d), _relu(c, _lk(d, -1)))
+}
+
+# [d == 0] = relu(d + 1) - 2 relu(d) + relu(d - 1), the -2 as two units so every weight stays a trit
+fn _eq(c: Circuit, x: Lin, y: Lin) -> Lin {
+    let d = _lsub(x, y)
+    if _isc(d) { return _bit(d.k == 0) }
+    let s = _lsub(_ladd(_relu(c, _lk(d, 1)), _relu(c, _lk(d, -1))), _relu(c, d))
+    return _lsub(s, _relu(c, d))
+}
+
+fn _cmp(c: Circuit, op: str, a: Lin, b: Lin) -> Lin {
+    if op == "==" { return _eq(c, a, b) }
+    if op == "!=" { return _lsub(_lc(1), _eq(c, a, b)) }
+    if op == "<" { return _gt(c, b, a) }
+    if op == "<=" { return _ge(c, b, a) }
+    if op == ">" { return _gt(c, a, b) }
+    return _ge(c, a, b)
+}
+
+# logic on 0 / 1 forms
+fn _and(c: Circuit, a: Lin, b: Lin) -> Lin {
+    if _isc(a) {
+        if a.k == 0 { return a }
+        return b
+    }
+    if _isc(b) {
+        if b.k == 0 { return b }
+        return a
+    }
+    if _leq(a, b) { return a }
+    return _relu(c, _lk(_ladd(a, b), -1))
+}
+
+fn _or(c: Circuit, a: Lin, b: Lin) -> Lin {
+    if _isc(a) {
+        if a.k != 0 { return a }
+        return b
+    }
+    if _isc(b) {
+        if b.k != 0 { return b }
+        return a
+    }
+    if _leq(a, b) { return a }
+    let s = _ladd(a, b)
+    return _lsub(s, _relu(c, _lk(s, -1)))
+}
+
+fn _mul(c: Circuit, a: Lin, b: Lin) -> Lin {
+    if _isc(a) { return _lscale(b, a.k) }
+    if _isc(b) { return _lscale(a, b.k) }
+    return _lsub(_rg(c, a, b), _rg(c, a, _lscale(b, -1)))
+}
+
+# cond (0 / 1) ? on : off
+fn _sel(c: Circuit, cond: Lin, on: Lin, off: Lin) -> Lin {
+    if _leq(on, off) { return on }
+    if _isc(cond) {
+        if cond.k != 0 { return on }
+        return off
+    }
+    return _ladd(off, _rg(c, _lsub(on, off), cond))
+}
+
+# the conjunction of 0 / 1 forms: relu(sum - (n - 1)), one unit
+fn _all(c: Circuit, cs: list[Lin]) -> Lin {
+    let live: list[Lin] = []
+    for x in cs {
+        if _isc(x) {
+            if x.k == 0 { return _lc(0) }
+        } else {
+            push(live, x)
+        }
+    }
+    if len(live) == 0 { return _lc(1) }
+    if len(live) == 1 { return live[0] }
+    let s = _lc(1 - len(live))
+    for x in live { s = _ladd(s, x) }
+    return _relu(c, s)
+}
+
+# ---- statements --------------------------------------------------------------------------------
+
+# A value: an int (its form), or a list of ints (a list literal; read by constant index, `len`, `for x in xs`).
+type Val = VInt(Lin) | VList(list[Lin])
+
+# A function's returns so far: each with the branch conditions above it and its value.
+type Ret = { pc: list[Lin], v: Lin }
+type Frame = { rets: list[Ret] }
+
+# The state of a path: the variables, the branch conditions it runs under, and whether every way through it
+# has returned already (dead).
+type St = { env: map[str, Val], conj: list[Lin], dead: logic }
+
+fn _env_copy(m: map[str, Val]) -> map[str, Val] {
+    let o: map[str, Val] = map_new()
+    for (k, v) in map_items(m) { map_set(o, k, v) }
+    return o
+}
+
+fn _with(st: St, cond: Lin) -> St {
+    let cs: list[Lin] = []
+    for x in st.conj { push(cs, x) }
+    push(cs, cond)
+    return St { env: _env_copy(st.env), conj: cs, dead: false }
+}
+
+fn _block(c: Circuit, pr: Prog, fr: Frame, b: SX, st: St, depth: int) -> St {
+    let s = st
+    for x in sexpr.items(sexpr.field(b, 0)) {
+        if s.dead { return s }
+        s = _stmt(c, pr, fr, x, s, depth)
+    }
+    return s
+}
+
+# cond ? a : b on values: ints, or lists element by element (the same length)
+fn _sel_val(c: Circuit, cond: Lin, a: Val, b: Val, at: str) -> Val {
+    return match (a, b) {
+        (VInt(x), VInt(y)) => VInt(_sel(c, cond, x, y))
+        (VList(xs), VList(ys)) => VList(_sel_list(c, cond, xs, ys, at))
+        _ => VInt(_lc(_die(format("{}: a variable is an int on one branch and a list on the other", at))))
+    }
+}
+
+fn _sel_list(c: Circuit, cond: Lin, xs: list[Lin], ys: list[Lin], at: str) -> list[Lin] {
+    if len(xs) != len(ys) { _die(format("{}: a list has different lengths on the two branches", at)) }
+    let out: list[Lin] = []
+    for i in 0..len(xs) { push(out, _sel(c, cond, xs[i], ys[i])) }
+    return out
+}
+
+# the outer scope's variables as a branch left them
+fn _outer(names: list[str], env: map[str, Val]) -> map[str, Val] {
+    let o: map[str, Val] = map_new()
+    for name in names {
+        match map_get(env, name) {
+            Some(v) => map_set(o, name, v)
+            None => ()
+        }
+    }
+    return o
+}
+
+fn _stmt(c: Circuit, pr: Prog, fr: Frame, x: SX, st: St, depth: int) -> St {
+    let k = sexpr.kind(x)
+    if k == "Let" | k == "Assign" {
+        let name = sexpr.str_of(sexpr.field(x, 0))
+        if k == "Assign" && map_has(st.env, name) == false { _die(format("{}: assignment to unknown {}", _at(x), name)) }
+        let e = sexpr.field(x, 1)
+        let v = _val(c, pr, e, st.env, depth)
+        match v {
+            VList(_) => {
+                # lists are shared references in tern: `let b = a` would alias, which a circuit's values don't
+                if sexpr.kind(e) != "ListLit" { _die(format("{}: a list can only be bound from a list literal", _at(x))) }
+            }
+            VInt(_) => ()
+        }
+        map_set(st.env, name, v)
+        return st
+    }
+    if k == "SetIndex" {
+        let t = sexpr.field(x, 0)
+        if sexpr.kind(t) != "Name" { _die(format("{}: only `name[i] = v`", _at(x))) }
+        let name = sexpr.str_of(sexpr.field(t, 0))
+        let xs = _list_of(c, pr, t, st.env, depth)
+        let i = _const_index(c, pr, sexpr.field(x, 1), st.env, depth, len(xs), x)
+        let ys: list[Lin] = []
+        for j in 0..len(xs) { push(ys, xs[j]) }
+        ys[i] = _expr(c, pr, sexpr.field(x, 2), st.env, depth)
+        map_set(st.env, name, VList(ys))
+        return st
+    }
+    if k == "Return" {
+        let v = _expr(c, pr, sexpr.field(x, 0), st.env, depth)
+        let cs: list[Lin] = []
+        for y in st.conj { push(cs, y) }
+        push(fr.rets, Ret { pc: cs, v: v })
+        return St { env: st.env, conj: st.conj, dead: true }
+    }
+    if k == "If" {
+        let cond = _expr(c, pr, sexpr.field(x, 0), st.env, depth)
+        let els = sexpr.field(x, 2)
+        if _isc(cond) {
+            if cond.k != 0 { return _scoped(c, pr, fr, sexpr.field(x, 1), st, depth) }
+            return _scoped(c, pr, fr, els, st, depth)
+        }
+        let names = map_keys(st.env)
+        let ncond = _lsub(_lc(1), cond)
+        let a = _scoped(c, pr, fr, sexpr.field(x, 1), _with(st, cond), depth)
+        let b = _scoped(c, pr, fr, els, _with(st, ncond), depth)
+        if a.dead && b.dead { return St { env: st.env, conj: st.conj, dead: true } }
+        # a branch that always returned leaves the code below to the other one: no select
+        if a.dead { return St { env: _outer(names, b.env), conj: b.conj, dead: false } }
+        if b.dead { return St { env: _outer(names, a.env), conj: a.conj, dead: false } }
+        let env: map[str, Val] = map_new()
+        for (name, v) in map_items(st.env) {
+            map_set(env, name, _sel_val(c, cond, map_get_or(a.env, name, v), map_get_or(b.env, name, v), _at(x)))
+        }
+        return St { env: env, conj: st.conj, dead: false }
+    }
+    if k == "For" {
+        return _for(c, pr, fr, x, st, depth)
+    }
+    if k == "Call" {
+        # assert(...) and invariant: a circuit cannot stop, so a check is kept only when it folds: a constant
+        # false is an error here; other checks are the interpreter's and the prover's (and the exhaustive check's)
+        let callee = sexpr.field(x, 0)
+        if sexpr.kind(callee) == "Name" && sexpr.str_of(sexpr.field(callee, 0)) == "assert" {
+            let cond = _expr(c, pr, sexpr.items(sexpr.field(x, 1))[0], st.env, depth)
+            if _isc(cond) && cond.k == 0 { _die(format("{}: an assertion is always false", _at(x))) }
+            return st
+        }
+    }
+    if k == "While" {
+        _die(format("{}: a while loop has no fixed number of passes, so it has no fixed depth: write its body as a looped block's step (docs/looped_wire.md)", _at(x)))
+    }
+    if k == "Break" | k == "Continue" {
+        _die(format("{}: break / continue are not supported (use if)", _at(x)))
+    }
+    _die(format("{}: {} is not in the subset lower compiles (let, assignment, if, for, return)", _at(x), k))
+    return st
+}
+
+let MAX_UNROLL = 4096
+
+# `for i in lo..hi` with bounds that fold to constants, or `for x in xs` over a list value: unrolled, the body
+# compiled once per iteration (its lets stay inside it). Iterations that do not depend on each other share
+# layers (each operation sits one layer after its latest input).
+fn _for(c: Circuit, pr: Prog, fr: Frame, x: SX, st: St, depth: int) -> St {
+    let var = sexpr.str_of(sexpr.field(x, 0))
+    let hi = sexpr.field(x, 2)
+    let items: list[Lin] = []
+    if sexpr.kind(hi) != "" {
+        let a = _expr(c, pr, sexpr.field(x, 1), st.env, depth)
+        let b = _expr(c, pr, hi, st.env, depth)
+        if _isc(a) == false || _isc(b) == false {
+            _die(format("{}: a for loop's bounds must be constants (a loop of data-dependent length has no fixed depth)", _at(x)))
+        }
+        if b.k - a.k > MAX_UNROLL { _die(format("{}: more than {} iterations to unroll", _at(x), MAX_UNROLL)) }
+        for i in a.k..b.k { push(items, _lc(i)) }
+    } else {
+        items = _list_of(c, pr, sexpr.field(x, 1), st.env, depth)
+    }
+    let names = map_keys(st.env)
+    let s = st
+    for w in items {
+        if s.dead { return s }
+        let inner = St { env: _env_copy(s.env), conj: s.conj, dead: false }
+        map_set(inner.env, var, VInt(w))
+        let r = _block(c, pr, fr, sexpr.field(x, 3), inner, depth)
+        s = St { env: _outer(names, r.env), conj: r.conj, dead: r.dead }
+    }
+    return s
+}
+
+# A branch: a Block, an If (else if), or nil (no else). Its lets stay inside it: only the variables of the
+# enclosing scope come back out (the caller merges by the outer names).
+fn _scoped(c: Circuit, pr: Prog, fr: Frame, b: SX, st: St, depth: int) -> St {
+    let k = sexpr.kind(b)
+    if k == "" { return st }
+    if k == "If" { return _stmt(c, pr, fr, b, st, depth) }
+    let names = map_keys(st.env)
+    let r = _block(c, pr, fr, b, St { env: _env_copy(st.env), conj: st.conj, dead: st.dead }, depth)
+    return St { env: _outer(names, r.env), conj: r.conj, dead: r.dead }
+}
+
+# ---- expressions -------------------------------------------------------------------------------
+
+# An expression that must be an int: its form.
+fn _expr(c: Circuit, pr: Prog, x: SX, env: map[str, Val], depth: int) -> Lin {
+    return match _val(c, pr, x, env, depth) {
+        VInt(a) => a
+        VList(_) => _lc(_die(format("{}: a list where an int is needed", _at(x))))
+    }
+}
+
+fn _list_of(c: Circuit, pr: Prog, x: SX, env: map[str, Val], depth: int) -> list[Lin] {
+    return match _val(c, pr, x, env, depth) {
+        VList(xs) => xs
+        VInt(_) => _die_list(format("{}: an int where a list is needed", _at(x)))
+    }
+}
+
+fn _die_list(msg: str) -> list[Lin] {
+    panic("lower: " + msg)
+    return []
+}
+
+fn _const_index(c: Circuit, pr: Prog, ix: SX, env: map[str, Val], depth: int, n: int, at: SX) -> int {
+    let i = _expr(c, pr, ix, env, depth)
+    if _isc(i) == false { _die(format("{}: a list index must fold to a constant (a loop variable, a literal)", _at(at))) }
+    if i.k < 0 || i.k >= n { _die(format("{}: index {} out of range for a list of {}", _at(at), i.k, n)) }
+    return i.k
+}
+
+fn _val(c: Circuit, pr: Prog, x: SX, env: map[str, Val], depth: int) -> Val {
+    let k = sexpr.kind(x)
+    if k == "Literal" {
+        return match sexpr.field(x, 0) {
+            SInt(n) => VInt(_lc(n))
+            SBool(b) => VInt(_bit(b))
+            _ => VInt(_lc(_die(format("{}: only int and logic literals", _at(x)))))
+        }
+    }
+    if k == "Name" {
+        let name = sexpr.str_of(sexpr.field(x, 0))
+        return match map_get(env, name) {
+            Some(v) => v
+            None => VInt(_lc(_die(format("{}: unknown name {}", _at(x), name))))
+        }
+    }
+    if k == "ListLit" {
+        let ws: list[Lin] = []
+        for e in sexpr.items(sexpr.field(x, 0)) { push(ws, _expr(c, pr, e, env, depth)) }
+        return VList(ws)
+    }
+    if k == "Index" {
+        let xs = _list_of(c, pr, sexpr.field(x, 0), env, depth)
+        return VInt(xs[_const_index(c, pr, sexpr.field(x, 1), env, depth, len(xs), x)])
+    }
+    if k == "Unary" {
+        let op = sexpr.str_of(sexpr.field(x, 0))
+        if op != "-" { _die(format("{}: unary {} is not supported", _at(x), op)) }
+        return VInt(_lscale(_expr(c, pr, sexpr.field(x, 1), env, depth), -1))
+    }
+    if k == "Binary" {
+        let op = sexpr.str_of(sexpr.field(x, 0))
+        if op == "&&" | op == "&" | op == "||" | op == "|" { return VInt(_logic(c, pr, x, op, env, depth)) }
+        let a = _expr(c, pr, sexpr.field(x, 1), env, depth)
+        let b = _expr(c, pr, sexpr.field(x, 2), env, depth)
+        if op == "+" { return VInt(_ladd(a, b)) }
+        if op == "-" { return VInt(_lsub(a, b)) }
+        if op == "*" { return VInt(_mul(c, a, b)) }
+        if op == "&&" | op == "&" { return VInt(_and(c, a, b)) }
+        if op == "||" | op == "|" { return VInt(_or(c, a, b)) }
+        if op == "==" | op == "!=" | op == "<" | op == "<=" | op == ">" | op == ">=" { return VInt(_cmp(c, op, a, b)) }
+        return VInt(_lc(_die(format("{}: operator {} is not supported", _at(x), op))))
+    }
+    if k == "Call" {
+        let callee = sexpr.field(x, 0)
+        if sexpr.kind(callee) != "Name" { _die(format("{}: only calls of named functions", _at(x))) }
+        let fname = sexpr.str_of(sexpr.field(callee, 0))
+        let argx = sexpr.items(sexpr.field(x, 1))
+        if fname == "len" && len(argx) == 1 { return VInt(_lc(len(_list_of(c, pr, argx[0], env, depth)))) }
+        # reglu(l, g) = l * relu(g) and relu(x): one unit each (a source file defines them in tern for the
+        # interpreter and the prover: `fn reglu(l, g) { if g > 0 { return l * g } return 0 }`)
+        if fname == "reglu" && len(argx) == 2 {
+            return VInt(_rg(c, _expr(c, pr, argx[0], env, depth), _expr(c, pr, argx[1], env, depth)))
+        }
+        if fname == "relu" && len(argx) == 1 { return VInt(_relu(c, _expr(c, pr, argx[0], env, depth))) }
+        let args: list[Val] = []
+        for a in argx { push(args, _val(c, pr, a, env, depth)) }
+        return VInt(_call(c, pr, fname, args, depth + 1))
+    }
+    return VInt(_lc(_die(format("{}: {} is not supported", _at(x), k))))
+}
+
+# A call, inlined: its value is the one-hot choice among its returns. A list argument is copied (the callee may
+# write its elements; tern would share them, so a callee that writes a list parameter is refused).
+fn _call(c: Circuit, pr: Prog, name: str, args: list[Val], depth: int) -> Lin {
+    if depth > 64 { _die(format("{}: calls nested too deep (recursion is not supported)", name)) }
+    let f = _func(pr, name)
+    let params = sexpr.items(sexpr.field(f, 1))
+    if len(params) != len(args) { _die(format("{} takes {} arguments, got {}", name, len(params), len(args))) }
+    let env: map[str, Val] = map_new()
+    for i in 0..len(params) {
+        let pn = sexpr.str_of(params[i])
+        match args[i] {
+            VList(_) => {
+                if _writes(sexpr.field(f, 2), pn) { _die(format("{} writes its list parameter {} (tern would share it)", name, pn)) }
+            }
+            VInt(_) => ()
+        }
+        map_set(env, pn, args[i])
+    }
+    let none: list[Ret] = []
+    let fr = Frame { rets: none }
+    let noconj: list[Lin] = []
+    let st = _block(c, pr, fr, sexpr.field(f, 2), St { env: env, conj: noconj, dead: false }, depth)
+    if st.dead == false { _die(format("{} can end without a return", name)) }
+    # sum_i v_i relu(pc_i - sum_{j < i} pc_j): return i where its conditions hold and no earlier return's do
+    let out = _lc(0)
+    let before = _lc(0)
+    for r in fr.rets {
+        let pc = _all(c, r.pc)
+        if _isc(before) && _isc(r.v) {
+            out = _ladd(out, _lscale(pc, r.v.k))           # the first return: pc is 0 / 1 already
+        } else {
+            out = _ladd(out, _rg(c, r.v, _lsub(pc, before)))
+        }
+        before = _ladd(before, pc)
+        if _isc(pc) && pc.k == 1 { return out }       # always taken: later returns are unreachable
+    }
+    return out
+}
+
+# Whether a body has `name[i] = v` anywhere.
+fn _writes(x: SX, name: str) -> logic {
+    let k = sexpr.kind(x)
+    if k == "SetIndex" {
+        let t = sexpr.field(x, 0)
+        if sexpr.kind(t) == "Name" && sexpr.str_of(sexpr.field(t, 0)) == name { return true }
+    }
+    return match x {
+        SNode(_, _, _, fs, _) => _writes_any(fs, name)
+        SList(xs) => _writes_any(xs, name)
+        _ => false
+    }
+}
+
+fn _writes_any(xs: list[SX], name: str) -> logic {
+    for y in xs {
+        if _writes(y, name) { return true }
+    }
+    return false
+}
+
+# a && b && c ... (or ||, the same operator throughout) as one unit: relu(sum - (n - 1)) / sum - relu(sum - 1)
+fn _logic(c: Circuit, pr: Prog, x: SX, op: str, env: map[str, Val], depth: int) -> Lin {
+    let conj = op == "&&" | op == "&"
+    let xs: list[SX] = []
+    _operands(x, conj, xs)
+    let vs: list[Lin] = []
+    for y in xs { push(vs, _expr(c, pr, y, env, depth)) }
+    if conj { return _all(c, vs) }
+    return _any(c, vs)
+}
+
+fn _operands(x: SX, conj: logic, out: list[SX]) {
+    if sexpr.kind(x) == "Binary" {
+        let o = sexpr.str_of(sexpr.field(x, 0))
+        let same = false
+        if conj { same = o == "&&" | o == "&" } else { same = o == "||" | o == "|" }
+        if same {
+            _operands(sexpr.field(x, 1), conj, out)
+            _operands(sexpr.field(x, 2), conj, out)
+            return ()
+        }
+    }
+    push(out, x)
+}
+
+# the disjunction of 0 / 1 forms: min(1, sum) = sum - relu(sum - 1), one unit
+fn _any(c: Circuit, cs: list[Lin]) -> Lin {
+    let live: list[Lin] = []
+    for x in cs {
+        if _isc(x) {
+            if x.k != 0 { return _lc(1) }
+        } else {
+            push(live, x)
+        }
+    }
+    if len(live) == 0 { return _lc(0) }
+    if len(live) == 1 { return live[0] }
+    let s = _lc(0)
+    for x in live { s = _ladd(s, x) }
+    return _lsub(s, _relu(c, _lk(s, -1)))
+}
+
+# ---- the form-level interface (a caller composing calls without a wire between them) ---------------
+
+fn lw_form(c: Circuit, w: int) -> Lin { return _lw(c, w) }
+fn lw_wire(c: Circuit, a: Lin) -> int { return _wire_of(c, a) }
+fn lw_sub(a: Lin, b: Lin) -> Lin { return _lsub(a, b) }
+fn lw_neg(a: Lin) -> Lin { return _lscale(a, -1) }
+fn lw_const(k: int) -> Lin { return _lc(k) }
+fn lw_add(a: Lin, b: Lin) -> Lin { return _ladd(a, b) }
+fn lw_scale(a: Lin, s: int) -> Lin { return _lscale(a, s) }
+fn lw_terms(a: Lin) -> list[(int, int)] { return a.t }
+fn lw_k(a: Lin) -> int { return a.k }
+
+fn lw_call_form(c: Circuit, pr: Prog, name: str, args: list[Lin]) -> Lin {
+    let vs: list[Val] = []
+    for a in args { push(vs, VInt(a)) }
+    return _call(c, pr, name, vs, 0)
+}
+
+# The wire of name(args...) built into c.
+fn lw_call(c: Circuit, pr: Prog, name: str, args: list[int]) -> int {
+    let vs: list[Val] = []
+    for a in args { push(vs, VInt(_lw(c, a))) }
+    return _wire_of(c, _call(c, pr, name, vs, 0))
+}

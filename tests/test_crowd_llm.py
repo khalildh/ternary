@@ -435,11 +435,13 @@ def coordinator(tiny, tmp_path, *extra):
     return co, httpd, f"http://127.0.0.1:{port}"
 
 
-def node_worker(url, name, tiny, tmp_path, jobs=None, wasm=False):
+def node_worker(url, name, tiny, tmp_path, jobs=None, wasm=False, storage=False):
     """A Node worker running the native trainer, or with wasm=True the WebAssembly one when TERN_CROWD_LLM_WASM
     names it."""
     tr = os.environ.get("TERN_CROWD_LLM_WASM") if wasm else None
     cmd = [node(), str(ROOT / "crowd/llm_node_worker.js"), url, name, tr or str(tiny["tr"]), str(tmp_path / f"w_{name}")]
+    if storage:
+        cmd += ["--storage-transport"]
     if jobs:
         cmd += ["--jobs", str(jobs)]
     return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=ENV)
@@ -755,7 +757,8 @@ def test_state_from_a_static_host(tiny, tmp_path):
             srv.shutdown()
 
 
-def test_end_to_end_full(tiny, tmp_path):
+@pytest.mark.parametrize("storage", [False, True])
+def test_end_to_end_full(tiny, tmp_path, storage):
     """Two rounds of full-weight training over HTTP with two Node workers (the native trainer, and the WebAssembly one
     with TERN_CROWD_LLM_WASM), every result verified by replay; a lazy worker is rejected and banned."""
     if node() is None:
@@ -765,7 +768,7 @@ def test_end_to_end_full(tiny, tmp_path):
         assert lazy_upload(url, co, "lazy").startswith("rejected: replay mismatch")
         assert co.workers["lazy"]["banned"]
         assert urllib.request.urlopen(f"{url}/api/llm/job?worker=lazy").read().decode().startswith("done")
-        outs = wait_done(co, [node_worker(url, "alice", tiny, tmp_path), node_worker(url, "bob", tiny, tmp_path, wasm=True)])
+        outs = wait_done(co, [node_worker(url, "alice", tiny, tmp_path, storage=storage), node_worker(url, "bob", tiny, tmp_path, wasm=True, storage=storage)])
         assert co.done, outs
         st = json.loads(urllib.request.urlopen(f"{url}/api/llm/status").read())
         assert [h["round"] for h in st["history"]] == [0, 1, 2]

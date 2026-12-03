@@ -10,6 +10,7 @@
     uv run python scripts/check.py --full-stress # GC-stress every test, not only compiled ones
     uv run python scripts/check.py --no-history  # don't append to benchmarks/history.jsonl
     uv run python scripts/check.py --real-ckpt   # also the tests that load trained checkpoints from runs/
+    uv run python scripts/check.py --shard 2/4   # the 2nd quarter of the selected test files (CI's parallel jobs)
 
 Tiers (scripts/affected.py): the files this branch changes against the merge base with origin/main (plus
 uncommitted and untracked ones) choose how much runs.
@@ -63,8 +64,8 @@ FORWARD_DATA = REPO / "data" / "check" / "forward"
 FORWARD_REF = REPO / "tests" / "data" / "forward_tokens_ref.npy"
 HISTORY = REPO / "benchmarks" / "history.jsonl"
 
-PYTEST_TIMEOUT = 900
-STRESS_TIMEOUT = 1800
+PYTEST_TIMEOUT = int(os.environ.get("TERN_CHECK_PYTEST_TIMEOUT", 900))  # (CI's 2-core runners need longer)
+STRESS_TIMEOUT = int(os.environ.get("TERN_CHECK_STRESS_TIMEOUT", 1800))
 STRESS_FRACTION = 0.05  # the default share of compiled tests in the GC-stress pass
 BUILD_TIMEOUT = 300
 FORWARD_TIMEOUT = 300
@@ -124,9 +125,8 @@ def tail(text, n=15):
 # Each returns (status, detail, metrics) with status in PASS / FAIL / SKIP.
 
 def changed_test_files():
-    """Test files this branch changes: against the merge base with origin/main (or main), plus uncommitted
-    changes. Empty on main itself or when git can't tell."""
-    base = git("merge-base", "HEAD", "origin/main") or git("merge-base", "HEAD", "main")
+    """Test files this branch changes: against affected.base() (the merge base with origin/main), plus uncommitted changes. Empty on main itself or when git can't tell."""
+    base = affected.base()
     out = (git("diff", "--name-only", base, "--", "tests") if base else "") + "\n" + git("diff", "--name-only", "HEAD", "--", "tests")
     return {f for f in out.split() if f.endswith(".py")}
 
@@ -367,6 +367,8 @@ def main():
                     help=f"share of the compiled tests to GC-stress (default {STRESS_FRACTION}); 1 = all")
     ap.add_argument("--stress-seed", type=int, default=None, help="seed of the sample (default: random)")
     ap.add_argument("--no-history", action="store_true", help="don't append to benchmarks/history.jsonl")
+    ap.add_argument("--shard", default=None, metavar="K/N",
+                    help="run only the K-th of N shards of the selected test files (1-based; CI's parallel jobs)")
     ap.add_argument("--real-ckpt", action="store_true",
                     help="also run the tests that load trained checkpoints from runs/ (TERN_REAL_CKPT=1; slow, GPU)")
     args = ap.parse_args()
@@ -377,6 +379,11 @@ def main():
         tier, tests, why = "full", [], {"": ["--full"]}
     else:
         tier, tests, why = affected.select(changed)
+    if args.shard and tier != "none":
+        k, n = map(int, args.shard.split("/"))
+        tests = affected.shard(tests or affected.all_tests(), k, n)
+        if not tests:
+            tier = "none"
     stress = not (args.quick or args.no_stress)
     fraction = 1.0 if args.stress_all or args.full_stress else min(max(args.stress_fraction, 0.0), 1.0)
     if tier == "targeted":
@@ -400,14 +407,15 @@ def main():
                                   ("full-stress", args.full_stress), ("stress-all", args.stress_all),
                                   ("real-ckpt", args.real_ckpt), ("full", args.full)) if on],
         "tier": tier,
+        "shard": args.shard,
         "tests": {},
     }
     print(f"check: {entry['branch']} @ {entry['commit']}{' (dirty)' if entry['dirty'] else ''}", flush=True)
-    if tier == "full":
+    if tier == "full" and not args.shard:
         print(f"tier: full ({why[''][0]})\n", flush=True)
     else:
-        print(f"tier: {tier} ({len(changed)} changed files reach {len(tests)} test files; --full for everything)",
-              flush=True)
+        print(f"tier: {tier} ({len(changed)} changed files reach {len(tests)} test files; --full for everything)"
+              + (f", shard {args.shard}" if args.shard else ""), flush=True)
         for t in tests:
             print(f"      {t}", flush=True)
         print(flush=True)

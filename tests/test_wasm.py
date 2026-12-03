@@ -218,13 +218,17 @@ def test_gc_stress(bits, tmp_path):
 
 
 def memory_index_bits(path):
-    """32 or 64: the address width of a linked program's memory (its imported memory's limits flags)."""
+    """32 or 64: address width of imported or module-defined memory."""
     from tern.wasm import _uleb
     b = path.read_bytes()
     i = 8
     while i < len(b):
         sid, n = b[i], None
         n, j = _uleb(b, i + 1)
+        if sid == 5:  # single-threaded builds define their memory in-module
+            cnt, k = _uleb(b, j)
+            if cnt:
+                return 64 if b[k] & 4 else 32
         if sid == 2:  # imports: module, name, kind, then the type
             cnt, k = _uleb(b, j)
             for _ in range(cnt):
@@ -244,7 +248,7 @@ def memory_index_bits(path):
                 else:
                     raise ValueError(f"import kind {kind}")
         i = j + n
-    raise ValueError("no imported memory")
+    raise ValueError("no memory")
 
 
 @needs_wasm
@@ -340,15 +344,18 @@ def in_chromium(tmp_path, js, calls):
     if node is None:
         pytest.skip("needs Node.js with playwright (and its Chromium)")
     (tmp_path / "page.html").write_text(f"""<!doctype html><script src="{js}"></script><script>
-window.runIt = async (useGpu, env) => {{
+window.runIt = async (useGpu, env, readbackBytes, batchBytes) => {{
   const lines = [], errs = [];
   const mod = await TernProgram({{noInitialRun: true, print: t => lines.push(t), printErr: t => errs.push(t),
                                  tern_env: env || {{}}}});
   const gpu = useGpu ? await mod.ternGPU.init() : false;
+  if (readbackBytes !== undefined) mod.ternGPU.readbackBytes = readbackBytes;
+  if (batchBytes !== undefined) mod.ternGPU.batchBytes = batchBytes;
   let code;
   try {{ code = await mod.callMain([]); }} catch (e) {{ code = String(e); }}
   return {{code, gpu, reason: mod.ternGPU.reason, calls: mod.ternGPU.calls, launches: mod.ternGPU.launches || 0,
-          subgroups: mod.ternGPU.subgroupSizes, out: lines.join('\\n') + '\\n', err: errs.join('\\n')}};
+          readback: mod.ternGPU.stats, subgroups: mod.ternGPU.subgroupSizes, maxBinding: mod.ternGPU.maxBinding,
+          out: lines.join('\\n') + '\\n', err: errs.join('\\n')}};
 }};
 </script>""")
 
@@ -504,7 +511,11 @@ def test_webgpu_batches(tmp_path):
     wasm.build(src, tmp_path / "b.js", path=path, env="web")
     runs = in_chromium(tmp_path, "b.js", ["runIt(true)", "runIt(true, {TERN_GPU_RESIDENT: '1'})",
                                            "runIt(true, {TERN_WEBGPU_PACK: '1'})",
-                                           "runIt(true, {TERN_GPU_RESIDENT: '1', TERN_WEBGPU_PACK: '1'})"])
+                                           "runIt(true, {TERN_GPU_RESIDENT: '1', TERN_WEBGPU_PACK: '1'})",
+                                           "runIt(true, {}, 32)",
+                                           "runIt(true, {TERN_GPU_RESIDENT: '1'}, 32)",
+                                           "runIt(true, {}, 32, 4096)",
+                                           "runIt(true, {TERN_GPU_RESIDENT: '1'}, 32, 4096)"])
     if not runs[0]["gpu"]:
         pytest.skip(f"no WebGPU device in this Chromium: {runs[0]['reason']}")
     want = interpret(src)[0]
@@ -512,3 +523,12 @@ def test_webgpu_batches(tmp_path):
         assert r["code"] == 0, r["err"][-2000:]
         assert r["launches"] >= 25
         assert r["out"] == want
+
+    # Both many small tensors and a single tensor larger than the staging budget
+    # must survive multiple map/unmap waves with exactly the interpreter's bytes.
+    for r in runs[4:]:
+        assert r["readback"]["readbackPeakBytes"] <= 32
+        assert r["readback"]["readbackWaves"] > 1
+
+    for r in runs[-2:]:
+        assert r["readback"]["memoryFlushes"] > 0

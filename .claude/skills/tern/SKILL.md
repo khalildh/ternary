@@ -137,17 +137,13 @@ report the same results (LANGUAGE.md §25).
 
 Agents work in their own git worktree/branch, commit there, and push that branch
 (`git push -u origin <branch>`: unpushed work dies with a cloud container or a cleaned-up worktree).
-They land their work through a PR, which they merge themselves (`docs/merging.md`): open it
-(`gh pr create`), merge the latest `main` into the branch, run the check as fully as the
-environment allows, write the result in the PR, then `gh pr merge --merge`. Never push to `main` directly.
-The check:
+They land their work through a PR, which they merge themselves once CI is green (`docs/merging.md`):
+open it (`gh pr create`), and when the work is finished merge the latest `main` into the branch, push, and run
+CI once on that commit (`gh workflow run ci.yml --ref <branch>`, then `gh pr checks <n> --watch`; CI runs only on
+request: `scripts/check.py`'s tiers on Linux ARM64, and on macOS the test files that need the Mac). Fix what
+fails; every push needs a new run. Merge with `gh pr merge --merge` only when `ci-ok` is green on the PR's head
+commit. Never push to `main` directly, and don't merge on red.
 
-```sh
-ln -s /Volumes/PRO-G40/Code/ternary/data data    # in a worktree, if data/ is missing; never commit it
-uv run python scripts/check.py --no-history      # --quick while iterating
-```
-
-Every step must be PASS or SKIP; put the `RESULT:` line, any `WARN regression` lines, and what
-couldn't run in the PR. Outside this Mac (a cloud container, Linux, x86) run it anyway: the steps that
-need Apple Silicon, Metal or `data/` skip. A FAIL that `main` already has is not the PR's: show it
-fails on `main` too. Never commit `data/`, `runs/` or `build/`.
+While iterating, run only quick targeted tests locally (`uv run pytest -q -n 4 tests/test_x.py`); never the full
+`scripts/check.py` on this shared Mac: CI runs it. A failure `main` already has is not the PR's: show it
+fails on `main` too (the test run on `origin/main`). Never commit `data/`, `runs/` or `build/`.

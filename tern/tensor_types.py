@@ -115,14 +115,16 @@ class TensorChecker:
                 self.arith_default(c)
                 return True
             rule = "binop"
-        if rule == "over":  # abs / sign / min / max whose argument types were unknown (overload_undecided)
-            if any(is_tensor(a) for a in args):
-                self.unify(ts[-1], self.tensor_overload(data, list(args), pos), pos)
+        if rule == "over":  # abs / sign / min / max / floordiv whose argument types were unknown (overload_undecided)
+            if not any(is_tensor(a) for a in args):
+                if any(isinstance(a, C.TVar) and not a.rigid for a in args):
+                    return False
+                self.over_default(c)
                 return True
-            if any(isinstance(a, C.TVar) and not a.rigid for a in args):
-                return False
-            self.over_default(c)
-            return True
+            # a tensor overload (tensor_overload's rule), applied here: a new constraint added to pending while
+            # solve() runs would be dropped
+            rule, data = (("same", "nosign" if data == "sign" else None) if data in ("abs", "sign")
+                          else ("binop", data))
         res = self.tensor_rule(rule, data, args, pos, what)
         if res is None:
             return False
@@ -142,12 +144,17 @@ class TensorChecker:
         return self.undecided(ts[0], ts[1])
 
     def over_default(self, c):
-        """The scalar meaning of a deferred abs / sign / min / max (as the builtins type them)."""
+        """The scalar meaning of a deferred abs / sign / min / max / floordiv (as the builtins type them)."""
         _, ts, (_, name), pos, what = c
         args, res = ts[:-1], ts[-1]
         if name == "sign":
             self.unify(args[0], C.INT, pos)
             self.unify(res, C.TRIT, pos)
+            return
+        if name == "floordiv":
+            for a in args:
+                self.unify(a, C.INT, pos)
+            self.unify(res, C.INT, pos)
             return
         if len(args) == 2:
             self.unify(args[0], args[1], pos)
@@ -379,8 +386,14 @@ class TensorChecker:
             return self.tensor_deferred("wsum", tuple(ts), name, pos, what)
         if name in ("rshr", "shl"):
             return self.tensor_deferred("shift", tuple(ts), None, pos, what)
-        if name == "floordiv":
-            return self.tensor_deferred("binop", tuple(ts), "floordiv", pos, what)
+        if name == "floordiv":  # on tensors (a scalar operand broadcasts), or on two ints
+            if self.maybe_tensor(*ts):
+                return self.tensor_deferred("binop", tuple(ts), "floordiv", pos, what)
+            if self.undecided(ts[0], ts[1]):  # e.g. floordiv(n, 2) with n's type not known yet
+                return self.tensor_deferred("over", tuple(ts), "floordiv", pos, what)
+            for a, t in zip(args, ts):
+                self.unify(t, C.INT, a.pos)
+            return C.INT
         if name == "take":
             return self.tensor_deferred("take", tuple(ts), None, pos, what)
         if name in REDUCE:

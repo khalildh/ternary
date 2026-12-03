@@ -5,12 +5,14 @@
 //   node crowd/llm_node_worker.js http://HOST:8770 NAME build/wasm/hybrid_int_train.js [WORKDIR] [--jobs N] [--token T]
 //
 // Node 24+ (wasm64). TERN_THREADS etc. pass through to the trainer.
+// --storage-transport streams full-weight checkpoint/delta files on disk; no LoRA.
 "use strict";
 const fs = require("fs");
 const path = require("path");
 const {spawn} = require("child_process");
 const core = require("./static/llm_core.js");
 const optedIn = process.argv.includes("--agent-opt-in");
+const storage = process.argv.includes("--storage-transport");
 if (optedIn) require("./static/agent_package.js");
 
 const argv = process.argv.slice(2);
@@ -25,10 +27,28 @@ if (!root || !name || !trainer) {
 }
 let done = 0;
 const io = {
+  storage,
   // (what the coordinator's status shows: the WebAssembly trainer under Node, or a native one and its TERN_DEVICE)
   device: {device: trainer.endsWith(".js") ? "node-wasm" : `native-${process.env.TERN_DEVICE || "cpu"}`, adapter: ""},
   writeFile: async (p, b) => fs.promises.writeFile(p, b),
-  readFile: async p => new Uint8Array(await fs.promises.readFile(p)),
+  readFile: async p => storage ? fs.openAsBlob(p) : new Uint8Array(await fs.promises.readFile(p)),
+  // Publish only a completed file. A delta's previous snapshot remains readable
+  // throughout the streamed write; failures leave the original path intact.
+  writeChunks: async (p, chunks) => {
+    await fs.promises.mkdir(path.dirname(p), {recursive:true});
+    const temporary=p+'.stream-'+crypto.randomUUID();let file;
+    try {
+      file=await fs.promises.open(temporary,'wx');let position=0;
+      for await(const chunk of chunks) {
+        let offset=0;
+        while(offset<chunk.length) {
+          const {bytesWritten}=await file.write(chunk,offset,chunk.length-offset,position);
+          if(!bytesWritten)throw Error('short storage write');offset+=bytesWritten;position+=bytesWritten;
+        }
+      }
+      await file.close();file=null;await fs.promises.rename(temporary,p);return fs.openAsBlob(p);
+    } finally {await file?.close();await fs.promises.rm(temporary,{force:true})}
+  },
   listDir: async p => (await fs.promises.readdir(p, {withFileTypes: true})).filter(e => e.isFile()).map(e => e.name),
   mkdir: async p => fs.promises.mkdir(p, {recursive: true}),
   rmrf: async p => fs.promises.rm(p, {recursive: true, force: true}),

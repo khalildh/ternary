@@ -1,0 +1,48 @@
+{
+  "dataset": "M-FB15K",
+  "source_commit": "2fecf70ecc312ded4cc3f2539e34b41436a2a5a0",
+  "validation_queries": 113327,
+  "validation_per_query_mode_oracle_mrr": 0.6845466456007732,
+  "test_queries": 111668,
+  "test_selected_mrr": 0.5891115961522811,
+  "test_per_query_mode_oracle_mrr": 0.6852731864621202,
+  "test_per_query_mode_oracle_hits1": 0.5960346742128452,
+  "raw_shortlist": {
+    "10": {
+      "guaranteed_fraction": 0.37303435182863487,
+      "average_rank_fraction": 0.4154278754880539,
+      "possible_fraction": 0.5465755632768564
+    },
+    "25": {
+      "guaranteed_fraction": 0.5292026363864312,
+      "average_rank_fraction": 0.5670559157502597,
+      "possible_fraction": 0.6788157753340258
+    },
+    "50": {
+      "guaranteed_fraction": 0.6528907117526955,
+      "average_rank_fraction": 0.7312300748647778,
+      "possible_fraction": 0.7512358061396281
+    },
+    "100": {
+      "guaranteed_fraction": 0.7956442311136583,
+      "average_rank_fraction": 0.8159275710140774,
+      "possible_fraction": 0.8307751549235233
+    },
+    "250": {
+      "guaranteed_fraction": 0.8841924275531039,
+      "average_rank_fraction": 0.8887326718486943,
+      "possible_fraction": 0.8986370311996275
+    },
+    "500": {
+      "guaranteed_fraction": 0.9458752731310671,
+      "average_rank_fraction": 0.952519969910807,
+      "possible_fraction": 0.9555647096751083
+    },
+    "1000": {
+      "guaranteed_fraction": 0.9684690332055736,
+      "average_rank_fraction": 0.9693824551348641,
+      "possible_fraction": 0.9718809327649819
+    }
+  },
+  "caution": "The mode oracle uses the true answer per query and is not deployable. Rank bounds are for this fixed model and these exact test queries."
+}

@@ -1,0 +1,11 @@
+hit_int: mode 0 D 32 H 4 F 64 NE 1 NM 2 ND 1 N 64 PD 12 r 2 B 32 NT 16 seed 1
+step 1000: train acc 581 p 460 val acc 608 p 488 groups 1000 purity 1000 tokblocks 264
+step 2000: train acc 600 p 481 val acc 606 p 494 groups 1000 purity 1000 tokblocks 264
+levels: 135 656 657 735 625 612 639 776 737 689 587 620 673 682 632 695
+data: agree 909 colours 2703
+sample confident T0: agree 961 colours 4093
+sample confident T1: agree 986 colours 2500
+sample confident T2: agree 999 colours 1031
+sample random T0: agree 666 colours 5718
+sample random T1: agree 907 colours 4968
+sample random T2: agree 961 colours 3718

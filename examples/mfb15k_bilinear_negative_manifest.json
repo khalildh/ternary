@@ -1,0 +1,14 @@
+{
+  "source_commit": "2fecf70ecc312ded4cc3f2539e34b41436a2a5a0",
+  "prepared_train_sha256": "22e4b72827dfb225b0e1e2953dd53bf1cc2b121f779f2c237c720f6adb3d58c7",
+  "contrastive_train_sha256": "e5e4d996ac34f358a519f3ea6d29ace74d9a26799bbb939db0225b5dc6b20075",
+  "seed": 20261125,
+  "source_training_queries": 1195784,
+  "contrastive_training_queries": 1163123,
+  "skipped_all_candidates_valid": 32661,
+  "role_domains": 167,
+  "known_train_cues": 215385,
+  "validation_probe_queries": 2048,
+  "validation_probe_selection": "seeded sample without replacement; indices retained",
+  "negative_rule": "uniform over observed target-role domain, rejecting exact training-positive alternatives"
+}

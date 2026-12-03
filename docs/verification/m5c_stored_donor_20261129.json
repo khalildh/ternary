@@ -1,0 +1,77 @@
+{
+  "scope": "Full M5c desktop Chrome OPFS donor and separate qualification; physical iPhone not yet complete",
+  "transport": {
+    "ok": true,
+    "packageId": "4bf383167248d990b5c9ce1a7a1c963d936e3b5a0e8c66394a76e1cadbbd31ac",
+    "importedFiles": 449,
+    "trainingFiles": 456,
+    "trainingBytes": 1067854594,
+    "updateFiles": 435,
+    "updateSha256": "063df4c43c06f299aa55e78310e52c7108683beb7d0269e32cde0286eca9276a",
+    "compressedBytes": 211422201,
+    "largestRead": 4194304,
+    "largestWrite": 4194304,
+    "peakRSS": 278465784,
+    "seconds": 62.926516667,
+    "scope": "Full M5c stored transport, Node; no browser training or promotion"
+  },
+  "donor": {
+    "package_id": "742fbd80e6f59e6c67e5d9c37fef70942165b00408e4d7d09e678c4c5a480b6c",
+    "training_ms": 31367,
+    "training_matmuls": 1852,
+    "upload_bytes": 149055283,
+    "update_sha256": "063df4c43c06f299aa55e78310e52c7108683beb7d0269e32cde0286eca9276a",
+    "native_replay_verified": true,
+    "replay_files": 435,
+    "promoted": false,
+    "evaluation": {
+      "approved": false,
+      "source_package_id": "742fbd80e6f59e6c67e5d9c37fef70942165b00408e4d7d09e678c4c5a480b6c",
+      "candidate_package_id": "e09c6896916343cde4931c7777697077b4cc1d8c9843e76644f622b22805143e",
+      "evaluation_pins": {
+        "heldout_sha256": "d210044698b837bf2cbce988b66f8a830e814778683b239c5fd68e1431988165",
+        "judge_config_sha256": "f5f06451ddfbadbb70aa526ec942a5b4cbbcf092cf8bd27b7be1e07c52f30f91",
+        "judge_dependencies_sha256": "186649535afd71cb80faa084ced2cfbbeffeebe9213c3098f21ce684876fd3d2",
+        "judge_entrypoint_sha256": "12d092a22864ff6c68d7756c5d21f3cbfe76a603b41891df1344199cf19566f2",
+        "judge_sha256": "6da278b6f02ca020285e2ee9f0293eb0e744ca1db200f550fc770573b28db691"
+      },
+      "heldout_loss": {
+        "base": 3.0801816073330968,
+        "candidate": 3.076803311434659
+      },
+      "evidence_class": "native-replay",
+      "reason": "transport qualification only; broader actor, skill and language gates remain required",
+      "scope": "full M5c heldout masked loss; not a behavioral or learning benchmark"
+    }
+  },
+  "qualification": {
+    "ok": true,
+    "secs": 31.113355000019073,
+    "trainingMatmuls": 1852,
+    "parity": {
+      "same": 435,
+      "total": 435,
+      "different": [],
+      "method": "size-and-chunk-sha256"
+    },
+    "wasmMemoryBytes": 944570368,
+    "trainerReleasedBeforeVerification": true
+  },
+  "phone_previous_candidate": {
+    "stage": "trainer",
+    "line": "val 1 | tokens 313 | 2.0461861746651784 | 36.77116s",
+    "wasmMemoryBytes": 944570368,
+    "final_result": false,
+    "cause": "unknown; interruption after validation and before trainer-return receipt"
+  },
+  "public_campaign_repinned": false,
+  "tests": {
+    "pytest_passed": 97,
+    "pytest_note": "96 passed and one toolchain skip in broad focused run; skipped libc OPFS test rerun with explicit Emscripten paths and passed",
+    "browser_storage_lifecycle": true,
+    "mobile_reload_recovery": true,
+    "bounded_output_slices": true,
+    "buffer_lifetimes": true,
+    "multiround_delta_reuse": "two real HTTP rounds with native replay for memory and storage transports"
+  }
+}

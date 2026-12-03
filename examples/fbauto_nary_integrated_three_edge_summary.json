@@ -1,0 +1,261 @@
+{
+  "integrated_pre_run_commit": "eba97684",
+  "comparison": "Same source data; original 16 scores and standalone binary rule checked exactly",
+  "splits": {
+    "903101": {
+      "rule_rank_matches": 3090,
+      "rule_build": {
+        "edges": 5610,
+        "paths": 835118,
+        "path_types": 46,
+        "supported_rules": 22
+      },
+      "old": {
+        "queries": 8564,
+        "average_tie_mrr": 0.8701011991926973,
+        "worst_tie_mrr": 0.8665506449560844,
+        "hits1": 0.8480850070060719,
+        "hits10": 0.902732368052312,
+        "rule_selected_queries": 0
+      },
+      "integrated": {
+        "queries": 8564,
+        "average_tie_mrr": 0.8716991364500576,
+        "worst_tie_mrr": 0.8689207777631628,
+        "hits1": 0.8506539000467072,
+        "hits10": 0.9042503503035965,
+        "rule_selected_queries": 771
+      },
+      "by_arity": {
+        "2": {
+          "old": {
+            "queries": 1528,
+            "average_tie_mrr": 0.5413329644364372,
+            "worst_tie_mrr": 0.5300504186765624,
+            "hits1": 0.49280104712041883,
+            "hits10": 0.6112565445026178,
+            "rule_selected_queries": 0
+          },
+          "integrated": {
+            "queries": 1528,
+            "average_tie_mrr": 0.5502889426249407,
+            "worst_tie_mrr": 0.5433343305612607,
+            "hits1": 0.5071989528795812,
+            "hits10": 0.6197643979057592,
+            "rule_selected_queries": 771
+          }
+        },
+        "4": {
+          "old": {
+            "queries": 176,
+            "average_tie_mrr": 0.47767079235958254,
+            "worst_tie_mrr": 0.4599508271891853,
+            "hits1": 0.38636363636363635,
+            "hits10": 0.6534090909090909,
+            "rule_selected_queries": 0
+          },
+          "integrated": {
+            "queries": 176,
+            "average_tie_mrr": 0.47767079235958254,
+            "worst_tie_mrr": 0.4599508271891853,
+            "hits1": 0.38636363636363635,
+            "hits10": 0.6534090909090909,
+            "rule_selected_queries": 0
+          }
+        },
+        "5": {
+          "old": {
+            "queries": 6860,
+            "average_tie_mrr": 0.9533993936985565,
+            "worst_tie_mrr": 0.951934597387875,
+            "hits1": 0.939067055393586,
+            "hits10": 0.9740524781341108,
+            "rule_selected_queries": 0
+          },
+          "integrated": {
+            "queries": 6860,
+            "average_tie_mrr": 0.9533993936985565,
+            "worst_tie_mrr": 0.951934597387875,
+            "hits1": 0.939067055393586,
+            "hits10": 0.9740524781341108,
+            "rule_selected_queries": 0
+          }
+        }
+      },
+      "average_tie_mrr_delta_95_percent_statement_bootstrap": [
+        0.00080679679593304,
+        0.0023844594665761642
+      ]
+    },
+    "903102": {
+      "rule_rank_matches": 3090,
+      "rule_build": {
+        "edges": 5600,
+        "paths": 842738,
+        "path_types": 72,
+        "supported_rules": 30
+      },
+      "old": {
+        "queries": 8564,
+        "average_tie_mrr": 0.8624546410057913,
+        "worst_tie_mrr": 0.858627544337393,
+        "hits1": 0.8381597384399814,
+        "hits10": 0.8949089210649229,
+        "rule_selected_queries": 0
+      },
+      "integrated": {
+        "queries": 8564,
+        "average_tie_mrr": 0.8668266346661478,
+        "worst_tie_mrr": 0.8648572905470744,
+        "hits1": 0.8482017748715553,
+        "hits10": 0.8964269033162073,
+        "rule_selected_queries": 1528
+      },
+      "by_arity": {
+        "2": {
+          "old": {
+            "queries": 1528,
+            "average_tie_mrr": 0.5138756411241505,
+            "worst_tie_mrr": 0.4991970888602048,
+            "hits1": 0.4476439790575916,
+            "hits10": 0.5837696335078534,
+            "rule_selected_queries": 0
+          },
+          "integrated": {
+            "queries": 1528,
+            "average_tie_mrr": 0.5383794066393953,
+            "worst_tie_mrr": 0.5341130224594923,
+            "hits1": 0.5039267015706806,
+            "hits10": 0.5922774869109948,
+            "rule_selected_queries": 1528
+          }
+        },
+        "4": {
+          "old": {
+            "queries": 176,
+            "average_tie_mrr": 0.4289222895116093,
+            "worst_tie_mrr": 0.40973152700428517,
+            "hits1": 0.32954545454545453,
+            "hits10": 0.5909090909090909,
+            "rule_selected_queries": 0
+          },
+          "integrated": {
+            "queries": 176,
+            "average_tie_mrr": 0.4289222895116093,
+            "worst_tie_mrr": 0.40973152700428517,
+            "hits1": 0.32954545454545453,
+            "hits10": 0.5909090909090909,
+            "rule_selected_queries": 0
+          }
+        },
+        "5": {
+          "old": {
+            "queries": 6860,
+            "average_tie_mrr": 0.951220006265576,
+            "worst_tie_mrr": 0.9502041383635986,
+            "hits1": 0.9381924198250728,
+            "hits10": 0.9720116618075801,
+            "rule_selected_queries": 0
+          },
+          "integrated": {
+            "queries": 6860,
+            "average_tie_mrr": 0.951220006265576,
+            "worst_tie_mrr": 0.9502041383635986,
+            "hits1": 0.9381924198250728,
+            "hits10": 0.9720116618075801,
+            "rule_selected_queries": 0
+          }
+        }
+      },
+      "average_tie_mrr_delta_95_percent_statement_bootstrap": [
+        0.002713351893829924,
+        0.006143563799089389
+      ]
+    },
+    "903103": {
+      "rule_rank_matches": 3090,
+      "rule_build": {
+        "edges": 5602,
+        "paths": 796644,
+        "path_types": 70,
+        "supported_rules": 18
+      },
+      "old": {
+        "queries": 8564,
+        "average_tie_mrr": 0.8687934527297089,
+        "worst_tie_mrr": 0.865187112504199,
+        "hits1": 0.8466837926202709,
+        "hits10": 0.9034329752452125,
+        "rule_selected_queries": 0
+      },
+      "integrated": {
+        "queries": 8564,
+        "average_tie_mrr": 0.8723355126011852,
+        "worst_tie_mrr": 0.87024213950715,
+        "hits1": 0.8533395609528258,
+        "hits10": 0.9024988323213452,
+        "rule_selected_queries": 1528
+      },
+      "by_arity": {
+        "2": {
+          "old": {
+            "queries": 1528,
+            "average_tie_mrr": 0.5360759678766115,
+            "worst_tie_mrr": 0.5226663794345402,
+            "hits1": 0.48232984293193715,
+            "hits10": 0.6171465968586387,
+            "rule_selected_queries": 0
+          },
+          "integrated": {
+            "queries": 1528,
+            "average_tie_mrr": 0.5559281934913523,
+            "worst_tie_mrr": 0.5509983501500322,
+            "hits1": 0.5196335078534031,
+            "hits10": 0.6119109947643979,
+            "rule_selected_queries": 1528
+          }
+        },
+        "4": {
+          "old": {
+            "queries": 176,
+            "average_tie_mrr": 0.4924506255350538,
+            "worst_tie_mrr": 0.485466211752704,
+            "hits1": 0.4318181818181818,
+            "hits10": 0.6136363636363636,
+            "rule_selected_queries": 0
+          },
+          "integrated": {
+            "queries": 176,
+            "average_tie_mrr": 0.4924506255350538,
+            "worst_tie_mrr": 0.485466211752704,
+            "hits1": 0.4318181818181818,
+            "hits10": 0.6136363636363636,
+            "rule_selected_queries": 0
+          }
+        },
+        "5": {
+          "old": {
+            "queries": 6860,
+            "average_tie_mrr": 0.9525585627066465,
+            "worst_tie_mrr": 0.9512224709098407,
+            "hits1": 0.9384839650145773,
+            "hits10": 0.9746355685131195,
+            "rule_selected_queries": 0
+          },
+          "integrated": {
+            "queries": 6860,
+            "average_tie_mrr": 0.9525585627066465,
+            "worst_tie_mrr": 0.9512224709098407,
+            "hits1": 0.9384839650145773,
+            "hits10": 0.9746355685131195,
+            "rule_selected_queries": 0
+          }
+        }
+      },
+      "average_tie_mrr_delta_95_percent_statement_bootstrap": [
+        0.0020503283650462785,
+        0.005011439738580868
+      ]
+    }
+  }
+}

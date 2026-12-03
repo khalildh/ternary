@@ -387,6 +387,9 @@ HINTS = [
     (r"cannot assign to a slice", "assign elements one at a time (`a[i] = v` in a while loop), or build a new "
                                   "value and rebind the variable."),
     (r"division by zero", "check the divisor first (`if d != 0 { ... }`)."),
+    (r"floordiv\(\) needs two ints or an integer tensor", "floordiv(a, b) floors two ints (`floordiv(-7, 2) == -4`) or "
+                                                          "works elementwise on integer tensors; for floats use "
+                                                          "`floor(x / y)`, and convert with `int(x)` / `float(n)`."),
     (r"bit_sh[lr]: shift -?\d+ out of range 0\.\.63", "binary shifts take 0..63 bits; `bit_shr(a, 64)` would be 0 or -1: "
                                                        "clamp k first (`min(k, 63)`)."),
     (r"(trit_at|with_trit)\(\): digit -?\d+ out of range 0\.\.39", "ints have 40 balanced digits, 0 (weight 1) to 39 "

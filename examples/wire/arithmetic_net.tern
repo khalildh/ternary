@@ -132,10 +132,10 @@ if kind=="div" || kind=="small" {
     }
     toolnet.name(g,"power",lin(c,pp,0));toolnet.name(g,"half",lin(c,hh,0));toolnet.name(g,"epsilon",lin(c,ee,0))
 } else if kind=="round32" {
-    # n=0 preserves the shipped 40-bit circuit. The explicit width includes the rounding offset: require 0 <= a and
-    # a + 2^31 < 2^width (the width change of PR #429, branch codex/round63-interventions). `checked` adds the
-    # output fault (down_fault) for an input outside that domain.
-    let width=n;if width==0 { width=40 }
+    # n=0 selects the 63-bit default; n=40 reproduces the historical circuit.
+    # Require 0 <= a and a + 2^31 < 2^width. `checked` additionally outputs
+    # a fault when an input is outside that domain.
+    let width=n;if width==0 { width=63 }
     assert(width>=33 & width<=63,"round32 width must be 33..63")
     let x=lin(c,[(a,1)],2147483648);let r=down(c,x,width,32);toolnet.name(g,"q",r.0)
     if checked { toolnet.name(g,"fault",down_fault(c,x,r.1,32)) }

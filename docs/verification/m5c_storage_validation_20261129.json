@@ -1,0 +1,31 @@
+{
+  "ok": true,
+  "packageId": "1e7e987225514a60810506edacd03d4cf295f16e21ee20168b683d8542181dbf",
+  "files": 455,
+  "bytes": 1067649311,
+  "update": {
+    "updateSha256": "063df4c43c06f299aa55e78310e52c7108683beb7d0269e32cde0286eca9276a",
+    "webgpuCertified": false
+  },
+  "seconds": 7.957917999999999,
+  "peakRSS": 253152024,
+  "largestRead": 4194304,
+  "scope": "Node disk-backed Blob validation; no browser training or donor promotion",
+  "date": "2026-11-29",
+  "updateFiles": 435,
+  "independentPythonUpdateDigest": "063df4c43c06f299aa55e78310e52c7108683beb7d0269e32cde0286eca9276a",
+  "chromeWorker": {
+    "ok": true,
+    "bytes": 9437191,
+    "sha256": "8461691889434d8612698ecdc04cfe0ce63ef00d872f239d7e652b027e2bfda9",
+    "largestRead": 4194304,
+    "wholeFileRead": "prohibited by test"
+  },
+  "limitations": [
+    "Volunteer job loop and trainer storage integration still required.",
+    "Node package validation is not mobile/browser training evidence.",
+    "Physical iPhone result for PR467 remains pending."
+  ],
+  "focusedTestsPassed": 97,
+  "testCommand": "pytest -q tests/test_agent_byte_sources.py tests/test_agent_package.py tests/test_agent_session2.py tests/test_agent_donor.py tests/test_webgpu_dependencies.py -n0"
+}

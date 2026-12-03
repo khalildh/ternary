@@ -1,0 +1,95 @@
+{
+  "date": "2026-11-28",
+  "platform": "Mac Safari 26.1, Apple M4 Pro, 24 GB RAM",
+  "scope": "One full M5c update and validation against the existing native reference. Not physical-iPhone qualification.",
+  "safari_output_handle_failure": {
+    "receipt": "57f997d9d72547bb9db3ef818134bdc7",
+    "error": "UnknownError: Invalid platform file handle",
+    "stage": "storage-mapping"
+  },
+  "runs": [
+    {
+      "variant": "baseline",
+      "receipt": "079c0a35146e4de2947a20289996c192",
+      "ok": true,
+      "code": 0,
+      "secs": 32.66812000000001,
+      "trainingLaunches": 0,
+      "trainingMatmuls": 298,
+      "subgroups": "none",
+      "matmulDevicePeakBytes": 82930720,
+      "parity": {
+        "same": 435,
+        "total": 435,
+        "different": []
+      },
+      "wasmMemoryBytes": 4189454336
+    },
+    {
+      "variant": "padded-functions",
+      "receipt": "debd4b880fdd41b8986906a90842145d",
+      "ok": true,
+      "code": 0,
+      "secs": 29.16754000000001,
+      "trainingLaunches": 0,
+      "trainingMatmuls": 298,
+      "subgroups": "none",
+      "matmulDevicePeakBytes": 82930720,
+      "parity": {
+        "same": 435,
+        "total": 435,
+        "different": []
+      },
+      "wasmMemoryBytes": 4189454336,
+      "sampled_training_peak_bytes": 11428093152,
+      "sampled_verification_peak_bytes": 12746989728
+    },
+    {
+      "variant": "one-pthread-worker",
+      "receipt": "142092db99144c71bca649029af81d5e",
+      "ok": true,
+      "code": 0,
+      "secs": 25.634900000000005,
+      "trainingLaunches": 0,
+      "trainingMatmuls": 298,
+      "subgroups": "none",
+      "matmulDevicePeakBytes": 82930720,
+      "parity": {
+        "same": 435,
+        "total": 435,
+        "different": []
+      },
+      "wasmMemoryBytes": 4189454336,
+      "sampled_training_peak_bytes": 11421949152,
+      "sampled_verification_peak_bytes": 12741337248
+    },
+    {
+      "variant": "no-pthreads",
+      "receipt": "ee5499d072a8425593d4ab9a55cfc4e8",
+      "ok": true,
+      "code": 0,
+      "secs": 26.073800000000006,
+      "trainingLaunches": 0,
+      "trainingMatmuls": 298,
+      "subgroups": "none",
+      "matmulDevicePeakBytes": 82930720,
+      "parity": {
+        "same": 435,
+        "total": 435,
+        "different": []
+      },
+      "wasmMemoryBytes": 4180213760,
+      "sampled_training_peak_bytes": 6941465992,
+      "sampled_verification_peak_bytes": 8508956520
+    }
+  ],
+  "memory_notes": [
+    "Native process physical footprint, including compressed/swapped memory; RSS and GPU-buffer counters understate total memory.",
+    "Baseline vmmap lifetime peak 10.7 GiB; profiled run includes sampler overhead.",
+    "Both experimental variants preserved parity but failed to remove the multi-gigabyte spike. They are not promoted.",
+    "Phase-specific peaks use proc_pid_rusage ri_phys_footprint sampled every 250 ms, aligned to worker receipts. These are sampled observations, not exact maxima or repeated-run statistics.",
+    "No-pthreads experiment uses the same compile/link flag changes exposed by TERN_WASM_PTHREADS=0, runtime TERN_THREADS=1. It remains a Mac qualification, not a successful iPhone run.",
+    "The same Safari process was reused by the one-worker and no-pthreads tests; vmmap lifetime high-water is not a valid per-run comparison. Only timestamped current-footprint samples are used for their comparison."
+  ],
+  "phone_status": "Progress reaches trainer. User reports automatic reload; no matching crash report retrieved. Memory pressure is the leading explanation, not a confirmed phone crash diagnosis."
+}

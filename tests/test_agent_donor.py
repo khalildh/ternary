@@ -41,7 +41,7 @@ def stale_fixture(base, candidate, pins):
     return fixture_evaluation(base, candidate, pins, True, stale=True)
 
 
-def coordinator(tmp_path, native_tools, evaluator, web=None, verification_schedule="inline"):
+def coordinator(tmp_path, native_tools, evaluator, web=None, verification_schedule="inline", upload_chunk_bytes=0):
     if (tmp_path / "round").exists():
         raise ValueError("choose a fresh fixture round directory")
     p = tmp_path / "package"
@@ -64,10 +64,27 @@ def coordinator(tmp_path, native_tools, evaluator, web=None, verification_schedu
     P.prepare_job_data(native_tools["tool"], c, data, steps=1, seq=4, seed=3)
     return AgentCoordinator(p, data, tmp_path / "round", expected_package_id=m["package_id"],
                              **native_tools, evaluator=evaluator, evaluator_path=inspect.getsourcefile(evaluator),
-                             evaluation_files=inputs, web=str(web or ""), verification_schedule=verification_schedule)
+                             evaluation_files=inputs, web=str(web or ""), verification_schedule=verification_schedule,
+                             upload_chunk_bytes=upload_chunk_bytes)
 
 
-def run_worker(co, tmp_path):
+@pytest.mark.parametrize("storage", [False, True])
+def test_chunked_real_worker_upload_then_native_replay(tmp_path, native_tools, storage):
+    co = coordinator(tmp_path, native_tools, reject_fixture, verification_schedule="staged", upload_chunk_bytes=1024)
+    output = run_worker(co, tmp_path, storage=storage)
+    assert "staged (unverified)" in output and co.pending
+    assert "uploaded " in output
+    assert co.chunk_upload.received > 1024
+    assert not co.chunk_upload.path.exists()
+    owner, digest, reply = co.chunk_receipt
+    query = {"job": [co.job_id], "ticket": [co.chunk_upload.ticket], "sha256": [digest]}
+    assert co.chunk_submit("/api/llm/agent/finish", query, owner, b"finish") == reply
+    assert "rejected" in co.chunk_submit("/api/llm/agent/finish", query, "another-worker", b"finish")
+    assert co.verify_staged() == "accepted (verified; rolled back)"
+    assert co.outcome["native_replay_verified"] and not co.outcome["promoted"]
+
+
+def run_worker(co, tmp_path, storage=False):
     node = shutil.which("node")
     if not node:
         pytest.skip("Node unavailable")
@@ -80,10 +97,13 @@ def run_worker(co, tmp_path):
         assert "explicit compute donation consent" in denied and "unconsented" not in co.assigned
         page = urllib.request.urlopen(url + "/train-agent").read().decode()
         assert 'id="agent-consent" type="checkbox"' in page and "checked)" in page
-        with urllib.request.urlopen(url + "/static/agent_package.js") as response:
-            assert response.headers["Cross-Origin-Embedder-Policy"] == "require-corp"
+        for script in ("agent_package.js", "byte_sources.js", "storage_transport.js", "vendor/hash-wasm/sha256.umd.min.js"):
+            with urllib.request.urlopen(url + "/static/" + script) as response:
+                assert response.headers["Cross-Origin-Embedder-Policy"] == "require-corp"
+                assert response.headers["Content-Type"].startswith("text/javascript")
         result = subprocess.run([node, str(P.J.ROOT / "crowd/llm_node_worker.js"), url, "same-host-native",
-                                 str(co.trainer), str(tmp_path / "worker"), "--jobs", "1", "--agent-opt-in"],
+                                 str(co.trainer), str(tmp_path / "worker"), "--jobs", "1", "--agent-opt-in",
+                                 *(["--storage-transport"] if storage else [])],
                                 capture_output=True, text=True, timeout=45,
                                 env={**os.environ, "TERN_NO_GPU": "1", "TERN_DEVICE": "cpu", "TERN_THREADS": "1"})
         assert result.returncode == 0, result.stdout + result.stderr
@@ -95,10 +115,11 @@ def run_worker(co, tmp_path):
 
 
 @pytest.mark.parametrize("evaluator,promoted", [(approve_fixture, True), (reject_fixture, False)])
-def test_real_worker_http_replay_pinned_evaluate_promote_or_rollback(tmp_path, native_tools, evaluator, promoted):
+@pytest.mark.parametrize("storage", [False, True])
+def test_real_worker_http_replay_pinned_evaluate_promote_or_rollback(tmp_path, native_tools, evaluator, promoted, storage):
     co = coordinator(tmp_path, native_tools, evaluator)
     baseline = {n: (co.saved / n).read_bytes() for n in P._files(co.saved)}
-    output = run_worker(co, tmp_path)
+    output = run_worker(co, tmp_path, storage=storage)
     assert "protected package, curriculum and mutable allowlist verified" in output
     assert "accepted (verified; " + ("promoted" if promoted else "rolled back") + ")" in output
     assert co.done and co.outcome["promoted"] is promoted
@@ -395,3 +416,36 @@ const cases=[[gpu,result],[{...gpu,phase:'initialization'},result],[result],
     assert got[11]["verified"] == []
     assert got[11]["submitted"] == got[0]["verified"]
     assert got[11]["pending"] is True and got[11]["end"] == "staged"
+
+
+def test_upload_expansion_budget_excludes_fixed_assets(tmp_path, native_tools):
+    co = coordinator(tmp_path, native_tools, reject_fixture, verification_schedule="staged")
+    mutable = sum(e["size"] for e in co.manifest["files"].values() if e["role"] in ("learned", "optimizer"))
+    assert co.max_expanded_upload == mutable + (8 << 20)
+    assert co.a.max_upload <= 512 << 20
+    co.next_job("bounded", opted_in=True)
+    # Small compressed requests must not expand up to the multi-GB fixed-runtime
+    # package budget, nor reach the delta parser or native executor.
+    bomb = gzip.compress(bytes(co.max_expanded_upload + 1))
+    reply = co.submit("bounded", co.job_id, bomb)
+    assert reply.startswith("rejected:") and "budget" in reply
+    assert not co.pending and not co.done
+    assert not any(e["kind"] == "received" for e in co.events)
+
+
+def test_staged_verifier_reopens_pinned_disk_state(tmp_path, native_tools):
+    co = coordinator(tmp_path, native_tools, reject_fixture, verification_schedule="staged")
+    assert "staged (unverified)" in run_worker(co, tmp_path)
+    kwargs = dict(expected_job_sha256=co.contract["job_sha256"], expected_pending_sha256=co.pending_pin,
+                  expected_package_id=co.package_id, trainer=co.trainer, tool=co.tool,
+                  evaluator=co.evaluator, evaluator_path=co.evaluator_path, evaluation_files=co.evaluation_files)
+    with pytest.raises(ValueError, match="handoff pin changed"):
+        AgentCoordinator.resume_staged(co.dir, **{**kwargs, "expected_pending_sha256":"0"*64})
+    # Simulate artifacts left by an interrupted replay/evaluation.
+    (co.dir / "candidate").mkdir(); (co.dir / "campaign-judge-base").mkdir()
+    resumed = AgentCoordinator.resume_staged(co.dir, **kwargs)
+    assert not (co.dir / "candidate").exists() and not (co.dir / "campaign-judge-base").exists()
+    assert resumed.pending and not resumed.done
+    assert resumed.verify_staged() == "accepted (verified; rolled back)"
+    assert resumed.outcome["native_replay_verified"] and not resumed.outcome["promoted"]
+    assert (resumed.dir / "accepted-upload.bundle.gz").read_bytes() == (co.dir / "staged-upload.bundle.gz").read_bytes()

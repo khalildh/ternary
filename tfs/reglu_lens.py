@@ -42,7 +42,7 @@ SOURCES = dict(
     data=_WT / 'codex-actors-midlayer-skills/build/actor_mid_final/data',
     clock=_WT / 'codex-compiled-actor-clock/build/compiled_clock/nets',
     phase=_WT / 'codex-recurrent-actor-network/build/recurrent_actor/evaluation/phase',
-    arithmetic=_WT / 'codex-recurrent-arithmetic/build/recurrent_arithmetic/nets',
+    arithmetic=OUT / 'arithmetic',
 )
 
 
@@ -226,6 +226,8 @@ def rebuild(mode='inline'):
     from .arithmetic_circuits import load
     from . import arithmetic_circuits as AC
     from .tensor_recurrence import Graph
+    if not source('arithmetic').exists() and 'REGLU_LENS_ARITHMETIC' not in os.environ:
+        AC.export(source('arithmetic'))
     for k in SOURCES:
         if not source(k).exists():
             raise FileNotFoundError(f'provenance needs {k} at {source(k)} (REGLU_LENS_{k.upper()})')
@@ -281,6 +283,19 @@ def build_provenance(mode='inline', out=None, progress=False):
     expected = manifest['artifacts'][mode]['program_sha256']
     if digest != expected:
         raise AssertionError(f'rebuilt {mode} program {digest} != manifest {expected}: labels would not apply')
+    return write_provenance(net, arith, labels, prov, out, mode=mode, expected_digest=expected)
+
+
+def write_provenance(net, arith, labels, prov, out, *, mode, expected_digest):
+    """Bind lowering provenance to an explicit program digest, including new builds.
+
+    The caller must obtain expected_digest from its own exported artifact;
+    build_provenance still checks the immutable shipped manifest first.
+    """
+    out = Path(out)
+    digest = program_digest(net.program)
+    if digest != expected_digest:
+        raise AssertionError('provenance and requested program differ')
     retained = prov['retained']
     nw = len(retained)
     old_to_new = np.full(int(retained[-1]) + 1, -1, np.int64)
@@ -320,7 +335,8 @@ def build_provenance(mode='inline', out=None, progress=False):
     for n, c in zip(*np.unique(gate_nodes, return_counts=True)):
         kinds[nodes[n]['kind']] += int(c)
         comps[nodes[n]['component']] += int(c)
-    summary = dict(mode=mode, program_sha256=digest, matches_manifest=True, gates=int(len(gates)), wires=int(nw),
+    shipped = json.loads((WEIGHTS / 'manifest.json').read_text())['artifacts'].get(mode, {})
+    summary = dict(mode=mode, program_sha256=digest, matches_manifest=digest == shipped.get('program_sha256'), gates=int(len(gates)), wires=int(nw),
                    gates_with_node=int(len(gates)), gates_labeled=labeled, coverage=labeled / len(gates),
                    gates_with_element=int(np.sum(wire_elem[gates] >= 0)), by_kind=dict(kinds),
                    by_component=dict(sorted(comps.items(), key=lambda kv: -kv[1])),

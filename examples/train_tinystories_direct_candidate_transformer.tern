@@ -1,0 +1,177 @@
+# Same small Tern transformer and batches as the full-vocabulary trainer,
+# but cross-entropy is normalized only over exact sparse candidates.
+# Usage: TERN_COMPILER=python uv run python -m tern.compiler \
+#   examples/train_tinystories_direct_candidate_transformer.tern --run -- DATA_DIR STEPS [SEED]
+
+import hybrid_model as HM
+
+# Same stable exp/log approximations as hybrid_kernels. GPU helpers must be in
+# this module because the Tern GPU compiler does not inline imported gpu fns.
+gpu fn candidate_exp(x0: float32) -> float32 {
+    let x = max(x0, -86.0)
+    let kf = x * 1.442695040888963 - 0.5
+    let k = int32(kf)
+    let fk = float32(k)
+    let r = x - fk * 0.693145751953125 - fk * 0.00000142860682030941723212
+    let p = 1.0 + r * (1.0 + r * (0.5 + r * (0.16666666666666666 + r * (0.041666666666666664 + r * (0.008333333333333333 +
+            r * (0.001388888888888889 + r * 0.0001984126984126984))))))
+    let e = -k
+    let s = float32(1.0)
+    let c32 = float32(0.00000000023283064365386962890625)
+    if e >= 64 { s = s * (c32 * c32); e = e - 64 }
+    if e >= 32 { s = s * c32; e = e - 32 }
+    if e >= 16 { s = s * 0.0000152587890625; e = e - 16 }
+    if e >= 8 { s = s * 0.00390625; e = e - 8 }
+    if e >= 4 { s = s * 0.0625; e = e - 4 }
+    if e >= 2 { s = s * 0.25; e = e - 2 }
+    if e >= 1 { s = s * 0.5 }
+    return p * s
+}
+
+gpu fn candidate_log(s0: float32) -> float32 {
+    let m = s0
+    let e: int32 = 0
+    while m >= 2.0 { m = m * 0.5; e = e + 1 }
+    if m > 1.4142135 { m = m * 0.5; e = e + 1 }
+    let t = (m - 1.0) / (m + 1.0)
+    let t2 = t * t
+    let l = 2.0 * t * (1.0 + t2 * (0.3333333333333333 + t2 * (0.2 + t2 * (0.14285714285714285 + t2 * (0.1111111111111111 +
+            t2 * 0.09090909090909091)))))
+    return float32(e) * 0.6931471805599453 + l
+}
+
+gpu fn candidate_sum(red: shared[float32], value: float32) -> float32 {
+    let t = local_index()
+    red[t] = value
+    barrier()
+    let stride: uint32 = 128
+    while stride > 0 {
+        if t < stride { red[t] = red[t] + red[t + stride] }
+        barrier()
+        stride = floordiv(stride, 2)
+    }
+    let result = red[0]
+    barrier()
+    return result
+}
+
+gpu fn candidate_max(red: shared[float32], value: float32) -> float32 {
+    let t = local_index()
+    red[t] = value
+    barrier()
+    let stride: uint32 = 128
+    while stride > 0 {
+        if t < stride { red[t] = max(red[t], red[t + stride]) }
+        barrier()
+        stride = floordiv(stride, 2)
+    }
+    let result = red[0]
+    barrier()
+    return result
+}
+
+gpu kernel candidate_xent(L: buf[float32], mask: buf[int64], target: buf[int64],
+                          loss: buf[float32], vocab: uint32, words: uint32,
+                          scale: float32) group 256 {
+    let reduction = shared("float32", 256)
+    let target_logit = shared("float32", 1)
+    let n = group_id()
+    let t = local_index()
+    let base = uint64(n) * uint64(vocab)
+    let mask_base = uint64(n) * uint64(words)
+    let y = uint32(target[n])
+    if floormod(y, 256) == t { target_logit[0] = L[base + uint64(y)] }
+    let maximum = float32(-300000000000000000000000000000000000000.0)
+    let j = t
+    while j < vocab {
+        let word = uint64(mask[mask_base + uint64(floordiv(j, 16))])
+        let permitted = bit_and(word, bit_shl(uint64(1), floormod(j, 16))) != uint64(0)
+        if permitted { maximum = max(maximum, L[base + uint64(j)]) }
+        j = j + 256
+    }
+    let mx = candidate_max(reduction, maximum)
+    let subtotal = float32(0.0)
+    j = t
+    while j < vocab {
+        let word = uint64(mask[mask_base + uint64(floordiv(j, 16))])
+        let permitted = bit_and(word, bit_shl(uint64(1), floormod(j, 16))) != uint64(0)
+        if permitted { subtotal = subtotal + candidate_exp(L[base + uint64(j)] - mx) }
+        j = j + 256
+    }
+    let total = candidate_sum(reduction, subtotal)
+    if t == 0 { loss[n] = mx + candidate_log(total) - target_logit[0] }
+    let inverse = 1.0 / total
+    j = t
+    while j < vocab {
+        let word = uint64(mask[mask_base + uint64(floordiv(j, 16))])
+        let permitted = bit_and(word, bit_shl(uint64(1), floormod(j, 16))) != uint64(0)
+        let g = float32(0.0)
+        if permitted { g = candidate_exp(L[base + uint64(j)] - mx) * inverse }
+        if j == y { g = g - 1.0 }
+        L[base + uint64(j)] = g * scale
+        j = j + 256
+    }
+}
+
+let argv = args()
+assert(len(argv) == 2 | len(argv) == 3, "pass compact DATA_DIR, STEPS, and optional SEED")
+let data = argv[0]
+let steps = parse_int(argv[1])
+assert(steps >= 1 & steps <= 16000, "steps must be 1..16000")
+let seed = 20261119
+if len(argv) == 3 { seed = parse_int(argv[2]) }
+let vocab = 2574
+let words = 161
+let cfg = HM.cfg_of(tensor([vocab, 64, 1, 4, 16, 1, 4, 64], "int64"))
+let model = HM.ctx(cfg)
+let params = HM.init_params(cfg, seed)
+let grad = zeros("float32", [len(params)])
+let moment = zeros("float32", [len(params)])
+let variance = zeros("float32", [len(params)])
+let corpus = data + "/train.bin"
+let mask_path = data + "/train_candidates.u16"
+assert(u16_len(mask_path) == u16_len(corpus) * words, "one candidate mask per token")
+let starts = u16_len(corpus) - cfg.T - 1
+rand_seed(seed)
+print(format("MODEL objective=candidate_xent vocab={} dim={} layers={} heads={} ffn={} ternary_kv={} params={} batch={} seq={} steps={} seed={} mask_words={}",
+             cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, len(params), cfg.B, cfg.T, steps, seed, words))
+
+let started = clock_ns()
+for step in 0..steps {
+    let tokens = ints_zeros(cfg.B * cfg.T)
+    let targets = ints_zeros(cfg.B * cfg.T)
+    let masks = ints_zeros(cfg.B * cfg.T * words)
+    for b in 0..cfg.B {
+        let offset = rand_int(0, starts - 1)
+        let window = load_u16(corpus, offset, cfg.T + 1)
+        let membership = load_u16(mask_path, (offset + 1) * words, cfg.T * words)
+        for i in 0..cfg.T {
+            tokens[b * cfg.T + i] = window[i]
+            targets[b * cfg.T + i] = window[i + 1]
+        }
+        for i in 0..cfg.T * words { masks[b * cfg.T * words + i] = membership[i] }
+    }
+    let x = tensor_of(tokens)
+    let y = tensor_of(targets)
+    let m = tensor_of(masks)
+    gpu_batch_begin()
+    HM.hidden(model, params, x, HM.no_over())
+    HM.mm(model, HM.mat(model.HF, 0, cfg.D, 1), HM.mat(params, 0, 1, cfg.D),
+          HM.mat(model.LOG, 0, cfg.V, 1), model.LOG,
+          [cfg.B * cfg.T, cfg.V, cfg.D, 1, 1, 0, 0], 1.0)
+    launch(candidate_xent, cfg.B * cfg.T, model.LOG, m, y, model.LOSS,
+           vocab, words, 1.0 / float(cfg.B * cfg.T))
+    HM.backward(model, params, grad, x)
+    HM.adamw(model, params, grad, moment, variance,
+             [HM.lr_at(step, 0.001, max(1, steps / 20), steps),
+              0.9, 0.999, 0.00000001, 0.01, 1.0])
+    gpu_batch_end()
+    if (step + 1) % 50 == 0 | step + 1 == 1 | step + 1 == steps {
+        let mean = tsum(cast(model.LOSS, "float64")) / float(len(model.LOSS))
+        print(format("TRAIN step={} tokens={} candidate_loss={} elapsed_ns={}",
+                     step + 1, (step + 1) * cfg.B * cfg.T, mean, clock_ns() - started))
+    }
+    if (step + 1) % 250 == 0 | step + 1 == steps {
+        save_tensor(data + format("/params_{}.npy", step + 1), params)
+    }
+}

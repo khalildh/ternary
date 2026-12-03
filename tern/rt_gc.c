@@ -383,16 +383,28 @@ static uint32_t take_pages(size_t n, int pin, int *fresh) {
     for (int k = 0; k < NREGIONS; k++) {
         int r = pin ? k : NREGIONS - 1 - k;  // R_PIN is region 0: first when `pin`, else last
         if (!rg[r].base) continue;
-        for (int b = n > 64 ? 64 : (int)n - 1; b < NBUCKETS; b++)
+        for (int b = n > 64 ? 64 : (int)n - 1; b < NBUCKETS; b++) {
+            // Bucket 64 contains every run larger than 64 pages. Splitting its
+            // last entry for any request can destroy the only large workspace
+            // even when a close fit exists. Preserve larger runs for tensors
+            // that need them; the smaller buckets already group exact sizes.
+            size_t best = SIZE_MAX, have = SIZE_MAX;
             for (size_t i = bucket_len[r][b]; i-- > 0;) {
-                uint32_t first = buckets[r][b][i];
-                size_t have = pages[first].size;
-                if (have < n) continue;
-                buckets[r][b][i] = buckets[r][b][--bucket_len[r][b]];
+                size_t count = pages[buckets[r][b][i]].size;
+                if (count >= n && count < have) {
+                    best = i;
+                    have = count;
+                    if (have == n || b < 64) break;
+                }
+            }
+            if (best != SIZE_MAX) {
+                uint32_t first = buckets[r][b][best];
+                buckets[r][b][best] = buckets[r][b][--bucket_len[r][b]];
                 if (have > n) bucket_push(first + (uint32_t)n, have - n);
                 *fresh = 0;
                 return first;
             }
+        }
         if (rg[r].frontier + n <= rg[r].npages) {
             uint32_t first = (uint32_t)(rg[r].first + rg[r].frontier);
             *fresh = rg[r].frontier >= rg[r].peak;  // never touched since the mapping: still zero
@@ -401,6 +413,26 @@ static uint32_t take_pages(size_t n, int pin, int *fresh) {
             set_limits();
             return first;
         }
+    }
+    if (getenv("TERN_GC_STATS")) {
+        size_t free_pages = 0, largest = 0;
+        for (int r = 0; r < NREGIONS; r++) {
+            size_t tail = rg[r].npages - rg[r].frontier;
+            free_pages += tail;
+            if (tail > largest) largest = tail;
+            for (int b = 0; b < NBUCKETS; b++)
+                for (size_t i = 0; i < bucket_len[r][b]; i++) {
+                    size_t count = pages[buckets[r][b][i]].size;
+                    free_pages += count;
+                    if (count > largest) largest = count;
+                }
+        }
+        fprintf(stderr, "gc: allocation failed: requested %zu KiB, main frontier %zu / %zu KiB\n",
+                n * PAGE_SIZE / 1024, rg[R_MAIN].frontier * PAGE_SIZE / 1024,
+                rg[R_MAIN].npages * PAGE_SIZE / 1024);
+        fprintf(stderr, "gc: %zu collections, last live %zu KiB, allocated since %zu KiB, target %zu KiB; free %zu KiB, largest %zu KiB\n",
+                n_collections, live_bytes / 1024, since_gc / 1024, target / 1024,
+                free_pages * PAGE_SIZE / 1024, largest * PAGE_SIZE / 1024);
     }
     rt_error("out of memory");
     return 0;

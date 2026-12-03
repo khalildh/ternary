@@ -1,0 +1,26 @@
+BUILD train=27033 valid=8895 count_features=28200 domain_values=3794
+EVAL label=counts queries=8895 rr_sum=6280078137 hits1=5895 hits10=6848 elapsed_ns=1678403000
+TRAIN epoch=1 updates=2897 features=29681 elapsed_ns=115725000
+EVAL label=perceptron_1 queries=8895 rr_sum=6350736613 hits1=5981 hits10=7052 elapsed_ns=1323960000
+TRAIN epoch=2 updates=2656 features=30766 elapsed_ns=101975000
+EVAL label=perceptron_2 queries=8895 rr_sum=6447987518 hits1=6090 hits10=7039 elapsed_ns=1354666000
+TRAIN epoch=3 updates=2548 features=31596 elapsed_ns=104936000
+EVAL label=perceptron_3 queries=8895 rr_sum=6523200249 hits1=6183 hits10=7134 elapsed_ns=1431368000
+TRAIN epoch=4 updates=2440 features=32321 elapsed_ns=104099000
+EVAL label=perceptron_4 queries=8895 rr_sum=6540754157 hits1=6208 hits10=7055 elapsed_ns=1377868000
+TRAIN epoch=5 updates=2559 features=33020 elapsed_ns=109384000
+EVAL label=perceptron_5 queries=8895 rr_sum=6546583420 hits1=6177 hits10=7045 elapsed_ns=1272059000
+TRAIN epoch=6 updates=2405 features=33611 elapsed_ns=80133000
+EVAL label=perceptron_6 queries=8895 rr_sum=6558849125 hits1=6235 hits10=7094 elapsed_ns=1283416000
+TRAIN epoch=7 updates=2406 features=34172 elapsed_ns=68091000
+EVAL label=perceptron_7 queries=8895 rr_sum=6584503005 hits1=6262 hits10=7119 elapsed_ns=1311626000
+TRAIN epoch=8 updates=2304 features=34653 elapsed_ns=67645000
+EVAL label=perceptron_8 queries=8895 rr_sum=6574039218 hits1=6238 hits10=7061 elapsed_ns=1271636000
+TRAIN epoch=9 updates=2232 features=35070 elapsed_ns=81387000
+EVAL label=perceptron_9 queries=8895 rr_sum=6585363682 hits1=6259 hits10=7133 elapsed_ns=1236232000
+TRAIN epoch=10 updates=2197 features=35437 elapsed_ns=80130000
+EVAL label=perceptron_10 queries=8895 rr_sum=6623281980 hits1=6294 hits10=7179 elapsed_ns=1243059000
+TRAIN epoch=11 updates=2216 features=35822 elapsed_ns=95533000
+EVAL label=perceptron_11 queries=8895 rr_sum=6606601637 hits1=6264 hits10=7144 elapsed_ns=1181300000
+TRAIN epoch=12 updates=2314 features=36205 elapsed_ns=84949000
+EVAL label=perceptron_12 queries=8895 rr_sum=6585919390 hits1=6255 hits10=7143 elapsed_ns=1260193000

@@ -1,0 +1,83 @@
+{
+  "browser_tests": "Chromium and WebKit persistent navigation/OPFS fixtures passed",
+  "campaign_id": "ab9816706ab8a10c0ddbc50821c580e0f93b2318a40092c72329801edd137be2",
+  "identical_model_files": true,
+  "identical_replay_pins": true,
+  "package_id": "00aab1840fba4076eddc1120e89e79756d5d69d6a29c4d15ec8f1c2a7de2a6a7",
+  "physical_shared_round_completed": false,
+  "shards": [
+    {
+      "families": [
+        "actor.delegate.depth1",
+        "actor.delegate.depth2",
+        "big_text_filesystem",
+        "dictionary_varied",
+        "filesystem_varied",
+        "language.replay"
+      ],
+      "training_examples": 9
+    },
+    {
+      "families": [
+        "json_varied",
+        "language.replay",
+        "list_chain",
+        "numeric_varied",
+        "spelling_varied"
+      ],
+      "training_examples": 9
+    }
+  ],
+  "source_commit": "a118069f",
+  "source_package_id": "909336310265e39cdb2bef2860719b06de87a0f459c7004c310faf6ed10ff966",
+  "transport_tests": "12 focused tests passed; two tiny CPU donors, exact native replay and combined merge",
+  "workers": 2,
+  "shard_jobs": [
+    {
+      "job_id": "protected-7a38bc6c31e4f0df70f92970",
+      "job_sha256": "d9ddae00063e5a9cd1fb0b661472e0e4d63fedcad044933be18849f63532c7c6",
+      "dataset_sha256": "37f4fd0cd2eafdc0215563187a1e8d7e53c3f8b5c9dc6d329ec6a4822c63dddc",
+      "package_id": "00aab1840fba4076eddc1120e89e79756d5d69d6a29c4d15ec8f1c2a7de2a6a7",
+      "steps": 9,
+      "seq": 128,
+      "seed": 1
+    },
+    {
+      "job_id": "protected-bd2cdb27f27aaf4d20ca09b7",
+      "job_sha256": "cc848d02d0e7b397ccfc71b4e82ae3a8e0f9b17a0022c33811626528516024a1",
+      "dataset_sha256": "94f140f5adebacded05f4d79e863327b1bdd4d64174ca2288a08b3ad038e55bf",
+      "package_id": "00aab1840fba4076eddc1120e89e79756d5d69d6a29c4d15ec8f1c2a7de2a6a7",
+      "steps": 9,
+      "seq": 157,
+      "seed": 2
+    }
+  ],
+  "prepared": true,
+  "initial_dashboard_jobs": 2,
+  "deployment": {
+    "origin": "https://local-between-instrumentation-ton.trycloudflare.com",
+    "status": {
+      "phase": "ready",
+      "campaign_id": "ab9816706ab8a10c0ddbc50821c580e0f93b2318a40092c72329801edd137be2",
+      "round": 0,
+      "browser_profile": "portable-paged",
+      "package_id": "00aab1840fba4076eddc1120e89e79756d5d69d6a29c4d15ec8f1c2a7de2a6a7",
+      "verified": 0,
+      "promoted": 0,
+      "steps": 9,
+      "seq": 157,
+      "workers_per_round": 2,
+      "training_url": "/train-agent?package_id=00aab1840fba4076eddc1120e89e79756d5d69d6a29c4d15ec8f1c2a7de2a6a7&campaign=1&storage=1"
+    },
+    "assets": {
+      "train_llm.html": "3a457af6a4c7e7c57ecceedefbab19d2eb04ae0658ba2c3f87b9b3115cfd17ed",
+      "llm_worker.js": "390d7ec1eb82bdf2e226ad32cccdfaa69e9e487a5d81a487a63eb42df24f997b",
+      "llm_core.js": "153645c6bedbe94147214e24e4b1ef5132f63744b83bf300c596ede857f68f00"
+    },
+    "dashboard_jobs": 2,
+    "public_verified": true,
+    "preserves_model_files": true,
+    "physical_shared_round_completed": false
+  },
+  "pr": 484
+}

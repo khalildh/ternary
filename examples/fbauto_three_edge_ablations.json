@@ -1,0 +1,130 @@
+{
+  "task": "Matched FB-AUTO binary test queries; exploratory ablation after original test inspection",
+  "variants": [
+    "three_edge_rule_corrected",
+    "three_edge_rule_no_direct_support",
+    "three_edge_unweighted"
+  ],
+  "splits": {
+    "903101": {
+      "queries": 1528,
+      "frozen_w2_mrr": 0.5413329644364372,
+      "variants": {
+        "three_edge_rule_corrected": {
+          "build": {
+            "paths": 835118,
+            "path_types": 46,
+            "supported_rules": 46
+          },
+          "path_only_mrr": 0.5184097957799315,
+          "direct1_mrr": 0.5461241774463189,
+          "target_positive_path_queries": 994
+        },
+        "three_edge_rule_no_direct_support": {
+          "build": {
+            "paths": 835118,
+            "path_types": 46,
+            "supported_rules": 22
+          },
+          "path_only_mrr": 0.5176635978002135,
+          "direct1_mrr": 0.5462070042013273,
+          "target_positive_path_queries": 990
+        },
+        "three_edge_unweighted": {
+          "build": {
+            "paths": 835118,
+            "path_types": 46,
+            "supported_rules": 46
+          },
+          "path_only_mrr": 0.4794592880644836,
+          "direct1_mrr": 0.4959854789736548,
+          "target_positive_path_queries": 994
+        }
+      },
+      "weighted_minus_unweighted_95_percent_statement_bootstrap": [
+        0.040660056186806064,
+        0.06009326653538246
+      ]
+    },
+    "903102": {
+      "queries": 1528,
+      "frozen_w2_mrr": 0.5138756411241505,
+      "variants": {
+        "three_edge_rule_corrected": {
+          "build": {
+            "paths": 842738,
+            "path_types": 72,
+            "supported_rules": 118
+          },
+          "path_only_mrr": 0.507824724208229,
+          "direct1_mrr": 0.5384801896481514,
+          "target_positive_path_queries": 968
+        },
+        "three_edge_rule_no_direct_support": {
+          "build": {
+            "paths": 842738,
+            "path_types": 72,
+            "supported_rules": 30
+          },
+          "path_only_mrr": 0.5068435716006983,
+          "direct1_mrr": 0.5383794066393953,
+          "target_positive_path_queries": 962
+        },
+        "three_edge_unweighted": {
+          "build": {
+            "paths": 842738,
+            "path_types": 72,
+            "supported_rules": 118
+          },
+          "path_only_mrr": 0.46739075572805555,
+          "direct1_mrr": 0.49253441997801956,
+          "target_positive_path_queries": 970
+        }
+      },
+      "weighted_minus_unweighted_95_percent_statement_bootstrap": [
+        0.03649880425467556,
+        0.05561782674322365
+      ]
+    },
+    "903103": {
+      "queries": 1528,
+      "frozen_w2_mrr": 0.5360759678766115,
+      "variants": {
+        "three_edge_rule_corrected": {
+          "build": {
+            "paths": 796644,
+            "path_types": 70,
+            "supported_rules": 94
+          },
+          "path_only_mrr": 0.5289821888289467,
+          "direct1_mrr": 0.5569322898586133,
+          "target_positive_path_queries": 1000
+        },
+        "three_edge_rule_no_direct_support": {
+          "build": {
+            "paths": 796644,
+            "path_types": 70,
+            "supported_rules": 18
+          },
+          "path_only_mrr": 0.5274343859373783,
+          "direct1_mrr": 0.5559281934913523,
+          "target_positive_path_queries": 994
+        },
+        "three_edge_unweighted": {
+          "build": {
+            "paths": 796644,
+            "path_types": 70,
+            "supported_rules": 94
+          },
+          "path_only_mrr": 0.5006216176977919,
+          "direct1_mrr": 0.4997939032311848,
+          "target_positive_path_queries": 1004
+        }
+      },
+      "weighted_minus_unweighted_95_percent_statement_bootstrap": [
+        0.04614724440524674,
+        0.06937553124264155
+      ]
+    }
+  }
+}

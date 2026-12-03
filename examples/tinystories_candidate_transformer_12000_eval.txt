@@ -1,0 +1,34 @@
+INDEX links=231437 train_stories=256 valid_stories=32
+EVAL checkpoint=250 width=16 queries=5678 covered=5065 correct=1039 full_correct=1039 candidates_total=4232522 elapsed_ns=2084003000
+EVAL checkpoint=250 width=64 queries=5678 covered=5116 correct=1039 full_correct=1039 candidates_total=4914467 elapsed_ns=2084042000
+EVAL checkpoint=250 width=256 queries=5678 covered=5122 correct=1039 full_correct=1039 candidates_total=4979755 elapsed_ns=2084087000
+EVAL checkpoint=500 width=16 queries=5678 covered=5065 correct=1174 full_correct=1174 candidates_total=4232522 elapsed_ns=1947817000
+EVAL checkpoint=500 width=64 queries=5678 covered=5116 correct=1175 full_correct=1174 candidates_total=4914467 elapsed_ns=1947854000
+EVAL checkpoint=500 width=256 queries=5678 covered=5122 correct=1175 full_correct=1174 candidates_total=4979755 elapsed_ns=1947856000
+EVAL checkpoint=750 width=16 queries=5678 covered=5065 correct=1230 full_correct=1230 candidates_total=4232522 elapsed_ns=2066125000
+EVAL checkpoint=750 width=64 queries=5678 covered=5116 correct=1230 full_correct=1230 candidates_total=4914467 elapsed_ns=2066162000
+EVAL checkpoint=750 width=256 queries=5678 covered=5122 correct=1230 full_correct=1230 candidates_total=4979755 elapsed_ns=2066164000
+EVAL checkpoint=1000 width=16 queries=5678 covered=5065 correct=1328 full_correct=1326 candidates_total=4232522 elapsed_ns=2118800000
+EVAL checkpoint=1000 width=64 queries=5678 covered=5116 correct=1328 full_correct=1326 candidates_total=4914467 elapsed_ns=2118829000
+EVAL checkpoint=1000 width=256 queries=5678 covered=5122 correct=1328 full_correct=1326 candidates_total=4979755 elapsed_ns=2118831000
+EVAL checkpoint=2000 width=16 queries=5678 covered=5065 correct=1363 full_correct=1359 candidates_total=4232522 elapsed_ns=2439513000
+EVAL checkpoint=2000 width=64 queries=5678 covered=5116 correct=1363 full_correct=1359 candidates_total=4914467 elapsed_ns=2439549000
+EVAL checkpoint=2000 width=256 queries=5678 covered=5122 correct=1363 full_correct=1359 candidates_total=4979755 elapsed_ns=2439551000
+EVAL checkpoint=4000 width=16 queries=5678 covered=5065 correct=1348 full_correct=1347 candidates_total=4232522 elapsed_ns=2093453000
+EVAL checkpoint=4000 width=64 queries=5678 covered=5116 correct=1348 full_correct=1347 candidates_total=4914467 elapsed_ns=2093482000
+EVAL checkpoint=4000 width=256 queries=5678 covered=5122 correct=1348 full_correct=1347 candidates_total=4979755 elapsed_ns=2093483000
+EVAL checkpoint=6000 width=16 queries=5678 covered=5065 correct=1370 full_correct=1363 candidates_total=4232522 elapsed_ns=2702440000
+EVAL checkpoint=6000 width=64 queries=5678 covered=5116 correct=1370 full_correct=1363 candidates_total=4914467 elapsed_ns=2702586000
+EVAL checkpoint=6000 width=256 queries=5678 covered=5122 correct=1370 full_correct=1363 candidates_total=4979755 elapsed_ns=2702588000
+EVAL checkpoint=8000 width=16 queries=5678 covered=5065 correct=1320 full_correct=1309 candidates_total=4232522 elapsed_ns=2240834000
+EVAL checkpoint=8000 width=64 queries=5678 covered=5116 correct=1319 full_correct=1309 candidates_total=4914467 elapsed_ns=2240872000
+EVAL checkpoint=8000 width=256 queries=5678 covered=5122 correct=1319 full_correct=1309 candidates_total=4979755 elapsed_ns=2240873000
+EVAL checkpoint=10000 width=16 queries=5678 covered=5065 correct=1327 full_correct=1323 candidates_total=4232522 elapsed_ns=2368742000
+EVAL checkpoint=10000 width=64 queries=5678 covered=5116 correct=1326 full_correct=1323 candidates_total=4914467 elapsed_ns=2368772000
+EVAL checkpoint=10000 width=256 queries=5678 covered=5122 correct=1326 full_correct=1323 candidates_total=4979755 elapsed_ns=2368774000
+EVAL checkpoint=12000 width=16 queries=5678 covered=5065 correct=1330 full_correct=1320 candidates_total=4232522 elapsed_ns=2836049000
+EVAL checkpoint=12000 width=64 queries=5678 covered=5116 correct=1329 full_correct=1320 candidates_total=4914467 elapsed_ns=2836211000
+EVAL checkpoint=12000 width=256 queries=5678 covered=5122 correct=1328 full_correct=1320 candidates_total=4979755 elapsed_ns=2836214000
+GENERATE checkpoint=12000 prompt=0 tokens=100 ns=548478000 ids=2162,135,91,45,867,731,880,1092,500,56,47,924,81,117,643,7,196,650,45,354,5,1892,805,165,47,354,5,827,142,95,805,91,101,867,56,203,81,117,805,7,323,152,250,1314,7,323,152,893,60,128,153,45,302,320,5,45,369,731,880,1092,500,56,47,924,81,117,643,7,196,597,56,203,81,47,1831,313,5,124,78,91,101,1759,7,39,3,1515,5,45,621,1669,81,45,1322,237,81,45,1337,7,95,978
+GENERATE checkpoint=12000 prompt=1 tokens=100 ns=509263000 ids=203,58,47,924,7,323,1495,56,203,81,47,1931,60,304,7,323,157,64,352,7,39,785,320,5,45,369,667,880,2135,500,56,47,924,81,170,545,7,388,597,56,203,81,170,545,7,388,144,5,88,16,221,56,227,45,925,7,273,106,45,352,7,39,743,713,7,323,713,81,47,675,60,153,55,578,7,323,713,5,60,153,45,354,5,45,369,667,880,2135,7,1148,597,56,203,81,170,545,60,1615,7,1148
+GENERATE checkpoint=12000 prompt=2 tokens=100 ns=512451000 ids=56,47,924,81,117,545,7,914,320,5,2187,650,45,354,761,58,47,761,7,388,597,56,236,94,47,761,60,345,125,69,170,545,7,39,3,1515,5,45,1322,237,81,45,1337,7,95,619,91,1285,60,45,354,5,124,77,650,45,354,5,45,369,667,880,1148,7,1148,597,56,203,81,170,545,5,124,2291,76,545,144,5,88,16,221,56,146,643,644,39,3,1126,5,66,300,45,354,288,81,47,1931,60,45,354
