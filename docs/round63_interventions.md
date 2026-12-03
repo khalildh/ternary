@@ -14,15 +14,17 @@ The executor still uses checked signed-int64 arithmetic. A wider rounding
 circuit does not remove bounds on other operations or make arbitrary
 interventions safe.
 
-The Tern exporter accepts an explicit width. Its default remains 40, preserving
-the shipped artifacts and their provenance. The experimental build explicitly
-selects 63. The widened graph has 6,017,537 gates and 6,200,446 wires, versus
+The Tern exporter accepts an explicit width. Its default is now 63, including
+the `n=0` convenience form; explicit `n=40` preserves the historical circuit.
+The three default archives and their provenance are regenerated. Historical
+artifacts remain available through `manifest-round40.json` and `--legacy40`.
+The widened graph has 6,017,537 gates and 6,200,446 wires, versus
 5,908,241 gates and 6,091,150 wires previously: 109,296 extra gates (1.85%).
 
 The new packed program SHA-256 is
 `9779e82bb445e8044f73a1c0cf1d993e006395b3889689b61ae7d3cd3ebc1d57`.
-Provenance is regenerated and checked against the packed roundtrip. It is not
-represented as matching the old shipped manifest. Intervention wire addresses
+Provenance is regenerated and checked against the packed roundtrip and the new
+default manifest. It does not match the historical manifest. Intervention wire addresses
 are obtained from the new provenance, rather than copied from the old graph.
 
 ## Protocol
@@ -64,8 +66,8 @@ python -m pytest -n0 -q tests/test_round63.py tests/test_reglu_lens.py
 ```
 
 `native` resumes the C compilation stage after a completed graph export.
-The default-width circuit is tested for exact identity with the legacy `n=0`
-export. Boundary checks include the old cutoff, all five archived failing
+The `n=0` circuit is tested for exact identity with explicit `n=63`; explicit
+40-bit execution is checked on in-domain values. Boundary checks include the old cutoff, all five archived failing
 inputs, 2,000 random inputs in the wider domain, the maximum supported input,
 and rejection of overflow when adding the rounding offset.
 
@@ -111,6 +113,33 @@ Evidence: [summary](results/round63_interventions/summary.json),
 [archive checksums](results/round63_interventions/archives.json).
 
 These results remove the numerical exclusion for these five interventions.
-They do not establish safety for all possible interventions, and the widened
-artifact remains an opt-in experiment rather than replacing the shipped
-40-bit model.
+They do not establish safety for all possible interventions. The widened
+artifact is now the default; the original five invalid records are preserved
+as historical evidence, not rewritten to imply they were valid.
+
+## Default release
+
+`python -m tfs.reglu_release --out build/round63-release` rebuilds all three
+variants and their provenance from the original checkpoint. The default inline
+archive is byte-for-byte identical to the archive used for the five native C
+reruns above. The token and zero variants have 6,016,050 and 6,016,804 gates.
+`python -m tfs.reglu_release_validate --root build/round63-release` compares the
+regenerated programs against independent structured execution and the pinned
+40-bit programs on full CPU conversations. Release downloads use a versioned
+remote path and immutable revision; older checkouts continue to fetch their
+original artifacts. This changes compiled arithmetic, not trained parameters.
+
+The release check passed **11 complete conversations, 2,765 ticks and
+474,894,280 raw scalar outputs**: leaf, chain and sibling-actor tasks in each
+mode, plus a changed skill result in inline and token modes. Every step matches
+both structured execution and the historical program of the same mode. The
+disabled-skill control preserves its original behavior; it is not promoted as
+an accurate agent. [Release validation](results/round63_default/validation.json)
+is separate from the five native-C intervention reruns above.
+
+The three archives and six provenance files are available under
+`releases/round63-9779e82bb445` at immutable Hugging Face revision
+`16e57f53e695fd057025304083f511964eaa53b7`; the repository manifest pins every
+file's size and SHA-256. [Publication receipt](results/round63_default/publication.json).
+The source default, packed roundtrips, provenance, revision-aware downloads,
+and native Tern exporter are covered by 32 passing focused tests, with no skips.

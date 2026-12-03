@@ -5,11 +5,18 @@
 model was trained once (one seed); no result here is a speed or accuracy improvement. Every number is cited to a file
 in the repository; see [the prior-art survey](../prior_art_reglu.md) for the related work.*
 
+**Artifact versions.** Unless a result is explicitly identified as a 63-bit rerun, the gate counts,
+timings, GPU/browser comparisons, scaling fits and STARK proofs below describe the original 40-bit-rounding
+program, pinned by `manifest-round40.json`. The current default uses 63-bit rounding with regenerated archives
+and provenance; its inline program has **6,017,537 gates**, 109,296 more (1.85%). The five formerly out-of-domain
+interventions now have separate valid CPU reruns (Section 5.5). Historical proof and performance results are
+not transferred to the new program hash; no new GPU, browser, timing or STARK result is claimed.
+
 ## Abstract
 
 We take a small trained integer transformer language model, the runtime that lets it call itself as isolated
 "actors", and an exact addition skill that runs between its layers, and we compile **all of it** into one synchronous
-sequential circuit. The combinational part is a single program of 5,908,241 scalar gates of one kind,
+sequential circuit. In the original 40-bit-rounding build, the combinational part is a single program of 5,908,241 scalar gates of one kind,
 `v = (Σ ±1·a) · ReLU(Σ ±1·b)`, whose nonzero edge coefficients are all −1 or +1 (integer constants, including the
 learned weights, sit in constant cells). The sequential part is a state vector of 42 tensors (195,600 bytes in their
 typed form): actor registers, token / owner / position memories, logits, the current residual, a phase counter, and
@@ -189,7 +196,7 @@ size: width 128, four blocks, four heads, F8 triadic FFN, 2-trit K/V (KVQ4), voc
 integer trainer (seed 0, 6,000 updates, batch 16, length 40; 965,818 supervised tokens in 699.6 s on an Apple M4 Pro
 with two CPU threads; [tfs_actor_mid_toy.md](../tfs_actor_mid_toy.md),
 [results/actor_mid_cpu/training.json](../results/actor_mid_cpu/training.json)). Checkpoint SHA-256 `1d8e9ace…74b9d`
-([examples/weights/recurrent_reglu/manifest.json](../../examples/weights/recurrent_reglu/manifest.json)). Nothing after
+([examples/weights/recurrent_reglu/manifest.json](../../examples/weights/recurrent_reglu/manifest-round40.json)). Nothing after
 PR #377 changes a weight.
 
 A leaf task is `BOS BOOK a + b =`. The skill computes `a+b` exactly for operands and sums in 0..30. The model must
@@ -273,7 +280,7 @@ wrapping. The loader checks ternary coefficients and causal single-assignment wi
 
 | inline program | value | source |
 |---|---:|---|
-| scalar gates | 5,908,241 | [manifest.json](../../examples/weights/recurrent_reglu/manifest.json) |
+| scalar gates | 5,908,241 | [historical manifest](../../examples/weights/recurrent_reglu/manifest-round40.json) |
 | nonzero ±1 edge coefficients | 15,593,046 | same |
 | activation wires | 6,091,150 | [tfs_flat_reglu_toy.md](../tfs_flat_reglu_toy.md) |
 | dependency levels per microtick | 12,414 | [tfs_packed_reglu_gpu_toy.md](../tfs_packed_reglu_gpu_toy.md) |
@@ -290,7 +297,7 @@ manifest pins archive and decoded-program hashes.
 
 | inline storage | bytes | source |
 |---|---:|---|
-| original program arrays | 442,752,712 | [manifest.json](../../examples/weights/recurrent_reglu/manifest.json) |
+| original program arrays | 442,752,712 | [historical manifest](../../examples/weights/recurrent_reglu/manifest-round40.json) |
 | resident packed arrays | 136,745,556 | same |
 | ZIP archive | 38,679,082 | same |
 | activation workspace per step | 48,729,200 | same |
@@ -365,7 +372,7 @@ answers, so incorrect trajectories (the 0/60 failures) must match too.
 | recurrent graph vs compiled clock | same | 968/968 | [results/recurrent_actor_cpu/report.json](../results/recurrent_actor_cpu/report.json) |
 | compiled arithmetic vs recurrent graph | same; all 42 tensors at every microtick on one dependent conversation per mode | 968/968 | [results/recurrent_arithmetic_cpu/report.json](../results/recurrent_arithmetic_cpu/report.json) |
 | scalar ReGLU vs arithmetic graph | 16 evenly spaced cases per family × 7 × 2 modes; every microtick on a dependent conversation per mode | **224/224 of 968** | [results/flat_reglu_cpu/report.json](../results/flat_reglu_cpu/report.json) |
-| packed archive vs scalar program | decoded arrays | exact round trip (3 archives) | [manifest.json](../../examples/weights/recurrent_reglu/manifest.json) |
+| packed archive vs scalar program | decoded arrays | exact round trip (3 archives) | [historical manifest](../../examples/weights/recurrent_reglu/manifest-round40.json) |
 | packed CPU vs unpacked CPU | first + last case of each family × 2 modes × 2 orders | 56/56 | [results/packed_reglu_cpu/report.json](../results/packed_reglu_cpu/report.json) |
 | Metal vs packed CPU | last case per family × 2 modes × 2 orders | 28/28 | [results/packed_reglu_gpu/report.json](../results/packed_reglu_gpu/report.json) |
 | incremental vs packed CPU | same cases (x86-64 Linux) | 28/28 | [results/packed_reglu_fast/report.json](../results/packed_reglu_fast/report.json) |
@@ -622,9 +629,14 @@ Ten full natural baselines match the plain native library on 2,506 ticks and **4
 All 74 intervention-query checks match native to lowered execution; structured execution also matches in the 72
 within-domain checks. Five diagnostic scalar reproductions exceed the compiled `round32` 40-bit input contract;
 two were explicitly checked against the structured reference and disagree with it despite native/lowered agreement.
-All five remain archived and are excluded from semantic claims. No native exception was raised, which is distinct
-from satisfying the mathematical lowering bounds. Even within-bound interventions can be outside the normal
-representation distribution.
+Those original five runs remain archived and excluded from semantic claims: no native exception was raised,
+which is distinct from satisfying the mathematical lowering bounds. A subsequent 63-bit rebuild reruns exactly
+these five substitutions within range. All five finish correctly, and the structured graph, ReGLU executor and
+generated C agree on all 1,516 checked ticks (260,376,032 raw scalar outputs, including four natural controls).
+Natural controls match the original 40-bit trajectories exactly; the five intervention answers stay correct,
+but their scores and final-state hashes change. The valid reruns supersede the excluded numerical outcomes,
+not the archived records or the frozen confirmation protocol. Even within-bound interventions can be outside
+the normal representation distribution. [Full reruns and limits](../round63_interventions.md).
 
 The later probes reproduce the original output hashes and agree across structured, lowered and native execution
 on 160 query-block ticks across 40 trajectories (**27,480,320 scalar comparisons**). The supporting suite passes
@@ -676,7 +688,8 @@ scoped causal dependence, not unique algorithm recovery, a production-model resu
   identity, but through rounding and division circuits it ends in constant cells, so it explains accumulators, not
   rounded outputs. One pair, one seed.
 - **Native interventions have a limited domain.** Section 5.5 uses one checkpoint and three fresh templates paired
-  across books. Five scalar reproductions exceed a lowering bound and are excluded from mechanism claims. Full
+  across books. Five original 40-bit scalar reproductions exceed a lowering bound; their separate 63-bit reruns
+  now agree across all three forms, while the original invalid records remain excluded. Full
   bottleneck rescues validate the intervention; they do not identify a unique learned algorithm. Later normalization
   shows a nonlinear combination but was not tested for necessity with a direct rescue.
 - **Ternary edges ≠ ternary model.** Edge coefficients are ±1, but constant cells hold int64 values, including the
@@ -762,7 +775,10 @@ rescue controls are essential: a changed book margin can accompany a different d
 of a patched program does not guarantee the patch respects the lowering's numerical domain.
 
 **Reproduce.** The archives live on Hugging Face (`loveofdoing/ternary-recurrent-reglu`) and are fetched and checked
-against `manifest.json` by:
+against the current 63-bit `manifest.json` by the commands below. Use `python -m tfs.reglu_weights --legacy40`
+to fetch the original pinned programs into `build/reglu_round40`; use those paths to reproduce the historical
+timings and proofs. `--provenance` fetches the regenerated sidecars for the current default. The 63-bit CPU
+reruns and numerical limits are documented in [the widening report](../round63_interventions.md).
 
 ```sh
 uv run python -m tfs.reglu_weights                                         # fetch + SHA-256 check

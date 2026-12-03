@@ -23,3 +23,10 @@ confirmation scope. The abstract, contributions, limitations, conclusion and
 reproduction notes reflect these results. Working-paper Section 5.5 contains the
 longer account and links to every evidence archive. These are documentation
 updates; no checkpoint, experiment or proof was rerun.
+
+The 63-bit-default update preserves that historical evidence and reports five
+separate valid CPU intervention reruns. Both paper versions distinguish the
+new 6,017,537-gate inline program from the 5,908,241-gate program used for the
+original timings, GPU/browser comparisons and STARK proofs. Current and
+historical manifests are separate; the regenerated provenance belongs to the
+new program hashes. No retraining or new GPU/STARK result is claimed.

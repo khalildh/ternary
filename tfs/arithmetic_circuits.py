@@ -13,7 +13,7 @@ SPECS={'div63':('div',63),'div32':('div',32),'sqrt63':('sqrt',63),
        'gain':('gain',0),'setup':('setup',0),'round32':('round32',0),'exp':('exp',0)}
 
 
-def export(directory, *, round_bits=40):
+def export(directory, *, round_bits=63):
     if type(round_bits) is not int or not 33 <= round_bits <= 63:
         raise ValueError('round_bits must be 33..63')
     directory=Path(directory);directory.mkdir(parents=True,exist_ok=True)
