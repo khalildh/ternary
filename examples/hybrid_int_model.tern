@@ -68,7 +68,21 @@ fn isqrt_int(a) { return isqrt(tensor([a], "int64"))[0] }
 # v (int64) clamped to +-lim with the clipped elements counted in SATS[which]
 fn clampc(v, lim, which) {
     let y = clamp(v, -lim, lim)
-    SATS[which] = SATS[which] + tsum(tsum(cast(gt(abs(reshape(v, [shape(v)[0], -1])), lim), "int64")))
+    if page_mode() {
+        # Saturation accounting must not materialize several full int64 copies
+        # of a matrix while the paged backward pass holds its live gradients.
+        # Count the same predicate in row blocks; clipping and integer sums are
+        # unchanged, including equality at the boundary and strided inputs.
+        let rows = reshape(v, [shape(v)[0], -1])
+        let start = 0
+        while start < shape(rows)[0] {
+            let end = min(start + 64, shape(rows)[0])
+            SATS[which] = SATS[which] + tsum(tsum(cast(gt(abs(rows[start..end]), lim), "int64")))
+            start = end
+        }
+    } else {
+        SATS[which] = SATS[which] + tsum(tsum(cast(gt(abs(reshape(v, [shape(v)[0], -1])), lim), "int64")))
+    }
     return y
 }
 fn satc(v) { return cast(clampc(v, HI32, 0), "int32") }

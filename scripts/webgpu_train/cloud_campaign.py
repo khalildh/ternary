@@ -21,6 +21,47 @@ def model_content_pin(model):
     return P.digest({k:v for k,v in model.items() if k not in ('package_id','replay_pins','evaluation_pins')})
 
 
+def rebind_completed_checkpoint(journal, old, new, active, rebound, checkpoint):
+    """Operator-only runtime upgrade preserving every approved checkpoint byte.
+
+    The receiver must be stopped and idle. Callers validate the artifact files
+    and supply authenticated campaign identities. Only execution/evaluator pins
+    change; learned weights, optimizer, protected circuits, data and gate stay
+    identical. This cannot authorize a training update or discard an active job.
+    """
+    from scripts.webgpu_train.cloud_artifacts import pin
+    pin(checkpoint)
+    if (journal['campaign_id'] != old['config']['campaign_id'] or
+            journal['package_id'] != active['package_id'] or
+            journal['phase'] != 'ready' or journal['receiver'] or journal['verification'] or
+            not journal['checkpoint'] or not journal['history'] or
+            not any(row['outcome']['promoted'] for row in journal['history'])):
+        raise ValueError('runtime upgrade requires an idle approved checkpoint')
+    if old['model_content_sha256'] != new['model_content_sha256']:
+        raise ValueError('initial model content changed')
+    for model, identity in ((active, old), (rebound, new)):
+        if (P.digest({k:v for k,v in model.items() if k != 'package_id'}) != model['package_id'] or
+                any(model[key] != identity[key] for key in ('replay_pins','evaluation_pins'))):
+            raise ValueError('active checkpoint runtime identity differs')
+    if model_content_pin(active) != model_content_pin(rebound):
+        raise ValueError('approved weights, optimizer or protected runtime changed')
+    def policy(identity):
+        value = copy.deepcopy(identity['config'])
+        for name in ('campaign_id', 'package_id'): value.pop(name)
+        value['inputs'].pop('judge-dependencies.json')
+        return value
+    if policy(old) != policy(new):
+        raise ValueError('training data or quality policy changed')
+    updated = copy.deepcopy(journal)
+    updated.setdefault('deployments', []).append(dict(
+        campaign_id=journal['campaign_id'], package_id=journal['package_id'],
+        checkpoint=journal['checkpoint'], completed_rounds=journal['round'],
+        kind='approved-checkpoint-runtime-rebind'))
+    updated.update(campaign_id=new['config']['campaign_id'],
+                   package_id=rebound['package_id'], checkpoint=checkpoint)
+    return updated
+
+
 def rebind_idle_journal(journal, old, new, *, examples_per_family=None, curriculum_sha256=None):
     """Operator-only redeploy of identical model bytes after a finished round.
 

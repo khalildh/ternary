@@ -124,6 +124,38 @@ def test_redeploy_preserves_completed_history_but_rejects_active_or_changed_mode
     with pytest.raises(ValueError): rebind_idle_journal(journal,old,changed)
 
 
+def test_runtime_upgrade_preserves_approved_checkpoint_and_rejects_substitution():
+    from scripts.webgpu_train.cloud_campaign import rebind_completed_checkpoint
+    def signed(body):
+        body=copy.deepcopy(body);body.pop('package_id',None)
+        return dict(body,package_id=P.digest(body))
+    active=signed(dict(files={'weights':{'sha256':'learned'},'circuits':{'sha256':'fixed'}},
+                       replay_pins={'browser':'old'},evaluation_pins={'judge':'old'}))
+    rebound=signed(dict(active,replay_pins={'browser':'new'},evaluation_pins={'judge':'new'}))
+    old=dict(model_content_sha256='same-base',replay_pins=active['replay_pins'],
+             evaluation_pins=active['evaluation_pins'],config=dict(campaign_id='old',package_id='base',
+             inputs={'heldout':'fixed','judge-dependencies.json':'old'},opts='same',examples_per_family=4))
+    new=copy.deepcopy(old);new.update(replay_pins=rebound['replay_pins'],evaluation_pins=rebound['evaluation_pins'])
+    new['config'].update(campaign_id='new',package_id='new-base')
+    new['config']['inputs']['judge-dependencies.json']='new'
+    journal=dict(campaign_id='old',package_id=active['package_id'],phase='ready',round=3,
+                 checkpoint='a'*64,receiver=None,verification=None,history=[{'outcome':{'promoted':True}}])
+    result=rebind_completed_checkpoint(journal,old,new,active,rebound,'b'*64)
+    assert result['history']==journal['history'] and result['round']==3
+    assert result['checkpoint']=='b'*64 and result['package_id']==rebound['package_id']
+    assert journal['checkpoint']=='a'*64
+    for field,value in [('receiver','pending'),('verification','pending'),('checkpoint',None),('phase','verifying')]:
+        changed=copy.deepcopy(journal);changed[field]=value
+        with pytest.raises(ValueError):rebind_completed_checkpoint(changed,old,new,active,rebound,'b'*64)
+    for field in ('weights','circuits'):
+        bad=copy.deepcopy(rebound);bad['files'][field]['sha256']='substituted';bad=signed(bad)
+        with pytest.raises(ValueError):rebind_completed_checkpoint(journal,old,new,active,bad,'b'*64)
+    bad=copy.deepcopy(new);bad['config']['examples_per_family']=16
+    with pytest.raises(ValueError):rebind_completed_checkpoint(journal,old,bad,active,rebound,'b'*64)
+    bad=copy.deepcopy(rebound);bad['evaluation_pins']={'judge':'unapproved'};bad=signed(bad)
+    with pytest.raises(ValueError):rebind_completed_checkpoint(journal,old,new,active,bad,'b'*64)
+
+
 def test_public_history_uses_verified_receipts_not_device_claims():
     _,_,result=receipt(); outcome=result['result']['outcome']
     outcome['evaluation'].update(macro_gain_passed=True,regressed_families=['language'],
