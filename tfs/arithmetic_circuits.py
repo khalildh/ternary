@@ -13,9 +13,12 @@ SPECS={'div63':('div',63),'div32':('div',32),'sqrt63':('sqrt',63),
        'gain':('gain',0),'setup':('setup',0),'round32':('round32',0),'exp':('exp',0)}
 
 
-def export(directory):
+def export(directory, *, round_bits=40):
+    if type(round_bits) is not int or not 33 <= round_bits <= 63:
+        raise ValueError('round_bits must be 33..63')
     directory=Path(directory);directory.mkdir(parents=True,exist_ok=True)
     for name,(kind,bits) in SPECS.items():
+        if name == 'round32': bits = round_bits
         out=directory/name;out.mkdir(exist_ok=True)
         subprocess.run([sys.executable,'-m','tern',str(ROOT/'examples/wire/arithmetic_net.tern'),
             kind,str(bits),str(out)],cwd=ROOT,check=True)
