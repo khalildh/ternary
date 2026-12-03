@@ -39,6 +39,11 @@ self.AgentPagedJob = async (files, args, job) => {
   if(cfg[11]) names.push('grp');
   if(cfg[13]) for(let l=0;l<cfg[2];l++) names.push(l+'.g');
   const scratch = [];
+  // Spill the compact embedding gradient while transformer layers run backward.
+  // Reserve bounded slots for the worst-case vocabulary, plus its zero row;
+  // only touched blocks are written. Each block preserves its exact int32 data.
+  for(let start=0,block=0;start<=cfg[0];start+=256,block++)
+    scratch.push([run+'/pages/E.'+block+'.grad.npy',128+Math.min(256,cfg[0]+1-start)*cfg[1]*4]);
   for(let i=1;i<names.length;i++) {
     const tensor = await AgentPackage.tensorFormat(source.get(state+'/'+names[i]+'.npy'));
     const momentum = await AgentPackage.tensorFormat(source.get(state+'/'+names[i]+'.m.npy'));

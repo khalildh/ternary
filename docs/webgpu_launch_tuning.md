@@ -32,9 +32,10 @@ are separate end-to-end launch checks.
 ## Follow-up: fix SHA training coverage
 
 Adding separately generated SHA training coverage resolved the observed
-retention failure on the Mac. The balanced configuration now has **160 updates
+retention failure on the Mac. The first SHA-balanced trial used **160 updates
 per donor**, 16 examples/windows from each of ten skill families, and a 1:1
-language replay ratio. Learning rate and quality thresholds are unchanged.
+language replay ratio. The later 40-update comparison above selected the launch
+budget. Learning rate and quality thresholds remained unchanged.
 
 Both the selection run and the exact prospective public round 2 schedule
 improved all 11 validation families. The latter passed the unchanged frozen
@@ -74,7 +75,7 @@ shards merged with the production equal-weight integer merge. Compiled skill
 weights remain protected. These are teacher-forced policy losses, not generated
 tool-use success rates or browser performance measurements.
 
-Every experiment started from the same checkpoint. Configuration selection used
+Every arm in the initial comparison started from the same checkpoint. Configuration selection used
 only the validation split. The primary comparison used data offset 8. No
 validation or heldout record was added to training.
 
@@ -122,14 +123,13 @@ retention increased 0.0512%. The unchanged gate correctly rejected that
 candidate under its stated rule. This failed confirmation is not omitted or
 relabelled as a pass.
 
-SHA retention has four heldout examples (695 supervised tokens) and no training
-examples in the current mix. Its tiny drift is enough to reject a round. That
+At this stage, SHA retention had four heldout examples (695 supervised tokens)
+and no training examples in the initial mix. Its tiny drift is enough to reject a round. That
 identifies both a coverage gap and a very strict acceptance policy; it does not
 prove that relaxing the threshold would be harmless. Do not repeatedly tune
 against these heldout results or claim that selecting a different seed solves
-retention. Further work should add separately generated SHA training coverage
-and a larger, fresh retention audit before deciding whether a nonzero margin
-is justified.
+retention. The follow-up above added separately generated SHA training coverage and a
+larger, fresh retention audit; the zero-regression margin remained unchanged.
 
 ## Reproduction and implementation
 

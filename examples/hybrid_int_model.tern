@@ -651,6 +651,21 @@ let PAGE_SQ: list[tensor[int128, 1]] = []
 fn page_mode() -> logic { return PAGE_ON[0] == 1 }
 let PAGE_EG: list[tensor[int32, 2]] = []
 let PAGE_EG_ROWS = 256
+fn page_embedding_suspend() {
+    if -page_mode() { return () }
+    # The head has accumulated these gradients, but transformer-layer backward
+    # does not read them. Keep only their slots until input-embedding backward.
+    for i in 0..len(PAGE_EG) {
+        save_tensor(PAGE_DIR[0] + "/E." + str(i) + ".grad.npy", PAGE_EG[i])
+        PAGE_EG[i] = zeros("int32", [0, 0])
+    }
+}
+fn page_embedding_resume() {
+    if -page_mode() { return () }
+    for i in 0..len(PAGE_EG) {
+        PAGE_EG[i] = load_tensor(PAGE_DIR[0] + "/E." + str(i) + ".grad.npy", "int32", 2)
+    }
+}
 fn page_step_done(P: Params) {
     while len(PAGE_EG) > 0 { let old = pop(PAGE_EG) }
     # One placeholder row retains the streamed trainable representation;
@@ -3689,6 +3704,7 @@ fn cpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
     }
     norm_bwd(X.X[c.NL], P.gains[2 * c.NL].g[0], Bw.DH, Bw.DX, none, false, P.gains[2 * c.NL].G[0], c.D0)
     if len(DXIN) > 0 { add_into(Bw.DX, DXIN[0]) }
+    page_embedding_suspend()
     let l = c.NL - 1
     while l >= 0 {
         if page_mode() { print(format("paged backward layer {}/{}", l + 1, c.NL)) }
@@ -3703,6 +3719,7 @@ fn cpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
         page_layer_done(X, P, l, true)
         l = l - 1
     }
+    page_embedding_resume()
     for g in P.gains { assign(g.G, cast(satc(g.G), "int64")) }
     if fr & env("TERN_H2_LOW_MEMORY") == "1" {
         # Preserve scatter_add's order and single rounding after summing every
@@ -3874,6 +3891,7 @@ fn cpu_update_g(X: Ctx, P: Params, lr0, gmul) -> list[int] {
         let lrwd = fdiv(lr, 10)
         if i == 0 & ETR[0] == 1 {
             etrit_step(X, P, lr, gmul)
+            if page_mode() { page_step_done(P) }
             continue
         }
         if is_tt(i) {
