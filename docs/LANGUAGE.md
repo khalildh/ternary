@@ -63,7 +63,8 @@ Most mistakes come from assuming tern behaves like Python, C or Rust. It doesn't
 6. **Integer `/` rounds to nearest** (ties toward zero): `7 / 2 == 3`, `8 / 3 == 3`,
    `-7 / 2 == -3`, `5 / 3 == 2`. **`%` is balanced**: `|a % b| <= |b|/2`, so `8 % 3 == -1`,
    `7 % 4 == -1`. Test divisibility with `a % b == 0`; test odd with `a % 2 != 0`, never
-   `== 1` (odd numbers give `1` or `-1`). Floor division / non-negative modulo: §29.
+   `== 1` (odd numbers give `1` or `-1`). Floor division is the builtin `floordiv(a, b)`
+   (`floordiv(-7, 2) == -4`); the non-negative modulo is `a - b * floordiv(a, b)` (§14, §29).
 7. **Ints are 40 trits and wrap silently**: range ±6078832729528464400 (`INT_MAX`), a bit
    below i64. `INT_MAX + 1 == -INT_MAX`. A literal larger than `INT_MAX` is an error.
 8. **No implicit numeric conversion.** `1 + 1.5`, `1 == 1.0`, `sqrt(4)`, `rational(1, 2) + 1`
@@ -926,6 +927,7 @@ shadowed. Model / training builtins are in §19.
 | `ints_zeros(n)`, `floats_zeros(n)` | int / float vector of n zeros |
 | `bit_and(a, b)`, `bit_or(a, b)`, `bit_xor(a, b)` | binary AND / OR / XOR of the ints' 64-bit two's complement values, result wrapped into the 40-trit range like `+` |
 | `bit_shl(a, k)`, `bit_shr(a, k)` | 64-bit shift left (bits past bit 63 dropped, result wrapped like `+`) / arithmetic shift right (floor(a / 2^k)); k in 0..63, else an error. All five are allowed in parallel and GPU bodies |
+| `floordiv(a, b)` | int → int: a / b rounded toward −∞ (Python's `//`; `floordiv(-7, 2) == -4`, `floordiv(7, -2) == -4`), exact: \|q\| ≤ \|a\|, so it never wraps. `b == 0` is the "division by zero" error. The remainder `a - b * floordiv(a, b)` has b's sign (0 ≤ r < b for b > 0). On integer tensors it is elementwise (§31) |
 | `str(x)`, `format(t, ...)`, string functions | §11 |
 | `tvec*` | §13 |
 | `map_*`, `set_*` | maps and sets, §22 |
@@ -2241,17 +2243,19 @@ parallel for i in 0..3 { s = s + i }
 
 ## 29. Idioms
 
-Floor division and non-negative modulo (Python-style `//` and `%`):
+Floor division and non-negative modulo (Python-style `//` and `%`): `floordiv` is a builtin (§14),
+the modulo is the remainder it leaves:
 
 ```tern
-fn floordiv(a, b) {
-    let q = a / b
-    if q * b > a & b > 0 { q = q - 1 }
-    if q * b < a & b < 0 { q = q - 1 }
-    return q
-}
 fn mod(a, b) { return a - b * floordiv(a, b) }
 print(floordiv(7, 2), floordiv(-7, 2), mod(-7, 3), mod(8, 3), mod(7, 4))   # expect: 3 -4 2 2 3
+print(floordiv(-INT_MAX, 1), floordiv(INT_MAX, -2), mod(-1, INT_MAX))   # expect: -6078832729528464400 -3039416364764232200 6078832729528464399
+```
+
+```tern error
+let d = 0
+print(floordiv(7, d))
+# error: division by zero
 ```
 
 Parity, digits and prime test:
@@ -3748,8 +3752,42 @@ tightens an end, an empty interval drops the path, a one-point interval (or one 
 decided by Fourier-Motzkin over the integers, and comparisons of two variables give equalities (`a != b` where the
 facts force `a == b` drops the path). A comparison is about wrapped values, so a side like `i + 1` counts as the integer i + 1 only
 once the facts show it can't wrap (`i < n` gives `i + 1 <= n` because n <= INT_MAX). That's why a loop counter
-usually needs `invariant 0 <= i` as well. What can't be shown leaves the path possible, which can make a true
-theorem unprovable, never a false one proved.
+usually needs `invariant 0 <= i` as well. A variable fixed to one value is substituted into the other facts, and a
+comparison of `c * v + k` with a constant then bounds v too, when v's interval keeps `c * v + k` from wrapping
+(`np + npath - 3 > 0` with `npath == 1` and `np <= 4` gives `np >= 3`). A fact whose two sides, by interval
+arithmetic over the variables' intervals, can't satisfy it drops the path (`x * x + 1 <= 0` with x in -4..4: the
+left side is 1..17). The point-by-point check skips points where a fact about those variables is false. What
+can't be shown leaves the path possible, which can make a true theorem unprovable, never a false one proved.
+
+```tern
+fn gate(l, g) {
+    if g > 0 {
+        return l * g
+    }
+    return 0
+}
+fn picks(on, p) {
+    if on == 1 && p == 3 {
+        return 1
+    }
+    return 0
+}
+fn never(x) {
+    if x * x + 1 <= 0 {
+        return 1
+    }
+    return 0
+}
+theorem one_unit(on, p) {
+    requires on >= 0 & on <= 1 & p >= 0 & p <= 4
+    ensures gate(4 - p, on + p - 3) == picks(on, p)
+}
+theorem squares(x) {
+    requires x >= -4 & x <= 4
+    ensures never(x) == 0
+}
+print(gate(1, 4 - 3), picks(1, 3), never(2))   # expect: 1 1 0
+```
 
 ```tern
 fn sum_to(n) {

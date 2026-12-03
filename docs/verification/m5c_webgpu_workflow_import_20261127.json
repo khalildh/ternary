@@ -1,0 +1,97 @@
+{
+  "binding": {
+    "package_id": "ab86b65cc14cb1bdbde372627dd3777b3f69811185ce4d0c300ebc29d3d606f6",
+    "runtime_pins": {
+      "session": "f8be525ba5ed8a7d3a2ffc7458f33b0d3e0464e90ffd26d5a4e638fbed6e7f8a",
+      "calls": "7c547a47b45ff4d2345161d9c3e63a0b46c2fbe2e1937ab8e8138156015887de",
+      "binding": "8603c1b3bf24f73940d7da036bffc4aa57203f836a16732ade26375b19f3f110",
+      "filesystem": "090913e9685b2c5261004768472122a1c294744899cad7d14115f5cc93df78fb",
+      "actors": "72007e2519c040d481caa0acf5a8ae2e5caa3fc448f441ef837e72b4ec343618"
+    },
+    "learned": 127,
+    "optimizer": 308,
+    "numerical_state_identical_to_public_cycle_base": true,
+    "files": 1528,
+    "source_runtime": "/Volumes/PRO-G40/Code/ternary/build/stage1/session2_current24_history8192_20261116",
+    "source_checkpoint": "/Volumes/PRO-G40/Code/ternary/runs/tools-unified-m5c/step_05860",
+    "curriculum_admitted": false,
+    "qualification": "asset identity only; extended binding and longer-context browser execution still require qualification"
+  },
+  "import_report": {
+    "package_id": "ab86b65cc14cb1bdbde372627dd3777b3f69811185ce4d0c300ebc29d3d606f6",
+    "source_pins": [
+      {
+        "split": "train",
+        "source": "/Volumes/PRO-G40/Code/ternary/build/m5c_native_varied_train_20261116",
+        "proof": "/Volumes/PRO-G40/Code/ternary/build/stage1/native_varied_train_proof_20261116/combined.json",
+        "proof_sha256": "847ac0273dc53b5a799966d6822c0b184ba39f6825b4e4087c20b37b995292ef"
+      },
+      {
+        "split": "valid",
+        "source": "/Volumes/PRO-G40/Code/ternary/build/stage1/workflow_variety_development_v2_20261116",
+        "proof": "/Volumes/PRO-G40/Code/ternary/build/stage1/workflow_variety_development_v2_proof_20261116/report.json",
+        "proof_sha256": "59d0cc2a631a98b67a4a09a6dc57f41607d8713ee5706e10056b62ff8d329077"
+      },
+      {
+        "split": "heldout",
+        "source": "/Volumes/PRO-G40/Code/ternary/build/stage1/workflow_variety_final_v2_20261116",
+        "proof": "/Volumes/PRO-G40/Code/ternary/build/stage1/workflow_variety_final_v2_proof_20261116/report.json",
+        "proof_sha256": "9fefd4dbaf7e1d1a076e2523de919dbaaa69b0c0e663558b04d7be7d5294cbeb"
+      }
+    ],
+    "splits": {
+      "train": 1792,
+      "valid": 32,
+      "heldout": 32
+    },
+    "families": {
+      "numeric_varied": 264,
+      "list_chain": 264,
+      "spelling_varied": 264,
+      "filesystem_varied": 264,
+      "json_varied": 264,
+      "big_text_filesystem": 264,
+      "dictionary_varied": 264,
+      "sha_retention": 8
+    },
+    "min_context": 46,
+    "max_context": 4636,
+    "complete_launch_curriculum": false,
+    "missing": [
+      "actor records",
+      "language replay"
+    ],
+    "model_selected": false,
+    "evidence_class": "fixture"
+  },
+  "outputs": {
+    "curriculum.json": "300bb97af50a6e655363f227c27eba424c53287360af244b6da76dc65fa7acf0",
+    "heldout.json": "467b3314021776bffae9d25f027e833855a79717a610d29dcf5cfbfb599ce4f9",
+    "report.json": "4999cf4687e80159ea72f1ca9eac0b23e27ab7b1b37302cae27eba487b2da3e0"
+  },
+  "importer_sha256": "aa97fbabfe93e9883e500963e1bb1584e3fbb93ee1016472962d58388bcc0c05",
+  "tests": "8 passed",
+  "splits": {
+    "train": {
+      "examples": 1792,
+      "tokens": 227459,
+      "min_context": 46,
+      "max_context": 314,
+      "over_512": 0
+    },
+    "valid": {
+      "examples": 32,
+      "tokens": 16623,
+      "min_context": 56,
+      "max_context": 4636,
+      "over_512": 4
+    },
+    "heldout": {
+      "examples": 32,
+      "tokens": 16743,
+      "min_context": 57,
+      "max_context": 4626,
+      "over_512": 4
+    }
+  }
+}

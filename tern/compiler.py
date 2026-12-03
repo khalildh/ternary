@@ -3871,6 +3871,19 @@ class CodeGen(DataGen, TTY.TensorGen):
         self.cold += self.lines
         self.lines = lines
 
+    def int_floordiv(self, args):
+        """floordiv(a, b) on ints: the quotient rounded toward -inf. Truncating sdiv, then one step down when
+        the remainder is nonzero and its sign differs from b's. |q| <= |a|: no wrap. b == 0: rt_div's error."""
+        self.load_args(args)
+        err = self.new_label("divz")
+        self.emit("cbz x1, " + err, "sdiv x2, x0, x1", "msub x3, x2, x1, x0", "eor x4, x3, x1", "asr x4, x4, #63",
+                  "cmp x3, #0", "csel x4, x4, xzr, ne", "add x0, x2, x4")
+        lines, self.lines = self.lines, []
+        self.label(err)
+        self.emit("bl _rt_div")  # reports division by zero
+        self.cold += self.lines
+        self.lines = lines
+
     def load_args(self, args):
         """Evaluate args left to right into x0..x(n-1)."""
         if len(args) > 8:  # a safety net: every caller checks the limit with a better message first
@@ -3918,6 +3931,8 @@ class CodeGen(DataGen, TTY.TensorGen):
             if name in ("send", "close"):
                 self.emit("mov x0, #0")
             return
+        if name == "floordiv" and not any(TTY.is_tensor(self.type(a)) for a in args):
+            return self.int_floordiv(args)
         if name in TTY.FNS or (name in (*TTY.OVERLOADS, "len") and any(TTY.is_tensor(self.type(a)) for a in args)):
             return self.tensor_builtin(name, args)
         if name in ("float", *NUMS) or (name == "int" and self.type(args[0]) in NUMS):

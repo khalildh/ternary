@@ -1,0 +1,160 @@
+{
+  "scope": "real consent-page full-M5c browser update, upload, native Metal replay, merge, heldout loss, deliberate rollback; not launch/behavior/learning qualification",
+  "rebuilt_package": {
+    "package_id": "31451e1cf6bd12debe44c8fe8a1bef93e7a52f57edbd766dea4f33699898b8f2",
+    "files": 1528,
+    "bytes": 3607860658,
+    "learned": 127,
+    "optimizer": 308,
+    "all_trainable_state_unchanged": true,
+    "runtime_pins": {
+      "session": "0025d7ebe55ba4bf0c6fe25d3571120ca81ab07024ec5e68411fa24e48055bea",
+      "calls": "54381e3460d783b4f6ae63d2d199b0abd1e9926d2af9b9ff7c0ee09303a62917",
+      "binding": "9c4d009d71608aa1e9e96e381b895039dc978c99c5ba85332a3ad35f09c47921",
+      "filesystem": "090913e9685b2c5261004768472122a1c294744899cad7d14115f5cc93df78fb",
+      "actors": "72007e2519c040d481caa0acf5a8ae2e5caa3fc448f441ef837e72b4ec343618"
+    },
+    "training_state_abi": "integer-hybrid-session2-full-v1",
+    "serving_qualified": false,
+    "donor_cycle_verified": false,
+    "package_directory": "build/webgpu-launch/release/m5c-package"
+  },
+  "training_view": {
+    "package_id": "31451e1cf6bd12debe44c8fe8a1bef93e7a52f57edbd766dea4f33699898b8f2",
+    "training_view_verified": true,
+    "files": 455,
+    "bytes": 1067645936,
+    "webgpu_execution": false
+  },
+  "cycle": {
+    "package_id": "288e7f29bb7e7eb4ce79e7b72f25ec5025f02771c80d17e833c3e2ed0c09d858",
+    "parent_package_id": "1288cf8289f2c872deb769e77bb42a25bcd74426b1c2739f671afbddbb69e6da",
+    "job_sha256": "cb2ccc69d3f1583a71d969facbf3b13ec5874ce94aa6fd494eb2c76608d3f5fb",
+    "update_sha256": "87fa6c1052e742579230d451a3d9e686f581ee6eb8df8524ed253ede5838d78b",
+    "replay_sha256": "87fa6c1052e742579230d451a3d9e686f581ee6eb8df8524ed253ede5838d78b",
+    "native_replay_verified": true,
+    "verified_evidence_class": "native-replay",
+    "donor_evidence_class": "fixture",
+    "promotion_approved": false,
+    "capability_revalidation_required": true,
+    "promoted": false,
+    "evaluation": {
+      "approved": false,
+      "source_package_id": "1288cf8289f2c872deb769e77bb42a25bcd74426b1c2739f671afbddbb69e6da",
+      "candidate_package_id": "288e7f29bb7e7eb4ce79e7b72f25ec5025f02771c80d17e833c3e2ed0c09d858",
+      "evaluation_pins": {
+        "heldout_sha256": "6d48c063dc44b91bffaa8e528d92322bcbaa053505c8e18a7f785620c4132b38",
+        "judge_config_sha256": "d437b5efb95b8148722a1cb8b74e0c3153a3c83ea1dc6cefafeee44f4cb58e71",
+        "judge_dependencies_sha256": "652c2640283231ffb5940ccde4866824a198cfff29c65157093d01b683f2e853",
+        "judge_entrypoint_sha256": "12d092a22864ff6c68d7756c5d21f3cbfe76a603b41891df1344199cf19566f2",
+        "judge_sha256": "225ed0ee86bd96bf37e81d988b4335d6da813fc3c8eb6154288837482b6b2e24"
+      },
+      "heldout_loss": {
+        "base": 5.301082611083984,
+        "candidate": 5.203304290771484
+      },
+      "evidence_class": "native-replay",
+      "reason": "transport qualification only; broader actor, skill and language gates remain required",
+      "scope": "full M5c heldout masked loss; not a behavioral or learning benchmark"
+    },
+    "advertisement_reissue_required": false,
+    "active_package_id": "1288cf8289f2c872deb769e77bb42a25bcd74426b1c2739f671afbddbb69e6da",
+    "upload_sha256": "a1108424f458fcd5c757ac97ae0e4451c2eec191c96058700a951c5089e7c8a6"
+  },
+  "replayed_mutable_files": 435,
+  "protected_inventory_unchanged": true,
+  "browser_events": [
+    {
+      "type": "status",
+      "text": "loading the trainer (WebAssembly)"
+    },
+    {
+      "type": "device",
+      "device": "webgpu",
+      "adapter": "apple metal-3",
+      "text": "WebGPU: apple metal-3 (subgroups 32..32)"
+    },
+    {
+      "type": "status",
+      "text": "round 0: downloading the state"
+    },
+    {
+      "type": "status",
+      "text": "round 0: the state, 468.9 MB in 3.3 s"
+    },
+    {
+      "type": "status",
+      "text": "job protected-16dfa7cfe99d1bd9e12f3fb8: protected training files, runtime declarations, curriculum and mutable allowlist verified"
+    },
+    {
+      "type": "job",
+      "id": "protected-16dfa7cfe99d1bd9e12f3fb8",
+      "round": "0",
+      "job_sha256": "cb2ccc69d3f1583a71d969facbf3b13ec5874ce94aa6fd494eb2c76608d3f5fb",
+      "package_id": "1288cf8289f2c872deb769e77bb42a25bcd74426b1c2739f671afbddbb69e6da",
+      "text": "job protected-16dfa7cfe99d1bd9e12f3fb8: training 1 steps"
+    },
+    {
+      "type": "progress",
+      "kind": "step",
+      "step": 1,
+      "loss": 4.600275039672852,
+      "text": "step 1 | train 4.600275039672852 | 5s | 4 tok/s | gmul 1051 | sat 0 0 0"
+    },
+    {
+      "type": "progress",
+      "kind": "val",
+      "step": 1,
+      "loss": 4.301837921142578,
+      "text": "val 1 | tokens 21 | 4.301837921142578 | 4.723085312s"
+    },
+    {
+      "type": "gpu",
+      "launches": 1074,
+      "up": 4005256218,
+      "down": 3393857048,
+      "phase": "training",
+      "job_sha256": "cb2ccc69d3f1583a71d969facbf3b13ec5874ce94aa6fd494eb2c76608d3f5fb",
+      "package_id": "1288cf8289f2c872deb769e77bb42a25bcd74426b1c2739f671afbddbb69e6da"
+    },
+    {
+      "type": "result",
+      "id": "protected-16dfa7cfe99d1bd9e12f3fb8",
+      "round": "0",
+      "ms": 10420,
+      "upload": 146624482,
+      "reply": "staged (unverified)",
+      "val": "val 1 | tokens 21 | 4.301837921142578 | 4.723085312s",
+      "tok_s": 4,
+      "down": 472600663,
+      "job_sha256": "cb2ccc69d3f1583a71d969facbf3b13ec5874ce94aa6fd494eb2c76608d3f5fb",
+      "update_sha256": "87fa6c1052e742579230d451a3d9e686f581ee6eb8df8524ed253ede5838d78b"
+    },
+    {
+      "type": "done",
+      "text": "staged update is awaiting or has finished operator verification"
+    },
+    {
+      "type": "status",
+      "text": "stopped"
+    }
+  ],
+  "artifacts": {
+    "cycle2/cycle-result.json": "89aeca69329fdf8e9cbe3e6bd12aa8d02b43e8f7ef0201466a9c6b8ce1a1d948",
+    "cycle2/browser-events.json": "d0e6055a990d3e1e3e93d642fc6aca7002938effa37bf33df14f7e24e0f0a86a",
+    "cycle2/round/agent-events.jsonl": "2c47562796b4dfbe84db1621434ae34143ebbe6fb112fba33c42086b9f7bc1a8",
+    "cycle2/round/accepted-upload.bundle.gz": "a1108424f458fcd5c757ac97ae0e4451c2eec191c96058700a951c5089e7c8a6",
+    "cycle2/round/judge-base.log": "69b01a8bbbadb578838206266a2f66077a75ac258ed596c0c5f00491a43a61c7",
+    "cycle2/round/judge-candidate.log": "80d16db68ad78ea6614c9d65b94cf8f70bb4475a3a0f6c2936dcbfb838a2f1d1"
+  },
+  "earlier_attempts": [
+    {
+      "result": "memory guard stopped first browser attempt below25 percent free"
+    },
+    {
+      "result": "native replay matched; native check failed because mutable-only upload omits protected E.tset.txt; fixed by checking and merging exact replay output"
+    }
+  ],
+  "tests": "87 focused tests passed; complete pre-merge suite not run",
+  "public_link_live": false
+}

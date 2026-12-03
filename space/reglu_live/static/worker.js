@@ -2,7 +2,7 @@
 // command. After every microtick it posts a frame (live.js Live.frame: copies of executor memory, int64 as
 // BigInt64Array; the buffers are transferred, not copied again).
 // In:  {type: 'load', mode}  {type: 'start', prompt, limit, delta}  {type: 'step', until: 'tick'|'token'|'end'}
-//      {type: 'play', tps}  {type: 'speed', tps}  {type: 'pause'}
+//      {type: 'play', tps}  {type: 'speed', tps}  {type: 'pause'}  {type: 'kept', on} (the kept analysis)
 // Out: {type: 'status', text, fraction}  {type: 'ready', mode, info, pack}  {type: 'started'}  {type: 'frame', frame}
 //      {type: 'idle'}  {type: 'error', text}
 import {loadNetwork} from './toy.js';
@@ -94,6 +94,7 @@ self.onmessage = async e => {
   try {
     if (m.type === 'pause') { want = 'idle'; generation++; post({type: 'idle', done: !!live?.done}); return; }
     if (m.type === 'speed') { tps = m.tps; return; }
+    if (m.type === 'kept') { if (net && cnt) M._h_keep(m.on ? 1 : 0); return; }  // between microticks: the worker is single-threaded
     if (busy) throw new Error('busy loading');
     if (m.type === 'load') await load(m.mode);
     else if (m.type === 'start') start(m);

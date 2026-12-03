@@ -1,0 +1,28 @@
+import trit_update as U
+
+let G = reshape(tensor([-2147483648, -65537, -1, 0, 2147483647,
+                       1, 32768, -32768, 65537, 2147483646,
+                       0, 0, 0, 0, 0], "int32"), [3, 5])
+let index = zeros("int64", [263])
+for i in 0..263 {
+    index[i] = 2
+    if i % 5 == 0 { index[i] = 0 } else if i % 3 == 0 { index[i] = 1 }
+}
+for frac in 0..6 {
+    let A = cast(zeros("int8", [263, 5]), "ptrit")
+    let B = cast(zeros("int8", [263, 5]), "ptrit")
+    let C = cast(zeros("int8", [263, 5]), "ptrit")
+    let sa = U.state_frac(A, 173, frac)
+    let sb = U.state_frac(B, 173, frac)
+    let sc = U.state_frac(C, 173, frac)
+    for multiplier in [65536, 0, 1, 1234, 32767, 65536] {
+        let fa = U.update_scaled32(A, sa, take(G, index), 3, 819, multiplier)
+        let fb = U.update_indexed32(B, sb, G, index, 3, 819, multiplier)
+        let fc = U.update_indexed_blocks32(C, sc, [G[0..2], G[2..3]], index, 3, 819, multiplier)
+        assert(fa == fc & A == C & sa.acc[0] == sc.acc[0] & sa.r2[0] == sc.r2[0], "blocked update differs")
+        for i in 0..len(sa.s) { assert(sa.s[i] == sc.s[i], "blocked state differs") }
+        assert(fa == fb & A == B & sa.acc[0] == sb.acc[0] & sa.r2[0] == sb.r2[0], "indexed update differs")
+        for i in 0..len(sa.s) { assert(sa.s[i] == sb.s[i], "indexed state differs") }
+    }
+}
+print("indexed int32 update exact")

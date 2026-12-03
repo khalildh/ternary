@@ -1,0 +1,5 @@
+# The command line of minsearch.tern (docs/looped_wire.md "Minimum circuits"):
+#     uv run python -m tern.compiler examples/wire/minsearch_cli.tern
+#     ./examples/wire/minsearch_cli [search | free | deep | cegis | changed | link | next_d | halt] [domain]
+import minsearch
+minsearch.main()

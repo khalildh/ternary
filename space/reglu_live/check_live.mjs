@@ -7,6 +7,8 @@
 //   - the per-node nonzero counts equal a recount over the wire bank (h_recount);
 //   - the probe wires agree with the observers that read the same tensors (probabilities, block_residual) and, on a
 //     finish tick, the new logits with the logits register;
+//   - the kept counts are ordered (changed-and-kept <= kept <= kept incl. observers <= gates), and their SHA-256 is
+//     printed per microtick (check_live.py compares it with the native executor's);
 // and prints one JSON line per case: per microtick SHA-256 of the state and of the observers, for both runs, the
 // records, events and answer.
 import {readFileSync} from 'node:fs';
@@ -31,7 +33,7 @@ function once(c, counted) {
   M._h_invalidate();
   const L = new live.Live(net, pack, {counted});
   L.start(c.prompt, c.limit ?? net.meta.capacity, c.delta || 0);
-  const state = [], obs = [], rp = M._h_alloc(BigInt(4 * pack.nodes.length));
+  const state = [], obs = [], kept = [], rp = M._h_alloc(BigInt(4 * pack.nodes.length));
   let checks = 0;
   while (!L.done) {
     L.step();
@@ -49,12 +51,18 @@ function once(c, counted) {
       const blk = f.probes.injected ?? f.probes.ffn_out;
       if (!eq(blk, f.values.block_residual)) fail(`tick ${f.tick}: block probe != block_residual observer`);
       if (f.obs.finish[0] && !eq(f.probes.logits_new, f.values.logits)) fail(`tick ${f.tick}: logits probe != logits register`);
+      for (let i = 0; i < pack.nodes.length; i++)
+        if (f.counts.keep[i] > f.counts.keepo[i] || f.counts.keepo[i] > pack.nodes[i].gates || f.counts.chkeep[i] > Math.min(f.counts.keep[i], f.counts.ch[i]))
+          fail(`tick ${f.tick}: kept counts of node ${i} out of order`);
+      const k = new Uint32Array(3 * pack.nodes.length);  // the kept counts, for check_live.py to compare with the native ones
+      k.set(f.counts.keep); k.set(f.counts.keepo, pack.nodes.length); k.set(f.counts.chkeep, 2 * pack.nodes.length);
+      kept.push(sha(k));
       checks++;
     }
   }
   M._h_dealloc(rp);
   cnt?.free();
-  return {state, obs, checks, error: L.error, records: L.run.records.map(({tick, ...r}) => r), events: L.run.events.map(({tick, ...e}) => e),
+  return {state, obs, kept, checks, error: L.error, records: L.run.records.map(({tick, ...r}) => r), events: L.run.events.map(({tick, ...e}) => e),
     tokens: L.run.tokens, answer: L.run.publicAnswer(), ticks: L.run.ticks, counted};
 }
 

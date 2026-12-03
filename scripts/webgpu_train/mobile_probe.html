@@ -1,0 +1,30 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>M5c mobile compatibility check</title>
+<style>body{font:17px/1.5 system-ui;max-width:700px;margin:40px auto;padding:20px;background:#10141c;color:#eef2fa}button{font:inherit;padding:12px}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style>
+<h1>Check this phone for M5c training</h1>
+<p>This checks browser features, runs a small exact GPU self-test, and tests the new 32-bit loader. It does not train or download the model.</p>
+<p>Starting sends the browser version, GPU limits and test result to this temporary development server so we can finish mobile support.</p>
+<button id="start">Run compatibility check</button><pre id="out"></pre>
+<script src="/async_probe.js"></script>
+<script>
+const output=document.querySelector('#out');
+document.querySelector('#start').onclick=async()=>{
+  document.querySelector('#start').disabled=true;
+  const r={userAgent:navigator.userAgent,isolated:crossOriginIsolated,jspi:typeof WebAssembly.Suspending==='function',lines:[]};
+  const show=()=>output.textContent=JSON.stringify(r,null,2);
+  try {
+    const a=await navigator.gpu?.requestAdapter();
+    if(!a)throw Error('WebGPU is unavailable in this browser.');
+    r.features=[...a.features];r.limits={};
+    for(const k of ['maxBufferSize','maxStorageBufferBindingSize','maxStorageBuffersPerShaderStage','maxComputeWorkgroupStorageSize'])r.limits[k]=a.limits[k];
+    r.subgroups=[a.info?.subgroupMinSize,a.info?.subgroupMaxSize];show();
+    const m=await TernProgram({noInitialRun:true,print:x=>{r.lines.push(x);show()},printErr:x=>{r.lines.push(x);show()}});
+    r.gpuSelfTest=await m.ternGPU.init();r.gpuReason=m.ternGPU.reason;show();
+    r.asyncExit=await m.callMain([]);
+    r.passed=r.gpuSelfTest&&r.asyncExit===0&&r.lines.includes('async result 3');
+    m.ternGPU.device?.destroy();
+  }catch(e){r.error=String(e);r.passed=false}
+  try {const response=await fetch('/result',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(r)});r.receipt=(await response.json()).receipt}catch(e){r.uploadError=String(e)}
+  show();
+};
+</script>

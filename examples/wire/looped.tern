@@ -1,0 +1,263 @@
+# looped: a looped transformer block with trit weights, built from wire circuits (docs/looped_wire.md).
+#
+# Every token carries a residual vector x of dm integers (its fields). One pass of the block is
+#     x <- x + sum_h  Wo_h  softmax(s (Wq_h x) . (Wk_h x_j))  Wv_h x_j      (attention, one head per read)
+#     x <- x + FFN(x)                                                       (the compiled circuit, residual)
+# and the block runs again and again, the same weights every pass. Wq, Wk, Wv, Wo are trit matrices. The
+# softmax is the integer one of the model (iexp, normalized to Q30) with the scores scaled by READ_SCALE: a score
+# gap of 1 becomes 32, so every key below the row's maximum gets exactly 0 and a head whose maximum is unique reads one
+# token exactly (checked on every query: lb_head_index). The FFN is a wire circuit (lower.tern compiles it
+# from tern source): ReGLU layers out = (Wl v) * relu(Wg v) with trit Wl, Wg and integer biases (its constant
+# cells), its inputs the token's fields, its outputs residual updates (new value - old value of a field, or
+# -x to clear a scratch field). All integers: no precision limit and nothing leaks between tokens.
+#
+# Batched evaluation: the circuit runs on all tokens at once, wire by tokens (lb_ffn_delta), from the circuit's
+# own term lists (a sparse layout of the same trit matrices w_compile packs).
+import wire
+from wire import Circuit
+
+let READ_SCALE = 32
+
+# mean: a head with no query / key weights. Every score is 0, so the integer softmax is exactly uniform,
+# p = (2^30 + N / 2) // N on each of the N tokens, and the head reads p times the sum of its values over the
+# sequence. It writes that sum in Q30 (no final shift), so one value of 1 among N tokens is about 2^30 / N, never
+# rounded to 0: an exact "any" / count over the whole sequence (the looped block's halt flag uses it).
+# group = G > 0 (with mean): the scores single out the tokens of the query's own group, G consecutive tokens with
+# the same id (e.g. q . k = 2 id_q id_k - id_k^2, -(id_q - id_k)^2 up to a constant of the query), so the softmax is
+# exactly uniform over the group, p = (2^30 + G / 2) // G as computed, and 0 elsewhere: the head reads p times its
+# group's sum.
+type Head = { wq: tensor[int64, 2], wk: tensor[int64, 2], wv: tensor[int64, 2], wo: tensor[int64, 2], mean: logic,
+              group: int }
+
+# One ReGLU layer of the circuit, sparse: the terms (src wire, coefficient, dst row; rows 0..k-1 the left forms,
+# k..2k-1 the gates) and the k wires it writes.
+type SL = { src: tensor[int64, 1], coef: tensor[int64, 2], dst: tensor[int64, 1], k: int, idx: tensor[int64, 1] }
+
+type Ffn = {
+    n: int,                          # wires
+    layers: list[SL],
+    in_w: tensor[int64, 1],          # input wires, and the residual field each reads
+    in_f: tensor[int64, 1],
+    cw: tensor[int64, 1],            # constant cells and their values (the biases)
+    cv: tensor[int64, 2],
+    out_w: tensor[int64, 1],         # update wires, and the residual field each is added to
+    out_f: tensor[int64, 1],
+    nz: int,                         # nonzero trit weights in the layers
+    ops: int,
+}
+
+type Block = { dm: int, heads: list[Head], ffn: Ffn }
+
+# A trit matrix (rows x dm) from rows of (field, trit) terms, as int64 (the values are -1, 0, 1).
+fn lb_rows(rows: list[list[(int, int)]], dm: int) -> tensor[int64, 2] {
+    let t = zeros("int64", [len(rows), dm])
+    for i in 0..len(rows) {
+        for (f, v) in rows[i] {
+            assert(v >= -1 && v <= 1, "looped: a weight is not a trit")
+            t[i][f] = v
+        }
+    }
+    return t
+}
+
+# The FFN from a circuit: ins (wire, field) are the circuit's inputs in order, outs (wire, field) its updates.
+fn lb_ffn(c: Circuit, ins: list[(int, int)], outs: list[(int, int)]) -> Ffn {
+    let n = len(c.kind)
+    assert(len(ins) == len(c.inputs), "looped: every circuit input needs a field")
+    let nl = wire.w_layers(c)
+    let by: list[list[int]] = []
+    for d in 0..nl + 1 { push(by, []) }
+    let cw: list[int] = []
+    let cv: list[int] = []
+    let nz = 0
+    let ops = 0
+    for w in 0..n {
+        if c.kind[w] == 2 {
+            push(by[c.depth[w]], w)
+            ops = ops + 1
+            nz = nz + len(c.left[w]) + len(c.gate[w])
+        }
+        if c.kind[w] == 1 {
+            push(cw, w)
+            push(cv, c.cval[w])
+        }
+    }
+    let layers: list[SL] = []
+    for d in 1..nl + 1 {
+        let ws = by[d]
+        let k = len(ws)
+        let src: list[int] = []
+        let coef: list[int] = []
+        let dst: list[int] = []
+        for j in 0..k {
+            for (s, v) in c.left[ws[j]] {
+                assert(v >= -1 && v <= 1, "looped: a weight is not a trit")
+                push(src, s)
+                push(coef, v)
+                push(dst, j)
+            }
+            for (s, v) in c.gate[ws[j]] {
+                assert(v >= -1 && v <= 1, "looped: a weight is not a trit")
+                push(src, s)
+                push(coef, v)
+                push(dst, k + j)
+            }
+        }
+        push(layers, SL { src: tensor(src, "int64"), coef: reshape(tensor(coef, "int64"), [len(coef), 1]),
+                          dst: tensor(dst, "int64"), k: k, idx: tensor(ws, "int64") })
+    }
+    let iw: list[int] = []
+    let ifl: list[int] = []
+    for (w, f) in ins {
+        push(iw, w)
+        push(ifl, f)
+    }
+    for i in 0..len(ins) { assert(c.inputs[i] == iw[i], "looped: ins must list the circuit's inputs in order") }
+    let ow: list[int] = []
+    let ofl: list[int] = []
+    for (w, f) in outs {
+        push(ow, w)
+        push(ofl, f)
+    }
+    return Ffn {
+        n: n, layers: layers, in_w: tensor(iw, "int64"), in_f: tensor(ifl, "int64"),
+        cw: tensor(cw, "int64"), cv: reshape(tensor(cv, "int64"), [len(cv), 1]),
+        out_w: tensor(ow, "int64"), out_f: tensor(ofl, "int64"), nz: nz, ops: ops,
+    }
+}
+
+# The circuit on every token: X (N, dm) -> the updates (N, dm).
+fn lb_ffn_delta(f: Ffn, X: tensor[int64, 2], dm: int) -> tensor[int64, 2] {
+    let N = shape(X)[0]
+    let Xt = transpose(X)
+    let V = zeros("int64", [f.n, N])
+    V = scatter_add(V, f.in_w, take(Xt, f.in_f))
+    V = scatter_add(V, f.cw, f.cv + zeros("int64", [len(f.cw), N]))
+    for l in f.layers {
+        let lg = scatter_add(zeros("int64", [2 * l.k, N]), l.dst, take(V, l.src) * l.coef)
+        let out = lg[0..l.k] * max(lg[l.k..2 * l.k], 0)
+        V = scatter_add(V, l.idx, out)
+    }
+    let D = scatter_add(zeros("int64", [dm, N]), f.out_f, take(V, f.out_w))
+    return transpose(D)
+}
+
+# The integer softmax of scores S (N, N) by rows, in Q30: e = iexp(32 (S - max)) (a gap of 1 or more underflows to
+# exactly 0), p = (e 2^30 + sum / 2) // sum, as the model's attention normalizes (qprobs).
+fn _probs(S: tensor[int64, 2], N: int) -> tensor[int64, 2] {
+    let z = max(S - reshape(tmax(S), [N, 1]), -64) * READ_SCALE
+    let e = iexp(shl(z, 16))
+    let ss = reshape(tsum(e), [N, 1])
+    return floordiv(shl(e, 30) + floordiv(ss, 2), ss)
+}
+
+# The uniform softmax weight over N tokens, as _probs computes it: e = iexp(0) on every key,
+# p = (e 2^30 + N e / 2) // (N e).
+fn lb_mean_p(N: int) -> int {
+    let e = iexp(tensor([0], "int64"))[0]
+    return _fdiv(e * 1073741824 + _fdiv(N * e, 2), N * e)
+}
+
+fn _fdiv(a: int, b: int) -> int {
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+
+# The key each query reads, for a head over the tokens X (N, dm) of one sequence: the attention itself (scores,
+# the integer softmax), checked to be exactly one-hot with weight 2^30 on every row.
+fn lb_head_index(h: Head, X: tensor[int64, 2]) -> tensor[int64, 1] {
+    let N = shape(X)[0]
+    if h.mean && h.group > 0 {
+        # checked on the first groups (up to 64 of them): exactly lb_mean_p(G) within the group, 0 outside it
+        let G = h.group
+        let M = min(N, 64 * G)
+        let Xs = X[0..M]
+        let P = _probs(Xs @ transpose(h.wq) @ transpose(Xs @ transpose(h.wk)), M)
+        let gi = zeros("int64", [M, M])
+        for i in 0..M {
+            for j in 0..M {
+                if _fdiv(i, G) == _fdiv(j, G) { gi[i][j] = lb_mean_p(G) }
+            }
+        }
+        assert(P == gi, "looped: a group head is not uniform over its group")
+        return zeros("int64", [N])
+    }
+    if h.mean {
+        # no query / key weights: every score is 0 whatever the tokens, so the softmax is uniform by construction;
+        # the attention itself is checked on up to 1024 tokens (a full N x N check would not fit for large N)
+        assert(tmax(tmax(abs(h.wq))) == 0 && tmax(tmax(abs(h.wk))) == 0, "looped: a mean head has query / key weights")
+        let M = min(N, 1024)
+        let Xs = X[0..M]
+        let P = _probs(Xs @ transpose(h.wq) @ transpose(Xs @ transpose(h.wk)), M)
+        assert(tmin(tmin(P)) == lb_mean_p(M) && tmax(tmax(P)) == lb_mean_p(M), "looped: a mean head is not uniform")
+        return zeros("int64", [N])
+    }
+    let Q = X @ transpose(h.wq)
+    let K = X @ transpose(h.wk)
+    let S = Q @ transpose(K)
+    let P = _probs(S, N)
+    let nzr = tsum(cast(gt(P, 0), "int64"))
+    assert(tmin(nzr) == 1 && tmax(nzr) == 1, "looped: a head's attention is not one-hot")
+    assert(tmin(tmax(P)) == 1073741824, "looped: a head's weight is not exactly 1")
+    return targmax(P)
+}
+
+# The full attention read of a head, P V (exact: the probabilities are 0 or 2^30), for checking lb_pass's gather.
+fn lb_head_read(h: Head, X: tensor[int64, 2]) -> tensor[int64, 2] {
+    let N = shape(X)[0]
+    let Q = X @ transpose(h.wq)
+    let K = X @ transpose(h.wk)
+    let S = Q @ transpose(K)
+    let PV = _probs(S, N) @ (X @ transpose(h.wv))
+    if h.mean { return PV }
+    return rshr(PV, 30)
+}
+
+# One pass over X (N, dm): sequences of T tokens side by side (N = B T; attention stays within a sequence).
+# idx: per one-hot head, the key row of each query (lb_head_index, offsets added for the sequences). Those heads
+# read only fields no layer writes (positions), so the rows they pick are the same on every pass and are found
+# once. A mean head reads p times its sequence's sum (p = (2^30 + T / 2) // T, the uniform softmax).
+fn lb_pass(b: Block, X: tensor[int64, 2], idx: list[tensor[int64, 1]], T: int) -> tensor[int64, 2] {
+    let N = shape(X)[0]
+    let B = _fdiv(N, T)
+    let A = X
+    for i in 0..len(b.heads) {
+        let h = b.heads[i]
+        let V = X @ transpose(h.wv)
+        if h.mean {
+            let G = T
+            if h.group > 0 { G = h.group }
+            let nb = _fdiv(N, G)
+            let dv = shape(V)[1]
+            let sums = tsum(transpose(reshape(V, [nb, G, dv]), [0, 2, 1]))            # (nb, dv)
+            let O = reshape(reshape(sums * lb_mean_p(G), [nb, 1, dv]) + zeros("int64", [nb, G, dv]), [N, dv])
+            A = A + O @ transpose(h.wo)
+        } else {
+            A = A + take(V, idx[i]) @ transpose(h.wo)
+        }
+    }
+    return A + lb_ffn_delta(b.ffn, A, b.dm)
+}
+
+# Whether the heads' scores read only fields that nothing writes (no FFN update, no head output): then the rows
+# the heads pick never change from pass to pass, and lb_pass may use the indices found once.
+fn lb_static_heads(b: Block) -> logic {
+    let written = zeros("int64", [b.dm])
+    written = scatter_add(written, b.ffn.out_f, zeros("int64", [shape(b.ffn.out_f)[0]]) + 1)
+    for h in b.heads { written = written + tsum(abs(h.wo)) }
+    for h in b.heads {
+        let reads = tsum(abs(transpose(h.wq))) + tsum(abs(transpose(h.wk)))
+        if tsum(reads * written) != 0 { return false }
+    }
+    return true
+}
+
+# The block's size: (FFN layers, FFN operations, FFN nonzero trit weights, FFN biases, attention nonzero trits).
+fn lb_stats(b: Block) -> (int, int, int, int, int) {
+    let at = 0
+    for h in b.heads {
+        at = at + tsum(tsum(abs(h.wq))) + tsum(tsum(abs(h.wk))) + tsum(tsum(abs(h.wv))) + tsum(tsum(abs(h.wo)))
+    }
+    return (len(b.ffn.layers), b.ffn.ops, b.ffn.nz, len(b.ffn.cw), at)
+}

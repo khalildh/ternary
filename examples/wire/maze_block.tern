@@ -1,0 +1,569 @@
+# The maze block (docs/looped_wire.md): Maze-Hard with a looped trit-weight transformer compiled from tern source.
+# The command line is maze_loop.tern; tests: test_looped.tern.
+#
+# The step rule is examples/wire/maze_rule.tern, plain tern with proved theorems. lower.tern compiles its functions
+# into the FFN of one looped block (looped.tern); four attention heads read the cell below, left, right and above.
+# The block runs until a pass changes nothing; the cells on the path are the answer.
+#
+# Tokens: one per cell of the maze with a ring of walls around it (32 x 32 for Maze-Hard's 30 x 30), so every
+# cell has four neighbours. A token's fields (the residual stream, DM integers):
+#   0 one   1 r   2 c   3 2r   4 2c   5 r^2 + c^2   (the position embedding: what the heads' scores read)
+#   6 kind  7 d   8 p   9 path                    (maze_rule.tern's fields; the goal's d starts at 1)
+#   10.. 21 scratch: per head (down, left, right, up) the neighbour's d, p, path, written by the head and
+#            cleared by the FFN in the same pass
+# A head for the offset (dr, dc) scores key j by q . k = 2 r_j (r + dr) + 2 c_j (c + dc) - (r_j^2 + c_j^2), which is
+# -(squared distance from (r + dr, c + dc)) plus a constant of the query: the neighbour wins by >= 1, so 32 after
+# scaling, and the integer softmax puts exactly 2^30 on it and 0 elsewhere (checked on every query).
+import wire
+import lower
+import looped
+import maze_rule
+from looped import Head, Block
+
+let F_ONE = 0
+let F_R = 1
+let F_C = 2
+let F_R2 = 3
+let F_C2 = 4
+let F_S = 5
+let F_KIND = 6
+let F_D = 7
+let F_P = 8
+let F_PATH = 9
+let F_SCR = 10
+let F_CH = 22                    # 1 when the last pass changed this cell (the embedding: 1)
+let F_ANY = 23                   # the halt head's read: (2^30 / T) x the number of changed cells; cleared by the FFN
+let F_DONE = 24                  # 1 when the last pass changed no cell: the block halts
+let DM = 25
+let DR = [1, 0, 0, -1]           # down, left, right, up
+let DC = [0, -1, 1, 0]
+let BACK = [4, 3, 2, 1]          # the pointer that points back from that neighbour: up, right, left, down
+let RULE = "examples/wire/maze_rule.tern"   # (read from the repository root)
+
+type Built = { b: Block, c: wire.Circuit, outs: list[int] }
+
+fn scr(h: int, j: int) -> int { return F_SCR + 3 * h + j }
+
+fn build(src: str) -> Built {
+    let pr = lower.lw_parse(src, RULE)
+    let c = wire.w_new()
+    let kind = wire.w_input(c)
+    let d = wire.w_input(c)
+    let p = wire.w_input(c)
+    let path = wire.w_input(c)
+    let ins = [(kind, F_KIND), (d, F_D), (p, F_P), (path, F_PATH)]
+    let nd: list[int] = []
+    let np: list[int] = []
+    let npa: list[int] = []
+    for h in 0..4 {
+        let a = wire.w_input(c)
+        let b = wire.w_input(c)
+        let e = wire.w_input(c)
+        push(nd, a)
+        push(np, b)
+        push(npa, e)
+        push(ins, (a, scr(h, 0)))
+        push(ins, (b, scr(h, 1)))
+        push(ins, (e, scr(h, 2)))
+    }
+    let ch = wire.w_input(c)
+    let any = wire.w_input(c)
+    let done = wire.w_input(c)
+    push(ins, (ch, F_CH))
+    push(ins, (any, F_ANY))
+    push(ins, (done, F_DONE))
+    # the rule's functions as linear forms (lower.lw_call_form): the updates and the halt are composed without
+    # a wire between them, and each output is one wire
+    let F = lower.lw_form
+    let kf = F(c, kind)
+    let df = F(c, d)
+    let ndf: list[lower.Lin] = []
+    for h in 0..4 { push(ndf, F(c, nd[h])) }
+    let d2 = lower.lw_call_form(c, pr, "step_d", [kf, df, ndf[0], ndf[1], ndf[2], ndf[3]])
+    let p2 = lower.lw_call_form(c, pr, "step_p", [kf, df, F(c, p), ndf[0], ndf[1], ndf[2], ndf[3]])
+    let links: list[lower.Lin] = []
+    for h in 0..4 {
+        push(links, lower.lw_call_form(c, pr, "link", [F(c, npa[h]), F(c, np[h]), lower.lw_const(BACK[h])]))
+    }
+    let path2 = lower.lw_call_form(c, pr, "step_path", [kf, df, F(c, path), links[0], links[1], links[2], links[3]])
+    let dd = lower.lw_sub(d2, df)
+    let dp = lower.lw_sub(p2, F(c, p))
+    let dpa = lower.lw_sub(path2, F(c, path))
+    let outs = [(lower.lw_wire(c, dd), F_D), (lower.lw_wire(c, dp), F_P), (lower.lw_wire(c, dpa), F_PATH)]
+    for h in 0..4 {
+        for j in 0..3 { push(outs, (wire.w_neg(c, ins[4 + 3 * h + j].0), scr(h, j))) }
+    }
+    # the loop's halting: this cell's changed flag from its updates; the block's done flag from the halt head
+    let ch2 = lower.lw_call_form(c, pr, "changed", [dd, dp, dpa])
+    let halt = lower.lw_call_form(c, pr, "halt", [F(c, any)])
+    push(outs, (lower.lw_wire(c, lower.lw_sub(ch2, F(c, ch))), F_CH))
+    push(outs, (wire.w_neg(c, any), F_ANY))
+    push(outs, (lower.lw_wire(c, lower.lw_sub(halt, F(c, done))), F_DONE))
+    let heads: list[Head] = []
+    for h in 0..4 {
+        let wq = looped.lb_rows([[(F_R, 1), (F_ONE, DR[h])], [(F_C, 1), (F_ONE, DC[h])], [(F_ONE, 1)]], DM)
+        let wk = looped.lb_rows([[(F_R2, 1)], [(F_C2, 1)], [(F_S, -1)]], DM)
+        let wv = looped.lb_rows([[(F_D, 1)], [(F_P, 1)], [(F_PATH, 1)]], DM)
+        let wo = transpose(looped.lb_rows([[(scr(h, 0), 1)], [(scr(h, 1), 1)], [(scr(h, 2), 1)]], DM))
+        push(heads, Head { wq: wq, wk: wk, wv: wv, wo: wo, mean: false, group: 0 })
+    }
+    # the halt head: no query / key weights, so uniform over the maze; it sums the changed flags into F_ANY
+    let z = zeros("int64", [1, DM])
+    push(heads, Head { wq: z, wk: z, wv: looped.lb_rows([[(F_CH, 1)]], DM),
+                       wo: transpose(looped.lb_rows([[(F_ANY, 1)]], DM)), mean: true, group: 0 })
+    let ow: list[int] = []
+    for (w, f) in outs { push(ow, w) }
+    let blk = Block { dm: DM, heads: heads, ffn: looped.lb_ffn(c, ins, outs) }
+    assert(looped.lb_static_heads(blk), "maze: a head reads a field that a pass writes")
+    return Built { b: blk, c: c, outs: ow }
+}
+
+# ---- the exhaustive check: the compiled FFN against the tern functions ------------------------------
+
+# The circuit inputs an output wire depends on (its cone), as a 0 / 1 list over the inputs.
+fn cone(c: wire.Circuit, w: int) -> list[int] {
+    let seen: list[int] = []
+    for i in 0..len(c.kind) { push(seen, 0) }
+    let stack = [w]
+    while len(stack) > 0 {
+        let x = pop(stack)
+        if seen[x] == 0 {
+            seen[x] = 1
+            for (s, v) in c.left[x] { push(stack, s) }
+            for (s, v) in c.gate[x] { push(stack, s) }
+        }
+    }
+    let out: list[int] = []
+    for i in c.inputs { push(out, seen[i]) }
+    return out
+}
+
+# The FFN updates of every row of fields (rows: lists of the 16 circuit inputs), in chunks.
+fn ffn_rows(bt: Built, rows: list[list[int]]) -> tensor[int64, 2] {
+    let N = len(rows)
+    let X = zeros("int64", [N, DM])
+    for i in 0..N {
+        let r = rows[i]
+        X[i][F_KIND] = r[0]
+        X[i][F_D] = r[1]
+        X[i][F_P] = r[2]
+        X[i][F_PATH] = r[3]
+        for j in 0..12 { X[i][F_SCR + j] = r[4 + j] }
+        if len(r) > 16 {
+            X[i][F_CH] = r[16]
+            X[i][F_ANY] = r[17]
+            X[i][F_DONE] = r[18]
+        }
+    }
+    return looped.lb_ffn_delta(bt.b.ffn, X, DM)
+}
+
+fn check_rows(bt: Built, rows: list[list[int]], want: list[list[int]]) -> int {
+    let bad = 0
+    let i0 = 0
+    while i0 < len(rows) {
+        let i1 = min(i0 + 65536, len(rows))
+        let D = ffn_rows(bt, rows[i0..i1])
+        for i in i0..i1 {
+            let w = want[i]
+            let r = rows[i]
+            let ok = D[i - i0][F_D] == w[0] && D[i - i0][F_P] == w[1] && D[i - i0][F_PATH] == w[2]
+            for j in 0..12 { ok = ok && D[i - i0][F_SCR + j] == -r[4 + j] }
+            ok = ok && D[i - i0][F_CH] == w[3] && D[i - i0][F_ANY] == w[4] && D[i - i0][F_DONE] == w[5]
+            if ok == false {
+                if bad < 6 { print(format("differ: {} got {} {} {} want {}", r, D[i - i0][F_D], D[i - i0][F_P], D[i - i0][F_PATH], w)) }
+                bad = bad + 1
+            }
+        }
+        i0 = i1
+    }
+    return bad
+}
+
+# digit i of n >= 0 in base b (tern's / rounds and % is balanced, so floor division by hand)
+fn _dig(n: int, b: int, i: int) -> int {
+    let x = n
+    for k in 0..i { x = _fdiv(x, b) }
+    return x - b * _fdiv(x, b)
+}
+
+fn _fdiv(a: int, b: int) -> int {
+    let q = a / b
+    if q * b > a { q = q - 1 }
+    return q
+}
+
+# The cones are exactly the rule's arguments, so enumerating them covers every input of each update.
+fn verify(bt: Built) {
+    let c = bt.c
+    let names = ["kind", "d", "p", "path"]
+    for h in 0..4 {
+        push(names, format("nd{}", h))
+        push(names, format("np{}", h))
+        push(names, format("npath{}", h))
+    }
+    push(names, "ch")
+    push(names, "any")
+    push(names, "done")
+    let cd = cone(c, bt.outs[0])
+    let cp = cone(c, bt.outs[1])
+    let cpa = cone(c, bt.outs[2])
+    let chalt = cone(c, bt.outs[17])
+    let want_d = [1, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0]
+    let want_p = [1, 1, 1, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0]
+    let want_pa = [1, 1, 0, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 0, 0]
+    let want_h = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1]
+    for i in 0..19 {
+        assert(cd[i] <= want_d[i] && cp[i] <= want_p[i] && cpa[i] <= want_pa[i] && chalt[i] <= want_h[i],
+               format("cone: {}", names[i]))
+    }
+    # d and p: kind 0..3, d 0..3, p 0..4, the neighbours' d 0..3 (path and the neighbours' p and path are 0; every
+    # update is compared, the path's too, on these inputs)
+    let rows: list[list[int]] = []
+    let want: list[list[int]] = []
+    for kind in 0..4 {
+        for d in 0..4 {
+            for p in 0..5 {
+                for n in 0..256 {
+                    push(rows, [kind, d, p, 0, _dig(n, 4, 0), 0, 0, _dig(n, 4, 1), 0, 0, _dig(n, 4, 2), 0, 0, _dig(n, 4, 3), 0, 0,
+                                0, 0, 0])
+                    let r = rows[len(rows) - 1]
+                    let nd0 = r[4]
+                    let nd1 = r[7]
+                    let nd2 = r[10]
+                    let nd3 = r[13]
+                    let dd = maze_rule.step_d(kind, d, nd0, nd1, nd2, nd3) - d
+                    let dp = maze_rule.step_p(kind, d, p, nd0, nd1, nd2, nd3) - p
+                    let dpa = maze_rule.step_path(kind, d, 0, 0, 0, 0, 0)
+                    push(want, [dd, dp, dpa, maze_rule.changed(dd, dp, dpa), 0, 1])
+                }
+            }
+        }
+    }
+    let bad1 = check_rows(bt, rows, want)
+    print(format("d, p: {} inputs (kind x d x p x the 4 neighbours' d), {} differ", len(rows), bad1))
+    # path: kind 0..3, d 0..3, path 0..1, each neighbour's p 0..4 and path 0..1 (p and the neighbours' d are 0)
+    let rows2: list[list[int]] = []
+    let want2: list[list[int]] = []
+    for kind in 0..4 {
+        for d in 0..4 {
+            for path in 0..2 {
+                for n in 0..10000 {
+                    let r = [kind, d, 0, path, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+                    let ls: list[int] = []
+                    for h in 0..4 {
+                        let q = _dig(n, 10, h)
+                        r[4 + 3 * h + 1] = _dig(q, 5, 0)
+                        r[4 + 3 * h + 2] = _dig(q, 5, 1)
+                    }
+                    for h in 0..4 { push(ls, maze_rule.link(r[4 + 3 * h + 2], r[4 + 3 * h + 1], BACK[h])) }
+                    push(rows2, r)
+                    let w0 = maze_rule.step_d(kind, d, 0, 0, 0, 0) - d
+                    let w1 = maze_rule.step_p(kind, d, 0, 0, 0, 0, 0)
+                    let w2 = maze_rule.step_path(kind, d, path, ls[0], ls[1], ls[2], ls[3]) - path
+                    push(want2, [w0, w1, w2, maze_rule.changed(w0, w1, w2), 0, 1])
+                }
+            }
+        }
+    }
+    let bad2 = check_rows(bt, rows2, want2)
+    print(format("path: {} inputs (kind x d x path x the 4 neighbours' p and path), {} differ", len(rows2), bad2))
+    # the halt: its cone is (any, done); any over the values the halt head can write (p k for k = 0..T at the
+    # Maze-Hard size, and beyond), done 0 / 1. (The changed flag's cone is the whole state:
+    # it is the rule's `changed` on the three update wires, checked above on every input of those updates.)
+    let rows3: list[list[int]] = []
+    let want3: list[list[int]] = []
+    let pm = looped.lb_mean_p(32 * 32)
+    let anys: list[int] = [1, 2, 3, 1099511627776]          # (the head's reads are p times a count: never negative)
+    for k in 0..32 * 32 + 1 { push(anys, pm * k) }
+    for a in anys {
+        for done in 0..2 {
+            push(rows3, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, a, done])
+            push(want3, [0, 0, 0, maze_rule.changed(0, 0, 0), -a, maze_rule.halt(a) - done])
+        }
+    }
+    let bad3 = check_rows(bt, rows3, want3)
+    print(format("halt: {} inputs (the halt head's read x done), {} differ", len(rows3), bad3))
+    assert(bad1 == 0 && bad2 == 0 && bad3 == 0, "maze: the compiled FFN differs from maze_rule.tern")
+}
+
+# ---- mazes ---------------------------------------------------------------------------------------
+
+# q the maze, a the reference answer ("" for a generated maze), L the shortest path's length in steps
+type Maze = { q: str, a: str, side: int, L: int }
+
+fn read_mazes(path: str, n: int) -> list[Maze] {
+    let out: list[Maze] = []
+    let lines = split(read_file(path), "\n")
+    for i in 1..len(lines) {
+        if len(out) < n {
+            let f = split(lines[i], ",")
+            if len(f) >= 3 {
+                let side = int(sqrt(float(len(f[1]))))
+                assert(side * side == len(f[1]) && len(f[2]) == len(f[1]), "maze: not a square grid")
+                push(out, Maze { q: f[1], a: f[2], side: side, L: count_ch(f[2], 111) + 1 })
+            }
+        }
+    }
+    return out
+}
+
+# Generated mazes of any size, for sizes the block was never checked on: walls with probability 3 / 10, then
+# the goal and the start at the two ends of a longest shortest path found by two breadth-first searches (from a
+# random open cell to the farthest cell G, from G to the farthest cell S). The reference length L is that
+# search's distance, computed here outside the model.
+fn gen_mazes(side: int, n: int, seed: int) -> list[Maze] {
+    rand_seed(seed)
+    let out: list[Maze] = []
+    while len(out) < n {
+        let cells: list[int] = []
+        for i in 0..side * side {
+            let w = 0
+            if rand_int(0, 9) < 3 { w = 1 }
+            push(cells, w)
+        }
+        let a = rand_int(0, side * side - 1)
+        if cells[a] == 0 {
+            let d1 = bfs(cells, side, a)
+            let g = farthest(d1)
+            let d2 = bfs(cells, side, g)
+            let st = farthest(d2)
+            if d2[st] >= 2 * side {
+                let chars: list[str] = []
+                for i in 0..side * side {
+                    let ch = " "
+                    if cells[i] == 1 { ch = "#" }
+                    if i == st { ch = "S" }
+                    if i == g { ch = "G" }
+                    push(chars, ch)
+                }
+                push(out, Maze { q: join(chars, ""), a: "", side: side, L: d2[st] })
+            }
+        }
+    }
+    return out
+}
+
+# distances from cell a over the open cells (-1: unreachable)
+fn bfs(cells: list[int], n: int, a: int) -> list[int] {
+    let dist: list[int] = []
+    for i in 0..n * n { push(dist, -1) }
+    dist[a] = 0
+    let queue = [a]
+    let qi = 0
+    while qi < len(queue) {
+        let x = queue[qi]
+        qi = qi + 1
+        let r = _fdiv(x, n)
+        let c = x - r * n
+        for h in 0..4 {
+            let r2 = r + DR[h]
+            let c2 = c + DC[h]
+            if r2 >= 0 && r2 < n && c2 >= 0 && c2 < n {
+                let y = r2 * n + c2
+                if dist[y] < 0 && cells[y] == 0 {
+                    dist[y] = dist[x] + 1
+                    push(queue, y)
+                }
+            }
+        }
+    }
+    return dist
+}
+
+fn farthest(dist: list[int]) -> int {
+    let b = 0
+    for i in 0..len(dist) {
+        if dist[i] > dist[b] { b = i }
+    }
+    return b
+}
+
+fn kind_of(ch: int) -> int {
+    if ch == 35 { return 1 }      # '#'
+    if ch == 83 { return 2 }      # 'S'
+    if ch == 71 { return 3 }      # 'G'
+    return 0
+}
+
+# The embedding: the position fields, kind, and d = 1 on the goal (the padded G x G grid, row-major).
+fn embed(m: Maze, X: tensor[int64, 2], base: int) {
+    let G = m.side + 2
+    for r in 0..G {
+        for c in 0..G {
+            let t = base + r * G + c
+            let kind = 1
+            if r >= 1 && r <= m.side && c >= 1 && c <= m.side { kind = kind_of(m.q[(r - 1) * m.side + c - 1]) }
+            X[t][F_ONE] = 1
+            X[t][F_R] = r
+            X[t][F_C] = c
+            X[t][F_R2] = 2 * r
+            X[t][F_C2] = 2 * c
+            X[t][F_S] = r * r + c * c
+            X[t][F_KIND] = kind
+            if kind == 3 { X[t][F_D] = 1 }
+            X[t][F_CH] = 1
+        }
+    }
+}
+
+# The readout: a cell's character from its fields.
+fn readout(m: Maze, X: tensor[int64, 2], base: int) -> str {
+    let G = m.side + 2
+    let chars: list[str] = []
+    for r in 1..m.side + 1 {
+        for c in 1..m.side + 1 {
+            let t = base + r * G + c
+            let k = X[t][F_KIND]
+            let ch = " "
+            if k == 1 { ch = "#" }
+            if k == 2 { ch = "S" }
+            if k == 3 { ch = "G" }
+            if k == 0 && X[t][F_PATH] == 1 { ch = "o" }
+            push(chars, ch)
+        }
+    }
+    return join(chars, "")
+}
+
+fn count_ch(s: str, ch: int) -> int {
+    let n = 0
+    for b in s {
+        if b == ch { n = n + 1 }
+    }
+    return n
+}
+
+# A shortest path? The 'o' cells with S and G must be connected from S to G within themselves by exactly as many
+# steps as the reference path has (its 'o' count + 1), and be no more cells than that path.
+fn is_shortest(m: Maze, out: str) -> logic {
+    let L = m.L
+    if count_ch(out, 111) != L - 1 { return false }
+    let n = m.side
+    let dist: list[int] = []
+    let s = -1
+    let g = -1
+    for i in 0..n * n {
+        push(dist, -1)
+        if out[i] == 83 { s = i }
+        if out[i] == 71 { g = i }
+    }
+    let queue = [s]
+    dist[s] = 0
+    let qi = 0
+    while qi < len(queue) {
+        let x = queue[qi]
+        qi = qi + 1
+        let r = _fdiv(x, n)
+        let c = x - r * n
+        for h in 0..4 {
+            let r2 = r + DR[h]
+            let c2 = c + DC[h]
+            if r2 >= 0 && r2 < n && c2 >= 0 && c2 < n {
+                let y = r2 * n + c2
+                let ch = out[y]
+                if dist[y] < 0 && (ch == 111 || ch == 71) {
+                    dist[y] = dist[x] + 1
+                    push(queue, y)
+                }
+            }
+        }
+    }
+    return dist[g] == L
+}
+
+type Res = { solved: list[int], exact: list[int], passes_done: list[int], passes_fixed: list[int], passes_halt: list[int] }
+
+# Runs a batch of mazes side by side (same side) until the block's own done flag is 1 in every maze. The runner
+# also compares the state fields between passes, and checks that the block halts exactly one pass after the
+# first pass that changed nothing (its halt head reads the flags that pass wrote).
+fn run_batch(bt: Built, ms: list[Maze], res: Res, verbose: logic) {
+    let B = len(ms)
+    let G = ms[0].side + 2
+    let T = G * G
+    let X = zeros("int64", [B * T, DM])
+    for i in 0..B { embed(ms[i], X, i * T) }
+    let idx: list[tensor[int64, 1]] = []
+    let offs = reshape(tensor(range(B), "int64") * T, [B, 1])
+    for h in bt.b.heads {
+        let i0 = looped.lb_head_index(h, X[0..T])
+        for i in 1..B { assert(looped.lb_head_index(h, X[i * T..(i + 1) * T]) == i0, "maze: heads differ") }
+        push(idx, reshape(offs + reshape(i0, [1, T]), [B * T]))
+    }
+    # the first pass's reads, by the full attention, equal what lb_pass uses (a gather; the mean head: p x sum)
+    for i in 0..len(bt.b.heads) {
+        let h = bt.b.heads[i]
+        let full = looped.lb_head_read(h, X[0..T])
+        let V = X[0..T] @ transpose(h.wv)
+        if h.mean {
+            let want = reshape(tsum(transpose(V)) * looped.lb_mean_p(T), [1, shape(V)[1]]) + zeros("int64", [T, shape(V)[1]])
+            assert(full == want, "maze: the halt head's read differs from the attention")
+        } else {
+            assert(full == take(V, idx[i][0..T]), "maze: a read differs from the attention")
+        }
+    }
+    let goal: list[int] = []
+    for i in 0..B {
+        let gi = 0
+        for j in 0..len(ms[i].q) {
+            if ms[i].q[j] == 71 { gi = j }
+        }
+        push(goal, i * T + (_fdiv(gi, ms[i].side) + 1) * G + gi - ms[i].side * _fdiv(gi, ms[i].side) + 1)
+    }
+    let done: list[int] = []
+    let fixed: list[int] = []
+    let halted: list[int] = []
+    for i in 0..B {
+        push(done, -1)
+        push(fixed, -1)
+        push(halted, -1)
+    }
+    let cap = 2 * T + 2
+    let t = 0
+    let left = B
+    while left > 0 {
+        t = t + 1
+        assert(t <= cap, "maze: no fixed point within the bound")
+        let Y = looped.lb_pass(bt.b, X, idx, T)
+        let dz = reshape(abs(transpose(Y - X)[F_D..F_PATH + 1]), [3, B, T])
+        let ch = tsum(transpose(tsum(dz)))
+        for i in 0..B {
+            if done[i] < 0 && Y[goal[i]][F_PATH] == 1 { done[i] = t }
+            if fixed[i] < 0 && ch[i] == 0 { fixed[i] = t }
+            if halted[i] < 0 && Y[i * T][F_DONE] == 1 {
+                halted[i] = t
+                left = left - 1
+            }
+        }
+        X = Y
+    }
+    for i in 0..B {
+        let out = readout(ms[i], X, i * T)
+        let ok = is_shortest(ms[i], out)
+        if ok { res.solved[0] = res.solved[0] + 1 }
+        if out == ms[i].a { res.exact[0] = res.exact[0] + 1 }
+        push(res.passes_done, done[i])
+        push(res.passes_fixed, fixed[i])
+        push(res.passes_halt, halted[i])
+        assert(fixed[i] > 0 && halted[i] == fixed[i] + 1, "maze: the block halted at the wrong pass")
+        if verbose && ok == false { print(format("maze {}: not a shortest path", len(res.passes_done) - 1)) }
+    }
+}
+
+fn stats_line(bt: Built) -> str {
+    let (nl, ops, nz, nb, at) = looped.lb_stats(bt.b)
+    return format("block: {} attention heads ({} nonzero trits), FFN {} ReGLU layers, {} operations, {} nonzero trits, {} biases; {} weights in all",
+                  len(bt.b.heads), at, nl, ops, nz, nb, at + nz + nb)
+}
+
+fn med(xs: list[int]) -> int {
+    let s = sorted(xs)
+    return s[_fdiv(len(s), 2)]
+}
+
+fn max_list(xs: list[int]) -> int {
+    let m = xs[0]
+    for x in xs { m = max(m, x) }
+    return m
+}
+

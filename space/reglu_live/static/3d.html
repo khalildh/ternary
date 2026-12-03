@@ -45,7 +45,7 @@ input[type=number] { width: 48px; }
 .hud { position: absolute; background: color-mix(in srgb, var(--panel) 88%, transparent); border: 1px solid var(--line); border-radius: 8px;
   padding: 7px 9px; font-size: 12px; backdrop-filter: blur(4px); }
 #readout { left: 12px; bottom: 12px; max-width: min(720px, calc(100% - 24px)); font-family: ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-word; }
-#legend { right: 12px; top: 12px; max-width: 300px; }
+#legend { right: 12px; top: 12px; max-width: 340px; max-height: calc(100% - 140px); overflow-y: auto; }
 #legend .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; vertical-align: -1px; margin-right: 4px; }
 #legend div { margin: 1px 0; }
 #focus { left: 12px; top: 12px; display: flex; flex-wrap: wrap; gap: 4px; max-width: 420px; }
@@ -73,6 +73,7 @@ input[type=number] { width: 48px; }
     <button class="btn primary" id="play" type="button" disabled title="key: space">Play</button>
     <label>speed <input id="speed" type="range" min="1" max="60" value="10" style="width:90px"><span id="speedv" class="mono">10/s</span></label>
     <button class="btn" id="end" type="button" disabled title="as fast as the executor goes">Run to end</button>
+    <label title="which gates' results the selectors keep, per microtick (one reverse sweep over the gates in the executor; about doubles a microtick's time)"><input type="checkbox" id="keptOn" checked> kept analysis</label>
     <span id="clock"></span>
     <a class="btn" id="otherView" href="index.html" title="the panels: the same controls and worker frames">2D view</a>
   </div>
@@ -83,6 +84,13 @@ input[type=number] { width: 48px; }
   <div class="hud" id="legend">
     <div><b>Colors</b></div>
     <div><span class="sw" style="background:var(--learned)"></span>learned gates · <span class="sw" style="background:var(--model)"></span>model arithmetic · <span class="sw" style="background:var(--compiled)"></span>compiled</div>
+    <div><b>Every gate runs every microtick.</b> There is one shared block: it runs on every tick, and the phase selects which
+      layer's weights and K/V bank it acts as. Selectors (multiplexers, cache write enables) decide which results are kept.
+      <b>Where to look:</b> the gate-group panel on the left, one column per group of gates (height: all its gates, they all ran):
+      <span class="sw" style="background:var(--learned)"></span><b>solid = ran, result kept</b> (can reach the next state; the shade
+      is how many changed), <span class="sw" style="background:transparent;outline:1px solid var(--muted)"></span><b>ghost on top = ran, discarded by a
+      selector</b> (translucent, outlined). The yellow bar per layer: the share of all gates kept this tick. Layers the shared block is
+      not acting as this tick are drawn as ghosts; the active one is solid and outlined in yellow. <label><input type="checkbox" id="onlyKept"> show only kept</label></div>
     <div><span class="sw" style="background:var(--pos)"></span>positive · <span class="sw" style="background:var(--neg)"></span>negative wire value</div>
     <div><span class="sw" style="background:var(--cur)"></span>active phase · exact-1 attention · written cache slot · argmax</div>
     <div>token stream by actor depth: <span class="sw" style="background:var(--d0)"></span>root · <span class="sw" style="background:var(--d1)"></span>child · <span class="sw" style="background:var(--d2)"></span>grandchild (darker shades: other actors at that depth, the prompt)</div>
@@ -91,6 +99,7 @@ input[type=number] { width: 48px; }
       Drag to orbit, right-drag to pan, scroll to zoom, click to focus, hover for the exact value.</div>
   </div>
   <div class="hud" id="events"></div>
+  <div class="hud hidden" id="errors" style="left:50%;top:12px;transform:translateX(-50%);color:var(--neg);max-width:520px"></div>
   <div class="hud" id="readout">hover any cell for its exact value and provenance</div>
 </div>
 <script type="module" src="./app3d.js"></script>

@@ -43,6 +43,13 @@ def library():
     so.inc_step.restype = ctypes.c_int
     so.inc_free.argtypes = [ctypes.c_void_p]
     so.inc_free.restype = None
+    U16, P32 = ctypes.POINTER(ctypes.c_uint16), ctypes.POINTER(ctypes.c_uint32)
+    so.inc_counters.argtypes = [ctypes.c_void_p, U16, ctypes.c_int64, P32, P32, P32]
+    so.inc_counters.restype = None
+    so.inc_keep.argtypes = [ctypes.c_void_p, P32, P32, P32]
+    so.inc_keep.restype = ctypes.c_int
+    so.inc_live.argtypes = [ctypes.c_void_p]
+    so.inc_live.restype = ctypes.POINTER(ctypes.c_uint8)
     return so
 
 
@@ -79,6 +86,28 @@ class IncrementalPackedNetwork(PackedNetwork):
         if status:
             raise ArithmeticError(f'Packed ReGLU overflow/allocation error {status}')
         return out
+
+    def counters(self, groups, ngroups):
+        """Turn on the per-group counters and the kept analysis (space/reglu_live; groups: a group id per gate, uint16).
+        After each step, self.counts holds per group: ev, ch, nz, keep, keepo, chkeep (packed_reglu_fast.c), and
+        live() the per-wire kept bits (1 next state, 2 observers)."""
+        P32 = ctypes.POINTER(ctypes.c_uint32)
+        self._groups = np.ascontiguousarray(groups, np.uint16)
+        if self._groups.shape != (len(self.packed['ow']),) or (len(self._groups) and self._groups.max() >= ngroups):
+            raise ValueError('a group id per gate, below ngroups')
+        self._counts = np.zeros((6, ngroups), np.uint32)
+        self.counts = dict(zip(('ev', 'ch', 'nz', 'keep', 'keepo', 'chkeep'), self._counts))
+        c = [self._counts[k].ctypes.data_as(P32) for k in range(6)]
+        with self._lock:
+            library().inc_counters(self._h, self._groups.ctypes.data_as(ctypes.POINTER(ctypes.c_uint16)), ngroups, *c[:3])
+            if library().inc_keep(self._h, *c[3:]):
+                raise MemoryError('kept analysis')
+
+    def live(self):
+        """The per-wire kept bits of the last step (a copy)."""
+        with self._lock:
+            p = library().inc_live(self._h)
+            return np.ctypeslib.as_array(p, (int(self.packed['wire_count'][0]),)).copy()
 
     def close(self):
         with self._lock:

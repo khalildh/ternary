@@ -1,0 +1,19 @@
+import trit_update as U
+
+for frac in 0..6 {
+    let raw = tensor([-2147483648, -2147483647, -65537, -32768, -1, 0, 1, 32768, 65537, 2147483647], "int64")
+    let G = reshape(cast(raw, "int32"), [2, 5])
+    let A = cast(zeros("int8", [2, 5]), "ptrit")
+    let B = cast(zeros("int8", [2, 5]), "ptrit")
+    let sa = U.state_frac(A, 173, frac)
+    let sb = U.state_frac(B, 173, frac)
+    for multiplier in [65536, 0, 1, 1234, 32767, 65536] {
+        let g = rshr(cast(G, "int64") * multiplier, 16)
+        let fa = U.update(A, sa, g, 3, 819)
+        let fb = U.update_scaled32(B, sb, G, 3, 819, multiplier)
+        assert(fa == fb & A == B & sa.acc[0] == sb.acc[0] & sa.r2[0] == sb.r2[0],
+               "scaled int32 step differs")
+        for i in 0..len(sa.s) { assert(sa.s[i] == sb.s[i], "scaled int32 state differs") }
+    }
+}
+print("scaled int32 update exact")

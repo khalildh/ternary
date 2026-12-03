@@ -158,7 +158,7 @@ fn llama_n(c: Cfg) {
 # a matrix: int16 master P, Q32 row scales e, the int8 copy W, its rule state, momentum M (int16 Q11) and gradient
 # G (Q20)
 type Mat = { P: tensor[int16, 2], e: tensor[int64, 1], W: tensor[int8, 2], G: tensor[int32, 2], st: IP.PState,
-             M: tensor[int16, 2] }
+             M: tensor[int16, 2], gmap: tensor[int64, 1] }
 # a gain vector (Q16, one row), its rule state, momentum and gradient (Q24)
 type Gain = { g: tensor[int64, 2], G: tensor[int64, 2], st: IP.PState, M: tensor[int16, 2] }
 
@@ -600,7 +600,17 @@ fn rseed(seed, k) { return seed + (1000 + k) * 4294967296 }
 
 fn mat_of(P: tensor[int16, 2], e: tensor[int64, 1], seed) -> Mat {
     return Mat { P: P, e: e, W: cast(rshr(cast(P, "int64"), 8), "int8"), G: zeros("int32", [shape(P)[0], shape(P)[1]]),
-                 st: IP.pstate(shape(P)[0], [seed]), M: zeros("int16", [shape(P)[0], shape(P)[1]]) }
+                 st: IP.pstate(shape(P)[0], [seed]), M: zeros("int16", [shape(P)[0], shape(P)[1]]), gmap: zeros("int64", [0]) }
+}
+# A resumed matrix owns its loaded momentum directly. Avoid allocating a zero
+# momentum tensor and a second full tensor to copy over it during checkpoint load.
+fn mat_loaded(P: tensor[int16, 2], e: tensor[int64, 1], M: tensor[int16, 2], seed) -> Mat {
+    return mat_loaded_rows(P, e, M, seed, shape(P)[0])
+}
+fn mat_loaded_rows(P: tensor[int16, 2], e: tensor[int64, 1], M: tensor[int16, 2], seed, rows) -> Mat {
+    assert(shape(P)[0] == shape(M)[0] & shape(P)[1] == shape(M)[1], "loaded momentum shape")
+    return Mat { P: P, e: e, W: cast(rshr(cast(P, "int64"), 8), "int8"), G: zeros("int32", [rows, shape(P)[1]]),
+                 st: IP.pstate(shape(P)[0], [seed]), M: M, gmap: zeros("int64", [0]) }
 }
 # A frozen matrix (a base matrix of a LoRA run, docs/lora.md "Memory"): only what the forward and the backward through
 # it read, the int8 copy W and the row scales e (and the rule state, a few integers per row, which a checkpoint
@@ -608,9 +618,94 @@ fn mat_of(P: tensor[int16, 2], e: tensor[int64, 1], seed) -> Mat {
 # its checkpoints copy the master and the momentum from the files it was loaded from (examples/hybrid_int_train.tern).
 fn mat_frozen(W: tensor[int8, 2], e: tensor[int64, 1], seed) -> Mat {        # (W: the int8 copy rshr(P, 8))
     return Mat { P: zeros("int16", [0, 0]), e: e, W: W, G: zeros("int32", [0, 0]), st: IP.pstate(shape(W)[0], [seed]),
-                 M: zeros("int16", [0, 0]) }
+                 M: zeros("int16", [0, 0]), gmap: zeros("int64", [0]) }
 }
-fn is_frozen(m: Mat) -> logic { return shape(m.P)[0] == 0 & shape(m.W)[0] > 0 }
+# A streamed trit master has a real gradient; a frozen matrix does not.
+fn is_frozen(m: Mat) -> logic { return shape(m.P)[0] == 0 & shape(m.G)[0] == 0 & shape(m.W)[0] > 0 }
+fn mat_streamed_trit(W: tensor[int8, 2], e: tensor[int64, 1], seed) -> Mat {
+    return Mat { P: zeros("int16", [0, 0]), M: zeros("int16", [0, 0]), W: W, e: e,
+                 G: zeros("int32", [1, shape(W)[1]]), gmap: zeros("int64", [0]), st: IP.pstate(shape(W)[0], [seed]) }
+}
+# Storage-backed portable training. Only E remains resident across layers. All
+# other slots retain scales and small rule state, with tensor payloads paged in
+# for the forward, backward, or update phase. Gradients are spilled before any
+# parameter update, preserving the original global clipping calculation.
+let PAGE_ON = [0]
+let PAGE_DIR = [""]
+let PAGE_SRC: list[str] = []
+let PAGE_SQ: list[tensor[int128, 1]] = []
+fn page_mode() -> logic { return PAGE_ON[0] == 1 }
+let PAGE_EG: list[tensor[int32, 2]] = []
+let PAGE_EG_ROWS = 256
+fn page_step_done(P: Params) {
+    while len(PAGE_EG) > 0 { let old = pop(PAGE_EG) }
+    # One placeholder row retains the streamed trainable representation;
+    # zero rows are reserved for the frozen-matrix checkpoint path.
+    P.mats[0] = Mat { G: zeros("int32", [1, shape(P.mats[0].W)[1]]), gmap: zeros("int64", [0]), ..P.mats[0] }
+}
+fn page_init(n) {
+    while len(PAGE_SRC) > 0 { let a = pop(PAGE_SRC) }
+    while len(PAGE_SQ) > 0 { let a = pop(PAGE_SQ) }
+    for i in 0..n {
+        push(PAGE_SRC, "")
+        push(PAGE_SQ, zeros("int128", [1]))
+    }
+}
+fn page_has(i) -> logic { return i < len(PAGE_SRC) && PAGE_SRC[i] != "" }
+fn page_path(i) -> str { return PAGE_DIR[0] + "/" + str(i) }
+fn page_empty(e: tensor[int64, 1], seed) -> Mat {
+    return Mat { P: zeros("int16", [0, 0]), M: zeros("int16", [0, 0]), W: zeros("int8", [0, 0]),
+                 G: zeros("int32", [0, 0]), e: e, st: IP.pstate(len(e), [seed]), gmap: zeros("int64", [0]) }
+}
+# mode 0: forward weights; 1: backward weights + fresh gradient; 2: optimizer.
+fn page_acquire(P: Params, i, mode) {
+    if -page_has(i) { return () }
+    let m = P.mats[i]
+    let master = load_tensor(PAGE_SRC[i] + ".npy", "int16", 2)
+    let w = cast(rshr(cast(master, "int64"), 8), "int8")
+    let g = zeros("int32", [0, 0])
+    if mode == 1 { g = zeros("int32", [shape(w)[0], shape(w)[1]]) }
+    let mom = zeros("int16", [0, 0])
+    if mode == 2 {
+        g = load_tensor(page_path(i) + ".grad.npy", "int32", 2)
+        mom = load_tensor(PAGE_SRC[i] + ".m.npy", "int16", 2)
+    } else { master = zeros("int16", [0, 0]) }
+    P.mats[i] = Mat { P: master, M: mom, W: w, G: g, ..m }
+}
+fn page_release(P: Params, i) {
+    if -page_has(i) { return () }
+    P.mats[i] = Mat { P: zeros("int16", [0, 0]), M: zeros("int16", [0, 0]),
+                     W: zeros("int8", [0, 0]), G: zeros("int32", [0, 0]), ..P.mats[i] }
+}
+fn page_gradient(P: Params, i) {
+    if -page_has(i) { return () }
+    PAGE_SQ[i] = floordiv(sumsq(P.mats[i].G), 16777216)
+    save_tensor(page_path(i) + ".grad.npy", P.mats[i].G)
+    page_release(P, i)
+}
+fn page_updated(P: Params, i) {
+    if -page_has(i) { return () }
+    let path = page_path(i)
+    save_tensor(path + ".npy", P.mats[i].P)
+    save_tensor(path + ".m.npy", P.mats[i].M)
+    PAGE_SRC[i] = path
+    page_release(P, i)
+}
+fn page_layer(X: Ctx, P: Params, l, mode) {
+    if -page_mode() { return () }
+    for k in 0..4 { page_acquire(P, mi(l, k), mode) }
+    if X.cfg.GT > 0 { page_acquire(P, gti(X.cfg, l), mode) }
+}
+fn page_layer_done(X: Ctx, P: Params, l, gradient: logic) {
+    if -page_mode() { return () }
+    for k in 0..4 {
+        if gradient { page_gradient(P, mi(l, k)) } else { page_release(P, mi(l, k)) }
+    }
+    if X.cfg.GT > 0 {
+        if gradient { page_gradient(P, gti(X.cfg, l)) } else { page_release(P, gti(X.cfg, l)) }
+    }
+}
+
 fn gain_of(g: tensor[int64, 1], seed) -> Gain {
     return Gain { g: reshape(contiguous(g), [1, len(g)]), G: zeros("int64", [1, len(g)]), st: IP.pstate(1, [seed]),
                   M: zeros("int16", [1, len(g)]) }
@@ -897,7 +992,7 @@ fn set_attn_rows(TW) { ATTW[0] = TW }
 let LREC = [0]
 let CKSAT = zeros("int32", [3])
 fn set_layer_recompute(on) { LREC[0] = on }
-fn lrec(gpu: logic) -> logic { return (gpu & LREC[0] == 1 & len(INFER) == 0) | TSH[0] == 1 }
+fn lrec(gpu: logic) -> logic { return (gpu & LREC[0] == 1 & len(INFER) == 0) | TSH[0] == 1 | (page_mode() & -gpu) }
 # (teacher_ctx: a teacher's forward-only context keeps one set of per-layer activations for all layers, as
 # layer_recompute's: only its logits are read)
 let TSH = [0]
@@ -1612,6 +1707,13 @@ fn gbufs(c: Cfg, N, KP, gpu: logic, TC, rcm, TW) -> GBufs {
         sync = SHARED_W[0].sync
     } else {
         for i in 0..n_mats(c) {
+            if i == 0 & gathered(c) & env("TERN_H2_LOW_MEMORY") == "1" {
+                # ctx_with_h2 installs the gathered head's storage below. A
+                # gathered forward never reads the generic E halves.
+                push(WH, zeros("int16", [1]))
+                push(WT, zeros("int16", [1]))
+                continue
+            }
             let sh = mat_shape(c, i)
             push(WH, zeros("int16", [p64(sh[0]) * p64(sh[1])]))
             push(WT, zeros("int16", [wt_rows(c, KP, i) * p64(sh[0])]))
@@ -1743,7 +1845,7 @@ fn ctx_with_h2(c: Cfg, gpu: logic, reusable: list[H2Shared]) -> Ctx {
             push(QKV, zeros("int32", [N, 3 * D]))
         }
         # (the GPU's probabilities: PH, flat uint16; the CPU's: PR)
-        if (len(INFER) > 0 | rc == 1) & l > 0 {
+        if (len(INFER) > 0 | rc == 1 | (one & -gpu)) & l > 0 {
             push(PR, PR[0])
             push(PH, PH[0])
         } else if -gpu & rc == 1 {                   # (CPU, forward-only by chunks: attend_rows keeps none)
@@ -1780,13 +1882,23 @@ fn ctx_with_h2(c: Cfg, gpu: logic, reusable: list[H2Shared]) -> Ctx {
         }
         if gpu | c.FK > 0 {
             push(XY, zeros("int16", [0, F * F * (1 - c.FK)]))
-        } else if rc == 1 & l > 0 {                  # (CPU only; a forward-only context by chunks: one for all layers)
+        } else if (rc == 1 | one) & l > 0 {            # (CPU only; a forward-only context by chunks: one for all layers)
             push(XY, XY[0])
         } else {
             push(XY, zeros("int16", [N, F * F]))
         }
         if one & l > 0 { push(AXY, AXY[0]) } else { push(AXY, zeros("int64", [N])) }
         push(XYL, zeros("int8", [0, 0]))
+    }
+    let GB = gbufs(c, N, KP, gpu, TC, rc, TW)
+    let HB = h2_bufs_reusing(c,N,gpu,reusable)
+    if gpu & gathered(c) & env("TERN_H2_LOW_MEMORY") == "1" & len(SHARED_W) == 0 {
+        # The raw-order writers (gpu_sync and the CPU trit update's w2h) mark
+        # H2B.cur stale before writing. eperm restores members order before the
+        # next read. Updates that keep H2B current already use its EP/EPT and
+        # strides. Do not replace another inference context's borrowed list.
+        GB.WH[0] = HB[0].EP
+        GB.WT[0] = HB[0].EPT
     }
     return Ctx {
         cfg: c, N: N, DH: D / c.H, gpu: gpu, isq: isqrt_int(fdiv(1073741824, D / c.H)), sqd: isqrt_int(c.D0 * 268435456),
@@ -1796,8 +1908,8 @@ fn ctx_with_h2(c: Cfg, gpu: logic, reusable: list[H2Shared]) -> Ctx {
         FQ: zeros("int8", [N, D]), FA: zeros("int64", [N]), LOG: zeros("int32", [N, nlog]), LOSS: zeros("int64", [N]),
         GL: zeros("int32", [N * min(c.NG, 1), c.NG]),
         RAW: zeros("int32", [N, 3 * D]), RAWG: zeros("int32", [N * llama_n(c), wq(c)]),
-        G: gbufs(c, N, KP, gpu, TC, rc, TW),
-        IMG8: [zeros("int8", [N, c.DI])], IMGA: [zeros("int64", [N])], H2S: [], H2B: h2_bufs_reusing(c,N,gpu,reusable),
+        G: GB,
+        IMG8: [zeros("int8", [N, c.DI])], IMGA: [zeros("int64", [N])], H2S: [], H2B: HB,
         GZ: GZ, GM: GM, OG: OG,
         latent: LatentHook { layer: [-1], shift: [], mask: [], grad: [] }
     }
@@ -1813,12 +1925,13 @@ fn with_gain_wd(X: Ctx, gwd) -> Ctx { return Ctx { gwd: gwd, ..X } }
 # stored probabilities get tensors of the new shape, the GPU's stored ones use X's as flat buffers when they are large
 # enough (N H T rows of keys: T <= X's T); for a longer T (2 dlen > seq) the GPU context recomputes its attention by
 # chunks in X's scratch instead (the same integers; before, the kernels wrote past X's buffers and the GPU hung).
-# For the diffusion steps of a mixed run (the AR steps keep X).
+# For the diffusion steps of a mixed run (the AR steps keep X). mk 4 (plm, the CPU's tensor code only): bd3's layout
+# with causal attention inside a noisy block (the parallel decoder of a Parallel Language Model, arXiv:2610.26693).
 fn mask_ctx(X: Ctx, mk, blk, B, T) -> Ctx {
     let c = X.cfg
-    if B * T != X.N | mk < 0 | mk > 3 | blk < 1 { panic(format("mask_ctx: B {} T {} mask {} block {} for {} rows", B, T, mk, blk, X.N)) }
+    if B * T != X.N | mk < 0 | mk > 4 | blk < 1 { panic(format("mask_ctx: B {} T {} mask {} block {} for {} rows", B, T, mk, blk, X.N)) }
     let L = 0
-    if mk == 3 {
+    if mk == 3 | mk == 4 {
         L = fdiv(T, 2)
         if 2 * L != T | L > c.T | L - blk * fdiv(L, blk) != 0 {
             panic(format("mask_ctx: bd3 needs T = 2 L with L <= {} and the block {} dividing L (T {})", c.T, blk, T))
@@ -1829,7 +1942,7 @@ fn mask_ctx(X: Ctx, mk, blk, B, T) -> Ctx {
     cv[7] = T
     let dc = cfg_of(cv)
     let pos = range_t(T)
-    if mk == 3 { pos = pos - cast(ge(pos, L), "int64") * L }
+    if mk == 3 | mk == 4 { pos = pos - cast(ge(pos, L), "int64") * L }
     let R = X.rope
     let tp = pos                                      # (rope_glob: tab / tabq hold the global heads' rows from c.T)
     if R.rg == 1 { tp = tconcat(pos, pos + c.T, 0) }
@@ -1893,7 +2006,7 @@ fn ktiles(X: Ctx, upto) {
 
 # whether query i attends to key j, (T, T) (tern/intref_hybrid.py mask_block): causal j <= i; full all; block-causal j /
 # blk <= i / blk; bd3 a clean i (i < L) the clean j <= i, a noisy i the noisy j of its own block and the clean j of the
-# blocks before it
+# blocks before it; plm (4) as bd3 but a noisy i only the noisy j <= i of its own block
 fn amask(X: Ctx) { return amask_rows(X, 0, X.cfg.T) }
 # amask's rows r0..r1 - 1 (r1 - r0, T)
 fn amask_rows(X: Ctx, r0, r1) {
@@ -1909,6 +2022,7 @@ fn amask_rows(X: Ctx, r0, r1) {
     let jc = cast(lt(j, L), "int64")
     let bi = floordiv(max(i - L, 0), b)
     let own = (1 - ic) * (1 - jc) * cast(eq(bi, floordiv(max(j - L, 0), b)), "int64")
+    if X.mk == 4 { own = own * cast(ge(i, j), "int64") }
     let prev = (1 - ic) * jc * cast(lt(floordiv(j, b), bi), "int64")
     return gt(ic * jc * cast(ge(i, j), "int64") + own + prev, 0)
 }
@@ -1925,7 +2039,7 @@ fn amask_l_rows(X: Ctx, l, r0, r1) {
     let wb = win_buf(c)
     let w = reshape(contiguous(wb[win_off(c, l)..win_off(c, l) + c.H]), [c.H, 1, 1])
     let pos = range_t(T)
-    if X.mk == 3 { pos = pos - cast(ge(pos, X.L), "int64") * X.L }
+    if X.mk == 3 | X.mk == 4 { pos = pos - cast(ge(pos, X.L), "int64") * X.L }
     let posi = contiguous(pos[r0..r1])
     let dist = abs(col(posi) - pos)
     let keep = cast(eq(w, 0), "int64") + cast(lt(dist, w), "int64") + cast(lt(pos, wb[0]), "int64")
@@ -2754,7 +2868,9 @@ fn cpu_head2(X: Ctx, P: Params, st: H2Step) {
     let none = zeros("int32", [0, 0])
     let E = P.mats[0]
     inorm(X.X[c.NL], P.gains[2 * c.NL].g[0], X.FQ, X.FA, c.D0)
+    page_acquire(P, hi(c), 0)
     lin(X.FQ, X.FA, P.mats[hi(c)], X.GL, 16, HI32, none, false)
+    page_release(P, hi(c))
     let S = fdiv(c.V, c.NG)
     let LS = zeros("int64", [len(st.order) + 1, S])       # the sorted rows' logits (the last row: the masked rows' 0s)
     for k in 0..len(st.gs) {
@@ -2819,6 +2935,30 @@ fn head_dw(X: Ctx, E: Mat, st: H2Step, seed, ctr) {
     let q0 = floordiv(abs(u2) * 127, Mr)
     let r = rand32_at(col(range_t(X.N)) * c.V + st.idx, seed, ctr)
     let q = sign(u2) * where(lt(r * Mr, shl(abs(u2) * 127 - q0 * Mr, 32)), q0 + 1, q0)
+    if env("TERN_H2_LOW_MEMORY") == "1" {
+        # Each vocabulary row belongs to one group. Compute its integer sum
+        # from that group's examples, then store the same converted gradient.
+        # No V-by-D int64 scatter or conversion temporaries are needed.
+        # Fresh zero pages need not be written. Clear only rows with a previous
+        # contribution, including input-token rows outside the last head group.
+        # The scan also handles shared contexts and caller-written gradients;
+        # no per-context dirty-row bookkeeping can become stale.
+        let dirty = to_ints(tmax(abs(cast(E.G, "int64"))))
+        for row in 0..len(dirty) {
+            if dirty[row] != 0 { assign(E.G[row], 0) }
+        }
+        for k in 0..P {
+            let ord = st.order[st.cuts[k]..st.cuts[k + 1]]
+            let G = transpose(take(q, ord)) @ cast(take(X.FQ, ord), "int64")
+            let s = col(KS[k] + (20 - 24 - 24))
+            let z = G * col(MS[k])
+            let zs = where(ge(s, 0), shl(clamp(z, -1125899906842624, 1125899906842624), max(s, 0)), rshr(z, max(-s, 0)))
+            let out = cast(clampc(rdiv127(zs), HI32, 2), "int32")
+            let ids = members()[st.gs[k]]
+            for j in 0..S { assign(gradient_at(E, gradient_row(E, ids[j])), out[j]) }
+        }
+        return ()
+    }
     let G = scatter_wadd(zeros("int64", [c.V, c.D]), st.idx, q, cast(X.FQ, "int64"))
     let KV = zeros("int64", [c.V])
     let MV = zeros("int64", [c.V]) + 1
@@ -2836,6 +2976,11 @@ fn head_dw(X: Ctx, E: Mat, st: H2Step, seed, ctr) {
 # the gathered head's GPU buffers (H2Buf; a gathered GPU context)
 fn h2_bufs(c: Cfg, N, gpu: logic) -> list[H2Buf] { return h2_bufs_reusing(c,N,gpu,[]) }
 
+fn h2_inplace_grad() -> int {
+    if env("TERN_H2_LOW_MEMORY") == "1" { return 1 }
+    return 0
+}
+
 fn h2_bufs_reusing(c: Cfg, N, gpu: logic, reusable: list[H2Shared]) -> list[H2Buf] {
     if -gathered(c) | -gpu { return [] }
     let S = fdiv(c.V, c.NG)
@@ -2846,15 +2991,17 @@ fn h2_bufs_reusing(c: Cfg, N, gpu: logic, reusable: list[H2Shared]) -> list[H2Bu
     let fhs=zeros("int16",[NSM*p64(c.D)])
     let qs=zeros("int16",[NSM*LS]); let qs2=zeros("int16",[NSM*LS])
     let work=reusable
+    let npg = c.V * c.D
+    if h2_inplace_grad() == 1 { npg = 1 }
     if len(work)==0 {
         work=[H2Shared { EP:zeros("int16",[(c.V+8)*LP]), EPT:zeros("int16",[p64(c.D)*LT]),
-                         eP:zeros("int64",[c.V+128]), PG:zeros("int32",[c.V*c.D]),
+                         eP:zeros("int64",[c.V+128]), PG:zeros("int32",[npg]),
                          KMG:zeros("int64",[3*c.V]), RF:zeros("int32",[c.V]) }]
     } else {
         assert(len(work)==1,"gathered head scratch inventory")
         let b=work[0]
         assert(len(b.EP)==(c.V+8)*LP & len(b.EPT)==p64(c.D)*LT & len(b.eP)==c.V+128 &
-            len(b.PG)==c.V*c.D & len(b.KMG)==3*c.V & len(b.RF)==c.V,"gathered head scratch profile")
+            len(b.PG)==npg & len(b.KMG)==3*c.V & len(b.RF)==c.V,"gathered head scratch profile")
         assign(b.EP,0); assign(b.EPT,0); assign(b.eP,0)
         assign(b.PG,0); assign(b.KMG,0); assign(b.RF,0)
     }
@@ -2914,11 +3061,21 @@ fn gpu_head2_bwd(X: Ctx, E: Mat, st: H2Step, DH: tensor[int32, 2], kx, kw, fr: l
     if NS > 0 {
         launch(K.ucolg, [cdiv(S, 64), len(st.gs)], X.LOG, X.FA, T[0], T[6], B.KMG, S, len(st.gs))
         launch(K.uquantg, [cdiv(S, 256), NS], X.LOG, X.FA, B.KMG, T[0], T[4], GMEM32[0], B.QS2, S, c.V, kw, B.ld[0])
-        launch(K.immg, st.nt[3], B.FHs, B.QS2, B.PG, G.Z64, G.Z64, G.Z64, G.SAT, T[3], T[0], 0, 0, 1, 1, 0, 0, 0,
+        let pg = B.PG
+        let rows = T[0]
+        let mode = 0
+        if h2_inplace_grad() == 1 {
+            # Write raw dW directly in token order. Each member maps to exactly
+            # one token; conversion below reads and writes that same element.
+            pg = flat32(E.G)
+            rows = GMEM32[0]
+            mode = 3
+        }
+        launch(K.immg, st.nt[3], B.FHs, B.QS2, pg, G.Z64, G.Z64, G.Z64, G.SAT, T[3], rows, mode, 0, 1, 1, 0, 0, 0,
                p64(D), B.ld[0], D, 128)
     }
     if -efast(X) {                                    # (efast: egrow, after the embedding's gradient)
-        launch(K.dw_convg, cdiv(c.V * D, 256), B.PG, B.KMG, GPOS32[0], GRP32[0], T[7], flat32(E.G), c.V, D, S, G.SAT)
+        launch(K.dw_convg, cdiv(c.V * D, 256), B.PG, B.KMG, GPOS32[0], GRP32[0], T[7], flat32(E.G), c.V, D, S, G.SAT, h2_inplace_grad())
     }
 }
 
@@ -2944,9 +3101,24 @@ fn cpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
     let none = zeros("int32", [0, 0])
     if emb {
         embed(P.mats[0], tok, X.X[0])
-        if c.DI > 0 { lin(X.IMG8[0], X.IMGA[0], P.mats[pi(c)], X.X[0], 16, HI32, X.X[0], true) }
+        if c.DI > 0 {
+            page_acquire(P, pi(c), 0)
+            lin(X.IMG8[0], X.IMGA[0], P.mats[pi(c)], X.X[0], 16, HI32, X.X[0], true)
+            page_release(P, pi(c))
+        }
     }
     for l in 0..c.NL {
+        if page_mode() { print(format("paged forward layer {}/{}", l + 1, c.NL)) }
+        page_layer(X, P, l, 0)
+        cpu_layer(X, P, l, true)
+        page_layer_done(X, P, l, false)
+    }
+    if head { cpu_head(X, P) }
+}
+
+fn cpu_layer(X: Ctx, P: Params, l, latent: logic) {
+    let c = X.cfg
+    let none = zeros("int32", [0, 0])
         norm_in(X.X[l], P.gains[gi(l, 0)].g[0], X.HQ[l], X.HA[l], c.D0)
         if lora_has(l, 0) {                           # (adapters: the base's output and B quant(A x), then the clamp)
             lin(X.HQ[l], X.HA[l], P.mats[mi(l, 0)], X.RAW, 20, HI32, none, false)
@@ -2970,8 +3142,8 @@ fn cpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
             lin(X.MQ[l], X.MA[l], P.mats[mi(l, 2)], X.PC[l], 20, QKV_MAX, none, false)
             glu_fwd(X, l)
             lin(X.C8[l], X.AXY[l], P.mats[mi(l, 3)], X.X[l + 1], 16, HI32, X.XM[l], true)
-            latent_forward(X, l)
-            continue
+            if latent { latent_forward(X, l) }
+            return ()
         }
         if lora_has(l, 2) {
             lin(X.MQ[l], X.MA[l], P.mats[mi(l, 2)], X.PC[l], 16, HI32, none, false)
@@ -2987,9 +3159,7 @@ fn cpu_run(X: Ctx, P: Params, tok: tensor[int64, 1], emb: logic, head: logic) {
             lora_z(l, 3, X.XY[l], X.AXY[l])
             assign(X.X[l + 1], cast(clampc(cast(X.X[l + 1], "int64") + lora_y(l, 3, 16), HI32, 1), "int32"))
         }
-        latent_forward(X, l)
-    }
-    if head { cpu_head(X, P) }
+        if latent { latent_forward(X, l) }
 }
 
 # the final norm and the logits (two-level: and the group scores) of X.X[NL]
@@ -3235,13 +3405,34 @@ fn lin_dw(dY: tensor[int32, 2], a: tensor[int64, 1], X8, A, M: Mat, seed, ctr, s
     let q0 = floordiv(abs(u2) * 127, Mx)
     let r = rand32([shape(u)[0], shape(u)[1]], seed, ctr)
     let q = cast(sign(u2) * where(lt(r * Mx, shl(abs(u2) * 127 - q0 * Mx, 32)), q0 + 1, q0), "int8")
-    let G = transpose(q) @ X8
     let Mc = Mx
     if sqd > 0 { Mc = floordiv(Mx * sqd + 8192, 16384) }
+    if env("TERN_H2_LOW_MEMORY") == "1" {
+        # Tile the product itself, not just its conversion. Each output is still
+        # one exact sum over all tokens. A helper drops block temporaries before
+        # the next allocation/GC safepoint; no full out-by-in int64 G is retained.
+        let qt = transpose(q)
+        let start = 0
+        while start < shape(qt)[0] {
+            let end = min(start + 32, shape(qt)[0])
+            lin_dw_block(qt[start..end], X8, k[start..end], Mc[start..end], A, M.G[start..end])
+            start = end
+        }
+        return ()
+    }
+    let G = transpose(q) @ X8
     let s = col(k + (20 - A - 24))
     let z = G * col(Mc)
     let zs = where(ge(s, 0), shl(clamp(z, -1125899906842624, 1125899906842624), max(s, 0)), rshr(z, max(-s, 0)))
     assign(M.G, cast(clampc(rdiv127(zs), HI32, 2), "int32"))
+}
+
+fn lin_dw_block(qt: tensor[int8, 2], X8, k: tensor[int64, 1], Mc: tensor[int64, 1], A, out: tensor[int32, 2]) {
+    let G = qt @ X8
+    let s = col(k + (20 - A - 24))
+    let z = G * col(Mc)
+    let zs = where(ge(s, 0), shl(clamp(z, -1125899906842624, 1125899906842624), max(s, 0)), rshr(z, max(-s, 0)))
+    assign(out, cast(clampc(rdiv127(zs), HI32, 2), "int32"))
 }
 
 # RMSNorm backward (tern/intref_bwd.py inorm_bwd, examples/int_tensor.tern norm_bwd): dx (Q24) into dx, plus
@@ -3325,12 +3516,17 @@ fn rope_bwd(X: Ctx, l, DQKV: tensor[int32, 2]) {
 fn codes_bwd(X: Ctx, l, DXY: tensor[int32, 2], DP: tensor[int32, 2]) {
     let F = X.cfg.F
     let N = X.N
-    let d3 = reshape(cast(DXY, "int64"), [N, F, F])
     let c8 = cast(X.C8[l], "int64")
-    let cx = contiguous(cols(c8, 0, F))
-    let cy = contiguous(cols(c8, F, 2 * F))
-    let sx = tsum(d3 * reshape(cy, [N, 1, F]))
-    let sy = tsum(transpose(d3, [0, 2, 1]) * reshape(cx, [N, 1, F]))
+    let sx = zeros("int64", [N, F])
+    let sy = zeros("int64", [N, F])
+    if env("TERN_H2_LOW_MEMORY") == "1" {
+        let start = 0
+        while start < N {
+            let end = min(start + 8, N)
+            codes_sums(DXY[start..end], c8[start..end], sx[start..end], sy[start..end], F)
+            start = end
+        }
+    } else { codes_sums(DXY, c8, sx, sy, F) }
     let ac = transpose(X.AC[l])
     let nc = transpose(X.NC[l])
     for h in 0..2 {
@@ -3365,6 +3561,17 @@ fn codes_bwd(X: Ctx, l, DXY: tensor[int32, 2], DP: tensor[int32, 2]) {
     }
 }
 
+# Independent token rows: preserve the exact reduction over F, while bounding
+# the N-by-F-by-F expansion to eight tokens in low-memory runs.
+fn codes_sums(DXY: tensor[int32, 2], c8: tensor[int64, 2], sx: tensor[int64, 2], sy: tensor[int64, 2], F) {
+    let N = shape(DXY)[0]
+    let d3 = reshape(cast(DXY, "int64"), [N, F, F])
+    let cx = contiguous(cols(c8, 0, F))
+    let cy = contiguous(cols(c8, F, 2 * F))
+    assign(sx, tsum(d3 * reshape(cy, [N, 1, F])))
+    assign(sy, tsum(transpose(d3, [0, 2, 1]) * reshape(cx, [N, 1, F])))
+}
+
 # Backward buffers
 type Bwd = { DX: tensor[int32, 2], DX2: tensor[int32, 2], DH: tensor[int32, 2], DO: tensor[int32, 2],
              DQKV: tensor[int32, 2], DXY: tensor[int32, 2], DP: tensor[int32, 2], DE: tensor[int64, 2],
@@ -3397,6 +3604,49 @@ fn set_erows(X: Ctx, tok: tensor[int64, 1]) {
     if len(ERW) == 0 { push(ERW, rows) } else { ERW[0] = rows }
 }
 
+# Each touched row has one compact slot; all other vocabulary rows map to an
+# extra zero row. Keep this mapping with the matrix, not with a particular
+# context. Rebuild it every backward so prior groups cannot leak gradients.
+fn compact_gradient(E: Mat, st: H2Step, tok: tensor[int64, 1]) -> Mat {
+    let V = shape(E.W)[0]
+    let marks = ints_zeros(V)
+    for group in st.gs {
+        for id in to_ints(members()[group]) { marks[id] = 1 }
+    }
+    for id in to_ints(tok) { marks[id] = 1 }
+    let map = ints_zeros(V)
+    let n = 0
+    for id in 0..V {
+        if marks[id] == 1 {
+            map[id] = n
+            n = n + 1
+        }
+    }
+    for id in 0..V { if marks[id] == 0 { map[id] = n } }
+    print(format("embedding gradient: {} of {} vocabulary rows stored (plus one zero row)", n, V))
+    if page_mode() {
+        while len(PAGE_EG) > 0 { let old = pop(PAGE_EG) }
+        let first = 0
+        while first <= n {
+            push(PAGE_EG, zeros("int32", [min(PAGE_EG_ROWS, n + 1 - first), shape(E.W)[1]]))
+            first = first + PAGE_EG_ROWS
+        }
+        return Mat { G: zeros("int32", [1, shape(E.W)[1]]), gmap: tensor_of(map), ..E }
+    }
+    return Mat { G: zeros("int32", [n + 1, shape(E.W)[1]]), gmap: tensor_of(map), ..E }
+}
+fn gradient_at(E: Mat, row) -> tensor[int32, 1] {
+    if page_mode() & len(PAGE_EG) > 0 {
+        let block = fdiv(row, PAGE_EG_ROWS)
+        return PAGE_EG[block][row - block * PAGE_EG_ROWS]
+    }
+    return E.G[row]
+}
+fn gradient_row(E: Mat, id) {
+    if len(E.gmap) > 0 { return E.gmap[id] }
+    return id
+}
+
 fn cpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
     let c = X.cfg
     let se = seed + 4294967296
@@ -3404,6 +3654,10 @@ fn cpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
     let E = P.mats[0]
     let none = zeros("int32", [0, 0])
     let fr = FRZ[0] == 0 & -lora_on()                 # (frozen, or adapters: no gradient of the base's matrices)
+    if fr & gathered(c) & etrit() & env("TERN_H2_LOW_MEMORY") == "1" & env("TERN_H2_COMPACT_GRAD") == "1" {
+        E = compact_gradient(E, X.H2S[0], tok)
+        P.mats[0] = E
+    }
     if gathered(c) {                                  # the gathered head (X.LOG: the target groups' dlogits)
         head_dx(X, E, X.H2S[0], Bw.DH, se, 256 * t + 2 * jh)
         if fr { head_dw(X, E, X.H2S[0], se, 256 * t + 2 * jh + 1) }
@@ -3412,15 +3666,62 @@ fn cpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
         if fr { lin_dw(X.LOG, X.FA, X.FQ, 24, E, se, 256 * t + 2 * jh + 1, 0) }
     }
     if c.NG > 0 {                                     # the two-level head: dh through the group scorer too, its gradient
+        page_acquire(P, hi(c), 1)
         let MG = P.mats[hi(c)]
         lin_dx(X.GL, MG, Bw.DX, se, 256 * t + 2 * (jh + 2), 0)
         assign(Bw.DH, satc(cast(Bw.DH, "int64") + cast(Bw.DX, "int64")))
         if fr { lin_dw(X.GL, X.FA, X.FQ, 24, MG, se, 256 * t + 2 * (jh + 2) + 1, 0) }
+        page_gradient(P, hi(c))
     }
     norm_bwd(X.X[c.NL], P.gains[2 * c.NL].g[0], Bw.DH, Bw.DX, none, false, P.gains[2 * c.NL].G[0], c.D0)
     if len(DXIN) > 0 { add_into(Bw.DX, DXIN[0]) }
     let l = c.NL - 1
     while l >= 0 {
+        if page_mode() { print(format("paged backward layer {}/{}", l + 1, c.NL)) }
+        page_layer(X, P, l, 1)
+        if page_mode() {
+            assert(X.latent.layer[0] < 0, "paged training: stateful latent hooks need replay support")
+            let sat = [SATS[0], SATS[1], SATS[2]]
+            cpu_layer(X, P, l, false)
+            for k in 0..3 { SATS[k] = sat[k] }
+        }
+        cpu_layer_backward(X, P, Bw, l, t, seed, fr)
+        page_layer_done(X, P, l, true)
+        l = l - 1
+    }
+    for g in P.gains { assign(g.G, cast(satc(g.G), "int64")) }
+    if fr & env("TERN_H2_LOW_MEMORY") == "1" {
+        # Preserve scatter_add's order and single rounding after summing every
+        # occurrence. Only input-token rows need an embedding contribution.
+        let seen = ints_zeros(c.V)
+        for i in 0..X.N {
+            let id = tok[i]
+            if seen[id] == 0 {
+                seen[id] = 1
+                let sum = zeros("int64", [c.D])
+                for j in 0..X.N {
+                    if tok[j] == id { sum = sum + cast(Bw.DX[j], "int64") }
+                }
+                let row = gradient_row(E, id)
+                let gradient = gradient_at(E, row)
+                assign(gradient, satc(cast(gradient, "int64") + rshr(sum, 4)))
+            }
+        }
+    } else if fr {
+        assign(E.G, satc(cast(E.G, "int64") + rshr(scatter_add(zeros("int64", [c.V, c.D]), tok, cast(Bw.DX, "int64")), 4)))
+    }
+    # the projector: dx0 through x0 = embed + lin(F8, FA, proj) (the PRNG site after the head's)
+    if c.DI > 0 & trains(c, pi(c)) {
+        page_acquire(P, pi(c), 1)
+        lin_dw(Bw.DX, X.IMGA[0], X.IMG8[0], 24, P.mats[pi(c)], se, 256 * t + 2 * (jh + 1) + 1, 0)
+        page_gradient(P, pi(c))
+    }
+}
+
+fn cpu_layer_backward(X: Ctx, P: Params, Bw: Bwd, l, t, seed, fr: logic) {
+    let c = X.cfg
+    let se = seed + 4294967296
+    let none = zeros("int32", [0, 0])
         latent_backward(X, Bw.DX, l)
         let j = 4 * l
         # FFN
@@ -3473,14 +3774,6 @@ fn cpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
             if fr { lin_dw(Bw.DZ, X.HA[l], X.HQ[l], 24, MG, sg, 256 * t + 2 * l + 1, 0) }
         }
         norm_bwd(X.X[l], P.gains[gi(l, 0)].g[0], Bw.DH, Bw.DX, Bw.DX2, true, P.gains[gi(l, 0)].G[0], c.D0)
-        l = l - 1
-    }
-    for g in P.gains { assign(g.G, cast(satc(g.G), "int64")) }
-    if fr {
-        assign(E.G, satc(cast(E.G, "int64") + rshr(scatter_add(zeros("int64", [c.V, c.D]), tok, cast(Bw.DX, "int64")), 4)))
-    }
-    # the projector: dx0 through x0 = embed + lin(F8, FA, proj) (the PRNG site after the head's)
-    if c.DI > 0 & trains(c, pi(c)) { lin_dw(Bw.DX, X.IMGA[0], X.IMG8[0], 24, P.mats[pi(c)], se, 256 * t + 2 * (jh + 1) + 1, 0) }
 }
 
 # ---------------------------------------------------------------- the parameter rule (CPU, both paths)
@@ -3499,7 +3792,13 @@ fn clip_gmul(X: Ctx, P: Params) -> int { return gmul_of(clip_s2(X, P), X.N) }
 fn clip_s2(X: Ctx, P: Params) -> tensor[int128, 1] {
     let S2 = zeros("int128", [1])
     for i in 0..len(P.mats) {
-        if trains(X.cfg, i) { S2 = S2 + floordiv(sumsq(P.mats[i].G), 16777216) }
+        if trains(X.cfg, i) {
+            if i == 0 & page_mode() & len(PAGE_EG) > 0 {
+                let total = zeros("int128", [1])
+                for block in PAGE_EG { total = total + sumsq(block) }
+                S2 = S2 + floordiv(total, 16777216)
+            } else if page_has(i) { S2 = S2 + PAGE_SQ[i] } else { S2 = S2 + floordiv(sumsq(P.mats[i].G), 16777216) }
+        }
     }
     if trains_gains() {
         for g in P.gains { S2 = S2 + floordiv(sumsq(g.G), 4294967296) }
@@ -3567,6 +3866,8 @@ fn cpu_update_g(X: Ctx, P: Params, lr0, gmul) -> list[int] {
             trit_step(X, P, i, lr, gmul)
             continue
         }
+        if page_has(i) { print(format("paged update matrix {}", mat_name(X.cfg, i))) }
+        page_acquire(P, i, 2)
         let m = P.mats[i]
         let (st, p2, e2, cl) = (m.st, m.P, m.e, 0)
         if i == 0 & elazy() {                         # (the lazy rule: the untouched rows as they were)
@@ -3593,6 +3894,7 @@ fn cpu_update_g(X: Ctx, P: Params, lr0, gmul) -> list[int] {
         assign(m.W, cast(rshr(cast(p2, "int64"), 8), "int8"))
         P.mats[i] = Mat { st: st, ..m }
         clips = clips + cl
+        page_updated(P, i)
     }
     for i in 0..len(LORA) {                           # the adapters (the srm rule, as every matrix)
         let lr = fdiv(lr0 * LORAM[0], 65536)
@@ -3635,8 +3937,12 @@ fn set_etrit_cpu(on: logic) {
 
 # E's matrix ternary? (its master in {-256, 0, 256}: the int8 copy in {-1, 0, 1})
 fn is_trit_mat(m: Mat) -> logic {
-    let p = cast(m.P, "int64")
-    return tsum(tsum(cast(ne(abs(p) * (abs(p) - 256), 0), "int64"))) == 0
+    if shape(m.P)[0] == 0 & shape(m.G)[0] > 0 {
+        return tsum(tsum(cast(ne(m.W, -1) * ne(m.W, 0) * ne(m.W, 1), "int64"))) == 0
+    }
+    # Fuse the membership test into the row reduction. A separate int64 master
+    # copy costs over a GiB for M5c's embedding table.
+    return tsum(tsum(cast(ne(m.P, -256) * ne(m.P, 0) * ne(m.P, 256), "int64"))) == 0
 }
 
 # A matrix as trits with per-row scales (tern/intref_hybrid.py ternarize_rows): on the int8 copy, keep sign(W8) where
@@ -3721,24 +4027,64 @@ fn efrac(v, lr) {
 # e -= sign(sum_c G t) rshr(e es, 24) (the trits before the step), at least 1
 fn etrit_step(X: Ctx, P: Params, lr, gmul) {
     let m = P.mats[0]
-    let g = cast(m.G, "int64")
-    if gmul != 65536 { g = rshr(g * gmul, 16) }
     let es = efrac(ETR[4], lr)
     let gr = zeros("int64", [0])
-    if es > 0 { gr = tsum(g * cast(m.W, "int64")) }
+    if es > 0 {
+        if len(m.gmap) > 0 {
+            gr = zeros("int64", [shape(m.W)[0]])
+            let start = 0
+            while start < len(gr) {
+                let end = min(start + 256, len(gr))
+                assign(gr[start..end], indexed_scale_gradient(m, start, end, gmul))
+                start = end
+            }
+        } else { gr = tsum(rshr(cast(m.G, "int64") * gmul, 16) * cast(m.W, "int64")) }
+    }
     if ETR[7] == 1 {                                  # (the GPU stepped E: its trits from the int8 copy)
         EPT[0] = cast(m.W, "ptrit")
         ETR[7] = 0
     }
     let W = EPT[0]
     if len(X.H2B) > 0 { X.H2B[0].cur[0] = 0 }         # (E's members-order copies: eperm again)
-    let fl = U.update(W, ETS[0], g, efrac(ETR[1], lr), efrac(ETR[2], lr))
-    assign(m.W, cast(W, "int8"))
-    assign(m.P, cast(shl(cast(m.W, "int64"), 8), "int16"))
+    if page_mode() & len(PAGE_EG) > 0 {
+        let fl = U.update_indexed_blocks32(W, ETS[0], PAGE_EG, m.gmap, efrac(ETR[1], lr), efrac(ETR[2], lr), gmul)
+    } else if len(m.gmap) > 0 {
+        let fl = U.update_indexed32(W, ETS[0], m.G, m.gmap, efrac(ETR[1], lr), efrac(ETR[2], lr), gmul)
+    } else if env("TERN_H2_LOW_MEMORY") == "1" {
+        let fl = U.update_scaled32(W, ETS[0], m.G, efrac(ETR[1], lr), efrac(ETR[2], lr), gmul)
+    } else {
+        let g = cast(m.G, "int64")
+        if gmul != 65536 { g = rshr(g * gmul, 16) }
+        let fl = U.update(W, ETS[0], g, efrac(ETR[1], lr), efrac(ETR[2], lr))
+    }
+    if shape(m.P)[0] == 0 {
+        # Streamed checkpoint representation: W is current, P is written by
+        # bounded conversion at save time. The packed EPT remains authoritative.
+        let written = fused {
+            assign(m.W, cast(W, "int8"))
+            ()
+        }
+    } else if env("TERN_H2_LOW_MEMORY") == "1" {
+        let written = fused {
+            let w = cast(W, "int8")
+            assign(m.W, w)
+            assign(m.P, cast(shl(cast(w, "int64"), 8), "int16"))
+            ()
+        }
+    } else {
+        assign(m.W, cast(W, "int8"))
+        assign(m.P, cast(shl(cast(m.W, "int64"), 8), "int16"))
+    }
     if es > 0 {
         assign(m.e, max(m.e - sign(gr) * rshr(m.e * es, 24), 1))
         if tmax(m.e) >= E_MAX { panic("E: a row scale reached 2^29") }
     }
+}
+
+fn indexed_scale_gradient(m: Mat, start, end, gmul) -> tensor[int64, 1] {
+    let g = zeros("int32", [0, 0])
+    if page_mode() & len(PAGE_EG) > 0 { g = U.gather_indexed32(PAGE_EG, m.gmap[start..end]) } else { g = take(m.G, m.gmap[start..end]) }
+    return tsum(rshr(cast(g, "int64") * gmul, 16) * cast(m.W[start..end], "int64"))
 }
 
 # The GPU path: E's step in the step's batch after the rule (etrit_row: the same integers as etrit_step; the
@@ -4650,7 +4996,7 @@ fn gpu_backward(X: Ctx, P: Params, Bw: Bwd, tok: tensor[int64, 1], t, seed) {
         if efast(X) {
             let B = X.H2B[0]
             launch(K.egrow, cdiv(c.V * 32, 256), B.PG, B.KMG, GPOS32[0], GRP32[0], X.H2S[0].T32[7], Bw.ESL, Bw.DE,
-                   flat32(E.G), G.RB.SQ, B.RF, c.V, D, fdiv(c.V, c.NG), G.RB.RO[0], G.SAT)
+                   flat32(E.G), G.RB.SQ, B.RF, c.V, D, fdiv(c.V, c.NG), G.RB.RO[0], G.SAT, h2_inplace_grad())
         } else {
             launch(K.egrad_rows, [cdiv(D, 256), N], Bw.DE, tok, Bw.ESL, flat32(E.G), D, G.SAT)
         }

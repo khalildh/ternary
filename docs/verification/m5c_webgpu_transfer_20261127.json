@@ -1,0 +1,38 @@
+{
+  "manifest_sha256": "91a79d47548dcd62d72bba3a203fe7cabc136e9bb9d771c7e64c5a869051f014",
+  "verified": true,
+  "package_id": "a296b40433af3f01dffac496acb74ae4bd0254f1f676b2da19d203d17a3900b7",
+  "files": 1958,
+  "bytes": 3648461880,
+  "platform": {
+    "machine": "arm64",
+    "system": "Darwin"
+  },
+  "campaign_ready": false,
+  "relocated_to": "/Volumes/PRO-G40/Code/ternary/build/webgpu-launch/website-transfer-m5c",
+  "isolated_source_import": true,
+  "verified_after_relocation": {
+    "verified": true,
+    "package_id": "a296b40433af3f01dffac496acb74ae4bd0254f1f676b2da19d203d17a3900b7",
+    "files": 1958,
+    "bytes": 3648461880,
+    "platform": {
+      "machine": "arm64",
+      "system": "Darwin"
+    },
+    "campaign_ready": false
+  },
+  "tamper_rejected": true,
+  "verified_after_restoration": {
+    "verified": true,
+    "package_id": "a296b40433af3f01dffac496acb74ae4bd0254f1f676b2da19d203d17a3900b7",
+    "files": 1958,
+    "bytes": 3648461880,
+    "platform": {
+      "machine": "arm64",
+      "system": "Darwin"
+    },
+    "campaign_ready": false
+  },
+  "scope": "relocatable diagnostic deployment payload; campaign controller and promotion gate remain unfinished"
+}

@@ -1,0 +1,184 @@
+{
+  "scope": "full M5c longest training context, local Chrome Metal donation and exact native Metal replay; supplied teacher, not a broad learning benchmark",
+  "package_id": "8ed3382847244d406829bc873d2df5c311eb8000fdc66a252783027b8171a049",
+  "candidate_package_id": "3c9e57745b7ee5728d78d30d1257cbb34029a30d12718487d31f3baac44cf140",
+  "context_tokens": 314,
+  "seq": 313,
+  "opts": "etrit=1 mixed=0 lr=67109 attn=recompute attn_chunk=32 layer_recompute=1",
+  "native_replay_verified": true,
+  "replayed_files": 435,
+  "promoted": false,
+  "evaluation": {
+    "approved": false,
+    "source_package_id": "8ed3382847244d406829bc873d2df5c311eb8000fdc66a252783027b8171a049",
+    "candidate_package_id": "3c9e57745b7ee5728d78d30d1257cbb34029a30d12718487d31f3baac44cf140",
+    "evaluation_pins": {
+      "heldout_sha256": "d210044698b837bf2cbce988b66f8a830e814778683b239c5fd68e1431988165",
+      "judge_config_sha256": "f5f06451ddfbadbb70aa526ec942a5b4cbbcf092cf8bd27b7be1e07c52f30f91",
+      "judge_dependencies_sha256": "e35e96eb1f408e15f1186fd9207e0d735aeb6910b2a912af9fd79a27b8220d2e",
+      "judge_entrypoint_sha256": "12d092a22864ff6c68d7756c5d21f3cbfe76a603b41891df1344199cf19566f2",
+      "judge_sha256": "225ed0ee86bd96bf37e81d988b4335d6da813fc3c8eb6154288837482b6b2e24"
+    },
+    "heldout_loss": {
+      "base": 3.0801816073330968,
+      "candidate": 3.076803311434659
+    },
+    "evidence_class": "native-replay",
+    "reason": "transport qualification only; broader actor, skill and language gates remain required",
+    "scope": "full M5c heldout masked loss; not a behavioral or learning benchmark"
+  },
+  "browser_training": [
+    {
+      "type": "progress",
+      "kind": "step",
+      "step": 1,
+      "loss": 3.250449209502249,
+      "text": "step 1 | train 3.250449209502249 | 9s | 37 tok/s | gmul 5100 | sat 21 0 0"
+    },
+    {
+      "type": "progress",
+      "kind": "val",
+      "step": 1,
+      "loss": 2.0461861746651784,
+      "text": "val 1 | tokens 313 | 2.0461861746651784 | 8.521955072s"
+    },
+    {
+      "type": "gpu",
+      "launches": 2976,
+      "up": 8549464332,
+      "down": 5219908732,
+      "readback_peak_bytes": 67108864,
+      "readback_waves": 84,
+      "memory_flushes": 9,
+      "device_working_peak_bytes": 3326169488,
+      "phase": "training",
+      "job_sha256": "0c44339cf2f57b66b2adf175051a444a4a2e6027af0a421a799b5bfbad83928b",
+      "package_id": "8ed3382847244d406829bc873d2df5c311eb8000fdc66a252783027b8171a049"
+    },
+    {
+      "type": "result",
+      "id": "protected-b9e9306568d9528294af11e3",
+      "round": "0",
+      "ms": 11342,
+      "upload": 149055286,
+      "reply": "staged (unverified)",
+      "val": "val 1 | tokens 313 | 2.0461861746651784 | 8.521955072s",
+      "tok_s": 37,
+      "down": 472604094,
+      "job_sha256": "0c44339cf2f57b66b2adf175051a444a4a2e6027af0a421a799b5bfbad83928b",
+      "update_sha256": "063df4c43c06f299aa55e78310e52c7108683beb7d0269e32cde0286eca9276a"
+    }
+  ],
+  "guard": {
+    "returncode": 0,
+    "seconds": 137.25626341602765,
+    "min_free_percent": 27,
+    "peak_group_rss_kib": 5578928,
+    "stop_reason": null,
+    "leftover_owned_pids": [],
+    "observed_processes": {
+      "45406": {
+        "rss_kib": 667584,
+        "identity": "Fri Nov 27 21:57:39 2026"
+      },
+      "46198": {
+        "rss_kib": 86800,
+        "identity": "Fri Nov 27 21:58:23 2026"
+      },
+      "46972": {
+        "rss_kib": 2176080,
+        "identity": "Fri Nov 27 21:59:11 2026"
+      },
+      "47060": {
+        "rss_kib": 1315760,
+        "identity": "Fri Nov 27 21:59:16 2026"
+      },
+      "47069": {
+        "rss_kib": 2270960,
+        "identity": "Fri Nov 27 21:59:17 2026"
+      },
+      "47297": {
+        "rss_kib": 348096,
+        "identity": "Fri Nov 27 21:59:28 2026"
+      },
+      "47304": {
+        "rss_kib": 322736,
+        "identity": "Fri Nov 27 21:59:28 2026"
+      }
+    }
+  },
+  "evidence_sha256": {
+    "cycle-result.json": "ea519d64d477c9847fc2d4a6d821a14bba88a1cfbaee02d608401635fb8c28f4",
+    "browser-events.json": "6f5383dc7ad00edf00e27414e13a81a2bdf502c295f3f5c32eba8487fed929d0",
+    "round2/job.json": "71235521591535e2008f0f80710fdc56875d1be803797cee2624b17d43d8618a"
+  },
+  "failures": [
+    {
+      "name": "long-context-guard",
+      "guard": {
+        "returncode": -15,
+        "seconds": 56.91775595792569,
+        "min_free_percent": 24,
+        "peak_group_rss_kib": 3378944,
+        "stop_reason": "memory_floor",
+        "leftover_owned_pids": [
+          41942
+        ],
+        "observed_processes": {
+          "41171": {
+            "rss_kib": 14800,
+            "identity": "Fri Nov 27 21:41:51 2026"
+          },
+          "41942": {
+            "rss_kib": 42384,
+            "identity": "Fri Nov 27 21:42:36 2026"
+          }
+        }
+      }
+    },
+    {
+      "name": "long-bounded-guard",
+      "guard": {
+        "returncode": -15,
+        "seconds": 60.44109350000508,
+        "min_free_percent": 24,
+        "peak_group_rss_kib": 3382880,
+        "stop_reason": "memory_floor",
+        "leftover_owned_pids": [
+          43770
+        ],
+        "observed_processes": {
+          "42826": {
+            "rss_kib": 13792,
+            "identity": "Fri Nov 27 21:51:37 2026"
+          },
+          "43770": {
+            "rss_kib": 37744,
+            "identity": "Fri Nov 27 21:52:22 2026"
+          }
+        }
+      }
+    },
+    {
+      "name": "long-recompute-guard",
+      "guard": {
+        "returncode": 1,
+        "seconds": 53.13183349999599,
+        "min_free_percent": 66,
+        "peak_group_rss_kib": 3374912,
+        "stop_reason": null,
+        "leftover_owned_pids": [],
+        "observed_processes": {
+          "44377": {
+            "rss_kib": 0,
+            "identity": "Fri Nov 27 21:55:36 2026"
+          },
+          "45189": {
+            "rss_kib": 61680,
+            "identity": "Fri Nov 27 21:56:20 2026"
+          }
+        }
+      }
+    }
+  ]
+}

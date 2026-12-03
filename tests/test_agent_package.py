@@ -99,6 +99,29 @@ def test_package_is_portable_independent_and_protected(package, tmp_path):
     assert A.check_package(p, m["package_id"]) == m
 
 
+@pytest.mark.parametrize("binding", ["schema", "native_binding.json", "BOUND.sha256"])
+def test_full_v1_rejects_bound_runtime_before_copy_and_even_if_rehashed(package, tmp_path, binding):
+    p, m = package
+    if binding == "schema":
+        schema = json.loads((p / "tools.json").read_text())
+        schema["native_runtime"] = {"required": "skill-session-v2", "bundle_dir": "native_session"}
+        (p / "tools.json").write_text(json.dumps(schema))
+    else:
+        (p / binding).write_text("immutable native binding marker")
+    # A publisher cannot make an unsupported binding valid just by hashing it.
+    for name, entry in A._files(p, package=True).items():
+        m["files"][name] = {**entry, "role": m["files"].get(name, {}).get("role", "protected")}
+    A._write_manifest(p, m)
+    with pytest.raises(ValueError, match="separately qualified bound training package"):
+        A.check_package(p)
+    target = tmp_path / "must-not-copy"
+    with pytest.raises(ValueError, match="separately qualified bound training package"):
+        A.create_package(p, target, learned=["learned.npy"], optimizer=["learned.m.npy"],
+                         capabilities=m["capabilities"], replay_pins=m["replay_pins"],
+                         evaluation_pins=m["evaluation_pins"])
+    assert not target.exists()
+
+
 @pytest.mark.parametrize("name", ["groups.npy", "padding.npy", "actor_v2.json", "act.json", "descriptor_tokens.npy", "tokenizer.json"])
 def test_interface_cannot_be_misclassified_as_learned(package, tmp_path, name):
     p, m = package
@@ -602,7 +625,8 @@ const io={say:()=>{},prepare:async()=>{prepared++;},rmrf:async()=>{touched++;thr
 
 
 @pytest.mark.parametrize("schedule", [None, "staged"])
-def test_browser_contract_matches_python_and_rejects_unconsented_tamper(package, job, tmp_path, schedule):
+@pytest.mark.parametrize("storage", [False, True])
+def test_browser_contract_matches_python_and_rejects_unconsented_tamper(package, job, tmp_path, schedule, storage):
     """Run browser-compatible JS in Node; this is explicitly not a browser GPU run."""
     node = shutil.which("node")
     if not node:
@@ -620,7 +644,7 @@ def test_browser_contract_matches_python_and_rejects_unconsented_tamper(package,
     u, _ = update(tmp_path, p, j)
     def encoded(directory):
         return {n: base64.b64encode((directory / n).read_bytes()).decode() for n in A._files(directory)}
-    payload = dict(m=m, job=j, assets=encoded(p), data=encoded(d), update=encoded(u),
+    payload = dict(m=m, job=j, assets=encoded(p), data=encoded(d), update=encoded(u), storage=storage,
                    unicode={"/": "slash / vocabulary", "😀": 1, "\ue000": [2], "10": 10, "2": 2,
                             "__proto__": {"literal": "must remain in the canonical digest"}})
     script = r"""
@@ -630,7 +654,8 @@ process.stdin.on('data', b => input += b);
 process.stdin.on('end', async () => {
   try {
     const x = JSON.parse(input);
-    const map = o => new Map(Object.entries(o).map(([n,b]) => [n, new Uint8Array(Buffer.from(b,'base64'))]));
+    const source = b => x.storage ? new Blob([b]) : b;
+    const map = o => new Map(Object.entries(o).map(([n,b]) => [n, source(new Uint8Array(Buffer.from(b,'base64')))]));
     const assets=map(x.assets), data=map(x.data), update=map(x.update);
     const options={optedIn:true,expectedJobSha256:x.job.job_sha256,currentPackageId:x.m.package_id,now:5};
     const checked=await A.validateJob(x.job,x.m,assets,data,options);
@@ -650,7 +675,8 @@ process.stdin.on('end', async () => {
     try {await A.validateJob(invalid,x.m,assets,data,{...options,expectedJobSha256:invalid.job_sha256});}
     catch(e) {rejected++;}
     try {await A.validateJob(x.job,x.m,assets,data,{...options,optedIn:false});} catch(e) {rejected++;}
-    data.get('train.bin')[0] ^= 1;
+    const corrupt = new Uint8Array(Buffer.from(x.data['train.bin'],'base64')); corrupt[0] ^= 1;
+    data.set('train.bin',source(corrupt));
     try {await A.validateJob(x.job,x.m,assets,data,options);} catch(e) {rejected++;}
     update.set('act.json',new Uint8Array([1]));
     try {await A.validateUpdate(x.job,assets,update);} catch(e) {rejected++;}

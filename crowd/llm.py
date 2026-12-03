@@ -791,8 +791,10 @@ class LLMCoordinator:
             )
 
 
-ISOLATED = {"/train-llm", "/train-agent", "/static/llm_worker.js", "/static/llm_core.js", "/static/llm_trainer.js",
-            "/static/agent_package.js"}
+STATIC_SCRIPTS = {"/static/" + name for name in (
+    "llm_worker.js", "llm_core.js", "llm_trainer.js", "agent_package.js", "byte_sources.js", "storage_transport.js", "opfs_store.js", "storage_fs.js", "paged_job.js",
+    "vendor/hash-wasm/sha256.umd.min.js")}
+ISOLATED = {"/train-llm", "/train-agent"} | STATIC_SCRIPTS
 
 
 def make_handler(co):
@@ -840,8 +842,8 @@ def make_handler(co):
                 return self.send(200, (STATIC / "llm.html").read_text(), "text/html; charset=utf-8")
             if u.path in ("/train-llm", "/train-agent"):
                 return self.send(200, (STATIC / "train_llm.html").read_text(), "text/html; charset=utf-8")
-            if u.path in ("/static/llm_worker.js", "/static/llm_core.js", "/static/llm_trainer.js", "/static/agent_package.js"):
-                return self.send(200, (STATIC / u.path.split("/")[-1]).read_text(), "text/javascript; charset=utf-8")
+            if u.path in STATIC_SCRIPTS:
+                return self.send(200, (STATIC / u.path.removeprefix("/static/")).read_text(), "text/javascript; charset=utf-8")
             if u.path.startswith("/web/") and co.a.web:
                 f = Path(co.a.web) / u.path[5:]
                 if f.name in ("hybrid_int_train.js", "hybrid_int_train.wasm", "kernels.wgsl") and f.exists():
@@ -887,15 +889,28 @@ def make_handler(co):
         def do_POST(self):
             u = urlparse(self.path)
             q = parse_qs(u.query)
-            if u.path != "/api/llm/result":
+            if u.path == '/api/llm/agent/progress' and hasattr(co,'report_progress'):
+                try:
+                    n = self.name(q)
+                    size = int(self.headers.get('Content-Length','0'))
+                    if not n or not 0 < size <= 4096: return self.send(400,'invalid progress report')
+                    if not co.allow('progress',self.addr()): return self.send(429,'progress rate limited')
+                    return self.send(200,co.report_progress(q,n,self.rfile.read(size)))
+                except (ValueError, OSError) as error: return self.send(400,str(error))
+            chunked = u.path in ("/api/llm/agent/chunk", "/api/llm/agent/finish") and getattr(co, "chunk_upload", None)
+            if u.path != "/api/llm/result" and not chunked:
                 return self.send(404, "not found\n")
             n = self.name(q)
             if n is None:
                 return self.send(400, "worker: 1-40 letters, digits, - _ .\n")
-            size = int(self.headers.get("Content-Length", "0"))
-            if size <= 0 or size > co.a.max_upload:
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                return self.send(400, "invalid content length\n")
+            limit = (co.chunk_upload.chunk_bytes if u.path.endswith("/chunk") else 1024) if chunked else co.a.max_upload
+            if size <= 0 or size > limit:
                 return self.send(413, "rejected: size\n")
-            if not co.allow("upload", self.addr()):     # (before reading it: an upload costs ~10 s of checking)
+            if not co.allow("chunk" if chunked else "upload", self.addr()):
                 return self.send(429, "rejected: too many uploads from this address (--rate-uploads)\n")
             body = bytearray()
             while len(body) < size:
@@ -904,6 +919,8 @@ def make_handler(co):
                     break
                 body += chunk
             co.count("upload", len(body))
+            if chunked:
+                return self.send(200, co.chunk_submit(u.path, q, n, bytes(body)) + "\n")
             num = lambda k: int(q.get(k, ["0"])[0]) if q.get(k, ["0"])[0].isdigit() else 0  # noqa: E731
             return self.send(200, co.submit(n, q.get("job", [""])[0], bytes(body), num("ms"), num("tok_s")) + "\n")
 

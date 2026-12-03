@@ -1,0 +1,235 @@
+{
+  "scope": "actual public HTTPS consent-page full-M5c training, 8 MiB chunk upload, native Metal replay, merge, heldout evaluation and deliberate rollback; not broad learning or launch readiness",
+  "cycle": {
+    "package_id": "8bc2c8b1b82b6b2340f00ef257f66aa09d95e984fc429da7ffe203cc1d560aa9",
+    "parent_package_id": "47467f9b6f49641e50aacc05a72948cba1242e5f5a5bb9479254f4224b2a2606",
+    "job_sha256": "1cf6a43dc7f956cc813fb66141b05deed4d998be334e560e2f0cfb46e09b15cb",
+    "update_sha256": "87fa6c1052e742579230d451a3d9e686f581ee6eb8df8524ed253ede5838d78b",
+    "replay_sha256": "87fa6c1052e742579230d451a3d9e686f581ee6eb8df8524ed253ede5838d78b",
+    "native_replay_verified": true,
+    "verified_evidence_class": "native-replay",
+    "donor_evidence_class": "fixture",
+    "promotion_approved": false,
+    "capability_revalidation_required": true,
+    "promoted": false,
+    "evaluation": {
+      "approved": false,
+      "source_package_id": "47467f9b6f49641e50aacc05a72948cba1242e5f5a5bb9479254f4224b2a2606",
+      "candidate_package_id": "8bc2c8b1b82b6b2340f00ef257f66aa09d95e984fc429da7ffe203cc1d560aa9",
+      "evaluation_pins": {
+        "heldout_sha256": "c75192d52ace9e2f0bef7132c005c19b3db6fac1962d77a2c4047f758798fe84",
+        "judge_config_sha256": "d437b5efb95b8148722a1cb8b74e0c3153a3c83ea1dc6cefafeee44f4cb58e71",
+        "judge_dependencies_sha256": "5c3a97ebcd4f00b0593b08ee2dcbd368519a4dbc604b49a581309798a6d46222",
+        "judge_entrypoint_sha256": "12d092a22864ff6c68d7756c5d21f3cbfe76a603b41891df1344199cf19566f2",
+        "judge_sha256": "225ed0ee86bd96bf37e81d988b4335d6da813fc3c8eb6154288837482b6b2e24"
+      },
+      "heldout_loss": {
+        "base": 5.301082611083984,
+        "candidate": 5.203304290771484
+      },
+      "evidence_class": "native-replay",
+      "reason": "transport qualification only; broader actor, skill and language gates remain required",
+      "scope": "full M5c heldout masked loss; not a behavioral or learning benchmark"
+    },
+    "advertisement_reissue_required": false,
+    "active_package_id": "47467f9b6f49641e50aacc05a72948cba1242e5f5a5bb9479254f4224b2a2606",
+    "upload_sha256": "47134d6f94154b11221337c5ab887eb60a743ef64cc8f85548d3ca32a2858d1f"
+  },
+  "replayed_mutable_files": 435,
+  "protected_inventory_unchanged": true,
+  "browser_events": [
+    {
+      "type": "status",
+      "text": "loading the trainer (WebAssembly)"
+    },
+    {
+      "type": "device",
+      "device": "webgpu",
+      "adapter": "apple metal-3",
+      "environment": {
+        "TERN_DEVICE": "gpu",
+        "TERN_GPU_RESIDENT": "0",
+        "TERN_THREADS": "1",
+        "TERN_GC_MAX_MB": "256",
+        "TERN_GC_GROWTH": "2"
+      },
+      "text": "WebGPU: apple metal-3 (subgroups 32..32)"
+    },
+    {
+      "type": "status",
+      "text": "round 0: downloading the state"
+    },
+    {
+      "type": "status",
+      "text": "round 0: the state, 468.9 MB in 100.6 s"
+    },
+    {
+      "type": "status",
+      "text": "job protected-39f23b08cefbcf276b0cea7d: protected training files, runtime declarations, curriculum and mutable allowlist verified"
+    },
+    {
+      "type": "job",
+      "id": "protected-39f23b08cefbcf276b0cea7d",
+      "round": "0",
+      "job_sha256": "1cf6a43dc7f956cc813fb66141b05deed4d998be334e560e2f0cfb46e09b15cb",
+      "package_id": "47467f9b6f49641e50aacc05a72948cba1242e5f5a5bb9479254f4224b2a2606",
+      "text": "job protected-39f23b08cefbcf276b0cea7d: training 1 steps"
+    },
+    {
+      "type": "progress",
+      "kind": "step",
+      "step": 1,
+      "loss": 4.600275039672852,
+      "text": "step 1 | train 4.600275039672852 | 11s | 2 tok/s | gmul 1051 | sat 0 0 0"
+    },
+    {
+      "type": "progress",
+      "kind": "val",
+      "step": 1,
+      "loss": 4.301837921142578,
+      "text": "val 1 | tokens 21 | 4.301837921142578 | 10.50918528s"
+    },
+    {
+      "type": "gpu",
+      "launches": 1074,
+      "up": 4613359834,
+      "down": 4011428948,
+      "readback_peak_bytes": 67108864,
+      "readback_waves": 61,
+      "phase": "training",
+      "job_sha256": "1cf6a43dc7f956cc813fb66141b05deed4d998be334e560e2f0cfb46e09b15cb",
+      "package_id": "47467f9b6f49641e50aacc05a72948cba1242e5f5a5bb9479254f4224b2a2606"
+    },
+    {
+      "type": "status",
+      "text": "job protected-39f23b08cefbcf276b0cea7d: uploaded 8388608 / 146624458 bytes"
+    },
+    {
+      "type": "status",
+      "text": "job protected-39f23b08cefbcf276b0cea7d: uploaded 16777216 / 146624458 bytes"
+    },
+    {
+      "type": "status",
+      "text": "job protected-39f23b08cefbcf276b0cea7d: uploaded 25165824 / 146624458 bytes"
+    },
+    {
+      "type": "status",
+      "text": "job protected-39f23b08cefbcf276b0cea7d: uploaded 33554432 / 146624458 bytes"
+    },
+    {
+      "type": "status",
+      "text": "job protected-39f23b08cefbcf276b0cea7d: uploaded 41943040 / 146624458 bytes"
+    },
+    {
+      "type": "status",
+      "text": "job protected-39f23b08cefbcf276b0cea7d: uploaded 50331648 / 146624458 bytes"
+    },
+    {
+      "type": "status",
+      "text": "job protected-39f23b08cefbcf276b0cea7d: uploaded 58720256 / 146624458 bytes"
+    },
+    {
+      "type": "status",
+      "text": "job protected-39f23b08cefbcf276b0cea7d: uploaded 67108864 / 146624458 bytes"
+    },
+    {
+      "type": "status",
+      "text": "job protected-39f23b08cefbcf276b0cea7d: uploaded 75497472 / 146624458 bytes"
+    },
+    {
+      "type": "status",
+      "text": "job protected-39f23b08cefbcf276b0cea7d: uploaded 83886080 / 146624458 bytes"
+    },
+    {
+      "type": "status",
+      "text": "job protected-39f23b08cefbcf276b0cea7d: uploaded 92274688 / 146624458 bytes"
+    },
+    {
+      "type": "status",
+      "text": "job protected-39f23b08cefbcf276b0cea7d: uploaded 100663296 / 146624458 bytes"
+    },
+    {
+      "type": "status",
+      "text": "job protected-39f23b08cefbcf276b0cea7d: uploaded 109051904 / 146624458 bytes"
+    },
+    {
+      "type": "status",
+      "text": "job protected-39f23b08cefbcf276b0cea7d: uploaded 117440512 / 146624458 bytes"
+    },
+    {
+      "type": "status",
+      "text": "job protected-39f23b08cefbcf276b0cea7d: uploaded 125829120 / 146624458 bytes"
+    },
+    {
+      "type": "status",
+      "text": "job protected-39f23b08cefbcf276b0cea7d: uploaded 134217728 / 146624458 bytes"
+    },
+    {
+      "type": "status",
+      "text": "job protected-39f23b08cefbcf276b0cea7d: uploaded 142606336 / 146624458 bytes"
+    },
+    {
+      "type": "status",
+      "text": "job protected-39f23b08cefbcf276b0cea7d: uploaded 146624458 / 146624458 bytes"
+    },
+    {
+      "type": "result",
+      "id": "protected-39f23b08cefbcf276b0cea7d",
+      "round": "0",
+      "ms": 14278,
+      "upload": 146624458,
+      "reply": "staged (unverified)",
+      "val": "val 1 | tokens 21 | 4.301837921142578 | 10.50918528s",
+      "tok_s": 2,
+      "down": 472600669,
+      "job_sha256": "1cf6a43dc7f956cc813fb66141b05deed4d998be334e560e2f0cfb46e09b15cb",
+      "update_sha256": "87fa6c1052e742579230d451a3d9e686f581ee6eb8df8524ed253ede5838d78b"
+    },
+    {
+      "type": "done",
+      "text": "staged update is awaiting or has finished operator verification"
+    },
+    {
+      "type": "status",
+      "text": "stopped"
+    }
+  ],
+  "guard": {
+    "returncode": 0,
+    "seconds": 302.1000165841542,
+    "min_free_percent": 32,
+    "peak_group_rss_kib": 5546624,
+    "stop_reason": null,
+    "leftover_owned_pids": []
+  },
+  "transport": {
+    "kind": "Cloudflare temporary HTTPS tunnel",
+    "chunk_bytes": 8388608,
+    "chunks": 18,
+    "temporary_tunnel_closed": true
+  },
+  "artifacts": {
+    "cycle4/cycle-result.json": "50733a321a53bece728e411f1fda2ccdbd700eff6fea8872f69eb7fe27322156",
+    "cycle4/browser-events.json": "d44404ec24b5b9df09564ef767fb50665060a9876d149c9b969df657d06df638",
+    "cycle4/round/agent-events.jsonl": "1147e263e9b486ef8ca672754062d394e804ee25ba48ff44f540b54d31f547d5",
+    "cycle4/round/accepted-upload.bundle.gz": "47134d6f94154b11221337c5ab887eb60a743ef64cc8f85548d3ca32a2858d1f",
+    "cycle4-guard/execution.json": "335d2a1745bbe0612902d56283f020a205d238dc8d555e53b8ac9183e74efe46"
+  },
+  "browser_build": {
+    "hybrid_int_train.js": "d3b641eb8c33f8f7959b4705c4ccb5a012a8846446baae64074cd7feb8f055ab",
+    "hybrid_int_train.wasm": "26c527cc3ffddc4f8a71bbd6e9ca25efc612526ea6586f2f0d7bdde4788c6f5e"
+  },
+  "public_volunteer_campaign_live": false,
+  "tests": {
+    "focused_suite": "113 passed, 1 optional Node/WASM test skipped (TERN_CROWD_LLM_WASM unset)",
+    "subsequent_upload_budget_suite": "19 passed",
+    "full_premerge_suite": "not run; user requested targeted verification"
+  },
+  "subsequent_upload_budget_validation": {
+    "compressed_bytes": 146624458,
+    "expanded_bytes": 770819524,
+    "expanded_limit": 1060949944,
+    "compressed_limit": 536870912,
+    "passed": true
+  }
+}

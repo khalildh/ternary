@@ -53,28 +53,41 @@ export function roleOf(f) {
   return -1;
 }
 function aggregate(f) {
-  const n = comps.length, ch = new Uint32Array(n), ev = new Uint32Array(n), nz = new Uint32Array(n);
+  // per group: evaluated, changed, nonzero; kept for the next state, kept incl. the observers, changed and kept
+  const n = comps.length, a = {};
+  for (const k of ['ev', 'ch', 'nz', 'keep', 'keepo', 'chkeep']) a[k] = new Uint32Array(n);
   if (f.counts) {
     let sum = 0;
+    const have = Object.keys(a).filter(k => f.counts[k]);  // keep / keepo / chkeep only with the kept analysis on
     for (let i = 0; i < nodeComp.length; i++) {
       const c = nodeComp[i];
-      ch[c] += f.counts.ch[i]; ev[c] += f.counts.ev[i]; nz[c] += f.counts.nz[i]; sum += f.counts.ev[i];
+      for (const k of have) a[k][c] += f.counts[k][i];
+      sum += f.counts.ev[i];
     }
     if (f.tick) { countChecks++; if (sum !== f.evaluated) countsOk = false; }
   }
-  return {ch, ev, nz};
+  a.split = !!f.counts?.keep;  // with the kept analysis off, every gate counts as kept: no split is shown
+  if (!a.split) for (let c = 0; c < n; c++) { a.keep[c] = a.keepo[c] = comps[c].gates; a.chkeep[c] = a.ch[c]; }
+  return a;
+}
+export const pageErrors = [];  // failures while taking in or drawing a frame: shown by the pages, never silent
+export function reportError(where, e) {
+  pageErrors.push(`${where}: ${e?.message || e}`);
+  if (pageErrors.length > 20) pageErrors.shift();
+  console.error(where, e);
+  status(`Error in ${where}: ${e?.message || e} (see the console)`);
 }
 function onFrame(f) {
-  f.agg = aggregate(f);
+  try { f.agg = aggregate(f); } catch (e) { reportError('the frame counts', e); f.agg = aggregate({...f, counts: null}); }
   f.pos = f.scalars.ctx_address;
   const role = roleOf(f);
   if (f.tick === 0) { colFrame = []; history = []; records = []; events = []; }
   if (role >= 0) colFrame[role] = f;
-  if (f.tick) history.push({tick: f.tick, role, ch: f.agg.ch});
+  if (f.tick) history.push({tick: f.tick, role, ch: f.agg.ch, chkeep: f.agg.chkeep, keep: f.agg.keep});
   records.push(...f.records); events.push(...f.events);
   if (f.done) done = true;
   latest = f;
-  hooks.frame(f);
+  try { hooks.frame(f); } catch (e) { reportError('the page', e); }
 }
 // the frame a column / layer shows: phase role 0..5, or 'skill' (block 2 in inline delivery, finish in token)
 export function phaseFrame(role) {
@@ -99,7 +112,8 @@ export function withNumber(t) {
   return name;
 }
 export function liveSummary(f) {  // window.__live, for headless checks
-  return {tick: f.tick, done: f.done, error: f.error, answer: done ? publicAnswer() : null, countsOk, countChecks, records: records.length};
+  return {tick: f.tick, done: f.done, error: f.error, answer: done ? publicAnswer() : null, countsOk, countChecks, records: records.length,
+    pageErrors: pageErrors.slice()};
 }
 
 // ---------------------------------------------------------------------------------------------- worker messages and controls
@@ -112,6 +126,7 @@ worker.onmessage = e => {
     nodeComp = Uint16Array.from(pack.nodes, n => n.c);
     const first = comps.map(() => Infinity); pack.nodes.forEach((n, i) => { if (n.gates) first[n.c] = Math.min(first[n.c], i); });
     order = comps.map((c, i) => i).filter(i => comps[i].gates).sort((a, b) => first[a] - first[b]);
+    if ($('keptOn') && !$('keptOn').checked) worker.postMessage({type: 'kept', on: false});
     hooks.ready();
     status(`Ready: ${loaded} archive, ${info.gates.toLocaleString()} gates, ${comps.length} provenance groups, ${pack.nodes.length} source nodes; loaded in ${info.seconds.toFixed(1)} s.`);
     setButtons();
@@ -156,6 +171,7 @@ export async function start() {
   $('speed').oninput = () => { $('speedv').textContent = $('speed').value + '/s'; worker.postMessage({type: 'speed', tps: +$('speed').value}); };
   for (const id of ['kind', 'a', 'b', 'c', 'd', 'book', 'delta']) $(id).addEventListener('input', refreshBuilder);
   $('mode').addEventListener('input', () => { ensureLoaded(); refreshBuilder(); });
+  if ($('keptOn')) $('keptOn').onchange = () => worker.postMessage({type: 'kept', on: $('keptOn').checked});
   document.addEventListener('keydown', e => {
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
     if (e.key === ' ') { e.preventDefault(); if (!$('play').disabled) play(); }

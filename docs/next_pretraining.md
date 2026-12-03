@@ -1253,6 +1253,9 @@ next-token mode is not measured (no next-token-only control).
   "B is A"; LLaDA 2025). Test: forward vs reversed fact questions, pile5 against postv4.
 - Revision in the sampler: remasking low-confidence filled tokens (ReMDM 2025) lets the diffusion mode correct
   itself; a sampler change, no retraining.
+- Alternative: Parallel Language Model steps (`dmode=plm`, [plm.md](plm.md)) train the next-token loss on every step
+  and a parallel decoder fed the sampler's own random numbers. At d64 they cost +0.004 / +0.057 nats of next-token
+  loss (β 2 / 1) where `mixed=2` bd3 cost +0.234 at the same steps; the decoder itself is weak at that size (R 1.24-1.42).
 
 ## Self-correction
 

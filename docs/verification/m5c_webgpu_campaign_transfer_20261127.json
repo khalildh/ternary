@@ -1,0 +1,89 @@
+{
+  "scope": "Qualified continuing M5c campaign, approved checkpoint seed, relocation/tamper verification and copied-source public startup",
+  "transfer": {
+    "manifest_sha256": "c116dcde2859d84504f0669c57ccd5694fc7cb368cc6f61fe11aa7e3193d3a3b",
+    "verified": true,
+    "package_id": "1e7e987225514a60810506edacd03d4cf295f16e21ee20168b683d8542181dbf",
+    "files": 3517,
+    "bytes": 7286086686,
+    "platform": {
+      "machine": "arm64",
+      "system": "Darwin"
+    },
+    "campaign_ready": true,
+    "campaign_id": "f18749d0ca7ab3a49d7ff2ef1478f71718fb50d232f2372e8ba7473a37ad00e7"
+  },
+  "relocation": {
+    "relocated": true,
+    "copied_source": "/Volumes/PRO-G40/Code/ternary/build/webgpu-launch/website-campaign-m5c-v2/payload/source/scripts/webgpu_train/transfer.py",
+    "ambient_paths_removed": true,
+    "tamper_rejected": true,
+    "restored_verified": {
+      "verified": true,
+      "package_id": "1e7e987225514a60810506edacd03d4cf295f16e21ee20168b683d8542181dbf",
+      "files": 3517,
+      "bytes": 7286086686,
+      "platform": {
+        "machine": "arm64",
+        "system": "Darwin"
+      },
+      "campaign_ready": true,
+      "campaign_id": "f18749d0ca7ab3a49d7ff2ef1478f71718fb50d232f2372e8ba7473a37ad00e7"
+    },
+    "manifest_sha256": "c116dcde2859d84504f0669c57ccd5694fc7cb368cc6f61fe11aa7e3193d3a3b"
+  },
+  "archive": {
+    "archive": "/Volumes/PRO-G40/Code/ternary/build/webgpu-launch/website-campaign-m5c-v2.tar.gz",
+    "bytes": 1012653393,
+    "sha256": "1df54b1b6f751f85690d0fd08d99320974599412ee578aee40d344c2c14c78fd",
+    "seconds": 38.04600787162781
+  },
+  "deployment": {
+    "campaign_id": "f18749d0ca7ab3a49d7ff2ef1478f71718fb50d232f2372e8ba7473a37ad00e7",
+    "front": {
+      "pid": 86876,
+      "identity": "Fri Nov 27 22:58:19 2026"
+    },
+    "source": "/Volumes/PRO-G40/Code/ternary/build/webgpu-launch/website-campaign-m5c-v2/payload/source",
+    "campaign": "/Volumes/PRO-G40/Code/ternary/build/webgpu-launch/website-campaign-m5c-v2/payload/campaign",
+    "state": "/Volumes/PRO-G40/Code/ternary/build/webgpu-launch/public-campaign-state-v2",
+    "port": 8779,
+    "tunnel": {
+      "identity": "Fri Nov 27 22:29:22 2026",
+      "pid": 53808
+    }
+  },
+  "browser_admission": {
+    "passed": true,
+    "public_status": {
+      "phase": "ready",
+      "campaign_id": "f18749d0ca7ab3a49d7ff2ef1478f71718fb50d232f2372e8ba7473a37ad00e7",
+      "round": 1,
+      "package_id": "4bf383167248d990b5c9ce1a7a1c963d936e3b5a0e8c66394a76e1cadbbd31ac",
+      "verified": 1,
+      "promoted": 1,
+      "last_round_verified": false,
+      "last_promoted": false,
+      "steps": 18,
+      "seq": 128,
+      "training_url": "/train-agent?package_id=4bf383167248d990b5c9ce1a7a1c963d936e3b5a0e8c66394a76e1cadbbd31ac&campaign=1"
+    },
+    "unsupported_device_rejected_before_claim": true,
+    "events": [
+      {
+        "type": "status",
+        "text": "loading the trainer (WebAssembly)"
+      },
+      {
+        "type": "device",
+        "device": "wasm-cpu",
+        "adapter": "the CPU was chosen",
+        "text": "CPU, 2 threads (the CPU was chosen)"
+      },
+      {
+        "type": "error",
+        "text": "This M5c campaign requires supported WebGPU hardware. Return to the campaign page on a compatible device."
+      }
+    ]
+  }
+}

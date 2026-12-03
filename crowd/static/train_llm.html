@@ -63,6 +63,14 @@ a { color: var(--accent); }
       I agree to donate this device's compute for this protected training job.</label>
     <div id="state" class="sub" style="margin:8px 0 0"></div>
     <progress id="bar" max="1" value="0" aria-label="job progress"></progress>
+    <div id="training-detail" aria-live="polite"></div>
+    <div id="training-phase" class="sub" style="margin:4px 0"></div>
+    <small id="training-time"></small>
+    <div id="training-estimate" class="sub" style="margin:4px 0"></div>
+    <div id="campaign-recovery" hidden>
+      <p>The campaign changed since this page opened. Use the current campaign, then press Start again. Your device name will be kept.</p>
+      <button id="use-current-campaign" type="button">Use current campaign</button>
+    </div>
   </div>
 
   <div class="tiles">
@@ -74,12 +82,162 @@ a { color: var(--accent); }
     <div class="card tile"><div class="k">MB down / up</div><div class="v" id="mb">–</div></div>
   </div>
   <div class="card"><div class="k sub" style="margin:0">device</div><div id="dev">–</div></div>
+  <div class="card">
+    <strong>Saved training files</strong>
+    <p class="sub">Remove downloads and checkpoints left by previous runs on this site. Active runs in other tabs are kept. The next run will download its files again.</p>
+    <ul id="saved-runs" style="padding-left:20px;overflow-wrap:anywhere"></ul>
+    <button id="clear-files" type="button">Clear saved training files</button>
+    <p id="storage-status" role="status" style="margin:8px 0 0">Checking saved files…</p>
+  </div>
 
   <div class="card"><div id="log"></div></div>
 </main>
+<main id="info-view" hidden>
+  <button id="back-training" type="button">Back to training</button>
+  <p id="background-training" role="status"></p>
+  <iframe id="info-frame" title="Campaign information" style="width:100%;height:75vh;border:1px solid var(--line);border-radius:10px"></iframe>
+</main>
+<script src="/static/opfs_store.js"></script>
 <script>
 const $ = id => document.getElementById(id);
+let trainingPath = location.pathname + location.search;
+let trainingQuery = new URLSearchParams(location.search);
+let currentCampaignUrl = null;
+const protectedPage = location.pathname === '/train-agent';
+const trainingView = document.querySelector('main');
+function showView(path, push = true) {
+  const info = path === '/' || path === '/llm';
+  trainingView.hidden = info; $('info-view').hidden = !info;
+  if (info) {
+    const frame = $('info-frame');
+    if (frame.getAttribute('src') !== path) frame.src = path;
+  }
+  if (push) history.pushState({},'',info ? path : trainingPath);
+}
+$('back-training').onclick = () => showView(trainingPath);
+function selectTrainingUrl(href, push = true) {
+  const url = new URL(href,location.origin);
+  if (url.origin !== location.origin || url.pathname !== '/train-agent') return;
+  if (active || cleaning) {showView(trainingPath,push);return}
+  const name = $('name').value.trim() || url.searchParams.get('name');
+  if (name) url.searchParams.set('name',name);
+  url.searchParams.delete('auto');
+  trainingPath = url.pathname + url.search;
+  trainingQuery = new URLSearchParams(url.search);
+  $('campaign-recovery').hidden = true;
+  if (name) $('name').value = name;
+  showView(trainingPath,push);
+  if (!push) history.replaceState({},'',trainingPath);
+}
+addEventListener('popstate',()=>{
+  if (location.pathname === '/train-agent' && !active) selectTrainingUrl(location.href,false);
+  else {
+    showView(location.pathname,false);
+    if (active && location.pathname === '/train-agent') history.replaceState({},'',trainingPath);
+  }
+});
+$('info-frame').addEventListener('load',()=>{
+  // Links inside information views return through this persistent shell too.
+  $('info-frame').contentDocument?.addEventListener('click',event=>{
+    const a = event.target.closest('a'); if (!a) return;
+    const url = new URL(a.href,location.origin);
+    if (url.origin !== location.origin) return;
+    if (['/','/llm','/train-agent'].includes(url.pathname)) {
+      event.preventDefault();
+      if (url.pathname === '/train-agent') {
+        if (url.searchParams.has('package_id')) selectTrainingUrl(url.href);
+        else showView(trainingPath);
+      } else showView(url.pathname);
+    }
+  });
+});
 let worker = null, jobs = 0, verified = 0, steps = 16, up = 0;
+let active = false, cleaning = false, terminal = false, stopping = false, scans = 0;
+let checkingCampaign = false;
+let jobStarted = 0, stepStarted = 0, completed = 0, training = false;
+let lastLoss = null, remainingMs = null, estimateAt = 0;
+async function currentCampaign() {
+  const response = await fetch('/api/campaign',{cache:'no-store',signal:AbortSignal.timeout(10000)});
+  if (!response.ok) throw Error('Could not check the current campaign. Please try again.');
+  const status = await response.json();
+  if (!/^[a-f0-9]{64}$/.test(status.package_id || '')) throw Error('The campaign returned an invalid package ID.');
+  const query = new URLSearchParams({package_id:status.package_id,campaign:'1'});
+  if (status.browser_profile === 'portable-paged') query.set('storage','1');
+  currentCampaignUrl = '/train-agent?' + query;
+  return status;
+}
+function showCampaignRecovery() {
+  $('campaign-recovery').hidden = false;
+  $('use-current-campaign').disabled = active || !currentCampaignUrl;
+  $('state').textContent = 'This page points to an older campaign package. Choose “Use current campaign” before starting.';
+}
+$('use-current-campaign').onclick = () => {
+  if (active || !currentCampaignUrl) return;
+  selectTrainingUrl(currentCampaignUrl);
+  $('state').textContent = 'Current campaign selected. Press Start to retry with the same device name.';
+};
+const duration = ms => {const s = Math.floor(ms / 1000); return `${Math.floor(s / 60)}m ${s % 60}s`};
+const storageSize = bytes => bytes < 1048576 ? `${(bytes / 1024).toFixed(1)} KiB` :
+  bytes < 1073741824 ? `${(bytes / 1048576).toFixed(1)} MiB` : `${(bytes / 1073741824).toFixed(2)} GiB`;
+function controls() {
+  $("start").disabled = active || cleaning;
+  $("stop").disabled = !active || stopping || checkingCampaign;
+  $("clear-files").disabled = active || cleaning || scans > 0;
+  $('use-current-campaign').disabled = active || !currentCampaignUrl;
+}
+async function refreshStorage(showStatus = true) {
+  scans++; controls();
+  try {
+    const r = await AgentOPFS.savedRuns();
+    $("saved-runs").replaceChildren();
+    for (const entry of r.entries) {
+      const li = document.createElement('li');
+      const name = 'Run ' + entry.name.slice('tern-donor-'.length);
+      li.textContent = entry.active ? `${name} — in use; will be kept` :
+        `${name} — ${storageSize(entry.bytes)}, ${entry.files} files` +
+        (entry.lastModified ? ` · Last file update ${new Date(entry.lastModified).toLocaleString()}` : '') + ' · Will be removed';
+      $("saved-runs").append(li);
+    }
+    if (!r.entries.length) {const li = document.createElement('li'); li.textContent = 'No saved training runs on this site.'; $("saved-runs").append(li)}
+    if (showStatus) $("storage-status").textContent = `${storageSize(r.bytes)} in ${r.runs} saved inactive run(s).` +
+      (r.active ? ` ${r.active} active run(s) protected.` : '');
+  } catch (e) {$("storage-status").textContent = e.message}
+  finally {scans--; controls()}
+}
+$("clear-files").onclick = async () => {
+  if (active || cleaning || scans) return;
+  cleaning = true; controls();
+  $("storage-status").textContent = 'Removing saved training files…';
+  try {
+    const r = await AgentOPFS.savedRuns(true);
+    $("storage-status").textContent = `Removed ${r.runs} saved run(s), freeing ${storageSize(r.bytes)}.` +
+      (r.active ? ` ${r.active} active run(s) kept; clear again after they finish.` : '');
+    await refreshStorage(false);
+  } catch (e) {$("storage-status").textContent = `Could not finish cleanup: ${e.message}`}
+  finally {cleaning = false; controls()}
+};
+refreshStorage();
+setInterval(() => {
+  $('background-training').textContent = active ?
+    `This device is still working: ${$('state').textContent}. ${$('training-detail').textContent}` : $('state').textContent;
+  if (training) $("training-time").textContent = `${duration(Date.now() - jobStarted)} elapsed` +
+    (completed < steps ? ` · Current step: ${duration(Date.now() - stepStarted)}` : ' · Finishing validation and checkpoint');
+  if (training && remainingMs !== null && completed < steps) {
+    const left = remainingMs - (Date.now() - estimateAt);
+    $("training-estimate").textContent = left > 0 ?
+      `About ${duration(Math.ceil(left / 1000) * 1000)} left for training steps; validation and upload follow.` :
+      'This step is taking longer than estimated; the estimate updates when it finishes.';
+  }
+}, 1000);
+function showSteps(step) {
+  if (step !== completed) stepStarted = Date.now();
+  completed = step;
+  $("bar").value = Math.min(1, step / steps);
+  $("state").textContent = step < steps ? `Training — step ${step + 1} of ${steps}` : 'Training steps complete';
+  $("training-detail").textContent = `${step} of ${steps} steps complete (${Math.min(100, step / steps * 100).toFixed(0)}%)` +
+    (lastLoss ? ` · Last reported loss ${lastLoss.loss.toFixed(3)} (step ${lastLoss.step})` : ' · Loss is reported every 10 steps and at the final step');
+  if (step >= steps) $("training-estimate").textContent = 'Training steps complete; validation, checkpoint checks and upload still follow.';
+}
 try { $("name").value = localStorage.getItem("crowd-name") || ""; } catch (e) {}
 const log = (text, cls) => {
   const d = document.createElement("div");
@@ -87,26 +245,73 @@ const log = (text, cls) => {
   if (cls) d.className = cls;
   $("log").prepend(d);
 };
-$("start").onclick = () => {
-  if (location.pathname === "/train-agent" && !$("agent-consent").checked) {
+$("start").onclick = async () => {
+  if (active || cleaning) return;
+  if (protectedPage && !$("agent-consent").checked) {
     $("state").textContent = "Check the compute donation consent box before starting."; return;
   }
   const name = $("name").value.trim();
   if (!/^[A-Za-z0-9._-]{1,40}$/.test(name)) { $("state").textContent = "Pick a name: 1-40 letters, digits, - _ ."; return; }
+  if (trainingQuery.get('campaign') === '1' && trainingQuery.get('package_id')) {
+    active = true; checkingCampaign = true; controls();
+    $('state').textContent = 'Checking the current campaign before reserving a job…';
+    try {
+      const campaign = await currentCampaign();
+      if (campaign.package_id !== trainingQuery.get('package_id')) {
+        active = false; checkingCampaign = false; controls(); showCampaignRecovery(); return;
+      }
+      if (campaign.phase !== 'ready') throw Error('The campaign is not ready for another donor yet. Check campaign status.');
+    } catch(error) {active = false; checkingCampaign = false; controls(); $('state').textContent = error.message; return}
+    active = false; checkingCampaign = false;
+  }
   try { localStorage.setItem("crowd-name", name); } catch (e) {}
+  active = true; terminal = false; stopping = false; training = false; controls();
+  window.workerStopped = false;
+  $("training-detail").textContent = ''; $("training-phase").textContent = ''; $("training-time").textContent = '';
+  $("training-estimate").textContent = '';
   worker = worker || new Worker("/static/llm_worker.js");   // (one: its program and GPU device stay)
   worker.onmessage = e => {
     const m = e.data;
     window.events.push(m);           // (for a driver: scripts/crowd_gpu/headless_worker.js)
-    if (m.type === "status") { $("state").textContent = m.text; log(m.text); }
-    if (m.type === "device") { $("dev").textContent = m.text; log(m.text); }
+    if (m.type === "status") { $("state").textContent = m.text; $("training-phase").textContent = ''; log(m.text); }
+    if (m.type === "device") { $("dev").textContent = m.text; $("state").textContent = m.text; log(m.text); }
     if (m.type === "job") { $("state").textContent = m.text; $("bar").value = 0; log(m.text);
-                            const s = /training (\d+) steps/.exec(m.text); if (s) steps = Number(s[1]); }
+      const s = /training (\d+) steps/.exec(m.text); steps = m.steps || (s ? Number(s[1]) : steps);
+      completed = 0; jobStarted = stepStarted = Date.now(); training = true;
+      lastLoss = null; remainingMs = null; estimateAt = 0;
+      $("training-detail").textContent = `0 of ${steps} steps complete · Preparing step 1`;
+      $("training-estimate").textContent = 'Preparing the trainer. A time estimate will appear after two completed steps.';
+      $("loss").textContent = '–';
+      refreshStorage();
+    }
+    if (m.type === "phase") $("training-phase").textContent = m.text;
+    if (m.type === "training-active") {
+      if (!m.validating) {
+        $("state").textContent = `Training — step ${m.step} of ${steps}`;
+        if (!completed) {
+          $("training-detail").textContent = `0 of ${steps} steps complete · Step 1 is running`;
+          $("training-estimate").textContent = 'Measuring training speed; time estimate available after two completed steps.';
+        }
+      } else $("state").textContent = 'Training steps complete — validating';
+    }
+    if (m.type === "step-progress") {
+      remainingMs = Number.isFinite(m.remainingMs) ? m.remainingMs : null; estimateAt = Date.now();
+      showSteps(m.step);
+      log(`Training step ${m.step} of ${steps} complete`);
+    }
     if (m.type === "progress") {
-      if (m.kind === "step") { $("bar").value = m.step / steps; $("loss").textContent = `${m.step} / ${m.loss.toFixed(3)}`; }
-      if (m.kind === "val") log(m.text);
+      if (m.kind === "step") {
+        lastLoss = {step:m.step, loss:m.loss}; showSteps(m.step);
+        $("loss").textContent = `${m.step} / ${m.loss.toFixed(3)}`;
+        $("training-phase").textContent = m.step < steps ? `Starting step ${m.step + 1}` : 'Finishing validation and saving checkpoint…';
+        const tps = /\| (\d+) tok\/s/.exec(m.text); if (tps) $("tps").textContent = tps[1];
+        log(m.text);
+      }
+      if (m.kind === "val") { $("training-phase").textContent = `Validation loss ${m.loss.toFixed(3)}`; log(m.text); }
     }
     if (m.type === "result") {
+      training = false;
+      $("training-estimate").textContent = 'Training and upload finished.';
       jobs++;
       if (/^accepted \(verified(?:; (?:promoted|rolled back))?\)$/.test(m.reply.trim())) verified++;
       $("jobs").textContent = jobs;
@@ -119,37 +324,66 @@ $("start").onclick = () => {
       log(`job ${m.id} (round ${m.round}) in ${(m.ms / 1000).toFixed(1)} s, upload ${(m.upload / 1e6).toFixed(1)} MB: ${m.reply}`,
           m.reply.startsWith("accepted") ? "good" : "bad");
     }
-    if (m.type === "error") { $("state").textContent = "error: " + m.text; log(m.text, "bad"); stop(); }
+    if (m.type === "error") {
+      terminal = true; training = false; $("state").textContent = "error: " + m.text; log(m.text, "bad"); stop();
+      if (m.text.includes("external pin")) currentCampaign().then(showCampaignRecovery).catch(()=>{});
+    }
     if (m.type === "done") {
-      const t = m.text ? `the coordinator has no job for this worker: ${m.text}` : "training is finished";
-      $("state").textContent = t; log(t, m.text ? "bad" : "good"); stop();
+      const submitted = trainingQuery.get("campaign") === "1" &&
+        window.events.some(e => e.type === "result" && e.reply.trim() === "staged (unverified)");
+      const t = submitted ? "Your update was submitted. Return to the campaign for verification status and the next round." :
+        m.text ? `the coordinator has no job for this worker: ${m.text}` : "training is finished";
+      terminal = true; training = false; $("state").textContent = t; log(t, m.text && !submitted ? "bad" : "good"); stop();
+    }
+    if (m.type === "idle") {
+      active = false; training = false; controls(); refreshStorage();
+      if (!terminal) $("state").textContent = 'Stopped. Saved training files have been released.';
     }
   };
   worker.onerror = e => {
     const t = `the worker failed: ${e.message || e}`;
     window.events.push({type: "error", text: t});
-    $("state").textContent = t; log(t, "bad"); stop();
+    $("state").textContent = t; log(t, "bad");
+    worker.terminate(); worker = null; active = false; training = false; controls(); refreshStorage();
   };
   // (?token=...: what the coordinator's --name-check hook reads on a new name's first job, e.g. an invite token)
   worker.postMessage({type: "start", name, threads: $("threads").value, device: $("device").value,
                       optedIn: $("agent-consent").checked,
-                      requireProtectedAgent: location.pathname === "/train-agent",
-                      expectedPackageId: new URLSearchParams(location.search).get("package_id") || "",
-                      token: new URLSearchParams(location.search).get("token") || ""});
+                      requireProtectedAgent: protectedPage,
+                      requireWebGPU: trainingQuery.get("campaign") === "1",
+                      storage: trainingQuery.get("storage") === "1",
+                      expectedPackageId: trainingQuery.get("package_id") || "",
+                      token: trainingQuery.get("token") || ""});
   $("start").disabled = true;
   $("stop").disabled = false;
 };
 function stop() {
   if (worker) worker.postMessage({type: "stop"});
   window.workerStopped = true;
-  $("start").disabled = false;
-  $("stop").disabled = true;
+  stopping = true; controls();
+  if (!terminal) $("state").textContent = 'Stopping after the current operation; releasing saved files…';
 }
 $("stop").onclick = stop;
 window.events = [];
 // ?name=NAME&auto=1 starts at once (&device=cpu: the CPU; &token=T: the coordinator's new-name check)
-const qp = new URLSearchParams(location.search);
-$("agent-consent-label").hidden = location.pathname !== "/train-agent";
+const qp = trainingQuery;
+if (qp.get("campaign") === "1") {
+  document.querySelector("h1").textContent = "Train M5c in your browser";
+  document.querySelector("main > p.sub").textContent = "Donate a GPU training round using skills, actor coordination and language examples. Each round downloads about 470 MB and uploads roughly 150–250 MB. The host replays your update and checks held-out skills, actors and language before keeping it. Keep this tab open until submission finishes, then return to the campaign for verification status. Chrome with supported WebGPU hardware is required; the full model has been tested on a Mac with 24 GB of unified memory.";
+  if (qp.get("storage") === "1") document.querySelector("main > p.sub").textContent =
+    "Donate a GPU training round using skills, actor coordination and language examples. WebGPU and about 3 GB of free browser storage are required. Each round downloads about 470 MB and uploads roughly 150–250 MB. Keep this tab open until submission finishes, then return for verification status. The host replays your update and checks held-out skills, actors and language before keeping it.";
+  const link = document.createElement("a");
+  link.href = "/"; link.textContent = "← Campaign status and next round";
+  link.onclick = event => {event.preventDefault();showView('/')};
+  link.style.display = "block"; link.style.marginBottom = "20px";
+  document.querySelector("main").prepend(link);
+  const devices = document.createElement('a'); devices.href = '/llm'; devices.id = 'devices-link';
+  devices.textContent = 'Devices and shared-round progress'; devices.style.display = 'block'; devices.style.marginBottom = '16px';
+  devices.onclick = event => {event.preventDefault();showView('/llm')};
+  link.after(devices);
+}
+$("agent-consent-label").hidden = !protectedPage;
+addEventListener('beforeunload',event=>{if(active){event.preventDefault();event.returnValue=''}});
 if (qp.get("device")) $("device").value = qp.get("device");
 if (qp.get("threads")) $("threads").value = qp.get("threads");
 if (qp.get("name")) $("name").value = qp.get("name");

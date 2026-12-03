@@ -11,7 +11,7 @@ mkdir -p "$OUT"
 FLAGS="-O3 -std=c11 -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=335544320 -sMAXIMUM_MEMORY=2147483648 \
  -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=web,worker,node -sEXPORTED_RUNTIME_METHODS=HEAPU8 \
  -sEXPORTED_FUNCTIONS=_h_alloc,_h_dealloc,_h_init,_h_state,_h_out,_h_evaluated,_h_gates,_h_invalidate,_h_tick,_h_free,\
-_h_counters,_h_nev,_h_nch,_h_nnz,_h_wires,_h_recount"
+_h_counters,_h_nev,_h_nch,_h_nnz,_h_keep,_h_keep_on,_h_nkeep,_h_nkeepo,_h_nchkeep,_h_live,_h_wires,_h_recount"
 if command -v emcc >/dev/null 2>&1; then
     (cd "$HERE" && emcc $FLAGS host_live.c -o "$OUT/reglu_live.js")
 else

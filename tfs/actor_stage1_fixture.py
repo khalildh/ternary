@@ -15,9 +15,10 @@ from .calc import Spec as Calculator
 sys.path.insert(0,str(ROOT/'scripts'))
 from stage1_fs_conformance import Reference as Filesystem
 
-def fixture(directory,cfg,actor_lo,prompt,programs,calc_layout,fs_profile,*,max_calls=4):
+def fixture(directory,cfg,actor_lo,prompt,programs,calc_layout,fs_profile,*,max_calls=4,graphs=None):
     p=Path(directory);ns=cfg.size+7*cfg.actors;na=3+4*cfg.actors
-    graphs={name:WireGraph(p/(name+'_src')) for name in ('system','reply','bootstrap','gate','auth','lifecycle','mask')}
+    if graphs is None:
+        graphs={name:WireGraph(p/(name+'_src')) for name in ('system','reply','bootstrap','gate','auth','lifecycle','mask')}
     state=np.zeros(ns,np.int64);auth=np.zeros(na,np.int64);seen=np.zeros(cfg.actors,np.int64)
     arena=np.zeros(cfg.actors*cfg.context,np.int64);table=np.load(p/'table.npy')
     positions=[0]*cfg.actors;valid=[0]*cfg.actors;records=[];tape=[];expected=[];annotations=[]

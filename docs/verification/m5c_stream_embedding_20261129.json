@@ -1,0 +1,89 @@
+{
+  "date": "2026-11-29",
+  "configuration": {
+    "model": "full M5c",
+    "browser": "Mac Chrome WebGPU",
+    "sequence": 313,
+    "steps": 1,
+    "gcHeapMiB": 1792,
+    "threads": 1,
+    "originalNativeReferenceUnchanged": true,
+    "streamEmbedding": true,
+    "compactGradient": true
+  },
+  "baselinePR465": {
+    "ok": true,
+    "secs": 16.749170000076294,
+    "trainingMatmuls": 298,
+    "parity": {
+      "same": 435,
+      "total": 435,
+      "different": [],
+      "method": "size-and-chunk-sha256"
+    },
+    "wasmMemoryBytes": 2559115264,
+    "rendererPeakBytes": 3150189680
+  },
+  "candidate": {
+    "ok": true,
+    "secs": 29.69162999987602,
+    "trainingMatmuls": 1780,
+    "parity": {
+      "same": 435,
+      "total": 435,
+      "different": [],
+      "method": "size-and-chunk-sha256"
+    },
+    "wasmMemoryBytes": 2020933632,
+    "rendererPeakBytes": 2339934864,
+    "milestoneBytes": {
+      "Completed 1696 GPU matrix multiplications.": 2098385384,
+      "Completed 75 GPU matrix multiplications.": 1641927000,
+      "Completed 64 GPU matrix multiplications.": 1609126232,
+      "step 1 | train 3.250449209502249 | 20s | 15 tok/s | gmul 5100 | sat 21 0 0": 2323763856,
+      "Trainer returned. Comparing saved checkpoint files.": 2333086352
+    }
+  },
+  "focusedTestsPassed": 19,
+  "coverage": [
+    "multi-step portable/compact training with clipping and row-scale updates",
+    "partial backward blocks",
+    "32-row optimizer blocks with global/per-row random streams, SRM/Lion and lagged/non-lagged normalization",
+    "streamed checkpoint stop/resume, nonzero preserved SRM momentum",
+    "chunk-boundary byte equality and non-ternary-master rejection, interpreter/native with GC stress",
+    "int128 arithmetic and assign to strided/overlapping/broadcast views"
+  ],
+  "removedResidentTensors": {
+    "E.masterBytes": 275457024,
+    "E.unchangedMomentumBytes": 275457024
+  },
+  "phonePR465Result": {
+    "completedMatmuls": 80,
+    "finalResult": false,
+    "cause": "unconfirmed"
+  },
+  "localAllocationFailuresBeforeFinalFix": [
+    {
+      "build": "bounded2048",
+      "completedMatmuls": 143,
+      "failure": "allocation failed during attention backward"
+    },
+    {
+      "build": "stream1792",
+      "completedMatmuls": 1705,
+      "failure": "allocation failed during full-size optimizer hash allocation"
+    }
+  ],
+  "measurement": "250 ms macOS proc_pid_rusage ri_phys_footprint samples of largest test-owned renderer. Excludes separate browser/GPU processes. Single runs. GPU product counts differ after tiling; arbitrary product numbers are not equivalent work across versions.",
+  "limitations": [
+    "Physical iPhone completion pending for this candidate.",
+    "No new native Safari qualification.",
+    "Slower than PR465 in this single desktop run.",
+    "Streamed embedding requires canonical int16 resumed trit checkpoint and portable train mode.",
+    "Compiled actor/skill circuits are not executed in the numerical training forward pass."
+  ],
+  "hashes": {
+    "hybrid_int_train.js": "deef1d5cc2b0f6cce74ede5a532e5416cb55f8de85cc8a5ca6466212e6e295e6",
+    "hybrid_int_train.wasm": "61f0c81bc3a4b2a4208cbe2134c95ccd1b52da7535623031a142b4f11873b444"
+  }
+}
