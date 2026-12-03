@@ -6,6 +6,10 @@ hypervectors (p active positions, each ±1) work in place of binary SDRs, and wh
 memory can generalize. Python only, no tern code yet. Every run is capped (`perl -e 'alarm N'`)
 and fits in a few hundred MB.
 
+For the separate transformer experiment, see the
+[integer looped triadic FFN comparison](../docs/looped_triadic_ffn.md): shared
+1/2/4-iteration FFNs versus wider single-pass controls, trained and measured on CPU.
+
 ```sh
 uv run --no-project --with numpy python triadic/sim.py 300 10 60000 10000,27000,45000,60000
 uv run --no-project --with numpy python triadic/structured.py 0,2,4,6,8 10 50     # countries, relations

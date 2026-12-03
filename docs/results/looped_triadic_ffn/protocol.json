@@ -1,0 +1,25 @@
+{
+  "text_steps": 2000,
+  "boolean_steps": 4000,
+  "seeds": [
+    0,
+    1,
+    2
+  ],
+  "variants": [
+    "current",
+    "loop2",
+    "loop4",
+    "wide2",
+    "wide4"
+  ],
+  "dim": 32,
+  "layers": 1,
+  "branch_width": 16,
+  "batch": 4,
+  "text_length": 32,
+  "baseline_alias": "loop1 == current",
+  "data": "/Volumes/PRO-G40/Code/ternary/data",
+  "arithmetic": "integer",
+  "device": "cpu"
+}
