@@ -108,4 +108,5 @@ def test_this_repository(repo):
     tier, tests, _ = affected.select(["docs/LANGUAGE.md"], repo)
     assert tier == "targeted" and "tests/test_docs.py" in tests  # (its examples are tests)
     tier, tests, _ = affected.select(["examples/forward.tern"], repo)
-    assert tier == "targeted" and "tests/test_tc.py" in tests and len(tests) < 150
+    # (not every test: "forward" is also a word in many sources, so the bound is a share; 150 files was 2026-10's)
+    assert tier == "targeted" and "tests/test_tc.py" in tests and len(tests) < 0.8 * len(affected.all_tests())
