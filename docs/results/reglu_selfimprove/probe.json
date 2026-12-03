@@ -1,0 +1,12 @@
+{
+ "what": "plain fine-tuning outside any circuit: examples/reglu_selfimprove_train.tern from the agent's step_06000 (whole optimizer state), mix per step 2 agent leaf pairs + 4 repair TRAIN pairs + 2 agent corpus pairs (B 16, T 40); scored by the reference decoder (tfs/actor_mid.py Clock, greedy, exact answer + halt) on DEV (48 nested tasks of the 12 DEV pairs) and the agent's 424 in-range held-out tasks. Never SEALED.",
+ "unchanged_agent": {"dev_inline": 0, "dev_token": 0, "inrange_inline": 424, "inrange_token": 424},
+ "lr_0.003_400_steps_seed0_dev_inline_every_50": [7, 7, 31, 37, 41, 46, 47, 47],
+ "lr_0.001_400_steps_seed0_dev_inline_every_50": [17, 41, 40, 48, 48, 48, 48, 48],
+ "lr_0.001_400_steps_seed0_step200": {"dev_inline": 48, "dev_token": 48, "inrange_inline": 416, "inrange_token": 416},
+ "lr_0.001_400_steps_seed0_step400": {"dev_inline": 48, "dev_token": 48, "inrange_inline": 420, "inrange_token": 420},
+ "lr_0.001_schedule_100_steps_seeds_0_1_2_dev_inline": [37, 42, 44],
+ "lr_0.001_schedule_200_steps_seeds_0_1_2_dev_inline": [41, 48, 48],
+ "native_step_seconds": 0.18,
+ "reference_check": "tfs/reglu_selfimprove_ref.py: the Python spec loaded from step_06000 equals the native trainer's checkpoints after steps 1, 2, 3 in every file (masters, row scales, momenta, r2, c, t), latent shifts and IGNORE targets included; 0.1-0.2 s per spec step"
+}
