@@ -16,12 +16,16 @@ import modal
 
 from scripts.webgpu_train.modal_campaign import image
 
-# A dashboard-only release can reuse the already qualified campaign image.
-# Never overlay Python, binaries, trainer JS/Wasm, model files or gate inputs.
+# Presentation-only releases reuse the qualified campaign image and identity.
+# Only HTML is overlaid. The trainer scripts, Wasm, Python service, model and
+# evaluator remain those of the qualified image. The web entrypoint below
+# serves the new landing page without changing the campaign handler.
 if modal.is_local() and os.environ.get('TERN_MODAL_CAMPAIGN_IMAGE'):
-    image = modal.Image.from_id(os.environ['TERN_MODAL_CAMPAIGN_IMAGE']).add_local_file(
-        Path(os.environ['TERN_MODAL_SOURCE']) / 'crowd/static/llm.html',
-        '/opt/ternary/crowd/static/llm.html', copy=True)
+    image = modal.Image.from_id(os.environ['TERN_MODAL_CAMPAIGN_IMAGE'])
+    for filename in ('public.html', 'llm.html', 'train_llm.html'):
+        image = image.add_local_file(
+            Path(os.environ['TERN_MODAL_SOURCE']) / 'crowd/static' / filename,
+            '/opt/ternary/crowd/static/' + filename, copy=True)
 
 app = modal.App('tern-m5c-public-pilot')
 state = modal.Dict.from_name('tern-m5c-public-pilot-dec01', create_if_missing=True)
@@ -94,5 +98,12 @@ def web():
     work = Path(tempfile.mkdtemp(prefix='tern-public-')) / 'receiver'
     service = Service('/campaign',work,state,NAMESPACE,
                       lambda namespace,pin: verify.spawn(namespace,pin).object_id)
-    server = ThreadingHTTPServer(('0.0.0.0',8000),handler(service))
+    from urllib.parse import urlsplit
+    class PublicHandler(handler(service)):
+        def do_GET(self):
+            if urlsplit(self.path).path == '/':
+                return self.send(200, Path('/opt/ternary/crowd/static/public.html').read_text(),
+                                 'text/html; charset=utf-8')
+            return super().do_GET()
+    server = ThreadingHTTPServer(('0.0.0.0',8000),PublicHandler)
     threading.Thread(target=server.serve_forever,daemon=True).start()

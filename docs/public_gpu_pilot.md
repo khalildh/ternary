@@ -191,10 +191,13 @@ pilot limits across the UI/receiver update. The public dashboard displays
 round 1 separately from completed round 0. Model content pin:
 `f18c409b6b5826bdf5bc6125f1b3db963265e9bbce702d1c3f9b28e5ff009dd4`.
 
-For dashboard-only HTML changes, `TERN_MODAL_CAMPAIGN_IMAGE` can reference the
-already pinned campaign image. This overlays only `crowd/static/llm.html`; it
-does not rebuild or replace binaries, Python, trainer JS/Wasm, model files or
-gate inputs, and does not change the campaign identity.
+For presentation-only HTML changes, `TERN_MODAL_CAMPAIGN_IMAGE` can reference
+the already pinned campaign image. The allowlist overlays `public.html`,
+`llm.html`, and `train_llm.html` in `crowd/static`. The deployment entrypoint
+serves the landing HTML at `/`; all other routes keep the qualified handler.
+This does not rebuild or replace binaries, Python service code, external
+trainer JS/Wasm, model files or gate inputs, and does not change campaign identity.
+Preserve the existing inline training logic when editing presentation HTML.
 
 ## Final deployment round and restart
 
@@ -246,3 +249,28 @@ Twenty focused tests pass, including job admission past the former cutoffs
 and recovery of reused artifact chunks after an eight-day simulated idle
 period. In-process chunk deduplication now refreshes hourly so a long-lived
 receiver does not permanently assume old store entries still exist.
+
+### Public site design
+
+The landing page, network dashboard and contribution workspace share a light
+visual identity with a copper accent, a static SVG triadic illustration,
+responsive typography and accessible focus states. No external font, animation
+framework or extra GPU rendering is loaded. Landing counters come from the
+campaign API; unavailable status clears the counters instead of inventing data.
+The page distinguishes verification from checkpoint approval and states device
+requirements before contribution.
+
+The training header uses the existing persistent information-view shell, so
+network navigation does not recreate a training worker. Existing inline trainer
+and dashboard scripts were verified unchanged; navigation is a separate script.
+Browser checks covered desktop and 390px layouts, live status, contribution
+links and local fixture progress surviving a round trip to the dashboard with
+exactly one worker. The fixture used no real training or public job assignment.
+Twenty-four backend tests and download integrity/progress checks passed. This
+is presentation validation, not a new physical-iPhone training qualification.
+
+The redesign is deployed on the same public URL. Its presentation image is
+`im-z0Imf3Vz31LW4sMah03og8`, based on the qualified ongoing campaign image
+`im-FEztVWSj0BE4ruSboJzROz`. Post-deployment checks confirmed the same package
+identity, round 2, two verified rounds, zero promotions, and byte-equivalent
+JSON for both completed-round records. The $0 spend policy was not changed.

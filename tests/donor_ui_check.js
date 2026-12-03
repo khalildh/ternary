@@ -139,7 +139,7 @@ const root = path.resolve(__dirname, '..');
     await page.evaluate(()=>testWorker.onmessage({data:{type:'phase',text:'Forward pass — layer 2 of 12'}}));
     assert.match(await page.locator('#training-phase').innerText(),/Forward pass.*2 of 12/);
     await page.waitForFunction(()=>document.getElementById('training-time').textContent.includes('Current step'));
-    await page.locator('#devices-link').click();
+    await page.locator('.site-header a[href="/llm"]').click();
     await page.waitForURL('**/llm');
     await page.evaluate(()=>testWorker.onmessage({data:{type:'step-progress',step:11,total:18,remainingMs:100000}}));
     await page.waitForFunction(()=>document.getElementById('background-training').textContent.includes('11 of 18'));

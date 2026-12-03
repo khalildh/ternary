@@ -1,0 +1,199 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Tern — Intelligence, built together.</title><meta name="description" content="Contribute your browser's GPU to an experimental language model. Every update is independently verified before it can become part of the model."><meta name="theme-color" content="#f7f8fa"><style>
+:root{color-scheme:light;--bg:#f7f8fa;--panel:#fff;--ink:#141820;--muted:#5d6675;--line:#dfe3e9;--accent:#b84520;--bad:#b32939;--good:#24745a;--orange:#e65c32}
+
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
+a{color:var(--accent);text-underline-offset:4px}
+button,input,select{font:inherit}
+button,a,input,select,summary{ -webkit-tap-highlight-color:transparent}
+a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #bb4b2b;outline-offset:5px}
+[hidden]{display:none!important}
+h1,h2,h3,p{margin-top:0}
+h1,h2,h3{font-weight:550;line-height:1.12;letter-spacing:-.045em}
+h1{font-size:clamp(36px,5vw,64px);margin-bottom:20px}
+h2{font-size:30px}
+h3{font-size:21px}
+p{margin-bottom:20px}
+.site-header{height:88px;max-width:1328px;padding:0 44px;margin:auto;display:flex;align-items:center;justify-content:space-between;gap:24px;border-bottom:1px solid var(--line)}
+.brand{display:inline-flex;align-items:center;gap:11px;color:var(--ink);text-decoration:none;font-size:27px;letter-spacing:-1.3px;font-weight:650}
+.brand-mark{display:flex;align-items:center;gap:3px;height:26px;transform:skew(-16deg)}
+.brand-mark i{width:5px;height:22px;background:var(--orange)}
+.brand-mark i:nth-child(2){height:30px}
+.site-nav{display:flex;align-items:center;gap:30px;font-size:14px}
+.site-nav a{text-decoration:none;color:var(--muted)}
+.site-nav a:hover,.site-nav a[aria-current=page]{color:var(--ink)}
+.site-nav .nav-cta{padding:9px 16px;border:1px solid #c9cfd8;border-radius:6px;color:var(--ink);background:#fff}
+.eyebrow{font:500 13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);display:block;margin-bottom:24px}
+.eyebrow::before{content:"";display:inline-block;width:7px;height:7px;background:var(--orange);margin-right:10px}
+.button,button{display:inline-flex;align-items:center;justify-content:center;gap:8px;background:var(--ink);border:1px solid var(--ink);border-radius:6px;color:white;padding:13px 22px;text-decoration:none;font-size:15px;font-weight:550;cursor:pointer;line-height:1.4;transition:background .15s,transform .15s}
+.button:hover,button:not(:disabled):hover{background:#303744;transform:translateY(-1px)}
+.button.secondary{background:transparent;color:var(--ink);border-color:#c9cfd8}
+.button.secondary:hover{background:#edf0f4}
+button:disabled{opacity:.45;cursor:not-allowed}
+.sub{color:var(--muted);line-height:1.65}
+main{max-width:1240px;margin:auto;padding:60px 44px 90px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:26px;margin-bottom:22px;overflow-x:auto}
+.card h2{font-size:20px;letter-spacing:-.025em;margin:0 0 22px}
+.card h3{margin-bottom:14px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:0;border:1px solid var(--line);background:#fff;border-radius:10px;margin:28px 0;overflow:hidden}
+.tiles .card{border:0;border-radius:0;border-right:1px solid var(--line);margin:0;padding:24px 22px;overflow-wrap:anywhere}
+.tiles .card:last-child{border-right:0}
+.tile .k,.k{font-size:14px;color:var(--muted)}
+.tile .v{font-size:25px;letter-spacing:-.045em;font-variant-numeric:tabular-nums;margin-top:8px;line-height:1.3}
+table{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:15px 12px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{font-weight:500;color:var(--muted);font-size:13px;background:#fafbfc}
+td{vertical-align:top}
+tbody tr:last-child td{border-bottom:0}
+summary{cursor:pointer;font-size:14px;font-weight:550;padding:16px 0}
+details[open] summary{margin-bottom:12px}
+#phase{background:#fff;border:1px solid var(--line);border-left:3px solid var(--orange);padding:18px 22px;font-weight:550;border-radius:5px;margin:24px 0 14px}
+#phase-explanation{max-width:900px}
+#intro{max-width:870px;margin-bottom:46px}
+#intro a{display:inline-block;margin-left:8px}
+#current-heading,#past-rounds>h2{font-size:26px}
+#past-rounds{margin-top:64px}
+#last-decision{border-left:3px solid #8b95a5;padding:8px 18px;margin:28px 0}
+#events h3{font-size:16px;letter-spacing:0}
+#events ol{padding-left:22px;color:var(--muted)}
+#events li{padding:4px 0}
+#event-details{white-space:pre-wrap;overflow-wrap:anywhere;max-height:300px;overflow:auto;font-size:13px}
+footer{border-top:1px solid var(--line);max-width:1240px;margin:auto;padding:30px 44px;display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap;color:var(--muted);font-size:13px}
+footer a{color:inherit}
+.row{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+input,select{padding:12px;border:1px solid #c9cfd8;border-radius:6px;background:white;color:var(--ink);min-width:0}
+input{flex:1 1 200px}
+input[type=checkbox]{width:18px;height:18px;accent-color:var(--orange);flex:none;vertical-align:middle;margin-right:8px}
+select{appearance:none;padding-right:30px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='m1 1 5 5 5-5' fill='none' stroke='%235d6675' stroke-width='1.5'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 10px center}
+#agent-consent-label{display:block;margin:24px 0;font-size:14px;color:var(--muted)}
+progress{display:block;width:100%;height:7px;border:0;border-radius:8px;overflow:hidden;accent-color:var(--orange);margin:20px 0;background:#edf0f4}
+progress::-webkit-progress-bar{background:#edf0f4}
+progress::-webkit-progress-value{background:var(--orange)}
+progress::-moz-progress-bar{background:var(--orange)}
+#training-detail{font-size:22px;font-weight:550;letter-spacing:-.03em;margin-top:24px}
+#training-time{font-size:14px;color:var(--muted)}
+#state,#dev{overflow-wrap:anywhere}
+#stop,#clear-files{background:white;color:var(--ink);border-color:#c9cfd8}
+#log{max-height:320px;overflow:auto;font:13px/1.7 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);overflow-wrap:anywhere}
+.good{color:var(--good)}
+.bad{color:var(--bad)}
+#info-view{max-width:1440px;padding-top:24px}
+#info-frame{background:var(--bg)}
+#background-training{padding-top:20px}
+.training-page main>a{display:none!important}
+.training-page main>p.sub{max-width:900px}
+.embedded .site-header,.embedded footer{display:none}
+.embedded main{padding-top:32px}
+.training-page .tiles{grid-template-columns:repeat(3,1fr)}
+.training-page .tiles .card:nth-child(-n+3){border-bottom:1px solid var(--line)}
+
+@media(max-width:760px){.site-header{height:74px;padding:0 22px;gap:15px}
+.site-nav{gap:18px}
+.site-nav .source-link{display:none}
+.site-nav .nav-cta{padding:8px 12px}
+main{padding:36px 20px 60px}
+.card{padding:20px}
+.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
+.tiles .card{padding:20px 16px;border-bottom:1px solid var(--line)}
+.tile .v{font-size:23px}
+.training-page .tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
+.row>input{flex-basis:100%}
+.row button{flex:1}
+footer{padding:24px 22px}
+#training-detail{font-size:20px}
+#intro{margin-bottom:30px}
+.brand{font-size:24px}
+}
+
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}
+*{transition:none!important}
+}
+
+
+.landing main{max-width:1328px;padding-top:0}
+.hero{display:grid;grid-template-columns:1.12fr 1fr;gap:10px;align-items:center;min-height:610px;padding:72px 0 64px}
+.hero h1{font-size:clamp(48px,5.7vw,82px);line-height:1.03;letter-spacing:-.065em;margin:0 0 26px}
+.hero h1 em{font-style:normal;color:var(--muted)}
+.hero p{max-width:465px;font-size:18px;color:var(--muted);line-height:1.7}
+.actions{display:flex;flex-wrap:wrap;gap:12px;margin:30px 0 20px}
+.hero .fine{font-size:13px;color:var(--muted)}
+.architecture{position:relative;padding:16px 0;background:radial-gradient(ellipse at center,#e9edf3 0,transparent 66%)}
+.architecture svg{display:block;width:100%;height:auto}
+.art-label{display:flex;justify-content:space-between;font:12px/1.5 ui-monospace,monospace;letter-spacing:.06em;color:var(--muted);padding:0 32px}
+.network-strip{display:grid;grid-template-columns:1.35fr repeat(3,1fr);border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:28px 0;gap:24px}
+.strip-intro{font-size:14px;display:flex;align-items:center;gap:10px}
+.live-dot{width:7px;height:7px;background:#28795d;border-radius:50%;flex:none}
+.network-stat{border-left:1px solid var(--line);padding-left:30px}
+.network-stat strong{display:block;font-size:30px;font-weight:500;letter-spacing:-.04em}
+.network-stat span{font-size:13px;color:var(--muted)}
+.section{padding:90px 0;border-bottom:1px solid var(--line)}
+.section-top{display:grid;grid-template-columns:1fr 1fr;gap:50px;margin-bottom:42px}
+.section-top h2{font-size:42px;max-width:440px}
+.section-top p{color:var(--muted);max-width:470px}
+.process{display:grid;grid-template-columns:repeat(3,1fr);gap:34px}
+.process article{border-top:1px solid #c9cfd8;padding-top:25px}
+.process h3{font-size:23px;margin:20px 0 14px}
+.process p{font-size:15px;color:var(--muted)}
+.process-icon{display:inline-flex;width:40px;height:40px;align-items:center;justify-content:center;color:var(--accent);background:#f6e7e0;border-radius:8px}
+.process-icon svg{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.5}
+.research{display:grid;grid-template-columns:.9fr 1.1fr;gap:90px}
+.research h2{font-size:44px}
+.research p{color:var(--muted)}
+.research-list article{padding:0 0 22px;border-bottom:1px solid var(--line);margin-bottom:24px}
+.research-list h3{font-size:21px}
+.research-list p{font-size:15px;margin-bottom:0}
+.participate{background:#141b25;color:#fff;border-radius:14px;padding:52px;display:grid;grid-template-columns:1fr 1fr;gap:70px;margin:80px 0 35px}
+.participate h2{font-size:43px}
+.participate p{color:#b7c1cf;font-size:16px}
+.participate .button{background:#f8fafc;color:#141820;border-color:#fff}
+.requirements{margin:0;padding:0;list-style:none}
+.requirements li{border-bottom:1px solid #35404f;padding:14px 0;font-size:14px;color:#c7d0dc}
+.requirements li:first-child{padding-top:0}
+.requirements strong{color:#fff;display:block;font-weight:500;font-size:16px}
+.disclosure{font-size:13px;color:var(--muted);max-width:960px;margin:0 auto 18px}
+.strip-intro a{color:var(--ink);text-decoration:none}
+.section .eyebrow{margin-bottom:18px}
+@media(max-width:900px){.hero{grid-template-columns:1fr 1fr;min-height:540px}
+.hero h1{font-size:58px}
+.research{gap:40px}
+.participate{gap:35px;padding:36px}
+}
+@media(max-width:640px){.hero{grid-template-columns:1fr;padding:50px 0 30px;gap:12px}
+.hero h1{font-size:54px}
+.hero p{font-size:17px}
+.architecture{max-width:420px;justify-self:center;width:100%;margin-top:5px}
+.architecture svg{max-height:300px}
+.network-strip{grid-template-columns:repeat(3,1fr);gap:20px 8px}
+.strip-intro{grid-column:1/-1}
+.network-stat{padding-left:12px}
+.network-stat strong{font-size:27px}
+.network-stat span{font-size:12px}
+.section{padding:56px 0}
+.section-top,.research,.participate{grid-template-columns:1fr;gap:20px}
+.section-top{margin-bottom:25px}
+.section-top h2,.research h2,.participate h2{font-size:36px}
+.process{grid-template-columns:1fr;gap:24px}
+.process article{padding-top:20px}
+.process h3{margin:14px 0 10px}
+.participate{padding:28px;margin-top:50px}
+.hero .actions .button{flex:1;padding:14px}
+.art-label{font-size:11px;padding:0 12px}
+.eyebrow{font-size:12px}
+}
+
+</style></head><body class="landing"><header class="site-header"><a class="brand" href="/" aria-label="Tern home"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>tern<span style="color:var(--orange)">.</span></a><nav class="site-nav" aria-label="Main navigation"><a href="/llm">Network</a><a class="source-link" href="https://github.com/khalildh/ternary" target="_blank" rel="noopener">Source code</a><a class="nav-cta" href="/train-agent?campaign=1&amp;storage=1">Contribute</a></nav></header><main>
+<section class="hero"><div><span class="eyebrow">An open experiment in collective intelligence</span><h1>Intelligence,<br>built <em>together.</em></h1><p>A language model shaped by shared computation. Put your browser’s GPU to work. Help explore a different way to build AI.</p><div class="actions"><a class="button contribute" href="/train-agent?campaign=1&amp;storage=1">Contribute compute</a><a class="button secondary" href="/llm">Explore the network</a></div><p class="fine">Your device. Your choice. Stop at any time.</p></div><div class="architecture"><svg viewBox="0 0 580 460" role="img" aria-label="Three connected planes representing triadic computation"><g fill="none" stroke="#bbc4d0" stroke-width=".8"><path d="M 70.0 128.0 L 285.0 63.0"/><path d="M 70.0 128.0 L 290.0 198.0"/><path d="M 85.7 133.0 L 300.7 68.0"/><path d="M 85.4 123.4 L 305.4 193.4"/><path d="M 101.4 138.0 L 316.4 73.0"/><path d="M 100.7 118.7 L 320.7 188.7"/><path d="M 117.1 143.0 L 332.1 78.0"/><path d="M 116.1 114.1 L 336.1 184.1"/><path d="M 132.9 148.0 L 347.9 83.0"/><path d="M 131.4 109.4 L 351.4 179.4"/><path d="M 148.6 153.0 L 363.6 88.0"/><path d="M 146.8 104.8 L 366.8 174.8"/><path d="M 164.3 158.0 L 379.3 93.0"/><path d="M 162.1 100.1 L 382.1 170.1"/><path d="M 180.0 163.0 L 395.0 98.0"/><path d="M 177.5 95.5 L 397.5 165.5"/><path d="M 195.7 168.0 L 410.7 103.0"/><path d="M 192.9 90.9 L 412.9 160.9"/><path d="M 211.4 173.0 L 426.4 108.0"/><path d="M 208.2 86.2 L 428.2 156.2"/><path d="M 227.1 178.0 L 442.1 113.0"/><path d="M 223.6 81.6 L 443.6 151.6"/><path d="M 242.9 183.0 L 457.9 118.0"/><path d="M 238.9 76.9 L 458.9 146.9"/><path d="M 258.6 188.0 L 473.6 123.0"/><path d="M 254.3 72.3 L 474.3 142.3"/><path d="M 274.3 193.0 L 489.3 128.0"/><path d="M 269.6 67.6 L 489.6 137.6"/><path d="M 290.0 198.0 L 505.0 133.0"/><path d="M 285.0 63.0 L 505.0 133.0"/><path d="M 70.0 220.0 L 285.0 155.0"/><path d="M 70.0 220.0 L 290.0 290.0"/><path d="M 85.7 225.0 L 300.7 160.0"/><path d="M 85.4 215.4 L 305.4 285.4"/><path d="M 101.4 230.0 L 316.4 165.0"/><path d="M 100.7 210.7 L 320.7 280.7"/><path d="M 117.1 235.0 L 332.1 170.0"/><path d="M 116.1 206.1 L 336.1 276.1"/><path d="M 132.9 240.0 L 347.9 175.0"/><path d="M 131.4 201.4 L 351.4 271.4"/><path d="M 148.6 245.0 L 363.6 180.0"/><path d="M 146.8 196.8 L 366.8 266.8"/><path d="M 164.3 250.0 L 379.3 185.0"/><path d="M 162.1 192.1 L 382.1 262.1"/><path d="M 180.0 255.0 L 395.0 190.0"/><path d="M 177.5 187.5 L 397.5 257.5"/><path d="M 195.7 260.0 L 410.7 195.0"/><path d="M 192.9 182.9 L 412.9 252.9"/><path d="M 211.4 265.0 L 426.4 200.0"/><path d="M 208.2 178.2 L 428.2 248.2"/><path d="M 227.1 270.0 L 442.1 205.0"/><path d="M 223.6 173.6 L 443.6 243.6"/><path d="M 242.9 275.0 L 457.9 210.0"/><path d="M 238.9 168.9 L 458.9 238.9"/><path d="M 258.6 280.0 L 473.6 215.0"/><path d="M 254.3 164.3 L 474.3 234.3"/><path d="M 274.3 285.0 L 489.3 220.0"/><path d="M 269.6 159.6 L 489.6 229.6"/><path d="M 290.0 290.0 L 505.0 225.0"/><path d="M 285.0 155.0 L 505.0 225.0"/><path d="M 70.0 312.0 L 285.0 247.0"/><path d="M 70.0 312.0 L 290.0 382.0"/><path d="M 85.7 317.0 L 300.7 252.0"/><path d="M 85.4 307.4 L 305.4 377.4"/><path d="M 101.4 322.0 L 316.4 257.0"/><path d="M 100.7 302.7 L 320.7 372.7"/><path d="M 117.1 327.0 L 332.1 262.0"/><path d="M 116.1 298.1 L 336.1 368.1"/><path d="M 132.9 332.0 L 347.9 267.0"/><path d="M 131.4 293.4 L 351.4 363.4"/><path d="M 148.6 337.0 L 363.6 272.0"/><path d="M 146.8 288.8 L 366.8 358.8"/><path d="M 164.3 342.0 L 379.3 277.0"/><path d="M 162.1 284.1 L 382.1 354.1"/><path d="M 180.0 347.0 L 395.0 282.0"/><path d="M 177.5 279.5 L 397.5 349.5"/><path d="M 195.7 352.0 L 410.7 287.0"/><path d="M 192.9 274.9 L 412.9 344.9"/><path d="M 211.4 357.0 L 426.4 292.0"/><path d="M 208.2 270.2 L 428.2 340.2"/><path d="M 227.1 362.0 L 442.1 297.0"/><path d="M 223.6 265.6 L 443.6 335.6"/><path d="M 242.9 367.0 L 457.9 302.0"/><path d="M 238.9 260.9 L 458.9 330.9"/><path d="M 258.6 372.0 L 473.6 307.0"/><path d="M 254.3 256.3 L 474.3 326.3"/><path d="M 274.3 377.0 L 489.3 312.0"/><path d="M 269.6 251.6 L 489.6 321.6"/><path d="M 290.0 382.0 L 505.0 317.0"/><path d="M 285.0 247.0 L 505.0 317.0"/></g><g fill="none" stroke="#de643f" stroke-width="1.3"><path d="M70 128 285 63 505 133 290 198Z"/><path d="M70 220 285 155 505 225 290 290Z"/><path d="M70 312 285 247 505 317 290 382Z"/><path d="M285 63V247 M290 198V382 M505 133V317 M70 128V312" stroke-dasharray="3 6"/></g><g fill="#e65c32"><circle cx="285" cy="63" r="4"/><circle cx="290" cy="290" r="4"/><circle cx="505" cy="317" r="4"/></g></svg><div class="art-label"><span>TRIADIC ARCHITECTURE</span><span>MODEL · M5c</span></div></div></section>
+<div class="network-strip" aria-label="Live network summary"><div class="strip-intro"><span class="live-dot" id="live-dot" hidden></span><a href="/llm" id="network-state" role="status">Connecting to the network</a></div><div class="network-stat"><strong id="round-number">—</strong><span>Current round</span></div><div class="network-stat"><strong id="verified-rounds">—</strong><span>Verified rounds</span></div><div class="network-stat"><strong id="approved-models">—</strong><span>Approved updates</span></div></div>
+<section class="section"><div class="section-top"><div><span class="eyebrow">From your device to the model</span><h2>A shared effort.<br>An exacting process.</h2></div><p>Training happens on volunteer devices. Trust comes from independent verification. Every contribution follows the same path before it can change the model.</p></div><div class="process">
+<article><span class="process-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4M8 9l3 3 5-5"/></svg></span><h3>Train in your browser.</h3><p>Two devices work on different parts of the same round, starting from the same checkpoint. No installation. You choose when to contribute.</p></article>
+<article><span class="process-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3 6v6c0 5 9 10 9 10s9-5 9-10V6Z M7 12l3 3 7-7"/></svg></span><h3>Verify every update.</h3><p>A cloud GPU independently replays both contributions. The output files must match exactly before the updates are combined.</p></article>
+<article><span class="process-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M12 20V4M20 20V7M2 20h20"/></svg></span><h3>Keep what improves.</h3><p>The combined checkpoint faces held-out skills, actors, and language checks. If it fails the quality gate, the previous model stays in place.</p></article>
+</div></section>
+<section class="section research"><div><span class="eyebrow">The research underneath</span><h2>A different kind<br>of building block.</h2><p>M5c brings integer computation, triadic feed-forward layers, and compiled skills and actors into one experimental system.</p><a href="https://github.com/khalildh/ternary" target="_blank" rel="noopener">Explore the open-source research</a></div><div class="research-list"><article><h3>Interactions at the core.</h3><p>Two 80-dimensional codes form 6,400 pairwise interactions. A learned tensor maps those interactions back into the model’s representation.</p></article><article><h3>Skills with structure.</h3><p>Compiled circuits provide fixed skills and actor control. Volunteers train the model on skill, coordination, and language examples; the circuits remain fixed.</p></article><article><h3>Evidence you can inspect.</h3><p>The network separates device-reported activity, exact host verification, and model quality. A verified contribution is not automatically an approved improvement.</p></article></div></section>
+<section class="participate"><div><span class="eyebrow" style="color:#b7c1cf">Make your compute count</span><h2>Your next tab could<br>help train a model.</h2><p>Join the experiment. Start one training contribution and follow its journey on the network dashboard.</p><a class="button contribute" href="/train-agent?campaign=1&amp;storage=1">Start contributing</a></div><ul class="requirements"><li><strong>A browser with WebGPU</strong>Device support is checked before training. Compatibility varies.</li><li><strong>About 3 GB of free browser storage</strong>Roughly 470 MB downloaded and 150–250 MB uploaded per contribution.</li><li><strong>Keep your tab open</strong>Browse the built-in network view while training continues. You can stop and clear saved files.</li></ul></section>
+<p class="disclosure">This is an experimental research network. Participation uses your device’s compute, battery, storage, and internet connection. Cloud operation depends on available free credits, with a $0 paid-spend cap. Submitted files expire after seven inactive days. There is no guarantee that a training round improves the model.</p>
+</main><footer><span>Independent research. Shared computation.</span><span>Tern · Experimental network <a href="https://github.com/khalildh/ternary" target="_blank" rel="noopener">GitHub</a></span></footer><script>
+if(window.parent!==window)document.body.classList.add('embedded');
+async function refreshNetwork(){try{const response=await fetch('/api/campaign',{cache:'no-store'});if(!response.ok)throw Error('Status unavailable');const s=await response.json();document.getElementById('round-number').textContent=s.round??'—';document.getElementById('verified-rounds').textContent=s.verified??'—';document.getElementById('approved-models').textContent=s.promoted??'—';const labels={ready:'Network open for contributions',verifying:'Verifying the latest contributions',preparing:'Preparing the next round',waiting_for_verification:'Contributions saved · awaiting verification'};document.getElementById('network-state').textContent=labels[s.phase]||'View current network status';document.getElementById('live-dot').hidden=s.phase!=='ready';if(s.training_url){const url=new URL(s.training_url,location.origin);if(url.origin===location.origin&&url.pathname==='/train-agent')document.querySelectorAll('.contribute,.nav-cta').forEach(a=>a.href=url.pathname+url.search)}}catch(e){document.getElementById('network-state').textContent='Network status temporarily unavailable';document.getElementById('live-dot').hidden=true;['round-number','verified-rounds','approved-models'].forEach(id=>document.getElementById(id).textContent='—')}}refreshNetwork();setInterval(refreshNetwork,15000);
+</script></body></html>

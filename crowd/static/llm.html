@@ -3,41 +3,124 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LLM Crowd Training</title>
+<title>Network — Tern</title>
 <style>
-:root {
-  --bg: #fbfaf7; --panel: #ffffff; --ink: #1d1c1a; --muted: #6b6862; --line: #e4e1da;
-  --accent: #2f6f5e; --bad: #a33a2b; --good: #2f6f5e;
+:root{color-scheme:light;--bg:#f7f8fa;--panel:#fff;--ink:#141820;--muted:#5d6675;--line:#dfe3e9;--accent:#b84520;--bad:#b32939;--good:#24745a;--orange:#e65c32}
+
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
+a{color:var(--accent);text-underline-offset:4px}
+button,input,select{font:inherit}
+button,a,input,select,summary{ -webkit-tap-highlight-color:transparent}
+a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #bb4b2b;outline-offset:5px}
+[hidden]{display:none!important}
+h1,h2,h3,p{margin-top:0}
+h1,h2,h3{font-weight:550;line-height:1.12;letter-spacing:-.045em}
+h1{font-size:clamp(36px,5vw,64px);margin-bottom:20px}
+h2{font-size:30px}
+h3{font-size:21px}
+p{margin-bottom:20px}
+.site-header{height:88px;max-width:1328px;padding:0 44px;margin:auto;display:flex;align-items:center;justify-content:space-between;gap:24px;border-bottom:1px solid var(--line)}
+.brand{display:inline-flex;align-items:center;gap:11px;color:var(--ink);text-decoration:none;font-size:27px;letter-spacing:-1.3px;font-weight:650}
+.brand-mark{display:flex;align-items:center;gap:3px;height:26px;transform:skew(-16deg)}
+.brand-mark i{width:5px;height:22px;background:var(--orange)}
+.brand-mark i:nth-child(2){height:30px}
+.site-nav{display:flex;align-items:center;gap:30px;font-size:14px}
+.site-nav a{text-decoration:none;color:var(--muted)}
+.site-nav a:hover,.site-nav a[aria-current=page]{color:var(--ink)}
+.site-nav .nav-cta{padding:9px 16px;border:1px solid #c9cfd8;border-radius:6px;color:var(--ink);background:#fff}
+.eyebrow{font:500 13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);display:block;margin-bottom:24px}
+.eyebrow::before{content:"";display:inline-block;width:7px;height:7px;background:var(--orange);margin-right:10px}
+.button,button{display:inline-flex;align-items:center;justify-content:center;gap:8px;background:var(--ink);border:1px solid var(--ink);border-radius:6px;color:white;padding:13px 22px;text-decoration:none;font-size:15px;font-weight:550;cursor:pointer;line-height:1.4;transition:background .15s,transform .15s}
+.button:hover,button:not(:disabled):hover{background:#303744;transform:translateY(-1px)}
+.button.secondary{background:transparent;color:var(--ink);border-color:#c9cfd8}
+.button.secondary:hover{background:#edf0f4}
+button:disabled{opacity:.45;cursor:not-allowed}
+.sub{color:var(--muted);line-height:1.65}
+main{max-width:1240px;margin:auto;padding:60px 44px 90px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:26px;margin-bottom:22px;overflow-x:auto}
+.card h2{font-size:20px;letter-spacing:-.025em;margin:0 0 22px}
+.card h3{margin-bottom:14px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:0;border:1px solid var(--line);background:#fff;border-radius:10px;margin:28px 0;overflow:hidden}
+.tiles .card{border:0;border-radius:0;border-right:1px solid var(--line);margin:0;padding:24px 22px;overflow-wrap:anywhere}
+.tiles .card:last-child{border-right:0}
+.tile .k,.k{font-size:14px;color:var(--muted)}
+.tile .v{font-size:25px;letter-spacing:-.045em;font-variant-numeric:tabular-nums;margin-top:8px;line-height:1.3}
+table{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:15px 12px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{font-weight:500;color:var(--muted);font-size:13px;background:#fafbfc}
+td{vertical-align:top}
+tbody tr:last-child td{border-bottom:0}
+summary{cursor:pointer;font-size:14px;font-weight:550;padding:16px 0}
+details[open] summary{margin-bottom:12px}
+#phase{background:#fff;border:1px solid var(--line);border-left:3px solid var(--orange);padding:18px 22px;font-weight:550;border-radius:5px;margin:24px 0 14px}
+#phase-explanation{max-width:900px}
+#intro{max-width:870px;margin-bottom:46px}
+#intro a{display:inline-block;margin-left:8px}
+#current-heading,#past-rounds>h2{font-size:26px}
+#past-rounds{margin-top:64px}
+#last-decision{border-left:3px solid #8b95a5;padding:8px 18px;margin:28px 0}
+#events h3{font-size:16px;letter-spacing:0}
+#events ol{padding-left:22px;color:var(--muted)}
+#events li{padding:4px 0}
+#event-details{white-space:pre-wrap;overflow-wrap:anywhere;max-height:300px;overflow:auto;font-size:13px}
+footer{border-top:1px solid var(--line);max-width:1240px;margin:auto;padding:30px 44px;display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap;color:var(--muted);font-size:13px}
+footer a{color:inherit}
+.row{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+input,select{padding:12px;border:1px solid #c9cfd8;border-radius:6px;background:white;color:var(--ink);min-width:0}
+input{flex:1 1 200px}
+input[type=checkbox]{width:18px;height:18px;accent-color:var(--orange);flex:none;vertical-align:middle;margin-right:8px}
+select{appearance:none;padding-right:30px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='m1 1 5 5 5-5' fill='none' stroke='%235d6675' stroke-width='1.5'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 10px center}
+#agent-consent-label{display:block;margin:24px 0;font-size:14px;color:var(--muted)}
+progress{display:block;width:100%;height:7px;border:0;border-radius:8px;overflow:hidden;accent-color:var(--orange);margin:20px 0;background:#edf0f4}
+progress::-webkit-progress-bar{background:#edf0f4}
+progress::-webkit-progress-value{background:var(--orange)}
+progress::-moz-progress-bar{background:var(--orange)}
+#training-detail{font-size:22px;font-weight:550;letter-spacing:-.03em;margin-top:24px}
+#training-time{font-size:14px;color:var(--muted)}
+#state,#dev{overflow-wrap:anywhere}
+#stop,#clear-files{background:white;color:var(--ink);border-color:#c9cfd8}
+#log{max-height:320px;overflow:auto;font:13px/1.7 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);overflow-wrap:anywhere}
+.good{color:var(--good)}
+.bad{color:var(--bad)}
+#info-view{max-width:1440px;padding-top:24px}
+#info-frame{background:var(--bg)}
+#background-training{padding-top:20px}
+.training-page main>a{display:none!important}
+.training-page main>p.sub{max-width:900px}
+.embedded .site-header,.embedded footer{display:none}
+.embedded main{padding-top:32px}
+.training-page .tiles{grid-template-columns:repeat(3,1fr)}
+.training-page .tiles .card:nth-child(-n+3){border-bottom:1px solid var(--line)}
+
+@media(max-width:760px){.site-header{height:74px;padding:0 22px;gap:15px}
+.site-nav{gap:18px}
+.site-nav .source-link{display:none}
+.site-nav .nav-cta{padding:8px 12px}
+main{padding:36px 20px 60px}
+.card{padding:20px}
+.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
+.tiles .card{padding:20px 16px;border-bottom:1px solid var(--line)}
+.tile .v{font-size:23px}
+.training-page .tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
+.row>input{flex-basis:100%}
+.row button{flex:1}
+footer{padding:24px 22px}
+#training-detail{font-size:20px}
+#intro{margin-bottom:30px}
+.brand{font-size:24px}
 }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --bg: #161614; --panel: #1f1f1c; --ink: #ecebe6; --muted: #9c9990; --line: #34332f;
-    --accent: #6fbfa5; --bad: #e07a68; --good: #6fbfa5;
-  }
+
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}
+*{transition:none!important}
 }
-* { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--ink);
-       font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
-main { max-width: 900px; margin: 0 auto; padding: 24px 16px 48px; }
-h1 { font-size: 22px; margin: 0 0 4px; }
-h2 { font-size: 16px; margin: 0 0 8px; }
-.sub { color: var(--muted); margin: 0 0 16px; }
-.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 14px;
-        overflow-x: auto; }
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 14px; }
-.tile .k { color: var(--muted); font-size: 12px; }
-.tile .v { font-size: 22px; font-variant-numeric: tabular-nums; }
-table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; font-size: 14px; }
-th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
-th { color: var(--muted); font-weight: 500; }
-#events { overflow-wrap: anywhere; }
-#event-details { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 300px; overflow-y: auto; font-size: 12px; }
-a { color: var(--accent); }
+
 </style>
 </head>
-<body>
-<main>
-  <h1>Crowd training: the language model</h1>
+<body class="dashboard-page"><header class="site-header"><a class="brand" href="/" aria-label="Tern home"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>tern<span style="color:var(--orange)">.</span></a><nav class="site-nav" aria-label="Main navigation"><a href="/llm">Network</a><a class="source-link" href="https://github.com/khalildh/ternary" target="_blank" rel="noopener">Source code</a><a class="nav-cta" href="/train-agent?campaign=1&amp;storage=1">Contribute</a></nav></header>
+<main><span class="eyebrow">Network observatory</span>
+  <h1>Shared work. Visible results.</h1>
   <p class="sub" id="intro">Volunteers continue training the integer ternary LLM in rounds; the coordinator replays a share of
     their jobs natively, compares SHA-256 hashes, and merges each round's results by an integer average.
     <a href="/train-llm">Train in your browser</a></p>
@@ -248,5 +331,8 @@ async function refresh() {
 refresh();
 setInterval(refresh, 3000);
 </script>
-</body>
+<footer><span>Independent research. Shared computation.</span><span>Tern · Experimental network <a href="https://github.com/khalildh/ternary" target="_blank" rel="noopener">GitHub</a></span></footer><script>if(window.parent!==window)document.body.classList.add('embedded');
+document.querySelector('a[href="/llm"]').setAttribute('aria-current','page');
+fetch('/api/campaign').then(r=>{if(!r.ok)throw Error();return r.json()}).then(s=>{const u=new URL(s.training_url,location.origin);if(u.origin===location.origin&&u.pathname==='/train-agent')document.querySelector('.nav-cta').href=u.pathname+u.search}).catch(()=>{});
+</script></body>
 </html>
