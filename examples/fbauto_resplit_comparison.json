@@ -1,0 +1,76 @@
+{
+  "protocol": "full-entity filtered MRR over all masked positions on relation-stratified FB-AUTO resplits",
+  "runs": {
+    "903101": {
+      "split_sha256": {
+        "train": "ec08cefdf54001ed4aa66ed35be98ddaff412c91dbee424a9be657446a73524a",
+        "valid": "2df20e6ca07b13c0efda317d15ce7fd0031b48475655221146f7d494d1504b24",
+        "test": "a9ba077100b9c8097fc18f182e90073d4fef88275888e9851f975608c42142d9"
+      },
+      "tern": {
+        "queries": 8564,
+        "average_tie_mrr": 0.8673334455102167,
+        "worst_tie_mrr": 0.8636744853735262,
+        "best_tie_mrr": 0.8791614561443059,
+        "average_tie_hits1": 0.8437645959831854
+      },
+      "ram": {
+        "best_validation_epoch": 110,
+        "last_training_epoch": 120,
+        "validation_improvement_count": 65,
+        "test_mrr": 0.8306672983218897,
+        "test_hits1": 0.8051144325081737,
+        "test_hits10": 0.8717888836992059
+      },
+      "worst_tie_minus_ram_mrr": 0.03300718705163652
+    },
+    "903102": {
+      "split_sha256": {
+        "train": "8ee1a22500b40105fd093e1e88fd2c48764b7ae4f3871f1b7de72e8acfe462d0",
+        "valid": "21d38774bcf4052dd20b036ce017f37f87cf94583e379dfbedc9951025f45373",
+        "test": "f71602b5a394409f54d9ecb825e2be8edc266a4d87a4c8e9a038e941a24b1ae7"
+      },
+      "tern": {
+        "queries": 8564,
+        "average_tie_mrr": 0.859436718439286,
+        "worst_tie_mrr": 0.85552083751448,
+        "best_tie_mrr": 0.8709472713919039,
+        "average_tie_hits1": 0.833605791686128
+      },
+      "ram": {
+        "best_validation_epoch": 84,
+        "last_training_epoch": 94,
+        "validation_improvement_count": 62,
+        "test_mrr": 0.8226616494759659,
+        "test_hits1": 0.7929705744978982,
+        "test_hits10": 0.8752919196637086
+      },
+      "worst_tie_minus_ram_mrr": 0.032859188038514175
+    },
+    "903103": {
+      "split_sha256": {
+        "train": "76596892e6f6e281946dc142d9c5d67a9a9b8608e984241b0c51d41b60965a83",
+        "valid": "1c41866f8ddc012f4b5573adf7d7d56d15f5464cac11c29316abf31630bf593b",
+        "test": "48a5b033a81096c25ce0775a039c1af8dfb2d605250fa459c70661887e546aba"
+      },
+      "tern": {
+        "queries": 8564,
+        "average_tie_mrr": 0.8669526991414841,
+        "worst_tie_mrr": 0.8633177312702761,
+        "best_tie_mrr": 0.8789958584421567,
+        "average_tie_hits1": 0.844465203176086
+      },
+      "ram": {
+        "best_validation_epoch": 99,
+        "last_training_epoch": 109,
+        "validation_improvement_count": 64,
+        "test_mrr": 0.8362900926178849,
+        "test_hits1": 0.8103689864549276,
+        "test_hits10": 0.8815973843998132
+      },
+      "worst_tie_minus_ram_mrr": 0.027027638652391217
+    }
+  },
+  "mean_worst_tie_minus_ram_mrr": 0.03096467124751397,
+  "preregistered_criterion_met": true
+}

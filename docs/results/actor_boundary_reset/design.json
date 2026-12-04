@@ -1,0 +1,44 @@
+{
+  "control": {
+    "16": {
+      "pairs": 3107,
+      "length": 16
+    },
+    "32": {
+      "pairs": 2560,
+      "length": 32,
+      "supervised": 38400
+    },
+    "64": {
+      "pairs": 5632,
+      "length": 64,
+      "supervised": 79872
+    },
+    "128": {
+      "pairs": 6656,
+      "length": 256,
+      "supervised": 91136
+    }
+  },
+  "reset": {
+    "16": {
+      "pairs": 3107,
+      "length": 16
+    },
+    "32": {
+      "pairs": 2560,
+      "length": 32,
+      "supervised": 38400
+    },
+    "64": {
+      "pairs": 5632,
+      "length": 64,
+      "supervised": 79872
+    },
+    "128": {
+      "pairs": 6656,
+      "length": 256,
+      "supervised": 91136
+    }
+  }
+}

@@ -1,0 +1,79 @@
+{
+  "source_commit": "2fecf70ecc312ded4cc3f2539e34b41436a2a5a0",
+  "source_sha256": {
+    "train": "89e882954c4da0366a1f05089451a2651f23a7a2be029a36ec06163b9fa7b1e7",
+    "valid": "a8ed3b053c3a346cbc641f35e90a39984926472fcfe620b91ea4def0a15582c5",
+    "test": "1148386d8514b39f0f73bcbd27874c37e2410046cade5de6370caaf360ffc4a9"
+  },
+  "entities": 10314,
+  "roles": 167,
+  "splits": {
+    "train": {
+      "statements": 415375,
+      "masked_queries": 1195784,
+      "statement_arity": {
+        "2": 69187,
+        "3": 336754,
+        "4": 22,
+        "5": 9412
+      },
+      "filtered_alternatives": 0,
+      "queries_with_alternatives": 0,
+      "filtered_alternatives_by_arity": {},
+      "queries_with_alternatives_by_arity": {}
+    },
+    "valid": {
+      "statements": 39348,
+      "masked_queries": 113327,
+      "statement_arity": {
+        "2": 6539,
+        "3": 31897,
+        "4": 2,
+        "5": 910
+      },
+      "filtered_alternatives": 14371300,
+      "queries_with_alternatives": 107142,
+      "filtered_alternatives_by_arity": {
+        "2": 6855841,
+        "3": 6830203,
+        "4": 26,
+        "5": 685230
+      },
+      "queries_with_alternatives_by_arity": {
+        "2": 12467,
+        "3": 91941,
+        "4": 4,
+        "5": 2730
+      }
+    },
+    "test": {
+      "statements": 38797,
+      "masked_queries": 111668,
+      "statement_arity": {
+        "2": 6521,
+        "3": 31376,
+        "4": 2,
+        "5": 898
+      },
+      "filtered_alternatives": 14210982,
+      "queries_with_alternatives": 105605,
+      "filtered_alternatives_by_arity": {
+        "2": 6753048,
+        "3": 6781714,
+        "4": 26,
+        "5": 676194
+      },
+      "queries_with_alternatives_by_arity": {
+        "2": 12476,
+        "3": 90431,
+        "4": 4,
+        "5": 2694
+      }
+    }
+  },
+  "exact_cross_split_overlaps": {
+    "train_valid": 0,
+    "train_test": 0,
+    "valid_test": 0
+  }
+}

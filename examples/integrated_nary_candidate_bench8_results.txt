@@ -1,0 +1,4 @@
+BENCH8 task=parity8 train=64 generated=93 exhaustive=255 unique_full_signatures=255 generation_us=113 generated_terms=[255, 65547, 194, 65617] exhaustive_terms=[255, 65547, 244, 61] generated_us_per_fit=247703 exhaustive_us_per_fit=788941
+BENCH8 task=double8 train=32 generated=94 exhaustive=255 unique_full_signatures=255 generation_us=108 generated_terms=[15, 240, 25, 65558] exhaustive_terms=[15, 240, 101, 65642] generated_us_per_fit=109472 exhaustive_us_per_fit=348080
+BENCH8 task=copy8 train=64 generated=92 exhaustive=255 unique_full_signatures=255 generation_us=81 generated_terms=[129, 34, 42, 65610] exhaustive_terms=[129, 105, 65768, 163] generated_us_per_fit=201105 exhaustive_us_per_fit=723070
+BENCH8 task=and8 train=64 generated=92 exhaustive=255 unique_full_signatures=255 generation_us=88 generated_terms=[129, 65667, 130, 65640] exhaustive_terms=[129, 65667, 130, 65768] generated_us_per_fit=210022 exhaustive_us_per_fit=683807

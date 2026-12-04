@@ -1,0 +1,76 @@
+# The full check, on request only (docs/merging.md): every test and the GC-stress pass (check.py's 5% sample of the
+# compiled tests; stress_all=true: every one) on Linux ARM64 and x86-64 (tern/x86.py's translation) in 4 shards each,
+# and on the Mac (macos-15: Metal and MLX work there). For a branch that changes the runtime, the collector or code
+# generation. macOS minutes bill at 10x:
+#   gh workflow run full.yml --ref <branch> [-f macos=false] [-f stress_all=true]
+name: full
+
+on:
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: "also the Mac"
+        type: boolean
+        default: true
+      stress_all:
+        description: "GC-stress every compiled test, not a 5% sample"
+        type: boolean
+        default: false
+
+concurrency:
+  group: full-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  TERN_CHECK_PYTEST_TIMEOUT: "3000"
+  TERN_CHECK_STRESS_TIMEOUT: "3000"
+  STRESS: ${{ inputs.stress_all && '--stress-all' || '' }}
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04-arm, ubuntu-24.04]
+        shard: ["1/4", "2/4", "3/4", "4/4"]
+    name: ${{ matrix.runner == 'ubuntu-24.04' && 'linux-x86' || 'linux' }} (${{ matrix.shard }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    env:
+      TERN_RUNTIME_CACHE: ${{ github.workspace }}/../tern-runtime-cache
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.arch == 'X64'
+        run: sudo apt-get install -y -qq libsimde-dev  # the NEON intrinsics on x86 (docs/linux.md)
+      - uses: astral-sh/setup-uv@v6
+        with: {enable-cache: true}
+      - uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/../tern-runtime-cache
+          key: rt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tern/rt*', 'tern/*.h') }}
+          restore-keys: rt-${{ runner.os }}-${{ runner.arch }}-
+      - name: check --full
+        run: uv run python scripts/check.py --full --no-history --no-bench $STRESS --shard ${{ matrix.shard }}
+
+  macos:
+    if: inputs.macos
+    runs-on: macos-15
+    timeout-minutes: 150
+    env:
+      TERN_RUNTIME_CACHE: ${{ github.workspace }}/../tern-runtime-cache
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with: {enable-cache: true}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            build/ternc-cache
+            ${{ github.workspace }}/../tern-runtime-cache
+          key: mac-${{ hashFiles('tern/**') }}
+          restore-keys: mac-
+      - name: check --full
+        run: uv run python scripts/check.py --full --no-history --no-bench $STRESS

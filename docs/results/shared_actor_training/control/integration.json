@@ -1,0 +1,445 @@
+{
+  "shared": false,
+  "checkpoint": "build/shared-actor-training/four-layer-s0/step_06000",
+  "compiled_parity": [
+    {
+      "family": "leaf",
+      "case": [
+        "leaf",
+        0,
+        12,
+        0
+      ],
+      "mode": "inline",
+      "exact": true,
+      "correct": true,
+      "tokens": 9,
+      "forbidden_attention": 0
+    },
+    {
+      "family": "leaf",
+      "case": [
+        "leaf",
+        0,
+        12,
+        1
+      ],
+      "mode": "inline",
+      "exact": true,
+      "correct": true,
+      "tokens": 9,
+      "forbidden_attention": 0
+    },
+    {
+      "family": "delegate",
+      "case": [
+        "delegate",
+        0,
+        12,
+        0
+      ],
+      "mode": "inline",
+      "exact": true,
+      "correct": true,
+      "tokens": 30,
+      "forbidden_attention": 0
+    },
+    {
+      "family": "delegate",
+      "case": [
+        "delegate",
+        0,
+        12,
+        1
+      ],
+      "mode": "inline",
+      "exact": true,
+      "correct": true,
+      "tokens": 30,
+      "forbidden_attention": 0
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        0,
+        12,
+        0
+      ],
+      "mode": "inline",
+      "exact": true,
+      "correct": true,
+      "tokens": 52,
+      "forbidden_attention": 0
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        0,
+        12,
+        1
+      ],
+      "mode": "inline",
+      "exact": true,
+      "correct": true,
+      "tokens": 52,
+      "forbidden_attention": 0
+    },
+    {
+      "family": "deep",
+      "case": [
+        "deep",
+        0,
+        12,
+        0
+      ],
+      "mode": "inline",
+      "exact": true,
+      "correct": true,
+      "tokens": 64,
+      "forbidden_attention": 0
+    },
+    {
+      "family": "deep",
+      "case": [
+        "deep",
+        0,
+        12,
+        1
+      ],
+      "mode": "inline",
+      "exact": true,
+      "correct": true,
+      "tokens": 64,
+      "forbidden_attention": 0
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        4,
+        1,
+        0,
+        0
+      ],
+      "mode": "inline",
+      "exact": true,
+      "correct": true,
+      "tokens": 52,
+      "forbidden_attention": 0
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        7,
+        1,
+        0,
+        1
+      ],
+      "mode": "inline",
+      "exact": true,
+      "correct": true,
+      "tokens": 52,
+      "forbidden_attention": 0
+    },
+    {
+      "family": "siblings",
+      "case": [
+        "siblings",
+        0,
+        12,
+        0,
+        10,
+        2
+      ],
+      "mode": "inline",
+      "exact": true,
+      "correct": true,
+      "tokens": 55,
+      "forbidden_attention": 0
+    },
+    {
+      "family": "siblings",
+      "case": [
+        "siblings",
+        0,
+        12,
+        1,
+        2,
+        15
+      ],
+      "mode": "inline",
+      "exact": true,
+      "correct": true,
+      "tokens": 55,
+      "forbidden_attention": 0
+    },
+    {
+      "family": "ood_nested",
+      "case": [
+        "nested",
+        0,
+        16,
+        0
+      ],
+      "mode": "inline",
+      "exact": true,
+      "correct": false,
+      "tokens": 56,
+      "forbidden_attention": 0
+    },
+    {
+      "family": "ood_nested",
+      "case": [
+        "nested",
+        0,
+        20,
+        1
+      ],
+      "mode": "inline",
+      "exact": true,
+      "correct": false,
+      "tokens": 52,
+      "forbidden_attention": 0
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        4,
+        1,
+        0,
+        0
+      ],
+      "mode": "inline",
+      "intervention_delta": 1,
+      "exact": true,
+      "correct": true,
+      "tokens": 52,
+      "forbidden_attention": 0
+    },
+    {
+      "family": "leaf",
+      "case": [
+        "leaf",
+        0,
+        12,
+        0
+      ],
+      "mode": "token",
+      "exact": true,
+      "correct": true,
+      "tokens": 10,
+      "forbidden_attention": 0
+    },
+    {
+      "family": "leaf",
+      "case": [
+        "leaf",
+        0,
+        12,
+        1
+      ],
+      "mode": "token",
+      "exact": true,
+      "correct": true,
+      "tokens": 10,
+      "forbidden_attention": 0
+    },
+    {
+      "family": "delegate",
+      "case": [
+        "delegate",
+        0,
+        12,
+        0
+      ],
+      "mode": "token",
+      "exact": true,
+      "correct": true,
+      "tokens": 31,
+      "forbidden_attention": 0
+    },
+    {
+      "family": "delegate",
+      "case": [
+        "delegate",
+        0,
+        12,
+        1
+      ],
+      "mode": "token",
+      "exact": true,
+      "correct": true,
+      "tokens": 31,
+      "forbidden_attention": 0
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        0,
+        12,
+        0
+      ],
+      "mode": "token",
+      "exact": true,
+      "correct": true,
+      "tokens": 53,
+      "forbidden_attention": 0
+    },
+    {
+      "family": "nested",
+      "case": [
+        "nested",
+        0,
+        12,
+        1
+      ],
+      "mode": "token",
+      "exact": true,
+      "correct": true,
+      "tokens": 53,
+      "forbidden_attention": 0
+    },
+    {
+      "family": "deep",
+      "case": [
+        "deep",
+        0,
+        12,
+        0
+      ],
+      "mode": "token",
+      "exact": true,
+      "correct": true,
+      "tokens": 64,
+      "forbidden_attention": 0
+    },
+    {
+      "family": "deep",
+      "case": [
+        "deep",
+        0,
+        12,
+        1
+      ],
+      "mode": "token",
+      "exact": true,
+      "correct": true,
+      "tokens": 64,
+      "forbidden_attention": 0
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        4,
+        1,
+        0,
+        0
+      ],
+      "mode": "token",
+      "exact": true,
+      "correct": true,
+      "tokens": 54,
+      "forbidden_attention": 0
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        7,
+        1,
+        0,
+        1
+      ],
+      "mode": "token",
+      "exact": true,
+      "correct": true,
+      "tokens": 54,
+      "forbidden_attention": 0
+    },
+    {
+      "family": "siblings",
+      "case": [
+        "siblings",
+        0,
+        12,
+        0,
+        10,
+        2
+      ],
+      "mode": "token",
+      "exact": true,
+      "correct": true,
+      "tokens": 57,
+      "forbidden_attention": 0
+    },
+    {
+      "family": "siblings",
+      "case": [
+        "siblings",
+        0,
+        12,
+        1,
+        2,
+        15
+      ],
+      "mode": "token",
+      "exact": true,
+      "correct": true,
+      "tokens": 57,
+      "forbidden_attention": 0
+    },
+    {
+      "family": "ood_nested",
+      "case": [
+        "nested",
+        0,
+        16,
+        0
+      ],
+      "mode": "token",
+      "exact": true,
+      "correct": false,
+      "tokens": 57,
+      "forbidden_attention": 0
+    },
+    {
+      "family": "ood_nested",
+      "case": [
+        "nested",
+        0,
+        20,
+        1
+      ],
+      "mode": "token",
+      "exact": true,
+      "correct": false,
+      "tokens": 53,
+      "forbidden_attention": 0
+    },
+    {
+      "family": "chain",
+      "case": [
+        "chain",
+        4,
+        1,
+        0,
+        0
+      ],
+      "mode": "token",
+      "intervention_delta": 1,
+      "exact": true,
+      "correct": true,
+      "tokens": 54,
+      "forbidden_attention": 0
+    }
+  ],
+  "integer_matmuls": 1358331,
+  "weight_sha256": "5c33105d82c1583d2f4fa42255323e96e2258271eeb3b407e2eef3cbb712d56d",
+  "independent_parameters": 315136
+}

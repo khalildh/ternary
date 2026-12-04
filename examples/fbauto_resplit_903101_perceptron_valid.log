@@ -1,0 +1,20 @@
+BUILD train=27033 valid=8895 count_features=28168 domain_values=3782
+EVAL label=counts queries=8895 rr_sum=6230148053 hits1=5816 hits10=6840 elapsed_ns=1799321000
+TRAIN epoch=1 updates=10782 features=43283 elapsed_ns=123710000
+EVAL label=perceptron_1 queries=8895 rr_sum=5445019855 hits1=4550 hits10=6573 elapsed_ns=1258328000
+TRAIN epoch=2 updates=5844 features=51209 elapsed_ns=83933000
+EVAL label=perceptron_2 queries=8895 rr_sum=5735659161 hits1=4876 hits10=6811 elapsed_ns=1201103000
+TRAIN epoch=3 updates=4280 features=55714 elapsed_ns=94354000
+EVAL label=perceptron_3 queries=8895 rr_sum=5955088434 hits1=5182 hits10=7073 elapsed_ns=1304866000
+TRAIN epoch=4 updates=3663 features=58871 elapsed_ns=139449000
+EVAL label=perceptron_4 queries=8895 rr_sum=6067405984 hits1=5421 hits10=7032 elapsed_ns=1265296000
+TRAIN epoch=5 updates=3395 features=61231 elapsed_ns=141105000
+EVAL label=perceptron_5 queries=8895 rr_sum=6024668211 hits1=5319 hits10=7064 elapsed_ns=1349076000
+TRAIN epoch=6 updates=3138 features=63294 elapsed_ns=112523000
+EVAL label=perceptron_6 queries=8895 rr_sum=6198032234 hits1=5591 hits10=7108 elapsed_ns=1329863000
+TRAIN epoch=7 updates=2985 features=65009 elapsed_ns=130091000
+EVAL label=perceptron_7 queries=8895 rr_sum=6189951842 hits1=5591 hits10=7065 elapsed_ns=1409322000
+TRAIN epoch=8 updates=2755 features=66238 elapsed_ns=112021000
+EVAL label=perceptron_8 queries=8895 rr_sum=6207438943 hits1=5620 hits10=7103 elapsed_ns=1281887000
+TRAIN epoch=9 updates=2709 features=67512 elapsed_ns=83393000
+EVAL label=perceptron_9 queries=8895 rr_sum=6299793932 hits1=5750 hits10=7168 elapsed_ns=1031731000

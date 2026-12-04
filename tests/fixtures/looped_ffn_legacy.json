@@ -1,0 +1,38 @@
+{
+  "base_commit": "931f2822",
+  "source_sha256": "159c3ba6f7cf41e3f100de35504316902babd8dcb8f5a9826c1a302fa0a462e4",
+  "cases": {
+    "triadic": {
+      "losses": [
+        3636535,
+        3643941,
+        3665069
+      ],
+      "state_sha256": "05164962b9fc934c4556e81e3d3522635a23c655e77a4331b19df540e5e2d420"
+    },
+    "swiglu": {
+      "losses": [
+        3617806,
+        3657788,
+        3660014
+      ],
+      "state_sha256": "9b23d6014c2928b25ef769516c05f9d0fe1c3dbd469ec24d9a51511d205cb75a"
+    },
+    "codegate": {
+      "losses": [
+        3631507,
+        3650152,
+        3661879
+      ],
+      "state_sha256": "981e996e223f09d81602b9d1af9710c354141b219210b2d10de5ba2829e9ed5c"
+    },
+    "lora": {
+      "losses": [
+        3636535,
+        3644757,
+        3661609
+      ],
+      "state_sha256": "c936643124f67f13ce1dc46d79d2c00484985e530c0e7d763e1d77d0043492e6"
+    }
+  }
+}

@@ -2484,6 +2484,10 @@ class Trainer:
             return self.cfg
         return with_window(self.cfg, win[0][l], win[1])
 
+    def depth_sources(self, l):
+        """Earlier layer states available to learned depth attention."""
+        return dattn_sources(l, getattr(self, "dattn", 0))
+
     def mat_list(self):
         """mat_names with the output gates when the trainer has them (self.gate)."""
         out = mat_names(self.cfg)
@@ -2596,7 +2600,7 @@ class Trainer:
             q = q_quant(q, cfg, getattr(self, "qlevels", 0))
             k = kv_quant(k, cfg)
             da = getattr(self, "dattn", 0)
-            srcs = dattn_sources(l, da)
+            srcs = self.depth_sources(l)
             if srcs:                                # depth attention: v~ over the sources' (k, v~^) (depth_mix)
                 L["dsrc"] = [(bank[js][0], bank[js][1]) for js in srcs]
                 L["dq"], L["dk"], L["dv"] = qkv[:, :D], qkv[:, D:2 * D], qkv[:, 2 * D:]
@@ -2622,51 +2626,7 @@ class Trainer:
             if self.has_lora(l, "o"):
                 self.lora_z(L, l, "o", o8, ao)
                 xm = self.lora_y(L, l, "o", 16, res=xm)
-            L["xm"] = xm
-            if rot is not None:
-                mq, ma = inorm_rot(xm, self.g(f"{l}.gm"), cfg.D0, rot[0])
-            else:
-                mq, ma, _ = RT.inorm(xm, self.g(f"{l}.gm"), cfg.D0)
-            L["mq"], L["ma"] = mq, ma
-            if getattr(cfg, "FK", 0) == 1:      # SwiGLU (glu_fwd): x' = satc(xm + lin(quant(h), W_down))
-                assert not self.has_lora(l, "xy") and not self.has_lora(l, "C") and self.codegate is None
-                p = lin(mq, ma, self.W8(f"{l}.xy"), self.e(f"{l}.xy"), 20, QKV_MAX)
-                h = glu_fwd(p, F)
-                h8, ah = quant(h if rot is None else rot_in(h, rot[1]))
-                L.update(p=p, h8=h8, ah=ah)
-                x = lin(h8, ah, self.W8(f"{l}.C"), self.e(f"{l}.C"), 16, I32MAX, res=xm)
-                x = latent_inject(x, latent, l, L)
-                tape.append(L)
-                continue
-            if self.has_lora(l, "xy"):
-                self.lora_z(L, l, "xy", mq, ma)
-                p = clampc(self.lora_y(L, l, "xy", 16, res=lin(mq, ma, self.W8(f"{l}.xy"), self.e(f"{l}.xy"), 16,
-                                                                I32MAX)), P_MAX)
-            else:
-                p = lin(mq, ma, self.W8(f"{l}.xy"), self.e(f"{l}.xy"), 16, P_MAX)
-            p0 = p
-            p, c8, ac, nn = gated_codes(p, cfg, getattr(self, "codegate", None))
-            if cfg.FK == 10:
-                assert not gate_on(self.codegate) and self.thr is None
-                assert not self.has_lora(l, "xy") and not self.has_lora(l, "C")
-                bi, abi, quad, aq = mixed_features(c8, ac, cfg)
-                L.update(p=p, p0=p0, c8=c8, ac=ac, n=nn, bi=bi, abi=abi, quad=quad, aq=aq)
-                cut = bi.shape[1]
-                C8, eC = self.W8(f"{l}.C"), self.e(f"{l}.C")
-                x = cube(bi, abi, C8[:, :cut], eC, xm, cfg, output_shift=22)
-                x = cube(quad, aq, C8[:, cut:], eC, x, cfg, output_shift=30)
-                x = latent_inject(x, latent, l, L)
-                tape.append(L)
-                continue
-            pair_fn = (pair_diag if cfg.FK == 2 else pair_hybrid if cfg.FK == 3 else
-                       triple_dense if cfg.FK == 4 else pair_budget if cfg.FK == 5 else
-                       rank_product if cfg.FK in (6, 7, 8) else outer4 if cfg.FK == 9 else pair)
-            xy, axy = pair_fn(c8, ac, cfg)
-            L.update(p=p, p0=p0, c8=c8, ac=ac, n=nn, xy=xy, axy=axy)
-            x = cube(xy, axy, self.W8(f"{l}.C"), self.e(f"{l}.C"), xm, cfg, None if self.thr is None else self.thr[l])
-            if self.has_lora(l, "C"):
-                self.lora_z(L, l, "C", xy if self.thr is None else sparse_pairs(xy, axy, self.thr[l]), axy, pair=True)
-                x = self.lora_y(L, l, "C", 16, res=x)
+            x = self._ffn_forward(L, l, xm)
             x = latent_inject(x, latent, l, L)
             tape.append(L)
         fq, fa, _ = RT.inorm(x, self.g("gf"), cfg.D0)
@@ -2729,23 +2689,7 @@ class Trainer:
                 dx = dx * L["latent_mask"]
                 f.setdefault("latent_grad", {})[l] = dx.copy()
             j = 4 * l
-            if getattr(cfg, "FK", 0) == 1:      # SwiGLU: dh through W_down, [dg | du] (glu_bwd), dhm through Wxy
-                dh = lin_dx(dx, self.e(f"{l}.C"), self.W8(f"{l}.C"), se, ctr(j + 3, 0))
-                if tr:
-                    G[f"{l}.C"] = lin_dw(dx, L["ah"], L["h8"], 24, se, ctr(j + 3, 1))
-                if rot is not None:
-                    dh = rot_bwd(dh, rot[1])
-                dp = glu_bwd(dh, L["p"], cfg.F)
-                dhm = lin_dx(dp, self.e(f"{l}.xy"), self.W8(f"{l}.xy"), se, ctr(j + 2, 0))
-                if tr:
-                    G[f"{l}.xy"] = lin_dw(dp, L["ma"], L["mq"], 24, se, ctr(j + 2, 1))
-            else:
-                dhm = self._tri_bwd(G, L, l, dx, se, ctr, tr, sl, t, S)
-            if rot is not None:
-                dhm = rot_bwd(dhm, rot[0])
-            dxb, dg = B.inorm_bwd(L["xm"], self.g(f"{l}.gm"), dhm, cfg.D0)
-            G[f"{l}.gm"] = satc(dg)
-            dx = satc(dx + dxb)
+            dx = self._ffn_backward(G, L, l, dx, se, ctr, tr, sl, t, S)
             # attention: xm = x + O Wo^T
             dO = lin_dx(dx, self.e(f"{l}.o"), self.W8(f"{l}.o"), se, ctr(j + 1, 0))
             if self.has_lora(l, "o"):
@@ -2774,7 +2718,7 @@ class Trainer:
                     dv, dvs, dqd, dkd, dks = depth_mix_bwd(dv, L["dq"], L["dk"], L["dv"], L["dsrc"], L["dp"], cfg,
                                                            self.dmix)
                     dq, dk = satc(dq + dqd), satc(dk + dkd)
-                    for js, a, b in zip(dattn_sources(l, self.dattn), dvs, dks):
+                    for js, a, b in zip(self.depth_sources(l), dvs, dks):
                         dvt[js] = satc(dvt.get(js, 0) + a)
                         dkt[js] = satc(dkt.get(js, 0) + b)
             dqkv = gqa_reduce(np.concatenate([dq, dk, dv], axis=-1), cfg)
@@ -2802,6 +2746,78 @@ class Trainer:
             F8, FA = f["img"] if f["img"] is not None else (np.zeros((cfg.N, cfg.DI), I64), np.zeros(cfg.N, I64))
             G["proj"] = lin_dw(dx, FA, F8, 24, se, ctr(jh + 1, 1))
         return G
+
+    def _ffn_forward(self, L, l, xm):
+        """One integer FFN residual update, including the experimental FK variants."""
+        cfg = self.cfg
+        F = cfg.F
+        rot = getattr(self, "rot", None)
+        L["xm"] = xm
+        if rot is not None:
+            mq, ma = inorm_rot(xm, self.g(f"{l}.gm"), cfg.D0, rot[0])
+        else:
+            mq, ma, _ = RT.inorm(xm, self.g(f"{l}.gm"), cfg.D0)
+        L["mq"], L["ma"] = mq, ma
+        if getattr(cfg, "FK", 0) == 1:      # SwiGLU (glu_fwd): x' = satc(xm + lin(quant(h), W_down))
+            assert not self.has_lora(l, "xy") and not self.has_lora(l, "C") and self.codegate is None
+            p = lin(mq, ma, self.W8(f"{l}.xy"), self.e(f"{l}.xy"), 20, QKV_MAX)
+            h = glu_fwd(p, F)
+            h8, ah = quant(h if rot is None else rot_in(h, rot[1]))
+            L.update(p=p, h8=h8, ah=ah)
+            x = lin(h8, ah, self.W8(f"{l}.C"), self.e(f"{l}.C"), 16, I32MAX, res=xm)
+            return x
+        if self.has_lora(l, "xy"):
+            self.lora_z(L, l, "xy", mq, ma)
+            p = clampc(self.lora_y(L, l, "xy", 16, res=lin(mq, ma, self.W8(f"{l}.xy"), self.e(f"{l}.xy"), 16,
+                                                            I32MAX)), P_MAX)
+        else:
+            p = lin(mq, ma, self.W8(f"{l}.xy"), self.e(f"{l}.xy"), 16, P_MAX)
+        p0 = p
+        p, c8, ac, nn = gated_codes(p, cfg, getattr(self, "codegate", None))
+        if cfg.FK == 10:
+            assert not gate_on(self.codegate) and self.thr is None
+            assert not self.has_lora(l, "xy") and not self.has_lora(l, "C")
+            bi, abi, quad, aq = mixed_features(c8, ac, cfg)
+            L.update(p=p, p0=p0, c8=c8, ac=ac, n=nn, bi=bi, abi=abi, quad=quad, aq=aq)
+            cut = bi.shape[1]
+            C8, eC = self.W8(f"{l}.C"), self.e(f"{l}.C")
+            x = cube(bi, abi, C8[:, :cut], eC, xm, cfg, output_shift=22)
+            x = cube(quad, aq, C8[:, cut:], eC, x, cfg, output_shift=30)
+            return x
+        pair_fn = (pair_diag if cfg.FK == 2 else pair_hybrid if cfg.FK == 3 else
+                   triple_dense if cfg.FK == 4 else pair_budget if cfg.FK == 5 else
+                   rank_product if cfg.FK in (6, 7, 8) else outer4 if cfg.FK == 9 else pair)
+        xy, axy = pair_fn(c8, ac, cfg)
+        L.update(p=p, p0=p0, c8=c8, ac=ac, n=nn, xy=xy, axy=axy)
+        x = cube(xy, axy, self.W8(f"{l}.C"), self.e(f"{l}.C"), xm, cfg, None if self.thr is None else self.thr[l])
+        if self.has_lora(l, "C"):
+            self.lora_z(L, l, "C", xy if self.thr is None else sparse_pairs(xy, axy, self.thr[l]), axy, pair=True)
+            x = self.lora_y(L, l, "C", 16, res=x)
+        return x
+
+    def _ffn_backward(self, G, L, l, dx, se, ctr, tr, sl, t, S):
+        """Backpropagate one FFN residual update, including its normalization."""
+        cfg = self.cfg
+        j = 4 * l
+        rot = getattr(self, "rot", None)
+        if getattr(cfg, "FK", 0) == 1:           # SwiGLU: dh through W_down, [dg | du] (glu_bwd), dhm through Wxy
+            dh = lin_dx(dx, self.e(f"{l}.C"), self.W8(f"{l}.C"), se, ctr(j + 3, 0))
+            if tr:
+                G[f"{l}.C"] = lin_dw(dx, L["ah"], L["h8"], 24, se, ctr(j + 3, 1))
+            if rot is not None:
+                dh = rot_bwd(dh, rot[1])
+            dp = glu_bwd(dh, L["p"], cfg.F)
+            dhm = lin_dx(dp, self.e(f"{l}.xy"), self.W8(f"{l}.xy"), se, ctr(j + 2, 0))
+            if tr:
+                G[f"{l}.xy"] = lin_dw(dp, L["ma"], L["mq"], 24, se, ctr(j + 2, 1))
+        else:
+            dhm = self._tri_bwd(G, L, l, dx, se, ctr, tr, sl, t, S)
+        if rot is not None:
+            dhm = rot_bwd(dhm, rot[0])
+        dxb, dg = B.inorm_bwd(L["xm"], self.g(f"{l}.gm"), dhm, cfg.D0)
+        G[f"{l}.gm"] = satc(dg)
+        dx = satc(dx + dxb)
+        return dx
 
     def _tri_bwd(self, G, L, l, dx, se, ctr, tr, sl, t, S):
         """The triadic FFN's backward (x' = xm + sqrt(D) xy C): dhm, the gradient of the mlp norm's output."""

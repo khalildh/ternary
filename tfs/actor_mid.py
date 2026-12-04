@@ -14,15 +14,20 @@ from . import actor_mid_data as D
 
 class Skill:
     def __init__(self, directory):
-        self.net=region.NumericCircuit(Path(directory)/'skill',D.V)
+        metadata=json.loads((Path(directory)/'manifest.json').read_text())
+        self.net=region.NumericCircuit(Path(directory)/'skill',metadata.get('vocabulary',D.V))
+        self.net.fast=metadata.get('fast_skill',False)
+        self.state_names=tuple(n for n in self.net.inputs if n.startswith('fs_'))
         self.projection=np.load(Path(directory)/'projection.npy').astype(np.int64)
-        self.inline_stage=json.loads((Path(directory)/'manifest.json').read_text()).get('inline_stage','publish')
+        self.inline_stage=metadata.get('inline_stage','publish')
         if self.inline_stage not in ('eq','publish'):raise ValueError('inline stage')
 
-    def __call__(self, visible, live, mode="inline"):
+    def __call__(self, visible, live, mode="inline", state=None):
         tail=([D.PAD]*7+list(visible))[-7:]
         at_eq=mode=='token' or self.inline_stage=='eq'
-        return {k:int(v) for k,v in self.net(live=live,token_mode=int(at_eq),**{f't{i}':t for i,t in enumerate(tail)}).items()}
+        state=np.zeros(len(self.state_names),np.int64) if state is None else state
+        return {k:int(v) for k,v in self.net(live=live,token_mode=int(at_eq),
+            **dict(zip(self.state_names,state)),**{f't{i}':t for i,t in enumerate(tail)}).items()}
 
     def encode(self, result):
         return np.array([result[f'y{i}'] for i in range(31)],np.int64)@self.projection
@@ -33,6 +38,7 @@ class Clock(region.Clock):
         if mode not in ('inline','token','zero'):raise ValueError('delivery mode')
         super().__init__(cfg,params,nets,**kwargs)
         self.skill,self.mode,self.override=skill,mode,override
+        self.skill_state=np.zeros(len(skill.state_names),np.int64)
         self.pending=None;self.events=[];self.blocks=[];self.skill_calls=0
         self.trace=trace
         self.base.block_transform=self.transform
@@ -45,7 +51,8 @@ class Clock(region.Clock):
     def evaluate(self, live):
         at=len(self.tokens)-1
         _,mask=self.view(at,1)
-        out=self.skill(np.asarray(self.tokens)[mask[0]],live,self.mode)
+        out=self.skill(np.asarray(self.tokens)[mask[0]],live,self.mode,state=self.skill_state)
+        self.skill_state=np.array([out['next_'+n] for n in self.skill.state_names],np.int64)
         self.skill_calls+=1
         if out['valid']:
             value=out['sum']

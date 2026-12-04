@@ -117,6 +117,52 @@ def test_device_dashboard_survives_receiver_shutdown(tmp_path):
     thread = threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     try:
         with urllib.request.urlopen(f'http://127.0.0.1:{server.server_port}/llm') as response:
-            assert 'Volunteers' in response.read().decode()
+            assert 'Previous rounds' in response.read().decode()
             assert response.headers['Cross-Origin-Embedder-Policy'] == 'require-corp'
     finally: server.shutdown();server.server_close();thread.join(timeout=3)
+
+
+@pytest.mark.parametrize('verified,promoted', [(True, False), (True, True), (False, True)])
+def test_dashboard_separates_rounds_and_only_reports_guarded_results(tmp_path, verified, promoted):
+    campaign = Campaign.__new__(Campaign)
+    campaign.state = tmp_path
+    campaign.config = dict(workers_per_round=2)
+    campaign.lock = threading.RLock()
+    campaign.public = dict(phase='ready', round=1, package_id='b'*64)
+    campaign.journal = dict(active='attempt-new')
+    prior = tmp_path/'receipts/attempt-old';prior.mkdir(parents=True)
+    attempt = tmp_path/'attempts/attempt-new';attempt.mkdir(parents=True)
+    snapshot = dict(workers={'phone':dict(step=9,steps=9,stage='submitted',loss=3.9)},
+        jobs=[dict(id='old')],events=[dict(kind='staged')],traffic=dict(upload=200),shards_submitted=1)
+    atomic(prior/'device-status.json', snapshot)
+    outcome = dict(promoted=promoted, active_package_id='b'*64,
+        shard_receipts=[dict(worker='phone',native_replay_verified=True,replay_files={'a':{},'b':{}})],
+        evaluation=dict(macro_gain_passed=False,regressed_families=['language'],scores={
+            'base': {'language':dict(tokens=2,loss_sum_q16=4*65536)},
+            'candidate': {'language':dict(tokens=2,loss_sum_q16=6*65536)}}))
+    atomic(prior/'receipt.json',dict(request=dict(round=0),verified=verified,result=dict(outcome=outcome)))
+    # A fresh round must not inherit old jobs, traffic, events or devices.
+    status=campaign.dashboard_status()
+    assert status['workers']=={} and status['jobs']==[] and status['events']==[]
+    assert status['traffic']['upload']==0 and status['shards_submitted']==0
+    result=status['round_history'][0]
+    assert result['round']==0 and result['verified'] is verified
+    if verified:
+        assert result['promoted'] is promoted and result['workers']['phone']['replay_file_count']==2
+        assert result['macro_base_loss']==2 and result['macro_candidate_loss']==3
+    else:
+        assert result['promoted'] is None and result['families']==[]
+        assert result['workers']['phone']['native_replay_verified'] is False
+    # Same device starts another round; its old result remains separate.
+    atomic(attempt/'device-status.json',dict(workers={'phone':dict(step=1,loss=4.2)},jobs=[dict(id='new')],
+        events=[],traffic=dict(upload=0),shards_submitted=0))
+    status=campaign.dashboard_status()
+    assert status['workers']['phone']['step']==1 and status['jobs'][0]['id']=='new'
+    assert status['round_history'][0]['workers']['phone']['step']==9
+    # No active snapshot during preparation must never fall back to old work.
+    campaign.journal['active']=None
+    assert campaign.dashboard_status()['workers']=={}
+    assert read(prior/'device-status.json')==snapshot
+    # A committed receipt takes precedence during the cursor transition.
+    campaign.journal['active']='attempt-old'
+    assert campaign.dashboard_status()['workers']=={}

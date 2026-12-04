@@ -2,8 +2,9 @@
 
 Compilation may inspect decoder parameters/tables. The exported graph contains
 no decoder object or callbacks and loads without the source checkpoint/circuits.
-Six microticks execute one token: begin, blocks 0..3, finish. A shared block's
-weights and cache bank are selected by one-hot outputs of a ReGLU phase net.
+Six microticks execute one token: begin, blocks 0..3, finish. The ReGLU phase
+net selects the cache bank and, by default, the layer parameter bank. Optional
+shared_layer uses one fixed attention/FFN bank for all four iterations.
 """
 from pathlib import Path
 import subprocess
@@ -17,10 +18,20 @@ from .compiled_clock import Ports, SIGNALS
 from .tensor_recurrence import Graph
 
 
-def compile_graph(cfg,params,actors,skill,clock,phase_directory,mode='inline',toy_only=True):
-    """toy_only=False lifts the d128 / L4 / V85 shape check, for measuring how the circuit grows
-    (scripts/research_reglu_scaling/, docs/reglu_scaling.md): the actor rules still name the toy's token ids, so a
-    graph of another shape is a sizing artifact, not a trained or tested system."""
+def compile_graph(cfg,params,actors,skill,clock,phase_directory,mode='inline',toy_only=True,weights_as_state=False,shared_layer=None):
+    """Compile the bounded actor transition; arbitrary shapes require qualification.
+
+    toy_only=False lifts the d128 / L4 / V85 shape check for sizing experiments.
+    The V94 combined-skill toy is separately qualified by actor_graph_eval.
+    shared_layer reuses one checkpoint block for attention and FFN while keeping
+    iteration-specific caches, actor registers and the mid-pass skill boundary.
+    This conversion alone does not train a shared-weight policy.
+
+    weights_as_state exposes learned matrices, scales, gains and embedding
+    values as recurrent state ports passed through unchanged on each tick.
+    It also supports a single shared parameter bank when shared_layer is set.
+    Defaults retain per-layer constant weights.
+    """
     if mode not in ('inline','token','zero'):raise ValueError('mode')
     if toy_only and (cfg.NL!=4 or cfg.V!=D.V or cfg.D!=D.WIDTH):raise ValueError('bounded four-block actor toy only')
     if skill.projection.shape[1]!=cfg.D:raise ValueError('skill projection width differs from the model')
@@ -28,6 +39,8 @@ def compile_graph(cfg,params,actors,skill,clock,phase_directory,mode='inline',to
         raise ValueError('gated/grouped/alternate blocks are not supported')
     if skill.inline_stage!='publish':raise ValueError('publish-stage toy required')
     N,V,L,W=clock.capacity,cfg.V,cfg.NL,cfg.D
+    if shared_layer is not None and (type(shared_layer) is not int or not 0<=shared_layer<L):
+        raise ValueError('shared_layer must name an existing block')
     result_port=region.NumericCircuit(Path(phase_directory)/'result',2)
     phase=Ports(phase_directory,2,
         {k:[k] for k in ('phase','active','address','local','token','fault')},
@@ -55,6 +68,9 @@ def compile_graph(cfg,params,actors,skill,clock,phase_directory,mode='inline',to
         return {k:op('take',v,c(np.array(w,ndmin=1,dtype=np.int64))) for k,w in outs.items()}
     def ports(p,features):return circuit(p.net,[(w,features[k]) for k,w in p.inputs.items()],p.outputs)
     def numeric(p,features):
+        if getattr(p,'fast',False):
+            result=op('reglu_network',*(c(a) for a in p.program(tuple(features))),*features.values())
+            return {name:op('tuple_item',result,index=i) for i,name in enumerate(p.net.names)}
         return circuit(p.net,[(np.array([p.inputs[k]]),v) for k,v in features.items()],p.net.names)
     s={k:state(k) for k in ('phase','at','fault','budget','prompt_length')}
     s.update({k:state(k,(N,)) for k in ('p','t','o','j','c')})
@@ -76,7 +92,9 @@ def compile_graph(cfg,params,actors,skill,clock,phase_directory,mode='inline',to
     newctx={**{k:dec[k] for k in SIGNALS},'k':dec['k'],'tail':dec['tail'],
             'candidate':pack(*(candidate[k] for k in region.REGS)),
             'before':s['regs'],'live':live}
+    skill_state=state('skill_state',(len(skill.state_names),)) if skill.state_names else None
     skillout=numeric(skill.net,dict(live=ctx['live'],token_mode=c(np.array([int(mode=='token')])),
+        **{name:take(skill_state,i) for i,name in enumerate(skill.state_names)},
         **{f't{i}':take(ctx['tail'],i) for i in range(7)}))
     # The counterfactual is an explicit input, implemented in circuit weights.
     # Zero delta leaves the ordinary skill output untouched.
@@ -89,6 +107,8 @@ def compile_graph(cfg,params,actors,skill,clock,phase_directory,mode='inline',to
     if mode=='zero':delta=op('mul',delta,zero)
     skillvec=pack(delivered['valid'],skillout['sum'],delivered['delivered'],delivered['token'],*(delivered[f'y{i}'] for i in range(31)))
     skillphase=finish if mode=='token' else take(ph['block'],D.CUT)
+    if skill.state_names:
+        g.outputs['skill_state']=mux(skill_state,pack(*(skillout['next_'+n] for n in skill.state_names)),skillphase)
     newctx['skill']=skillvec
     for k in ctx:
         g.outputs['ctx_'+k]=mux(ctx[k],newctx[k],skillphase if k=='skill' else begin)
@@ -102,14 +122,18 @@ def compile_graph(cfg,params,actors,skill,clock,phase_directory,mode='inline',to
     # and exact position tables. It is absent from the exported graph/runtime.
     reference=HD.Decoder(cfg,params,tmax=N)
     if reference.gate or reference.gtab is not None:raise ValueError('special head gates/RoPE not supported')
-    def selected(items):
+    def learned(name,value):
+        if not weights_as_state:return c(value)
+        x=g.state('w_'+name,np.asarray(value,np.int64));g.outputs['w_'+name]=x;return x
+    def selected(items,name):
+        if shared_layer is not None:return learned(name,items[shared_layer])
         shape=items[0].shape
-        return reshape(op('matmul',ph['layer'],c(np.stack(items).reshape(L,-1))),*shape)
-    weight={k:selected([reference.W8[f'{i}.{k}'] for i in range(L)]) for k in ('qkv','o','xy','C')}
-    scale={k:selected([reference.e[f'{i}.{k}'] for i in range(L)]) for k in weight}
-    gain={k:selected([reference.g[f'{i}.{k}'] for i in range(L)]) for k in ('ga','gm')}
-    E=c(reference.W8['E']);Ee=c(reference.e['E'])
-    embedded=op('matmul',ph['embedding'],c(H.embed(reference.W8['E'],reference.e['E'],np.arange(V))))
+        return reshape(op('matmul',ph['layer'],learned(name,np.stack(items).reshape(L,-1))),*shape)
+    weight={k:selected([reference.W8[f'{i}.{k}'] for i in range(L)],k) for k in ('qkv','o','xy','C')}
+    scale={k:selected([reference.e[f'{i}.{k}'] for i in range(L)],k+'.e') for k in weight}
+    gain={k:selected([reference.g[f'{i}.{k}'] for i in range(L)],k) for k in ('ga','gm')}
+    E=learned('E',reference.W8['E']);Ee=learned('E.e',reference.e['E'])
+    embedded=op('matmul',ph['embedding'],learned('E.table',H.embed(reference.W8['E'],reference.e['E'],np.arange(V))))
     x=state('x',(1,W));xlast=state('xlast',(1,W));tlast=state('tlast')
     h=op('norm',x,gain['ga'],d0=cfg.D0)
     qkv=op('linear',op('tuple_item',h,index=0),op('tuple_item',h,index=1),weight['qkv'],scale['qkv'],s2=20,limit=H.QKV_MAX)
@@ -156,7 +180,7 @@ def compile_graph(cfg,params,actors,skill,clock,phase_directory,mode='inline',to
     block=op('cube',op('tuple_item',pair,index=0),op('tuple_item',pair,index=1),weight['C'],scale['C'],xm,d0=cfg.D0)
     if mode!='token':block=clip(op('add',block,op('mul',take(ph['block'],D.CUT),reshape(delta,1,W))))
     g.outputs['x']=mux(mux(x,reshape(embedded,1,W),begin),block,block_enable)
-    final=op('norm',x,c(reference.g['gf']),d0=cfg.D0)
+    final=op('norm',x,learned('gf',reference.g['gf']),d0=cfg.D0)
     logits=reshape(op('linear',op('tuple_item',final,index=0),op('tuple_item',final,index=1),E,Ee,s2=16,limit=H.I32MAX),V)
     g.outputs['logits']=mux(s['logits'],logits,finish)
     pending=pack(delivered['valid'],delivered['token']) if mode=='token' else c(np.zeros(2,np.int64))
@@ -165,6 +189,9 @@ def compile_graph(cfg,params,actors,skill,clock,phase_directory,mode='inline',to
     g.observers={**ph,'block_residual':block,'probabilities':probs,'mask':ctx['k'],'skill':skillvec}
     g.meta=dict(capacity=N,vocabulary=V,width=W,layers=L,heads=cfg.H,mode=mode,ticks_per_token=L+2,
         inline_stage=skill.inline_stage,format='integer-tensor-recurrence-v1')
+    if shared_layer is not None:
+        g.meta.update(shared_layer=shared_layer,transition_parameter_banks=1,
+            cache_banks=L,transition='shared-attention-triadic')
     assert set(g.initial)==set(g.outputs)
     return g
 
@@ -244,6 +271,7 @@ class Run:
 def compare(reference,recurrent):
     """Compare every token's numeric control/logit record and all final caches."""
     s=recurrent.state
+    if 'skill_state' in s:assert np.array_equal(reference.skill_state,s['skill_state'])
     assert reference.tokens==recurrent.tokens
     assert reference.owners==recurrent.owners and reference.positions==recurrent.positions
     assert reference.state==recurrent.regs and reference.records==recurrent.records

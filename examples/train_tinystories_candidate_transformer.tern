@@ -1,0 +1,58 @@
+# Small 1-layer Tern transformer trained as a next-token decoder on exactly
+# the tokenized stories used by the sparse-index experiment. K/V are ternary.
+# Usage: TERN_COMPILER=python uv run python -m tern.compiler \
+#   examples/train_tinystories_candidate_transformer.tern --run -- DATA_DIR STEPS [SEED]
+
+import hybrid_model as HM
+
+let argv = args()
+assert(len(argv) == 2 | len(argv) == 3, "pass compact DATA_DIR, STEPS, and optional SEED")
+let data = argv[0]
+let steps = parse_int(argv[1])
+assert(steps >= 1 & steps <= 16000, "steps must be 1..16000")
+
+let vocab = 2574
+let seed = 20261119
+if len(argv) == 3 { seed = parse_int(argv[2]) }
+let cfg = HM.cfg_of(tensor([vocab, 64, 1, 4, 16, 1, 4, 64], "int64"))
+let model = HM.ctx(cfg)
+let params = HM.init_params(cfg, seed)
+let grad = zeros("float32", [len(params)])
+let moment = zeros("float32", [len(params)])
+let variance = zeros("float32", [len(params)])
+let corpus = data + "/train.bin"
+let starts = u16_len(corpus) - cfg.T - 1
+rand_seed(seed)
+print(format("MODEL vocab={} dim={} layers={} heads={} ffn={} ternary_kv={} params={} batch={} seq={} steps={} seed={}",
+             cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, len(params), cfg.B, cfg.T, steps, seed))
+
+let started = clock_ns()
+for step in 0..steps {
+    let tokens = ints_zeros(cfg.B * cfg.T)
+    let targets = ints_zeros(cfg.B * cfg.T)
+    for b in 0..cfg.B {
+        let offset = rand_int(0, starts - 1)
+        let window = load_u16(corpus, offset, cfg.T + 1)
+        for i in 0..cfg.T {
+            tokens[b * cfg.T + i] = window[i]
+            targets[b * cfg.T + i] = window[i + 1]
+        }
+    }
+    let x = tensor_of(tokens)
+    let y = tensor_of(targets)
+    gpu_batch_begin()
+    let loss = HM.forward(model, params, x, y)
+    HM.backward(model, params, grad, x)
+    HM.adamw(model, params, grad, moment, variance,
+             [HM.lr_at(step, 0.001, max(1, steps / 20), steps),
+              0.9, 0.999, 0.00000001, 0.01, 1.0])
+    gpu_batch_end()
+    if (step + 1) % 50 == 0 | step + 1 == 1 | step + 1 == steps {
+        let mean = tsum(cast(loss, "float64")) / float(len(loss))
+        print(format("TRAIN step={} tokens={} loss={} elapsed_ns={}",
+                     step + 1, (step + 1) * cfg.B * cfg.T, mean, clock_ns() - started))
+    }
+    if (step + 1) % 250 == 0 | step + 1 == steps {
+        save_tensor(data + format("/params_{}.npy", step + 1), params)
+    }
+}

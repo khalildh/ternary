@@ -1,0 +1,225 @@
+{
+  "build": {
+    "paths": 20163856,
+    "path_types": 22752,
+    "supported_rules": 14100
+  },
+  "samples": [
+    {
+      "split": "valid",
+      "index": 651,
+      "path": 2,
+      "direct1": 2,
+      "direct4": 2,
+      "target_path_score": 315122,
+      "raw_target_paths": 654
+    },
+    {
+      "split": "valid",
+      "index": 22845,
+      "path": 18,
+      "direct1": 18,
+      "direct4": 18,
+      "target_path_score": 292,
+      "raw_target_paths": 4
+    },
+    {
+      "split": "valid",
+      "index": 32855,
+      "path": 2,
+      "direct1": 2,
+      "direct4": 2,
+      "target_path_score": 2018,
+      "raw_target_paths": 7
+    },
+    {
+      "split": "valid",
+      "index": 17696,
+      "path": 28646,
+      "direct1": 41,
+      "direct4": 41,
+      "target_path_score": 0,
+      "raw_target_paths": 0
+    },
+    {
+      "split": "valid",
+      "index": 2664,
+      "path": 52,
+      "direct1": 52,
+      "direct4": 52,
+      "target_path_score": 19041,
+      "raw_target_paths": 65
+    },
+    {
+      "split": "valid",
+      "index": 37979,
+      "path": 28339,
+      "direct1": 28401,
+      "direct4": 28401,
+      "target_path_score": 0,
+      "raw_target_paths": 0
+    },
+    {
+      "split": "valid",
+      "index": 28775,
+      "path": 19,
+      "direct1": 19,
+      "direct4": 19,
+      "target_path_score": 6895,
+      "raw_target_paths": 7
+    },
+    {
+      "split": "valid",
+      "index": 13055,
+      "path": 16,
+      "direct1": 16,
+      "direct4": 16,
+      "target_path_score": 12985,
+      "raw_target_paths": 53
+    },
+    {
+      "split": "valid",
+      "index": 34891,
+      "path": 4,
+      "direct1": 4,
+      "direct4": 4,
+      "target_path_score": 22876,
+      "raw_target_paths": 76
+    },
+    {
+      "split": "valid",
+      "index": 8820,
+      "path": 2,
+      "direct1": 2,
+      "direct4": 2,
+      "target_path_score": 7081,
+      "raw_target_paths": 25
+    },
+    {
+      "split": "valid",
+      "index": 21528,
+      "path": 28642,
+      "direct1": 29144,
+      "direct4": 29144,
+      "target_path_score": 0,
+      "raw_target_paths": 0
+    },
+    {
+      "split": "valid",
+      "index": 32851,
+      "path": 2,
+      "direct1": 2,
+      "direct4": 2,
+      "target_path_score": 77328,
+      "raw_target_paths": 166
+    },
+    {
+      "split": "test",
+      "index": 5776,
+      "path": 18,
+      "direct1": 18,
+      "direct4": 18,
+      "target_path_score": 27406,
+      "raw_target_paths": 52
+    },
+    {
+      "split": "test",
+      "index": 64899,
+      "path": 556,
+      "direct1": 557,
+      "direct4": 557,
+      "target_path_score": 6125,
+      "raw_target_paths": 25
+    },
+    {
+      "split": "test",
+      "index": 67450,
+      "path": 119,
+      "direct1": 120,
+      "direct4": 120,
+      "target_path_score": 619,
+      "raw_target_paths": 1
+    },
+    {
+      "split": "test",
+      "index": 33572,
+      "path": 80,
+      "direct1": 80,
+      "direct4": 80,
+      "target_path_score": 2610,
+      "raw_target_paths": 9
+    },
+    {
+      "split": "test",
+      "index": 4579,
+      "path": 27439,
+      "direct1": 27442,
+      "direct4": 27442,
+      "target_path_score": 0,
+      "raw_target_paths": 0
+    },
+    {
+      "split": "test",
+      "index": 2619,
+      "path": 28646,
+      "direct1": 10,
+      "direct4": 10,
+      "target_path_score": 0,
+      "raw_target_paths": 0
+    },
+    {
+      "split": "test",
+      "index": 65683,
+      "path": 102,
+      "direct1": 102,
+      "direct4": 102,
+      "target_path_score": 2572,
+      "raw_target_paths": 24
+    },
+    {
+      "split": "test",
+      "index": 30683,
+      "path": 28642,
+      "direct1": 28766,
+      "direct4": 28766,
+      "target_path_score": 0,
+      "raw_target_paths": 0
+    },
+    {
+      "split": "test",
+      "index": 60554,
+      "path": 869,
+      "direct1": 825,
+      "direct4": 828,
+      "target_path_score": 44,
+      "raw_target_paths": 1
+    },
+    {
+      "split": "test",
+      "index": 19025,
+      "path": 8,
+      "direct1": 8,
+      "direct4": 8,
+      "target_path_score": 9647,
+      "raw_target_paths": 59
+    },
+    {
+      "split": "test",
+      "index": 65971,
+      "path": 4,
+      "direct1": 4,
+      "direct4": 4,
+      "target_path_score": 809,
+      "raw_target_paths": 1
+    },
+    {
+      "split": "test",
+      "index": 9108,
+      "path": 24,
+      "direct1": 24,
+      "direct4": 24,
+      "target_path_score": 4566,
+      "raw_target_paths": 24
+    }
+  ]
+}

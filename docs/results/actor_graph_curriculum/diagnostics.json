@@ -1,0 +1,258 @@
+{
+  "shared": {
+    "2": {
+      "inline": {
+        "total": 64,
+        "ordered_requests_correct": 35,
+        "requests_and_exact_results": 35,
+        "final_filesystem_correct": 54,
+        "correct_answer_but_bad_chain": 19,
+        "wrong_final_answer_after_correct_execution": 5
+      },
+      "token": {
+        "total": 64,
+        "ordered_requests_correct": 64,
+        "requests_and_exact_results": 64,
+        "final_filesystem_correct": 64,
+        "correct_answer_but_bad_chain": 0,
+        "wrong_final_answer_after_correct_execution": 4
+      }
+    },
+    "4": {
+      "inline": {
+        "total": 64,
+        "ordered_requests_correct": 15,
+        "requests_and_exact_results": 15,
+        "final_filesystem_correct": 47,
+        "correct_answer_but_bad_chain": 8,
+        "wrong_final_answer_after_correct_execution": 5
+      },
+      "token": {
+        "total": 64,
+        "ordered_requests_correct": 64,
+        "requests_and_exact_results": 64,
+        "final_filesystem_correct": 64,
+        "correct_answer_but_bad_chain": 0,
+        "wrong_final_answer_after_correct_execution": 0
+      }
+    },
+    "5": {
+      "inline": {
+        "total": 64,
+        "ordered_requests_correct": 0,
+        "requests_and_exact_results": 0,
+        "final_filesystem_correct": 6,
+        "correct_answer_but_bad_chain": 20,
+        "wrong_final_answer_after_correct_execution": 0
+      },
+      "token": {
+        "total": 64,
+        "ordered_requests_correct": 0,
+        "requests_and_exact_results": 0,
+        "final_filesystem_correct": 8,
+        "correct_answer_but_bad_chain": 23,
+        "wrong_final_answer_after_correct_execution": 0
+      }
+    },
+    "7": {
+      "inline": {
+        "total": 64,
+        "ordered_requests_correct": 0,
+        "requests_and_exact_results": 0,
+        "final_filesystem_correct": 2,
+        "correct_answer_but_bad_chain": 11,
+        "wrong_final_answer_after_correct_execution": 0
+      },
+      "token": {
+        "total": 64,
+        "ordered_requests_correct": 0,
+        "requests_and_exact_results": 0,
+        "final_filesystem_correct": 1,
+        "correct_answer_but_bad_chain": 13,
+        "wrong_final_answer_after_correct_execution": 0
+      }
+    },
+    "8": {
+      "inline": {
+        "total": 64,
+        "ordered_requests_correct": 3,
+        "requests_and_exact_results": 3,
+        "final_filesystem_correct": 23,
+        "correct_answer_but_bad_chain": 24,
+        "wrong_final_answer_after_correct_execution": 2
+      },
+      "token": {
+        "total": 64,
+        "ordered_requests_correct": 64,
+        "requests_and_exact_results": 64,
+        "final_filesystem_correct": 64,
+        "correct_answer_but_bad_chain": 0,
+        "wrong_final_answer_after_correct_execution": 7
+      }
+    },
+    "12": {
+      "inline": {
+        "total": 64,
+        "ordered_requests_correct": 0,
+        "requests_and_exact_results": 0,
+        "final_filesystem_correct": 5,
+        "correct_answer_but_bad_chain": 30,
+        "wrong_final_answer_after_correct_execution": 0
+      },
+      "token": {
+        "total": 64,
+        "ordered_requests_correct": 0,
+        "requests_and_exact_results": 0,
+        "final_filesystem_correct": 4,
+        "correct_answer_but_bad_chain": 32,
+        "wrong_final_answer_after_correct_execution": 0
+      }
+    },
+    "16": {
+      "inline": {
+        "total": 64,
+        "ordered_requests_correct": 0,
+        "requests_and_exact_results": 0,
+        "final_filesystem_correct": 5,
+        "correct_answer_but_bad_chain": 19,
+        "wrong_final_answer_after_correct_execution": 0
+      },
+      "token": {
+        "total": 64,
+        "ordered_requests_correct": 0,
+        "requests_and_exact_results": 0,
+        "final_filesystem_correct": 5,
+        "correct_answer_but_bad_chain": 23,
+        "wrong_final_answer_after_correct_execution": 0
+      }
+    }
+  },
+  "four": {
+    "2": {
+      "inline": {
+        "total": 64,
+        "ordered_requests_correct": 29,
+        "requests_and_exact_results": 29,
+        "final_filesystem_correct": 54,
+        "correct_answer_but_bad_chain": 17,
+        "wrong_final_answer_after_correct_execution": 8
+      },
+      "token": {
+        "total": 64,
+        "ordered_requests_correct": 52,
+        "requests_and_exact_results": 52,
+        "final_filesystem_correct": 62,
+        "correct_answer_but_bad_chain": 3,
+        "wrong_final_answer_after_correct_execution": 1
+      }
+    },
+    "4": {
+      "inline": {
+        "total": 64,
+        "ordered_requests_correct": 19,
+        "requests_and_exact_results": 19,
+        "final_filesystem_correct": 47,
+        "correct_answer_but_bad_chain": 5,
+        "wrong_final_answer_after_correct_execution": 12
+      },
+      "token": {
+        "total": 64,
+        "ordered_requests_correct": 51,
+        "requests_and_exact_results": 51,
+        "final_filesystem_correct": 61,
+        "correct_answer_but_bad_chain": 2,
+        "wrong_final_answer_after_correct_execution": 6
+      }
+    },
+    "5": {
+      "inline": {
+        "total": 64,
+        "ordered_requests_correct": 0,
+        "requests_and_exact_results": 0,
+        "final_filesystem_correct": 16,
+        "correct_answer_but_bad_chain": 19,
+        "wrong_final_answer_after_correct_execution": 0
+      },
+      "token": {
+        "total": 64,
+        "ordered_requests_correct": 0,
+        "requests_and_exact_results": 0,
+        "final_filesystem_correct": 19,
+        "correct_answer_but_bad_chain": 19,
+        "wrong_final_answer_after_correct_execution": 0
+      }
+    },
+    "7": {
+      "inline": {
+        "total": 64,
+        "ordered_requests_correct": 0,
+        "requests_and_exact_results": 0,
+        "final_filesystem_correct": 9,
+        "correct_answer_but_bad_chain": 19,
+        "wrong_final_answer_after_correct_execution": 0
+      },
+      "token": {
+        "total": 64,
+        "ordered_requests_correct": 0,
+        "requests_and_exact_results": 0,
+        "final_filesystem_correct": 7,
+        "correct_answer_but_bad_chain": 16,
+        "wrong_final_answer_after_correct_execution": 0
+      }
+    },
+    "8": {
+      "inline": {
+        "total": 64,
+        "ordered_requests_correct": 0,
+        "requests_and_exact_results": 0,
+        "final_filesystem_correct": 6,
+        "correct_answer_but_bad_chain": 20,
+        "wrong_final_answer_after_correct_execution": 0
+      },
+      "token": {
+        "total": 64,
+        "ordered_requests_correct": 0,
+        "requests_and_exact_results": 0,
+        "final_filesystem_correct": 13,
+        "correct_answer_but_bad_chain": 17,
+        "wrong_final_answer_after_correct_execution": 0
+      }
+    },
+    "12": {
+      "inline": {
+        "total": 64,
+        "ordered_requests_correct": 0,
+        "requests_and_exact_results": 0,
+        "final_filesystem_correct": 2,
+        "correct_answer_but_bad_chain": 18,
+        "wrong_final_answer_after_correct_execution": 0
+      },
+      "token": {
+        "total": 64,
+        "ordered_requests_correct": 0,
+        "requests_and_exact_results": 0,
+        "final_filesystem_correct": 2,
+        "correct_answer_but_bad_chain": 13,
+        "wrong_final_answer_after_correct_execution": 0
+      }
+    },
+    "16": {
+      "inline": {
+        "total": 64,
+        "ordered_requests_correct": 0,
+        "requests_and_exact_results": 0,
+        "final_filesystem_correct": 1,
+        "correct_answer_but_bad_chain": 10,
+        "wrong_final_answer_after_correct_execution": 0
+      },
+      "token": {
+        "total": 64,
+        "ordered_requests_correct": 0,
+        "requests_and_exact_results": 0,
+        "final_filesystem_correct": 1,
+        "correct_answer_but_bad_chain": 6,
+        "wrong_final_answer_after_correct_execution": 0
+      }
+    }
+  }
+}

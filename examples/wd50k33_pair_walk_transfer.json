@@ -1,0 +1,96 @@
+{
+  "dataset": "WD50K_33/statements",
+  "prior_variants": [
+    "WD50K_66",
+    "WD50K_100"
+  ],
+  "source_test_statements": 18133,
+  "shared_statements": 8783,
+  "exclusive_statements": 9350,
+  "groups": {
+    "all_all_roles": {
+      "queries": 44750,
+      "pair_mrr": 0.21469647673166056,
+      "combined_mrr": 0.2177921526380841,
+      "delta_mrr": 0.0030956759064235395,
+      "bootstrap_95_percent": [
+        0.001969728064706393,
+        0.004198183045863454
+      ]
+    },
+    "all_subject": {
+      "queries": 18133,
+      "pair_mrr": 0.10497217420951876,
+      "combined_mrr": 0.10376064863755209,
+      "delta_mrr": -0.0012115255719666734
+    },
+    "all_object": {
+      "queries": 18133,
+      "pair_mrr": 0.23299666970363775,
+      "combined_mrr": 0.24184794031572093,
+      "delta_mrr": 0.008851270612083184
+    },
+    "all_qualifier": {
+      "queries": 8484,
+      "pair_mrr": 0.4100988079991254,
+      "combined_mrr": 0.4100988079991254,
+      "delta_mrr": 0.0
+    },
+    "exclusive_all_roles": {
+      "queries": 19049,
+      "pair_mrr": 0.13802198279972383,
+      "combined_mrr": 0.14787364054848456,
+      "delta_mrr": 0.009851657748760734,
+      "bootstrap_95_percent": [
+        0.008077145971061442,
+        0.011627182468037938
+      ]
+    },
+    "exclusive_subject": {
+      "queries": 9350,
+      "pair_mrr": 0.035551224490404744,
+      "combined_mrr": 0.042755577141700155,
+      "delta_mrr": 0.007204352651295411
+    },
+    "exclusive_object": {
+      "queries": 9350,
+      "pair_mrr": 0.2343046436093966,
+      "combined_mrr": 0.2471713314346974,
+      "delta_mrr": 0.012866687825300815
+    },
+    "exclusive_qualifier": {
+      "queries": 349,
+      "pair_mrr": 0.30380625678743284,
+      "combined_mrr": 0.30380625678743284,
+      "delta_mrr": 0.0
+    },
+    "shared_all_roles": {
+      "queries": 25701,
+      "pair_mrr": 0.2715258777242119,
+      "combined_mrr": 0.2696141726682325,
+      "delta_mrr": -0.0019117050559793736,
+      "bootstrap_95_percent": [
+        -0.003458948340708871,
+        -0.0004398116196249666
+      ]
+    },
+    "shared_subject": {
+      "queries": 8783,
+      "pair_mrr": 0.17887469952816798,
+      "combined_mrr": 0.16870399584080834,
+      "delta_mrr": -0.010170703687359645
+    },
+    "shared_object": {
+      "queries": 8783,
+      "pair_mrr": 0.23160425754164965,
+      "combined_mrr": 0.23618088954009483,
+      "delta_mrr": 0.004576631998445185
+    },
+    "shared_qualifier": {
+      "queries": 8135,
+      "pair_mrr": 0.4146588695077773,
+      "combined_mrr": 0.4146588695077773,
+      "delta_mrr": 0.0
+    }
+  }
+}

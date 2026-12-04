@@ -1,0 +1,273 @@
+# Integer contrastive scorer for WikiPeople-n variable-arity tail prediction.
+# TERN_COMPILER=python uv run python -m tern.compiler \
+#   examples/wikipeople_nary_contrastive.tern --run -- DATA_DIR VALUE_COUNT
+# Training, feature extraction, and ranking run in Tern. Python adapts JSONL.
+
+type Fact = { role: int, value: int, cues: list[int] }
+type Memory = { facts: list[Fact], postings: map[int, list[int]],
+                domains: map[int, list[int]], frequency: map[int, int] }
+
+fn clamp(x: int, lo: int, hi: int) -> int { return max(lo, min(hi, x)) }
+fn bucket(count: int) -> int {
+    let level = 0; let threshold = 1
+    for _ in 0..6 {
+        if count >= threshold { level = level + 1 }
+        threshold = threshold * 2
+    }
+    return level
+}
+fn read_facts(path: str, value_count: int) -> list[Fact] {
+    let lines = split(trim(read_file(path)), "\n")
+    let count = parse_int(lines[0])
+    assert(len(lines) == count + 1, "fact count")
+    let facts: list[Fact] = []
+    for index in 0..count {
+        let parts = split(lines[index+1], " ")
+        let role = parse_int(parts[0]); let value = parse_int(parts[1])
+        let n = parse_int(parts[2])
+        assert(len(parts) == 3+2*n & n >= 2, "fact width")
+        let cues: list[int] = []
+        for i in 0..n {
+            push(cues, parse_int(parts[3+2*i])*value_count+parse_int(parts[4+2*i]))
+        }
+        push(facts, Fact { role: role, value: value, cues: cues })
+    }
+    return facts
+}
+fn build(facts: list[Fact], value_count: int) -> Memory {
+    let postings: map[int, list[int]] = map_new()
+    let domains: map[int, list[int]] = map_new()
+    let frequency: map[int, int] = map_new()
+    for index in 0..len(facts) {
+        let fact = facts[index]
+        let code = fact.role*value_count+fact.value
+        let before = map_get_or(frequency, code, 0)
+        if before == 0 {
+            let domain = map_get_or(domains, fact.role, [])
+            push(domain, fact.value)
+            map_set(domains, fact.role, domain)
+        }
+        map_set(frequency, code, before+1)
+        for cue in fact.cues {
+            let rows = map_get_or(postings, cue, [])
+            push(rows, index)
+            map_set(postings, cue, rows)
+        }
+    }
+    return Memory { facts: facts, postings: postings, domains: domains,
+                    frequency: frequency }
+}
+
+# Four features per tail: log-bucketed prior, matching head, strongest joint
+# head/qualifier match, and strongest match from any row. All are integers.
+fn features(memory: Memory, query: Fact, value_count: int) -> map[int, list[int]] {
+    let domain = map_get_or(memory.domains, query.role, [])
+    let result: map[int, list[int]] = map_new()
+    for value in domain {
+        let count = map_get_or(memory.frequency, query.role*value_count+value, 0)
+        map_set(result, value, [bucket(count), 0, 0, 0])
+    }
+    let head_rows: set[int] = set_new()
+    for row in map_get_or(memory.postings, query.cues[0], []) {
+        if memory.facts[row].role == query.role {
+            set_add(head_rows, row)
+            let value = memory.facts[row].value
+            let f = map_get_or(result, value, [0, 0, 0, 0])
+            f[1] = 1
+            map_set(result, value, f)
+        }
+    }
+    let matches: map[int, int] = map_new()
+    for cue in query.cues {
+        for row in map_get_or(memory.postings, cue, []) {
+            if memory.facts[row].role == query.role {
+                map_set(matches, row, map_get_or(matches, row, 0)+1)
+            }
+        }
+    }
+    for row in map_keys(matches) {
+        let value = memory.facts[row].value
+        let overlap = map_get_or(matches, row, 0)
+        let f = map_get_or(result, value, [0, 0, 0, 0])
+        f[3] = max(f[3], overlap)
+        if set_has(head_rows, row) { f[2] = max(f[2], overlap) }
+        map_set(result, value, f)
+    }
+    return result
+}
+fn score(f: list[int], weights: list[int]) -> int {
+    let result = 0
+    for i in 0..4 { result = result + f[i]*weights[i] }
+    return result
+}
+fn rank_x2(domain: list[int], target: int, fs: map[int, list[int]], weights: list[int]) -> int {
+    if -has(domain, target) { return 2*(len(domain)+1) }
+    let own = score(map_get_or(fs, target, [0, 0, 0, 0]), weights)
+    let greater = 0; let equal_other = 0
+    for value in domain {
+        if value != target {
+            let candidate = score(map_get_or(fs, value, [0, 0, 0, 0]), weights)
+            if candidate > own { greater = greater + 1 }
+            if candidate == own { equal_other = equal_other + 1 }
+        }
+    }
+    return 2 + 2*greater + equal_other
+}
+fn bucket_for(query: Fact) -> int {
+    if len(query.cues) <= 2 { return 0 }
+    return 1
+}
+fn train_epoch(memory: Memory, queries: list[Fact], value_count: int,
+               w3: list[int], w4: list[int]) -> int {
+    let updates = 0
+    for query in queries {
+        let domain = map_get_or(memory.domains, query.role, [])
+        if has(domain, query.value) {
+            let weights = w3
+            if bucket_for(query) == 1 { weights = w4 }
+            let fs = features(memory, query, value_count)
+            let own_f = map_get_or(fs, query.value, [0, 0, 0, 0])
+            let own = score(own_f, weights)
+            let best_value = -1; let best_score = -1000000
+            for value in domain {
+                if value != query.value {
+                    let f = map_get_or(fs, value, [0, 0, 0, 0])
+                    let s = score(f, weights)
+                    if s > best_score { best_score = s; best_value = value }
+                }
+            }
+            if best_value >= 0 & best_score >= own {
+                let bad_f = map_get_or(fs, best_value, [0, 0, 0, 0])
+                for i in 0..4 {
+                    weights[i] = clamp(weights[i]+own_f[i]-bad_f[i], -32, 32)
+                }
+                updates = updates + 1
+            }
+        }
+    }
+    return updates
+}
+fn reciprocal_sum(memory: Memory, queries: list[Fact], value_count: int,
+                  w3: list[int], w4: list[int]) -> int {
+    let total = 0
+    for query in queries {
+        let weights = w3
+        if bucket_for(query) == 1 { weights = w4 }
+        let domain = map_get_or(memory.domains, query.role, [])
+        let fs = features(memory, query, value_count)
+        let rank = rank_x2(domain, query.value, fs, weights)
+        total = total + (2000000 / rank)
+    }
+    return total
+}
+fn copy_weights(w: list[int]) -> list[int] {
+    let out: list[int] = []
+    for x in w { push(out, x) }
+    return out
+}
+fn control_score(memory: Memory, query: Fact, value: int,
+                 value_count: int, f: list[int], mode: int) -> int {
+    let evidence = f[1]
+    if mode == 1 { evidence = f[2] }
+    if mode == 2 { evidence = f[3] }
+    let frequency = map_get_or(memory.frequency, query.role*value_count+value, 0)
+    return evidence*(len(memory.facts)+1)+frequency
+}
+fn control_rank(memory: Memory, query: Fact, value_count: int,
+                fs: map[int, list[int]], mode: int) -> int {
+    let domain = map_get_or(memory.domains, query.role, [])
+    if -has(domain, query.value) { return 2*(len(domain)+1) }
+    let own = control_score(memory, query, query.value, value_count,
+                            map_get_or(fs, query.value, [0, 0, 0, 0]), mode)
+    let greater = 0; let equal_other = 0
+    for value in domain {
+        if value != query.value {
+            let candidate = control_score(memory, query, value, value_count,
+                                          map_get_or(fs, value, [0, 0, 0, 0]), mode)
+            if candidate > own { greater = greater + 1 }
+            if candidate == own { equal_other = equal_other + 1 }
+        }
+    }
+    return 2+2*greater+equal_other
+}
+fn four_ranks(memory: Memory, query: Fact, value_count: int,
+              w3: list[int], w4: list[int]) -> list[int] {
+    let fs = features(memory, query, value_count)
+    let domain = map_get_or(memory.domains, query.role, [])
+    let weights = w3
+    if bucket_for(query) == 1 { weights = w4 }
+    return [control_rank(memory, query, value_count, fs, 0),
+            control_rank(memory, query, value_count, fs, 1),
+            control_rank(memory, query, value_count, fs, 2),
+            rank_x2(domain, query.value, fs, weights)]
+}
+
+let argv = args()
+assert(len(argv) == 2, "pass DATA_DIR and VALUE_COUNT")
+let data = argv[0]; let value_count = parse_int(argv[1])
+let all_train = read_facts(data+"/train.facts.txt", value_count)
+let fit: list[Fact] = []; let held: list[Fact] = []
+for index in 0..len(all_train) {
+    if index % 5 == 0 { push(held, all_train[index]) } else {
+        push(fit, all_train[index])
+    }
+}
+let fit_memory = build(fit, value_count)
+let validation = read_facts(data+"/valid.facts.txt", value_count)
+let w3 = [1, 8, 2, 0]; let w4 = [1, 8, 2, 0]
+let chosen3 = copy_weights(w3); let chosen4 = copy_weights(w4)
+let best = reciprocal_sum(fit_memory, validation, value_count, w3, w4)
+print(format("EPOCH epoch=0 fit={} held={} validation={} reciprocal_scaled={} w3={} w4={}",
+             len(fit), len(held), len(validation), best, w3, w4))
+for epoch in 1..5 {
+    let updates = train_epoch(fit_memory, held, value_count, w3, w4)
+    let value = reciprocal_sum(fit_memory, validation, value_count, w3, w4)
+    print(format("EPOCH epoch={} updates={} reciprocal_scaled={} w3={} w4={}",
+                 epoch, updates, value, w3, w4))
+    if value > best {
+        best = value
+        chosen3 = copy_weights(w3); chosen4 = copy_weights(w4)
+    }
+}
+print(format("CHOSEN reciprocal_scaled={} w3={} w4={}", best, chosen3, chosen4))
+let full_memory = build(all_train, value_count)
+let gate_totals = [0, 0, 0, 0, 0, 0, 0, 0]
+for query in validation {
+    let ranks = four_ranks(full_memory, query, value_count, chosen3, chosen4)
+    let offset = bucket_for(query)*4
+    for mode in 0..4 { gate_totals[offset+mode] = gate_totals[offset+mode]+(2000000/ranks[mode]) }
+}
+let gate = [0, 0]
+for bucket_id in 0..2 {
+    let best_mode = 0
+    for mode in 1..4 {
+        if gate_totals[bucket_id*4+mode] > gate_totals[bucket_id*4+best_mode] {
+            best_mode = mode
+        }
+    }
+    gate[bucket_id] = best_mode
+    print(format("GATE bucket={} mode={} head_sum={} joint_sum={} any_sum={} contrastive_sum={}",
+                 bucket_id, best_mode, gate_totals[bucket_id*4],
+                 gate_totals[bucket_id*4+1], gate_totals[bucket_id*4+2],
+                 gate_totals[bucket_id*4+3]))
+}
+for split_name in ["valid", "test"] {
+    let eval = read_facts(data+"/"+split_name+".facts.txt", value_count)
+    let start = clock_ns()
+    let h1 = 0; let h10 = 0; let sum = 0
+    let index = 0
+    for query in eval {
+        let ranks = four_ranks(full_memory, query, value_count, chosen3, chosen4)
+        let selected = gate[bucket_for(query)]
+        let rank = ranks[selected]
+        if rank == 2 { h1 = h1 + 1 }
+        if rank <= 20 { h10 = h10 + 1 }
+        sum = sum + (2000000 / rank)
+        print(format("QUERY split={} index={} arity={} mode={} rank_x2={} head_rank_x2={} joint_rank_x2={} any_rank_x2={} contrastive_rank_x2={}",
+                     split_name, index, len(query.cues)+1, selected, rank,
+                     ranks[0], ranks[1], ranks[2], ranks[3]))
+        index = index + 1
+    }
+    print(format("SUMMARY split={} count={} hits1={} hits10={} reciprocal_scaled={} query_ns={}",
+                 split_name, len(eval), h1, h10, sum, clock_ns()-start))
+}

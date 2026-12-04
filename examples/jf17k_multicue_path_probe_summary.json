@@ -1,0 +1,21 @@
+{
+  "dataset": "JF17K",
+  "source_prior_log": "examples/jf17k_pair_walk_energy_results.txt.gz",
+  "source_probe_log": "examples/jf17k_multicue_path_probe_results.txt.gz",
+  "design_queries": 5001,
+  "qualifier_design_queries": 1045,
+  "qualifier_holdout_queries": 7378,
+  "holdout_statements": 5690,
+  "original_mode_selected_on_design": "f1",
+  "design_original_mrr": 0.5235000256184222,
+  "design_multicue_mrr": 0.5353592490233536,
+  "holdout_original_mrr": 0.5462811589657285,
+  "holdout_multicue_mrr": 0.5586604772172398,
+  "holdout_delta": 0.012379318251511284,
+  "statement_bootstrap_95_percent": [
+    0.009657938048308912,
+    0.014902135961049673
+  ],
+  "bootstrap_seed": 20261125,
+  "caution": "The test set was not evaluated; this is a validation-only feature probe."
+}

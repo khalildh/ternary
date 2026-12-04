@@ -1,0 +1,71 @@
+{
+  "source_commit": "2fecf70ecc312ded4cc3f2539e34b41436a2a5a0",
+  "negative_seed": 20261125,
+  "probe_queries": 2048,
+  "baseline_f0_filtered_mrr": 0.5380058094326691,
+  "runs": [
+    {
+      "log": "mfb15k_bilinear_seed20.txt.gz",
+      "training": {
+        "seen": 1163123,
+        "updates": 890586,
+        "values": 10314,
+        "roles": 167,
+        "width": 64,
+        "seed": 20,
+        "margin": 32,
+        "emb_limit": 2,
+        "weight_limit": 2,
+        "weights": 338,
+        "elapsed_ns": 4588329000
+      },
+      "validation": {
+        "queries": 2048,
+        "filtered_mrr": 0.008000404680808267,
+        "raw_mrr": 0.007986654048937503
+      }
+    },
+    {
+      "log": "mfb15k_bilinear_seed21.txt.gz",
+      "training": {
+        "seen": 1163123,
+        "updates": 891028,
+        "values": 10314,
+        "roles": 167,
+        "width": 64,
+        "seed": 21,
+        "margin": 32,
+        "emb_limit": 2,
+        "weight_limit": 2,
+        "weights": 338,
+        "elapsed_ns": 5065312000
+      },
+      "validation": {
+        "queries": 2048,
+        "filtered_mrr": 0.007356807196958748,
+        "raw_mrr": 0.006941564528854685
+      }
+    },
+    {
+      "log": "mfb15k_bilinear_seed22.txt.gz",
+      "training": {
+        "seen": 1163123,
+        "updates": 890089,
+        "values": 10314,
+        "roles": 167,
+        "width": 64,
+        "seed": 22,
+        "margin": 32,
+        "emb_limit": 2,
+        "weight_limit": 2,
+        "weights": 338,
+        "elapsed_ns": 5051485000
+      },
+      "validation": {
+        "queries": 2048,
+        "filtered_mrr": 0.007469764932410605,
+        "raw_mrr": 0.007359942523580981
+      }
+    }
+  ]
+}

@@ -1,0 +1,37 @@
+{
+  "source_hashes_match": true,
+  "validation_source_sha256": "e4ffe6981ef78e64bcfe6221687f75e99b6477943e48fdb8b5f237e9f16a06a5",
+  "current_manifest_sha256": "f70e74c4a1a195152f96e6191556458e497f220996488bf89b33f87d33006136",
+  "historical_manifest_sha256": "f9635c55af025981cfbb29c7011e7ec86c48849e252ff73489e5445c425e0628",
+  "tests": [
+    {
+      "command": "pytest -n0 -q tests/test_round63.py",
+      "passed": 2
+    },
+    {
+      "command": "pytest -n0 -q tests/test_reglu_weights.py",
+      "passed": 3
+    },
+    {
+      "command": "pytest -n0 -q tests/test_packed_reglu.py tests/test_reglu_lens.py",
+      "passed": 26
+    },
+    {
+      "command": "pytest -n0 -q tests/test_recurrent_arithmetic.py::test_native_exporters_and_ternary_coefficients",
+      "passed": 1
+    }
+  ],
+  "skipped": 0,
+  "paper": {
+    "pdf_sha256": "3060212d622d5f866181c364ad6a16cf707c1333175f55780f337945deb93a6a",
+    "pages": 25,
+    "tex_warnings": 0,
+    "visually_checked_pages": [
+      1,
+      17,
+      19,
+      22
+    ],
+    "source_sha256": "b39ea04bd1c6cc352efe101795126945464cdfb1cea35e90bb10d7d1995477f8"
+  }
+}

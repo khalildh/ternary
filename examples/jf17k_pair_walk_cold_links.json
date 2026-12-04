@@ -1,0 +1,38 @@
+{
+  "subject_seen_link": {
+    "queries": 10363,
+    "six_mrr": 0.815346298247954,
+    "pair_walk_mrr": 0.8244204119052236,
+    "pair_mrr": 0.8206804734604913
+  },
+  "subject_unseen_link": {
+    "queries": 14205,
+    "six_mrr": 0.22284391997780165,
+    "pair_walk_mrr": 0.3280200980657799,
+    "pair_mrr": 0.22453609560602472
+  },
+  "object_seen_link": {
+    "queries": 10363,
+    "six_mrr": 0.5511060791669977,
+    "pair_walk_mrr": 0.562243097044447,
+    "pair_mrr": 0.5595219577574936
+  },
+  "object_unseen_link": {
+    "queries": 14205,
+    "six_mrr": 0.24997168164342076,
+    "pair_walk_mrr": 0.3394672453407711,
+    "pair_mrr": 0.2506576562901552
+  },
+  "qualifier_seen_link": {
+    "queries": 13988,
+    "six_mrr": 0.6211263887775033,
+    "pair_walk_mrr": 0.640036877592036,
+    "pair_mrr": 0.640036877592036
+  },
+  "qualifier_unseen_link": {
+    "queries": 4449,
+    "six_mrr": 0.42045761817152344,
+    "pair_walk_mrr": 0.42216840224404695,
+    "pair_mrr": 0.42216840224404695
+  }
+}

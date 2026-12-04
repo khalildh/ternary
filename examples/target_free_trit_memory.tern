@@ -1,0 +1,417 @@
+# True three-valued roles (-1, 0, +1), integer constraint energy, sparse cells.
+# TERN_COMPILER=python uv run python -m tern.compiler examples/target_free_trit_memory.tern --run
+
+fn modpos(a: int, b: int) -> int { let r = a % b; if r < 0 { return r + b }; return r }
+fn divpos(a: int, b: int) -> int { return (a - modpos(a, b)) / b }
+fn pow3(n: int) -> int { let x = 1; for _ in 0..n { x = 3 * x }; return x }
+fn pow2(n: int) -> int { let x = 1; for _ in 0..n { x = 2 * x }; return x }
+fn digit(x: int, i: int) -> int { return modpos(divpos(x, pow3(i)), 3) }
+fn trit(x: int, i: int) -> int { return digit(x, i) - 1 }
+fn replace(x: int, i: int, value: int) -> int {
+    return x + (value - digit(x, i)) * pow3(i)
+}
+fn popcount(mask: int, n: int) -> int {
+    let count = 0
+    for i in 0..n { if bit_and(mask, pow2(i)) != 0 { count = count + 1 } }
+    return count
+}
+fn dot3(x: int, coefficients: list[int], n: int) -> int {
+    let sum = 0
+    for i in 0..n { sum = sum + coefficients[i] * digit(x, i) }
+    return modpos(sum, 3)
+}
+fn valid(task: str, x: int, n: int, roles: list[int], table: list[int]) -> logic {
+    if task == "sum3" {
+        let sum = 0
+        for i in 0..n { sum = sum + digit(x, i) }
+        return modpos(sum - n, 3) == 0
+    }
+    if task == "copy3" { return digit(x, roles[0]) == digit(x, roles[1]) }
+    if task == "product3" {
+        return trit(x, n - 1) == trit(x, roles[0]) * trit(x, roles[1])
+    }
+    if task == "random3" {
+        return digit(x, n - 1) == table[modpos(x, pow3(n - 1))]
+    }
+    assert(false, "unknown task")
+    return false
+}
+fn samples(task: str, n: int, roles: list[int], table: list[int],
+           count: int, seed: int) -> list[int] {
+    rand_seed(seed)
+    let seen: set[int] = set_new()
+    let tuples: list[int] = []
+    for _ in 0..200000 {
+        let x = 0
+        for i in 0..n { x = x + rand_int(0, 2) * pow3(i) }
+        if task == "sum3" {
+            let sum = 0
+            for i in 0..n - 1 { sum = sum + digit(x, i) }
+            x = replace(x, n - 1, modpos(n - sum, 3))
+        }
+        if task == "copy3" { x = replace(x, roles[1], digit(x, roles[0])) }
+        if task == "product3" {
+            x = replace(x, n - 1, trit(x, roles[0]) * trit(x, roles[1]) + 1)
+        }
+        if task == "random3" {
+            x = replace(x, n - 1, table[modpos(x, pow3(n - 1))])
+        }
+        if -set_has(seen, x) {
+            set_add(seen, x); push(tuples, x)
+            if len(tuples) == count { break }
+        }
+    }
+    assert(len(tuples) == count, "could not sample enough distinct associations")
+    return tuples
+}
+
+# Learn all mod-3 affine constraints from the positive states, then confirm
+# them on validation positives. Coefficients 0, 1, 2 are trits 0, +1, -1.
+fn affine_factors(training: list[int], validation: list[int], n: int) -> list[list[int]] {
+    let pivots: list[list[int]] = []
+    for _ in 0..n { push(pivots, []) }
+    let anchor = training[0]
+    for x in training {
+        let row: list[int] = []
+        for i in 0..n { push(row, modpos(digit(x, i) - digit(anchor, i), 3)) }
+        for reverse in 0..n {
+            let i = n - 1 - reverse
+            if row[i] != 0 {
+                if len(pivots[i]) == 0 {
+                    let inverse = row[i]
+                    for j in 0..n { row[j] = modpos(inverse * row[j], 3) }
+                    pivots[i] = row
+                    break
+                }
+                let multiplier = row[i]
+                for j in 0..n {
+                    row[j] = modpos(row[j] - multiplier * pivots[i][j], 3)
+                }
+            }
+        }
+    }
+    let factors: list[list[int]] = []
+    for free in 0..n {
+        if len(pivots[free]) == 0 {
+            let factor: list[int] = []
+            for _ in 0..n { push(factor, 0) }
+            factor[free] = 1
+            for i in 0..n {
+                if len(pivots[i]) != 0 {
+                    let subtotal = 0
+                    for j in 0..i { subtotal = subtotal + pivots[i][j] * factor[j] }
+                    factor[i] = modpos(-subtotal, 3)
+                }
+            }
+            let offset = dot3(anchor, factor, n)
+            let confirmed = true
+            for x in training {
+                if dot3(x, factor, n) != offset { confirmed = false }
+            }
+            for x in validation {
+                if dot3(x, factor, n) != offset { confirmed = false }
+            }
+            if confirmed { push(factor, offset); push(factors, factor) }
+        }
+    }
+    return factors
+}
+
+fn triple_pattern(x: int, a: int, b: int, c: int) -> int {
+    return digit(x, a) + 3 * digit(x, b) + 9 * digit(x, c)
+}
+fn local_factors(training: list[int], validation: list[int], n: int) -> list[list[int]] {
+    let factors: list[list[int]] = []
+    for a in 0..n {
+        for b in a + 1..n {
+            for c in b + 1..n {
+                let support = 0
+                for x in training {
+                    support = bit_or(support, pow2(triple_pattern(x, a, b, c)))
+                }
+                let count = popcount(support, 27)
+                if count <= 12 {
+                    let confirmed = true
+                    for x in validation {
+                        if bit_and(support, pow2(triple_pattern(x, a, b, c))) == 0 {
+                            confirmed = false
+                        }
+                    }
+                    if confirmed { push(factors, [a, b, c, support]) }
+                }
+            }
+        }
+    }
+    return factors
+}
+fn energy(x: int, n: int, affine: list[list[int]], local: list[list[int]]) -> int {
+    let violations = 0
+    for factor in affine {
+        if dot3(x, factor, n) != factor[n] { violations = violations + 1 }
+    }
+    for factor in local {
+        if bit_and(factor[3], pow2(triple_pattern(x, factor[0], factor[1], factor[2]))) == 0 {
+            violations = violations + 1
+        }
+    }
+    return violations
+}
+
+fn projection_masks(n: int, seed: int, affine: list[list[int]],
+                    local: list[list[int]]) -> list[int] {
+    let chosen: list[int] = []
+    for factor in local {
+        let mask = pow2(factor[0]) + pow2(factor[1]) + pow2(factor[2])
+        if -has(chosen, mask) { push(chosen, mask) }
+    }
+    for factor in affine {
+        let mask = 0
+        for i in 0..n { if factor[i] != 0 { mask = mask + pow2(i) } }
+        if popcount(mask, n) <= 3 && -has(chosen, mask) { push(chosen, mask) }
+    }
+    let candidates: list[int] = []
+    for a in 0..n {
+        for b in a + 1..n {
+            push(candidates, pow2(a) + pow2(b))
+            for c in b + 1..n {
+                push(candidates, pow2(a) + pow2(b) + pow2(c))
+            }
+        }
+    }
+    rand_seed(seed); shuffle(candidates)
+    for mask in candidates {
+        if len(chosen) >= 32 { break }
+        if -has(chosen, mask) { push(chosen, mask) }
+    }
+    return chosen
+}
+fn projected(x: int, mask: int, n: int) -> int {
+    let value = 0
+    for i in 0..n {
+        if bit_and(mask, pow2(i)) != 0 { value = value + digit(x, i) * pow3(i) }
+    }
+    return value
+}
+fn write_cells(training: list[int], masks: list[int], n: int) -> map[int, int] {
+    let cells: map[int, int] = map_new()
+    for x in training {
+        for mask in masks {
+            let key = mask * pow3(n) + projected(x, mask, n)
+            map_set(cells, key, map_get_or(cells, key, 0) + 1)
+        }
+    }
+    return cells
+}
+fn drop_cells(cells: map[int, int], seed: int, loss: int) -> map[int, int] {
+    let kept: map[int, int] = map_new()
+    rand_seed(seed)
+    for (key, count) in map_items(cells) {
+        if rand_int(0, 99) >= loss { map_set(kept, key, count) }
+    }
+    return kept
+}
+fn partial_score(x: int, missing_mask: int, masks: list[int],
+                 cells: map[int, int], n: int) -> int {
+    let score = 0
+    for mask in masks {
+        if bit_and(mask, missing_mask) == 0 {
+            score = score + map_get_or(cells, mask * pow3(n) + projected(x, mask, n), 0)
+        }
+    }
+    return score
+}
+fn f1_q10000(tp: int, fp: int, missed: int) -> int {
+    let denominator = 2 * tp + fp + missed
+    if denominator == 0 { return 0 }
+    return divpos(20000 * tp + divpos(denominator, 2), denominator)
+}
+
+fn query_batch(task: str, test: list[int], observed: set[int], table: list[int],
+               affine: list[list[int]], local: list[list[int]],
+               cells: map[int, int], params: list[int]) -> list[int] {
+    let n = params[0]; let missing_count = params[1]; let errors = params[2]
+    let seed = params[3]; let roles = params[4..7]
+    let masks = params[7..len(params)]
+    let tp = 0; let fp = 0; let missed = 0
+    let unseen_truth = 0; let unseen_hits = 0
+    let observed_labels = 0; let inferred_labels = 0
+    let source_hits = 0; let source_seen = 0
+    let tensor_top = 0; let tensor_ties = 0
+    let candidate_count = 0; let inference_ns = 0
+    let queries = min(8, len(test))
+    for q in 0..queries {
+        let source = test[q]
+        let positions: list[int] = []
+        for i in 0..n { push(positions, i) }
+        rand_seed(seed * 1000 + q + errors * 100)
+        shuffle(positions)
+        let missing = positions[0..missing_count]
+        let known = positions[missing_count..n]
+        let base = source; let missing_mask = 0
+        for role in missing {
+            missing_mask = missing_mask + pow2(role)
+            base = replace(base, role, 0)
+        }
+        let source_base = base
+        if errors >= 1 { base = replace(base, known[0], modpos(digit(base, known[0]) + 1, 3)) }
+        if errors >= 2 { base = replace(base, known[1], modpos(digit(base, known[1]) + 1, 3)) }
+        let read_start = clock_ns()
+        let repairs = [base]
+        if errors >= 1 {
+            for role in known {
+                for value in 0..3 {
+                    if value != digit(base, role) { push(repairs, replace(base, role, value)) }
+                }
+            }
+        }
+        if errors >= 2 {
+            for i in 0..len(known) {
+                for j in i + 1..len(known) {
+                    for a in 0..3 {
+                        if a != digit(base, known[i]) {
+                            for b in 0..3 {
+                                if b != digit(base, known[j]) {
+                                    push(repairs, replace(replace(base, known[i], a), known[j], b))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let scores: list[int] = []; let order: list[int] = []
+        let correct_repair = -1
+        for r in 0..len(repairs) {
+            push(scores, partial_score(repairs[r], missing_mask, masks, cells, n))
+            push(order, r)
+            if repairs[r] == source_base { correct_repair = r }
+        }
+        assert(correct_repair >= 0, "true repair absent")
+        for i in 0..len(order) {
+            let best = i
+            for j in i + 1..len(order) {
+                if scores[order[j]] > scores[order[best]] { best = j }
+            }
+            let old = order[i]; order[i] = order[best]; order[best] = old
+        }
+        if errors > 0 {
+            if order[0] == correct_repair { tensor_top = tensor_top + 1 }
+            if scores[correct_repair] == scores[order[0]] { tensor_ties = tensor_ties + 1 }
+        }
+        let candidates: list[int] = []
+        let accepted: list[int] = []
+        let recorded: list[int] = []
+        for rank in 0..len(order) {
+            let repaired = repairs[order[rank]]
+            for assignment in 0..pow3(missing_count) {
+                let x = repaired
+                for j in 0..missing_count {
+                    x = replace(x, missing[j], digit(assignment, j))
+                }
+                let yes = 0; let seen = 0
+                if energy(x, n, affine, local) == 0 {
+                    yes = 1
+                    if set_has(observed, x) { seen = 1 }
+                }
+                push(candidates, x); push(accepted, yes); push(recorded, seen)
+            }
+        }
+        inference_ns = inference_ns + clock_ns() - read_start
+        candidate_count = candidate_count + len(candidates)
+        for j in 0..len(candidates) {
+            let x = candidates[j]
+            let truth = valid(task, x, n, roles, table)
+            if truth && accepted[j] == 1 { tp = tp + 1 }
+            if -truth && accepted[j] == 1 { fp = fp + 1 }
+            if truth && accepted[j] == 0 { missed = missed + 1 }
+            if truth && -set_has(observed, x) {
+                unseen_truth = unseen_truth + 1
+                if accepted[j] == 1 { unseen_hits = unseen_hits + 1 }
+            }
+            if accepted[j] == 1 {
+                if recorded[j] == 1 { observed_labels = observed_labels + 1 } else {
+                    inferred_labels = inferred_labels + 1
+                }
+            }
+            if x == source {
+                source_seen = source_seen + 1
+                if accepted[j] == 1 { source_hits = source_hits + 1 }
+            }
+        }
+    }
+    assert(source_seen == queries, "source not present exactly once per cue")
+    assert(observed_labels <= tp, "an observed answer was false")
+    assert(observed_labels + inferred_labels == tp + fp, "label count mismatch")
+    return [tp, fp, missed, unseen_hits, unseen_truth, observed_labels,
+            inferred_labels, source_hits, queries, tensor_top, tensor_ties,
+            candidate_count, divpos(inference_ns, 1000), f1_q10000(tp, fp, missed)]
+}
+
+let tasks = ["sum3", "copy3", "product3", "random3"]
+for task in tasks {
+    let arities = [8, 10, 12, 16]
+    if task == "random3" { arities = [8] }
+    for n in arities {
+        for seed in 0..2 {
+            let positions: list[int] = []
+            for i in 0..n { push(positions, i) }
+            rand_seed(78000 + n * 100 + seed)
+            shuffle(positions)
+            let roles = positions[0..3]
+            if task == "product3" {
+                let inputs: list[int] = []
+                for i in 0..n - 1 { push(inputs, i) }
+                rand_seed(78100 + n * 100 + seed)
+                shuffle(inputs)
+                roles = inputs[0..3]
+            }
+            let table: list[int] = []
+            if task == "random3" {
+                rand_seed(79000 + seed)
+                for _ in 0..pow3(n - 1) { push(table, rand_int(0, 2)) }
+            }
+            let data = samples(task, n, roles, table, 304, 80000 + n * 100 + seed)
+            let training = data[0..192]
+            let validation = data[192..240]
+            let test = data[240..304]
+            let start = clock_ns()
+            let affine = affine_factors(training, validation, n)
+            let local = local_factors(training, validation, n)
+            let fit_us = divpos(clock_ns() - start, 1000)
+            let exact: set[int] = set_new()
+            for x in training { set_add(exact, x) }
+            let masks = projection_masks(n, 81000 + seed, affine, local)
+            let cells = write_cells(training, masks, n)
+            let tuple_bytes = 3
+            if n == 8 { tuple_bytes = 2 }
+            if n == 16 { tuple_bytes = 4 }
+            let logical_bytes = tuple_bytes * len(set_items(exact)) +
+                                (n + 1) * len(affine) + 7 * len(local) +
+                                2 * len(masks) + 12 * len(map_items(cells)) + 8
+            print(format("MODEL task={} n={} seed={} roles={} train={} validation={} test={} affine={} local={} affine_factors={} local_factors={} cells={} exact={} masks={} logical_bytes={} fit_us={}",
+                         task, n, seed, roles, len(training), len(validation), len(test),
+                         len(affine), len(local), affine, local, len(map_items(cells)),
+                         len(set_items(exact)), len(masks), logical_bytes, fit_us))
+            let missing_counts = [2, 4]
+            if n == 12 { missing_counts = [2, 4, 6] }
+            for missing_count in missing_counts {
+                for errors in 0..3 {
+                    for loss in [0, 25] {
+                        let retained = drop_cells(cells, 82000 + seed + loss, loss)
+                        let params = [n, missing_count, errors, 83000 + seed + n * 100,
+                                      roles[0], roles[1], roles[2]]
+                        for mask in masks { push(params, mask) }
+                        let result = query_batch(task, test, exact, table, affine,
+                                                 local, retained, params)
+                        print(format("QUERY task={} n={} seed={} missing={} errors={} loss={} queries={} candidates={} tp={} fp={} fn={} f1_q10000={} unseen={}/{} observed_labels={} inferred_labels={} source={}/{} tensor_top={}/{} tensor_ties={} inference_us={} cells_retained={}",
+                                     task, n, seed, missing_count, errors, loss,
+                                     result[8], result[11], result[0], result[1], result[2],
+                                     result[13], result[3], result[4], result[5], result[6],
+                                     result[7], result[8], result[9], result[8], result[10],
+                                     result[12], len(map_items(retained))))
+                    }
+                }
+            }
+        }
+    }
+}

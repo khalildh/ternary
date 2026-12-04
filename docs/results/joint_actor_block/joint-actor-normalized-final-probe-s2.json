@@ -1,0 +1,101 @@
+{
+  "slot_correct": [
+    [
+      73,
+      128,
+      128,
+      128,
+      73,
+      73,
+      73,
+      73,
+      73
+    ],
+    [
+      45,
+      73,
+      73,
+      73,
+      45,
+      45,
+      45,
+      45,
+      45
+    ]
+  ],
+  "slot_total": [
+    [
+      73,
+      128,
+      128,
+      128,
+      73,
+      73,
+      73,
+      73,
+      73
+    ],
+    [
+      45,
+      73,
+      73,
+      73,
+      45,
+      45,
+      45,
+      45,
+      45
+    ]
+  ],
+  "frames": {
+    "root_step1": {
+      "examples": 99,
+      "correct": 99
+    },
+    "root_step2": {
+      "examples": 73,
+      "correct": 73
+    },
+    "child_step1": {
+      "examples": 29,
+      "correct": 29
+    }
+  },
+  "failures": [],
+  "frame_types": {
+    "root_request_step1": {
+      "examples": 73,
+      "correct": 73
+    },
+    "root_finish_step1": {
+      "examples": 26,
+      "correct": 26
+    },
+    "root_finish_step2": {
+      "examples": 28,
+      "correct": 28
+    },
+    "root_request_step2": {
+      "examples": 45,
+      "correct": 45
+    },
+    "child_step1": {
+      "examples": 29,
+      "correct": 29
+    }
+  },
+  "checkpoint_sha256": "d396bfaeb83ea16f496c4de047cbddf1bc53a3ac04980a5dae06ddbc1e82c236",
+  "normalize": true,
+  "carry_l2_q16": [
+    {
+      "min": 65452,
+      "max": 65452,
+      "mean": 65452.0
+    },
+    {
+      "min": 65534,
+      "max": 65536,
+      "mean": 65535.2421875
+    }
+  ]
+}

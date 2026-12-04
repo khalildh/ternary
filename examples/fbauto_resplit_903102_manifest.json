@@ -1,0 +1,23 @@
+{
+  "source": "https://github.com/liuyuaa/RAM",
+  "source_commit": "fb4de01ef1a8d26ce372e9c73b932b9928b6876b",
+  "source_sha256": {
+    "train": "8750f564c12e53c7fceabfeae6db67b86e47d42a90094b1520d4f9eb9752e5f9",
+    "valid": "6609669a39e452b5558945e91b6abcb928d917e60f881e7b83ae9979a984f3fb",
+    "test": "c205efba644b26f1a8834204b04ecf4e4b42f630111ecd0bf15827b31ee2c08d"
+  },
+  "seed": 903102,
+  "method": "relation-stratified shuffle preserving original per-relation split counts",
+  "split_counts": {
+    "train": 6778,
+    "valid": 2255,
+    "test": 2180
+  },
+  "split_sha256": {
+    "train": "8ee1a22500b40105fd093e1e88fd2c48764b7ae4f3871f1b7de72e8acfe462d0",
+    "valid": "21d38774bcf4052dd20b036ce017f37f87cf94583e379dfbedc9951025f45373",
+    "test": "f71602b5a394409f54d9ecb825e2be8edc266a4d87a4c8e9a038e941a24b1ae7"
+  },
+  "entity_sha256": "63896a99842e5e28ed5ad3d9bba618062cdffe43576c35e47106bc774fec0402",
+  "relation_sha256": "64dab9dfc944eb406876a8e8bd7a1114a5b58e36f61c54d0b39e7f6e41337bf9"
+}

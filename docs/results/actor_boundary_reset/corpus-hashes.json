@@ -1,0 +1,28 @@
+{
+  "control": {
+    "b128.targets.npy": "1d893c0dcb0b72328d69c07cee3c5ee70ca5ff754478dcf191c47331610301ac",
+    "b128.tokens.npy": "1e392dea26b10df7a16d1ff0567f8caddc0d5d93192e5249e93969b34c5746e9",
+    "b16.shifts.npy": "33e72afc5c778c69b15a4f77c39b0764f9d9717acb1f6f9e08e57d2db257923a",
+    "b16.targets.npy": "e1f15d33e1b5ffba7938ac74bf010accbbfd9493a7398d7978a94fb9b390b7e7",
+    "b16.tokens.npy": "2dc9a1e65eb4e5d029a9d66ebfff44f3f7a8b7dfd39312b6585b50d5c29b7c81",
+    "b32.targets.npy": "c41c612efcb1208b70a0e40e308c08dafbe79ef4e56c30d8ee0bfdd658f208d6",
+    "b32.tokens.npy": "60f2ff61bd2cba712d49d52169d7483acdb3d1142cf067b6b3603808dc153b19",
+    "b64.targets.npy": "7acaf7e9f2fe0d426d4a4a6a84ebe01f0028d0d823c79bb153743c1c0a193fea",
+    "b64.tokens.npy": "9ef2cf4dc7109bba9e2d0b6c5702b09d50f84abd8ed01bf134c2ea60a7002320",
+    "cfg.npy": "9bafbb0865bba50711556b593ce0ea5322975b62af01029b125e66ac27c8e11d",
+    "projection.npy": "5fe2b76c33f8fb903b1c172ca8f7d0d4febefeb2f3c4d35ce303aaea9585b7ab"
+  },
+  "reset": {
+    "b128.targets.npy": "0abd9dfc1ac024b495251322c71d0a2bcfe53c701bf403e103f73a4563708380",
+    "b128.tokens.npy": "0cb6a4fccc49756b4a3cf6e7356c428918c0f748441db6076c1b5c24a64883f7",
+    "b16.shifts.npy": "33e72afc5c778c69b15a4f77c39b0764f9d9717acb1f6f9e08e57d2db257923a",
+    "b16.targets.npy": "e1f15d33e1b5ffba7938ac74bf010accbbfd9493a7398d7978a94fb9b390b7e7",
+    "b16.tokens.npy": "2dc9a1e65eb4e5d029a9d66ebfff44f3f7a8b7dfd39312b6585b50d5c29b7c81",
+    "b32.targets.npy": "5e85c3ab8ee24e0e5f32da3dfb215341ea82efe57e2d9b6feb31f82257241b16",
+    "b32.tokens.npy": "eab11b7710e3de3d59caf01d398a60b5a09b6f632c52a022842161b47df10fc2",
+    "b64.targets.npy": "fb19d586175b8e60ba90c420929b68343cab350dbc1221f7dc13568cf8f32828",
+    "b64.tokens.npy": "a3716ce9b92adcf0ef55ef4a08df232a3909481c957e308c776d00769e6050af",
+    "cfg.npy": "9bafbb0865bba50711556b593ce0ea5322975b62af01029b125e66ac27c8e11d",
+    "projection.npy": "5fe2b76c33f8fb903b1c172ca8f7d0d4febefeb2f3c4d35ce303aaea9585b7ab"
+  }
+}

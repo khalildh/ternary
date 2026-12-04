@@ -1,0 +1,33 @@
+# Materialize the original experiment's middle-clue test cases using Tern only.
+# Usage: tern.compiler this_file --run -- PRIOR_RAW_CSV PARTIAL_TSV NOISY_TSV
+# Only original factorized-model rows are retained; no Python experiment runs.
+let a = args()
+assert(len(a) == 3, "need original raw.csv, partial TSV and noisy TSV")
+let output = "task\tseed\tcue\ttarget\told_f1\n"
+let noisy_output = "task\tseed\tcue\ttarget\told_f1\n"
+let retained = 0
+let noisy_retained = 0
+for line in split(read_file(a[0]), "\n") {
+    if len(line) > 0 {
+        let fields = split(line, ",")
+        if len(fields) == 16 && fields[4] == "factorized" {
+            let task = fields[0]
+            let clues = parse_int(fields[3])
+            let selected_task = task == "parity8" || task == "double_parity8" ||
+                                task == "copy8" || task == "random8" || task == "parity16"
+            if fields[2] == "partial" &&
+               (((task == "parity8" || task == "double_parity8" || task == "copy8" || task == "random8") && clues == 5) ||
+                (task == "parity16" && clues == 12)) {
+                output = output + task + "\t" + fields[1] + "\t" + fields[5] + "\t" + fields[6] + "\t" + fields[8] + "\n"
+                retained = retained + 1
+            }
+            if selected_task && fields[2] == "noisy" {
+                noisy_output = noisy_output + task + "\t" + fields[1] + "\t" + fields[5] + "\t" + fields[6] + "\t" + fields[8] + "\n"
+                noisy_retained = noisy_retained + 1
+            }
+        }
+    }
+}
+write_file(a[1], output)
+write_file(a[2], noisy_output)
+print(format("retained {} middle-clue and {} noisy queries", retained, noisy_retained))

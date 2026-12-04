@@ -1,0 +1,25 @@
+# The `run-ci` label on a PR (for people in the GitHub UI) starts ci.yml on the PR's branch, then removes the label so
+# adding it again runs again. Its job has another name than ci.yml's (a skipped job here, for any other label, must
+# not look like a passing `ci-ok`).
+name: ci-label
+
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  actions: write
+  pull-requests: write
+
+jobs:
+  dispatch:
+    if: github.event.label.name == 'run-ci'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 3
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: gh workflow run ci.yml --ref "${{ github.head_ref }}"
+      - if: always()
+        run: gh pr edit ${{ github.event.pull_request.number }} --remove-label run-ci

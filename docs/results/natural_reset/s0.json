@@ -1,0 +1,1146 @@
+{
+  "seed": 0,
+  "steps": 3000,
+  "history": [
+    {
+      "step": 1,
+      "loss": 2.1721518437067666,
+      "seconds": 0.06073154200021236
+    },
+    {
+      "step": 250,
+      "loss": 0.28766846656799316,
+      "seconds": 27.070386875000622
+    },
+    {
+      "step": 500,
+      "loss": 0.08616423606872559,
+      "seconds": 50.536582499998985
+    },
+    {
+      "step": 750,
+      "loss": 0.04905736446380615,
+      "seconds": 79.3302220000005
+    },
+    {
+      "step": 1000,
+      "loss": 0.041674296061197914,
+      "seconds": 93.16405225000017
+    },
+    {
+      "step": 1250,
+      "loss": 0.03127094109853109,
+      "seconds": 107.02774574999967
+    },
+    {
+      "step": 1500,
+      "loss": 0.030426502227783203,
+      "seconds": 120.81221666700003
+    },
+    {
+      "step": 1750,
+      "loss": 0.03641589482625326,
+      "seconds": 134.61890524999944
+    },
+    {
+      "step": 2000,
+      "loss": 0.030240416526794434,
+      "seconds": 148.4561558330006
+    },
+    {
+      "step": 2250,
+      "loss": 0.02977621555328369,
+      "seconds": 162.2263297919999
+    },
+    {
+      "step": 2500,
+      "loss": 0.028707226117451985,
+      "seconds": 176.06506099999933
+    },
+    {
+      "step": 2750,
+      "loss": 0.02894735336303711,
+      "seconds": 189.99992629199915
+    },
+    {
+      "step": 3000,
+      "loss": 0.027699629465738933,
+      "seconds": 204.111380291999
+    }
+  ],
+  "internal": {
+    "complete": 384,
+    "examples": 384,
+    "memory_correct": 1152,
+    "memory_total": 1152,
+    "stream_correct": 3456,
+    "stream_total": 3456
+  },
+  "behavior": {
+    "classes": 8,
+    "signatures": [
+      [
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        1
+      ],
+      [
+        0,
+        1,
+        0
+      ],
+      [
+        0,
+        1,
+        1
+      ],
+      [
+        1,
+        0,
+        0
+      ],
+      [
+        1,
+        0,
+        1
+      ],
+      [
+        1,
+        1,
+        0
+      ],
+      [
+        1,
+        1,
+        1
+      ]
+    ],
+    "attempts": [
+      {
+        "quadratic": false,
+        "epochs": 1,
+        "wrong": 0
+      }
+    ]
+  },
+  "results": {
+    "behavior": {
+      "1": {
+        "complete": 384,
+        "examples": 384,
+        "memory_correct": 1152,
+        "memory_total": 1152,
+        "stream_correct": 3456,
+        "stream_total": 3456
+      },
+      "2": {
+        "complete": 384,
+        "examples": 384,
+        "memory_correct": 1152,
+        "memory_total": 1152,
+        "stream_correct": 3456,
+        "stream_total": 3456
+      },
+      "4": {
+        "complete": 384,
+        "examples": 384,
+        "memory_correct": 1152,
+        "memory_total": 1152,
+        "stream_correct": 3456,
+        "stream_total": 3456
+      }
+    },
+    "raw_sse": {
+      "1": {
+        "complete": 384,
+        "examples": 384,
+        "memory_correct": 1152,
+        "memory_total": 1152,
+        "stream_correct": 3456,
+        "stream_total": 3456
+      },
+      "2": {
+        "complete": 384,
+        "examples": 384,
+        "memory_correct": 1152,
+        "memory_total": 1152,
+        "stream_correct": 3456,
+        "stream_total": 3456
+      },
+      "4": {
+        "complete": 384,
+        "examples": 384,
+        "memory_correct": 1152,
+        "memory_total": 1152,
+        "stream_correct": 3456,
+        "stream_total": 3456
+      }
+    },
+    "raw_validation": {
+      "1": {
+        "complete": 384,
+        "examples": 384,
+        "memory_correct": 1152,
+        "memory_total": 1152,
+        "stream_correct": 3456,
+        "stream_total": 3456
+      },
+      "2": {
+        "complete": 384,
+        "examples": 384,
+        "memory_correct": 1152,
+        "memory_total": 1152,
+        "stream_correct": 3456,
+        "stream_total": 3456
+      },
+      "4": {
+        "complete": 384,
+        "examples": 384,
+        "memory_correct": 1152,
+        "memory_total": 1152,
+        "stream_correct": 3456,
+        "stream_total": 3456
+      }
+    },
+    "standard_sse": {
+      "1": {
+        "complete": 49,
+        "examples": 384,
+        "memory_correct": 631,
+        "memory_total": 1152,
+        "stream_correct": 3456,
+        "stream_total": 3456
+      },
+      "2": {
+        "complete": 94,
+        "examples": 384,
+        "memory_correct": 750,
+        "memory_total": 1152,
+        "stream_correct": 3456,
+        "stream_total": 3456
+      },
+      "4": {
+        "complete": 152,
+        "examples": 384,
+        "memory_correct": 882,
+        "memory_total": 1152,
+        "stream_correct": 3456,
+        "stream_total": 3456
+      }
+    },
+    "standard_validation": {
+      "1": {
+        "complete": 139,
+        "examples": 384,
+        "memory_correct": 776,
+        "memory_total": 1152,
+        "stream_correct": 3456,
+        "stream_total": 3456
+      },
+      "2": {
+        "complete": 147,
+        "examples": 384,
+        "memory_correct": 836,
+        "memory_total": 1152,
+        "stream_correct": 3456,
+        "stream_total": 3456
+      },
+      "4": {
+        "complete": 183,
+        "examples": 384,
+        "memory_correct": 913,
+        "memory_total": 1152,
+        "stream_correct": 3456,
+        "stream_total": 3456
+      }
+    },
+    "whiten_sse": {
+      "1": {
+        "complete": 144,
+        "examples": 384,
+        "memory_correct": 863,
+        "memory_total": 1152,
+        "stream_correct": 3456,
+        "stream_total": 3456
+      },
+      "2": {
+        "complete": 139,
+        "examples": 384,
+        "memory_correct": 864,
+        "memory_total": 1152,
+        "stream_correct": 3456,
+        "stream_total": 3456
+      },
+      "4": {
+        "complete": 199,
+        "examples": 384,
+        "memory_correct": 960,
+        "memory_total": 1152,
+        "stream_correct": 3456,
+        "stream_total": 3456
+      }
+    },
+    "whiten_validation": {
+      "1": {
+        "complete": 157,
+        "examples": 384,
+        "memory_correct": 898,
+        "memory_total": 1152,
+        "stream_correct": 3456,
+        "stream_total": 3456
+      },
+      "2": {
+        "complete": 168,
+        "examples": 384,
+        "memory_correct": 905,
+        "memory_total": 1152,
+        "stream_correct": 3456,
+        "stream_total": 3456
+      },
+      "4": {
+        "complete": 221,
+        "examples": 384,
+        "memory_correct": 974,
+        "memory_total": 1152,
+        "stream_correct": 3456,
+        "stream_total": 3456
+      }
+    }
+  },
+  "trials": [
+    {
+      "mode": "raw",
+      "seed": 30000,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 174474,
+      "validation": {
+        "complete": 128,
+        "examples": 128,
+        "memory_correct": 384,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "raw",
+      "seed": 30001,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 362614,
+      "validation": {
+        "complete": 112,
+        "examples": 128,
+        "memory_correct": 368,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "raw",
+      "seed": 30002,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 347737,
+      "validation": {
+        "complete": 112,
+        "examples": 128,
+        "memory_correct": 368,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "raw",
+      "seed": 30003,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 172654,
+      "validation": {
+        "complete": 128,
+        "examples": 128,
+        "memory_correct": 384,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "raw",
+      "seed": 30004,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 348550,
+      "validation": {
+        "complete": 112,
+        "examples": 128,
+        "memory_correct": 368,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "raw",
+      "seed": 30005,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 174048,
+      "validation": {
+        "complete": 128,
+        "examples": 128,
+        "memory_correct": 384,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "raw",
+      "seed": 30006,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 172372,
+      "validation": {
+        "complete": 128,
+        "examples": 128,
+        "memory_correct": 384,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "raw",
+      "seed": 30007,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 360622,
+      "validation": {
+        "complete": 112,
+        "examples": 128,
+        "memory_correct": 368,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "raw",
+      "seed": 30008,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 369064,
+      "validation": {
+        "complete": 112,
+        "examples": 128,
+        "memory_correct": 368,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "raw",
+      "seed": 30009,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 344682,
+      "validation": {
+        "complete": 112,
+        "examples": 128,
+        "memory_correct": 368,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "raw",
+      "seed": 30010,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 172604,
+      "validation": {
+        "complete": 128,
+        "examples": 128,
+        "memory_correct": 384,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "raw",
+      "seed": 30011,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 172582,
+      "validation": {
+        "complete": 128,
+        "examples": 128,
+        "memory_correct": 384,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "raw",
+      "seed": 30012,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 174444,
+      "validation": {
+        "complete": 128,
+        "examples": 128,
+        "memory_correct": 384,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "raw",
+      "seed": 30013,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 173272,
+      "validation": {
+        "complete": 128,
+        "examples": 128,
+        "memory_correct": 384,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "raw",
+      "seed": 30014,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 363562,
+      "validation": {
+        "complete": 112,
+        "examples": 128,
+        "memory_correct": 368,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "raw",
+      "seed": 30015,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 368120,
+      "validation": {
+        "complete": 112,
+        "examples": 128,
+        "memory_correct": 368,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "standard",
+      "seed": 30000,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 37919913645757,
+      "validation": {
+        "complete": 55,
+        "examples": 128,
+        "memory_correct": 293,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "standard",
+      "seed": 30001,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 37701018594565,
+      "validation": {
+        "complete": 51,
+        "examples": 128,
+        "memory_correct": 285,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "standard",
+      "seed": 30002,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 37393562697142,
+      "validation": {
+        "complete": 47,
+        "examples": 128,
+        "memory_correct": 280,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "standard",
+      "seed": 30003,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 37265888312553,
+      "validation": {
+        "complete": 44,
+        "examples": 128,
+        "memory_correct": 275,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "standard",
+      "seed": 30004,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 37881235803948,
+      "validation": {
+        "complete": 54,
+        "examples": 128,
+        "memory_correct": 291,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "standard",
+      "seed": 30005,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 37840816968554,
+      "validation": {
+        "complete": 55,
+        "examples": 128,
+        "memory_correct": 295,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "standard",
+      "seed": 30006,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 37528338505121,
+      "validation": {
+        "complete": 45,
+        "examples": 128,
+        "memory_correct": 281,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "standard",
+      "seed": 30007,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 37252783574077,
+      "validation": {
+        "complete": 51,
+        "examples": 128,
+        "memory_correct": 285,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "standard",
+      "seed": 30008,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 37221287899520,
+      "validation": {
+        "complete": 39,
+        "examples": 128,
+        "memory_correct": 272,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "standard",
+      "seed": 30009,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 37759376671624,
+      "validation": {
+        "complete": 50,
+        "examples": 128,
+        "memory_correct": 283,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "standard",
+      "seed": 30010,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 37432330916906,
+      "validation": {
+        "complete": 45,
+        "examples": 128,
+        "memory_correct": 269,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "standard",
+      "seed": 30011,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 37386463649584,
+      "validation": {
+        "complete": 38,
+        "examples": 128,
+        "memory_correct": 259,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "standard",
+      "seed": 30012,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 37589568954468,
+      "validation": {
+        "complete": 46,
+        "examples": 128,
+        "memory_correct": 277,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "standard",
+      "seed": 30013,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 37729969484959,
+      "validation": {
+        "complete": 48,
+        "examples": 128,
+        "memory_correct": 281,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "standard",
+      "seed": 30014,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 37694026771468,
+      "validation": {
+        "complete": 50,
+        "examples": 128,
+        "memory_correct": 285,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "standard",
+      "seed": 30015,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 37451633144024,
+      "validation": {
+        "complete": 46,
+        "examples": 128,
+        "memory_correct": 275,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "whiten",
+      "seed": 30000,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 493076621,
+      "validation": {
+        "complete": 51,
+        "examples": 128,
+        "memory_correct": 293,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "whiten",
+      "seed": 30001,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 493848897,
+      "validation": {
+        "complete": 56,
+        "examples": 128,
+        "memory_correct": 304,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "whiten",
+      "seed": 30002,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 494926456,
+      "validation": {
+        "complete": 52,
+        "examples": 128,
+        "memory_correct": 286,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "whiten",
+      "seed": 30003,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 489233370,
+      "validation": {
+        "complete": 57,
+        "examples": 128,
+        "memory_correct": 306,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "whiten",
+      "seed": 30004,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 496212598,
+      "validation": {
+        "complete": 54,
+        "examples": 128,
+        "memory_correct": 299,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "whiten",
+      "seed": 30005,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 492656019,
+      "validation": {
+        "complete": 49,
+        "examples": 128,
+        "memory_correct": 289,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "whiten",
+      "seed": 30006,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 491939189,
+      "validation": {
+        "complete": 60,
+        "examples": 128,
+        "memory_correct": 310,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "whiten",
+      "seed": 30007,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 492677562,
+      "validation": {
+        "complete": 55,
+        "examples": 128,
+        "memory_correct": 298,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "whiten",
+      "seed": 30008,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 493512816,
+      "validation": {
+        "complete": 54,
+        "examples": 128,
+        "memory_correct": 293,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "whiten",
+      "seed": 30009,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 493320330,
+      "validation": {
+        "complete": 53,
+        "examples": 128,
+        "memory_correct": 295,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "whiten",
+      "seed": 30010,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 492387239,
+      "validation": {
+        "complete": 63,
+        "examples": 128,
+        "memory_correct": 317,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "whiten",
+      "seed": 30011,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 497113529,
+      "validation": {
+        "complete": 51,
+        "examples": 128,
+        "memory_correct": 293,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "whiten",
+      "seed": 30012,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 492876312,
+      "validation": {
+        "complete": 50,
+        "examples": 128,
+        "memory_correct": 288,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "whiten",
+      "seed": 30013,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 505813490,
+      "validation": {
+        "complete": 47,
+        "examples": 128,
+        "memory_correct": 283,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "whiten",
+      "seed": 30014,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 491651923,
+      "validation": {
+        "complete": 52,
+        "examples": 128,
+        "memory_correct": 294,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    },
+    {
+      "mode": "whiten",
+      "seed": 30015,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 494244648,
+      "validation": {
+        "complete": 54,
+        "examples": 128,
+        "memory_correct": 296,
+        "memory_total": 384,
+        "stream_correct": 1152,
+        "stream_total": 1152
+      }
+    }
+  ],
+  "selected": {
+    "behavior": {
+      "classes": 8,
+      "signatures": [
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          1
+        ],
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          0,
+          1,
+          1
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          1,
+          0
+        ],
+        [
+          1,
+          1,
+          1
+        ]
+      ],
+      "attempts": [
+        {
+          "quadratic": false,
+          "epochs": 1,
+          "wrong": 0
+        }
+      ]
+    },
+    "raw_sse": {
+      "mode": "raw",
+      "seed": 30006,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 172372
+    },
+    "raw_validation": {
+      "mode": "raw",
+      "seed": 30006,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 172372
+    },
+    "standard_sse": {
+      "mode": "standard",
+      "seed": 30008,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 37221287899520
+    },
+    "standard_validation": {
+      "mode": "standard",
+      "seed": 30005,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 37840816968554
+    },
+    "whiten_sse": {
+      "mode": "whiten",
+      "seed": 30003,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 489233370
+    },
+    "whiten_validation": {
+      "mode": "whiten",
+      "seed": 30010,
+      "classes": 8,
+      "occupied": 8,
+      "sse": 492387239
+    }
+  },
+  "arithmetic": "integer CPU",
+  "teacher_state_sha256": "c38805b2a2b4ee3051d90d773f379ea2a790f76dcefb3e31b2ad963a14d8fa9a",
+  "episode_hashes": {
+    "fit": "3c88d7b2b0820469a887d4bd92d42d09f995779172bc9d0aaf3ac9bd5961f48c",
+    "validation": "b17bb86f9bee7b9652baf2fe2a3426b8adc34c893b0d3554e4355cd8634b3ac0",
+    "test": "4220bf591bdd70da452ce00a3c22a6950cbe0a3c4f07b335b398a9bbfb1addbf"
+  },
+  "sources": {
+    "triadic/natural_reset.py": "e0df909b5869c3d495f45b1e0923670a7c406c8b89abfc1e9bd84f0d70ec68d7",
+    "triadic/step_loops.py": "0a54081d2855980bbd14608f711800e7916cb779ba410bd54a4f909fc442a457",
+    "htm/core.py": "dad23affe04aa87cf4d8d9c44ce9d8169be9e47a8465eed6c55a3d12af1fbbf9"
+  },
+  "protocol": "Fresh teacher trained on concurrent stream decoding and delayed memory reads; equal-amplitude input bits; unmodified persistent hidden coordinates; no latent noise/mixing; independent fitting/validation/test stream histories; 16 restarts per e-means preprocessing family"
+}

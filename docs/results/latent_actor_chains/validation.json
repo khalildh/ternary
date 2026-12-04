@@ -1,0 +1,25 @@
+{
+  "checkpoint_provenance": [
+    {
+      "seed": 0,
+      "sha256": "f5d713fe3ab04fcd128ee201b0ea14e5fac7c2640149464fc65e65a9c01d57b7",
+      "matches_original_128_node_experiment": true
+    },
+    {
+      "seed": 1,
+      "sha256": "5aebc7d2c0cb64ea1c92bb9e8bf4c6285b05e4d3ada5d8cf733a6dcc6a706cc8",
+      "matches_original_128_node_experiment": true
+    },
+    {
+      "seed": 2,
+      "sha256": "a7431404cfb9073426bb1af10e163b9a0c0b30796bbdf8ba1931d9dbf6a9c701",
+      "matches_original_128_node_experiment": true
+    }
+  ],
+  "targeted_tests": {
+    "tests/test_latent_actor_chains.py": 10,
+    "tests/test_large_graph_loops.py and tests/test_hybrid_step_loops.py": 6
+  },
+  "all_passed": true,
+  "gpu_used": false
+}

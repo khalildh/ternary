@@ -1,8 +1,8 @@
 # Merging branches
 
 Agents work on their own branches (git worktrees locally, branches in cloud containers) and land
-their work through a PR, which they merge themselves after running `scripts/check.py` on it as
-fully as their environment allows (below).
+their work through a PR, which they merge themselves once CI (GitHub Actions, run on request, below) has run
+`scripts/check.py` on its head commit and passed.
 
 ## The check
 
@@ -85,37 +85,72 @@ turns it off.
 `benchmarks/history.jsonl` uses git's `union` merge driver (`.gitattributes`), so lines appended
 on different branches merge without conflicts.
 
+## CI
+
+GitHub Actions runs the check, and **only when asked**, on the commit to be merged: nothing runs on push, on
+opening a PR or on a schedule.
+
+```sh
+gh workflow run ci.yml --ref <branch>               # the tiered check on the branch's head commit
+gh workflow run ci.yml --ref <branch> -f full=true  # the full tier whatever changed
+gh run watch $(gh run list -w ci.yml -b <branch> -L1 --json databaseId -q '.[0].databaseId')
+gh pr checks <n> --watch                            # the same run, on the PR (its checks are the head commit's)
+gh workflow run full.yml --ref <branch>             # the full check on the Mac too (runtime / collector / codegen)
+```
+
+In the GitHub UI, the `run-ci` label on a PR does the same as the first line (`ci-label.yml` starts `ci.yml` on the
+PR's branch and removes the label, so adding it again runs again).
+
+`ci.yml`:
+
+| job | runner | runs |
+|---|---|---|
+| `plan` | ubuntu-24.04-arm | `scripts/affected.py --ci`: the tier, and the test files that need the Mac |
+| `linux (K/N)` | ubuntu-24.04-arm | `check.py --no-history --no-bench` on the tier: targeted in one job; full in 4 shards (`--shard K/4`), with the GC-stress sample |
+| `macos` | macos-15 | `pytest` on the selected test files that need the Mac (`affected.MAC_MARKERS`: MLX, Metal, darwin, ternc, Mach-O) |
+| `ci-ok` | ubuntu-24.04-arm | passes when every job above passed or had nothing to do: **the merge gate** |
+
+Linux ARM64 runs the same ARM64 code as the Mac (compiled with compiler.py: ternc runs only on macOS) and bills at
+1x; macOS bills at 10x, so the Mac runs only what Linux can't. The branch's changes are measured from its merge base
+with `origin/main`, as locally. Changes under `.github/` reach no test.
+
+`full.yml`: `check.py --full` (every test, the 5% GC-stress sample; `-f stress_all=true` for all) in 4 shards on
+Linux ARM64 and on Linux x86-64 (tern/x86.py's translation), and on macos-15 (`-f macos=false` to leave it out).
+Use it for a branch that changes the runtime, the collector or code generation.
+
+What CI can't run: tests needing `data/`, `runs/` or trained checkpoints skip (no data on the runners; the forward
+check SKIPs), `real_checkpoint` tests are off, and nothing uses Hugging Face weights or a token. The macos-15 runner
+has a Metal device (Apple Paravirtual device, ~15 GB) and MLX runs on it.
+
 ## Procedure
 
-Work lands through a PR, and the agent that did the work lands it. There is no CI on GitHub:
-`scripts/check.py` is the gate, run by whoever merges, on the PR branch with the latest `main`
-merged in.
+Work lands through a PR, and the agent that did the work lands it. CI is the gate: nobody runs the
+full `scripts/check.py` on the shared Mac.
 
-1. **Open a PR** for the branch (`gh pr create`) and push fixes to the same branch.
-2. **Merge the latest `main` into the PR branch** (`git fetch origin && git merge origin/main`) and
-   resolve conflicts yourself, keeping both sides' features. You understand your change best.
-3. **Run the check on the PR branch**, as fully as the environment allows:
-   `uv run python scripts/check.py --no-history`. Its tier follows from what the branch changes; a
-   change to `tern/` runs everything.
-   - On this Mac (Apple Silicon, Metal, `data/`) everything runs. The machine is shared: follow
-     the GPU coordination in `runs/night.log` below, and use `TERN_NO_GPU=1` for runs that must
-     stay off the GPU.
-   - In a cloud container, on Linux or on x86, run it anyway. Tests that need Apple Silicon,
-     Metal or `data/` skip, and so do the forward check and the GPU benchmarks.
-   - Every step must be PASS or SKIP. A FAIL that `main` already has (run the same test on
-     `origin/main`) is not the PR's fault: say so in the PR, with the output.
-4. **Write the result in the PR**: what ran, the `RESULT:` line, any `WARN regression` lines,
-   and what couldn't run here and why (for example "no Metal: 410 GPU tests skipped").
-5. **Merge the PR** (`gh pr merge --merge`). Never push to `main` directly, and don't merge
-   failures the PR caused. If the check couldn't cover the PR's own change (a GPU kernel changed
-   in a container without Metal), say so in the PR and ask for a run on the Mac before merging.
+1. **Open a PR** for the branch (`gh pr create`; a draft is fine while iterating, not required).
+   Locally, run only quick targeted tests (`uv run pytest -q -n 4 tests/test_x.py`;
+   `uv run python scripts/affected.py` shows which), never the full check on the Mac.
+2. **When the work is finished, merge the latest `main` into the branch** (`git fetch origin && git merge
+   origin/main`), resolve conflicts yourself, keeping both sides' features (you understand your change best),
+   and push.
+3. **Run CI once, on that final commit**: `gh workflow run ci.yml --ref <branch>`, then
+   `gh pr checks <n> --watch`. Fix what fails, push, and run it again: every push needs a new run.
+   - A FAIL that `main` already has (the test run on `origin/main`) is not the PR's fault: say so in the PR, with
+     the output.
+   - The known flakes (CLAUDE.md) pass on a rerun: `gh run rerun <run> --failed`.
+4. **Write in the PR** what CI couldn't cover (data/, checkpoints; a runtime change wants `full.yml`).
+5. **Merge the PR** (`gh pr merge --merge`) only when that run's `ci-ok` is green **and its commit is the PR's
+   head**: `gh pr checks <n>` shows the head commit's checks, or compare
+   `gh run list -w ci.yml -b <branch> -L1 --json headSha,conclusion` with `gh pr view <n> --json headRefOid`.
+   Never push to `main` directly, and don't merge on red.
 
 One PR, one check: a PR may combine several branches, but a FAIL in its check must be fixed
 before it merges.
 
 ### GPU coordination on the shared Mac
 
-Before a full check, append `<date> selfhost check start (...)` to `runs/night.log`, and after it
+When a full check has to run on the Mac after all (a GPU result CI's runner can't show), first append
+`<date> selfhost check start (...)` to `runs/night.log`, and after it
 `<date> selfhost check done (...)`. Don't start a full check while the log's last GPU job (a
 `start` line with no matching `done`) is running. Other sessions don't start GPU training inside
 a check window.
@@ -125,15 +160,12 @@ a check window.
 Paste into agent instructions:
 
 > Work on your own branch and push it after committing, so the work is not lost with the worktree
-> or container. When the work is ready, open a PR (`gh pr create`), merge the latest `main` into
-> the branch and resolve any conflicts yourself, keeping both sides' features. If you add syntax
-> that binds names, teach the module resolver (tern/modules.py) about it; if you add or change
-> language features, update docs/LANGUAGE.md (its code blocks run as tests). Then run
-> `uv run python scripts/check.py --no-history` on the branch (`--quick` while iterating), as fully
-> as your environment allows: outside this Mac the steps that need Apple Silicon, Metal or `data/`
-> skip. If `data/` is missing on the Mac, run `ln -s /Volumes/PRO-G40/Code/ternary/data data`
-> first and don't commit the symlink. Every step must be PASS or SKIP. Put the `RESULT:` line, any
-> `WARN regression` lines, and what couldn't run in the PR, then merge it yourself with
-> `gh pr merge --merge`. Never push to `main` directly. If you change the output of
-> `examples/forward.tern` on purpose, regenerate `tests/data/forward_tokens_ref.npy` from the
-> interpreter and say so.
+> or container. Open a PR (`gh pr create`). If you add syntax that binds names, teach the module resolver
+> (tern/modules.py) about it; if you add or change language features, update docs/LANGUAGE.md (its code blocks
+> run as tests). While iterating, run only quick targeted tests locally, never the full `scripts/check.py` on the
+> shared Mac. When the work is finished, merge the latest `main` into the branch, resolve any conflicts yourself
+> (keeping both sides' features), push, and run CI once on that commit: `gh workflow run ci.yml --ref <branch>`,
+> then `gh pr checks <n> --watch`. If you push again, run it again. Merge the PR yourself with
+> `gh pr merge --merge` only when `ci-ok` is green on the PR's head commit. Never push to `main` directly. If you
+> change the output of `examples/forward.tern` on purpose, regenerate `tests/data/forward_tokens_ref.npy` from
+> the interpreter and say so.

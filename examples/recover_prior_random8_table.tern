@@ -1,0 +1,141 @@
+# Recover the original random8 rule table from the saved Tern-readable query
+# evidence, without running the NumPy task generator. For a cue that fixes the
+# output bit, valid_answers is the number of matching table entries among its
+# compatible seven-bit inputs. Test targets fix further individual entries.
+# Usage: tern.compiler this_file --run -- PRIOR_RAW_CSV OUTPUT_TABLE
+
+fn modpos(a: int, b: int) -> int { let r = a % b; if r < 0 { return r + b }; return r }
+fn divpos(a: int, b: int) -> int { return (a - modpos(a, b)) / b }
+fn power2(i: int) -> int { let x = 1; for k in 0..i { x = x * 2 }; return x }
+fn bit_of(state: int, role: int) -> int { return modpos(divpos(state, power2(role)), 2) }
+fn bit_string(s: str) -> int {
+    let value = 0
+    for i in 0..len(s) { if s[i..i + 1] == "1" { value = value + power2(i) } }
+    return value
+}
+
+let a = args()
+assert(len(a) == 2, "need original raw.csv and output table")
+let labels: list[int] = []
+for i in 0..128 { push(labels, -1) }
+let equations: list[list[int]] = []
+let individual = 0
+for line in split(read_file(a[0]), "\n") {
+    if len(line) > 0 {
+        let fields = split(line, ",")
+        if len(fields) == 16 && fields[0] == "random8" && fields[4] == "factorized" && fields[2] == "partial" {
+            let target = fields[6]
+            let context = bit_string(target[0..7])
+            let label = parse_int(target[7..8])
+            if labels[context] == -1 { labels[context] = label; individual = individual + 1 }
+            assert(labels[context] == label, "test targets disagree about random table")
+
+            let cue = fields[5]
+            if cue[7..8] != "." {
+                let selected: list[int] = []
+                for value in 0..128 {
+                    let compatible = true
+                    for role in 0..7 {
+                        let c = cue[role..role + 1]
+                        if c == "0" && bit_of(value, role) != 0 { compatible = false }
+                        if c == "1" && bit_of(value, role) != 1 { compatible = false }
+                    }
+                    if compatible { push(selected, value) }
+                }
+                let wanted = parse_int(fields[12])
+                if cue[7..8] == "0" { wanted = len(selected) - wanted }
+                let equation: list[int] = [wanted]
+                for value in selected { push(equation, value) }
+                push(equations, equation)
+            }
+        }
+    }
+}
+print(format("targets reveal {} of 128 labels; equations {}", individual, len(equations)))
+
+let changed = true
+while changed {
+    changed = false
+    for eq in equations {
+        let remaining = eq[0]
+        let pending: list[int] = []
+        for k in 1..len(eq) {
+            let value = eq[k]
+            if labels[value] == -1 { push(pending, value) } else { remaining = remaining - labels[value] }
+        }
+        assert(remaining >= 0 && remaining <= len(pending), "saved answer counts contradict targets")
+        if len(pending) > 0 && (remaining == 0 || remaining == len(pending)) {
+            let resolved = 0
+            if remaining == len(pending) { resolved = 1 }
+            for value in pending { labels[value] = resolved; changed = true }
+        }
+    }
+}
+let unresolved: list[int] = []
+for i in 0..128 { if labels[i] == -1 { push(unresolved, i) } }
+print(format("propagation unresolved {}", len(unresolved)))
+
+if len(unresolved) > 0 {
+    # Solve the remaining linear constraints over reals; an integral unique
+    # solution is checked against every original equation below.
+    let matrix: list[list[float]] = []
+    for eq in equations {
+        let row: list[float] = []
+        for col in unresolved { push(row, 0.0) }
+        let rhs = eq[0]
+        for k in 1..len(eq) {
+            let value = eq[k]
+            if labels[value] != -1 { rhs = rhs - labels[value] } else {
+                for col in 0..len(unresolved) {
+                    if unresolved[col] == value { row[col] = row[col] + 1.0 }
+                }
+            }
+        }
+        push(row, float(rhs))
+        push(matrix, row)
+    }
+    let pivots: list[int] = []
+    let rank = 0
+    for col in 0..len(unresolved) {
+        let pivot = -1
+        for row in rank..len(matrix) {
+            if pivot == -1 && abs(matrix[row][col]) > 0.000001 { pivot = row }
+        }
+        if pivot >= 0 {
+            let tmp = matrix[rank]
+            matrix[rank] = matrix[pivot]
+            matrix[pivot] = tmp
+            let scale = matrix[rank][col]
+            for j in col..len(unresolved) + 1 { matrix[rank][j] = matrix[rank][j] / scale }
+            for row in 0..len(matrix) {
+                if row != rank {
+                    let multiple = matrix[row][col]
+                    for j in col..len(unresolved) + 1 {
+                        matrix[row][j] = matrix[row][j] - multiple * matrix[rank][j]
+                    }
+                }
+            }
+            push(pivots, col)
+            rank = rank + 1
+        }
+    }
+    print(format("linear rank {} for {} unknown labels", rank, len(unresolved)))
+    assert(rank == len(unresolved), "saved data do not determine complete random table")
+    for row in 0..rank {
+        let result = matrix[row][len(unresolved)]
+        let bit = 0
+        if result > 0.5 { bit = 1 }
+        assert(abs(result - float(bit)) < 0.000001, "nonbinary recovered label")
+        labels[unresolved[pivots[row]]] = bit
+    }
+}
+
+for eq in equations {
+    let actual = 0
+    for k in 1..len(eq) { actual = actual + labels[eq[k]] }
+    assert(actual == eq[0], "recovered table fails saved answer count")
+}
+let output = ""
+for bit in labels { assert(bit == 0 || bit == 1, "unresolved bit"); output = output + str(bit) }
+write_file(a[1], output + "\n")
+print(format("recovered all {} table bits; checked {} answer-count equations", len(labels), len(equations)))

@@ -1,0 +1,22 @@
+{
+  "summary": {
+    "baseline": {
+      "examples": 96,
+      "correct": 96
+    },
+    "selected_payload": {
+      "examples": 96,
+      "correct": 96
+    },
+    "irrelevant_payload": {
+      "examples": 96,
+      "correct": 96
+    },
+    "terminal_opcode": {
+      "examples": 96,
+      "correct": 96
+    }
+  },
+  "records_file": "neural-request-controls.json.gz",
+  "records_count": 384
+}

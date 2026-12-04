@@ -1,0 +1,5 @@
+parity8 roles 8 candidates 256 factors 255 0 answers 128 MDD_median 209 us dense_median 141 us errors 0 0 0 dense_errors 0 0 0
+double_parity8 roles 8 candidates 256 factors 240 15 answers 64 MDD_median 291 us dense_median 256 us errors 0 0 0 dense_errors 0 0 0
+copy8 roles 8 candidates 256 factors 129 0 answers 128 MDD_median 158 us dense_median 141 us errors 0 0 0 dense_errors 0 0 0
+parity16 roles 16 candidates 65536 factors 65535 0 answers 32768 MDD_median 4032 us dense_median 4551 us errors 0 0 0 dense_errors 0 0 0
+random8 roles 8 candidates 256 factors 0 0 answers 256 MDD_median 46 us dense_median 28 us errors 0 0 0 dense_errors 0 0 0

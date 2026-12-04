@@ -1,0 +1,108 @@
+hit_int: mode 2 D 32 H 4 F 64 NE 1 NM 2 ND 1 N 64 PD 12 r 2 B 32 NT 16 seed 1
+step 1000: train acc 402 val acc 386 bpb 3638 groups 500 purity 857 tokblocks 200
+step 2000: train acc 432 val acc 398 bpb 3520 groups 500 purity 857 tokblocks 200
+step 3000: train acc 441 val acc 405 bpb 3463 groups 500 purity 857 tokblocks 200
+step 4000: train acc 445 val acc 406 bpb 3446 groups 500 purity 857 tokblocks 200
+levels: 328 374 366 426 397 411 448 476 412 487 380 495 347 484 468 402
+groups 0:
+|if len(CFG) > 7 { LEVELS = CFG[7|
+|aaaaaaaabbbbbbbbccccccccdddddddd|
+|let DH = D / H          ____    |
+|eeeeeeeeffffffffgggggggghhhhhhhh|
+|let _____D = sqrt(fl____D)) ____|
+|iiiiiiiijjjjjjjjkkkkkkkkllllllll|
+|                ____    ________|
+|mmmmmmmmnnnnnnnnoooooooopppppppp|
+|# A projecti____float32 weights,|
+|qqqqqqqqrrrrrrrrsssssssstttttttt|
+|____ the________eights x int8 ac|
+|uuuuuuuuvvvvvvvvwwwwwwwwxxxxxxxx|
+|let ____ has_env("TR____________|
+|yyyyyyyyzzzzzzzzaaaaaaaabbbbbbbb|
+|____ Lin = { w: tensor[float32, |
+|ccccccccddddddddeeeeeeeeffffffff|
+groups 1:
+|    let g = zeros("int64____2, B|
+|aaaaaaaabbbbbbbbccccccccdddddddd|
+|    ____i in 0..2 {     ____    |
+|eeeeeeeeffffffffgggggggghhhhhhhh|
+|____    let ________hape(reshape|
+|iiiiiiiijjjjjjjjkkkkkkkkllllllll|
+|____    ____lg =____hape____] @ |
+|mmmmmmmmnnnnnnnnoooooooopppppppp|
+|        let lt = contiguous(tran|
+|qqqqqqqqrrrrrrrrsssssssstttttttt|
+|        let answered = gt(tm____|
+|uuuuuuuuvvvvvvvvwwwwwwwwxxxxxxxx|
+|    ____let ____= ca________rgma|
+|yyyyyyyyzzzzzzzzaaaaaaaabbbbbbbb|
+|        g[i]____sum(contiguous(t|
+|ccccccccddddddddeeeeeeeeffffffff|
+sample confident T0:
+|    let K = f[  rn1  1          |
+|    let &   6.k  s              |
+|    lftuH i=  ]                 |
+|f   lottc0  ( {                 |
+|    lft nn= =H=*          1     |
+|    letfk = .>; s               |
+|    let  g(   [&  l)       a    |
+|  f let   = se . )    b         |
+|     e    = vw  "i 3 n      r   |
+|     eu  a =r                   |
+|          +   u                 |
+|    }                           |
+|    pe  o 6 _"( ,               |
+|    }e    ]  -                { |
+|    iettpp mai(e  r  n1  )b;  s9|
+|     et r   t m[ o+,(           |
+sample confident T2:
+|    }                           |
+|    }                           |
+|    }                           |
+|    }                           |
+|    }                           |
+|    }                           |
+|    }                           |
+|    }                           |
+|    }                           |
+|    }                           |
+|    }                           |
+|    }                           |
+|    }                           |
+|    }                           |
+|    }                           |
+|    }                           |
+sample random T0:
+|} o bu,stnl eogeir .ft,e y  w"du|
+|    t = m.inlolXl[pf[k_h (tso s]|
+|#  arsee_o Heo_bo(dasns.,]    ( |
+|f   R eahd =   siftd,iM1l),s[o m|
+|#   i  egteyoor(isk( tn vtbmtDs_|
+|    le( hone(e cbec{e,,a,1opue 6|
+|#   l avxsru deboorbstastas(s,n{|
+|   cgteueore "sT*ok(mil d] e n d|
+|lnitesnhi%onso lErd"oa"odmaiss_i|
+|/   eeioss i  csd /0 6nv,,taao :|
+|  g lne:sotititlentlts"lei ooit]|
+|#  oia htt(eez(,sJei_ 7srT(paMp2|
+|f  meiadtna.yd1_h  snio r-none,n|
+|# tevsdNra h_.y l[g it([,   xoup|
+|# t eapu te(c= .a.t"idpoe(u(sl,.|
+|#   He onn S3  btfim.sn  .urb[ws|
+sample random T2:
+|        r                       |
+|        }   }                   |
+|        }                       |
+|        l                       |
+|        }                       |
+|        }                       |
+|        }                       |
+|                                |
+|     e                          |
+|    }                           |
+|        }                       |
+|        r                       |
+|                                |
+|    }                           |
+|    }                           |
+|                                |
