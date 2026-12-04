@@ -15,10 +15,60 @@ import time
 
 
 def free_percent():
+    if sys.platform == 'linux':
+        return linux_free_percent()
     result=subprocess.run(['memory_pressure','-Q'],capture_output=True,text=True,timeout=2)
     match=re.search(r'free percentage:\s*(\d+)%',result.stdout)
     if result.returncode or not match:raise RuntimeError('memory pressure observation unavailable')
     return int(match[1])
+
+
+def linux_free_percent(proc=Path('/proc'), cgroups=Path('/sys/fs/cgroup')):
+    """Use available host memory and the tightest visible container allowance.
+
+    Container limits, including parent limits, must not be replaced by the
+    usually much larger host's MemAvailable. Unknown readings fail closed.
+    Supports unified v2 and the conventional v1 memory-controller mount.
+    """
+    try:
+        info = {line.split(':', 1)[0]: int(line.split()[1]) * 1024
+                for line in (proc / 'meminfo').read_text().splitlines()
+                if line.startswith(('MemTotal:', 'MemAvailable:'))}
+        total, available = info['MemTotal'], info['MemAvailable']
+        if not 0 <= available <= total or total <= 0:
+            raise ValueError('invalid host memory counters')
+        percentages = [100 * available // total]
+        for line in (proc / 'self/cgroup').read_text().splitlines():
+            _, controllers, member = line.split(':', 2)
+            if controllers == '':
+                root, limit_name, usage_name = cgroups, 'memory.max', 'memory.current'
+            elif 'memory' in controllers.split(','):
+                root, limit_name, usage_name = cgroups / 'memory', 'memory.limit_in_bytes', 'memory.usage_in_bytes'
+            else:
+                continue
+            parts = Path(member).parts
+            if '..' in parts:
+                # A namespaced mount can expose a membership relative to an
+                # ancestor outside this mount; its visible root still applies.
+                directories = [root]
+            else:
+                leaf = root / member.lstrip('/')
+                directories = [leaf, *list(leaf.parents)[:len(leaf.parts)-len(root.parts)]]
+            for directory in dict.fromkeys(directories):
+                limit_path = directory / limit_name
+                if not limit_path.exists():
+                    continue
+                raw = limit_path.read_text().strip()
+                if raw == 'max':
+                    continue
+                limit = int(raw)
+                used = int((directory / usage_name).read_text())
+                if limit <= 0 or used < 0:
+                    raise ValueError('invalid cgroup memory counters')
+                percentages.append(max(0, 100 * (limit - used) // limit))
+        return min(percentages)
+    except (OSError, ValueError, KeyError) as error:
+        raise RuntimeError('Linux memory pressure observation unavailable') from error
 
 
 def processes(group):

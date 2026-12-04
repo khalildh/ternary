@@ -1,0 +1,24 @@
+import hybrid_int_model as H
+
+fn check(v) {
+    for limit in [0, 7, 2147483647] {
+        H.PAGE_ON[0] = 0
+        H.SATS[1] = 19
+        let expected = H.clampc(v, limit, 1)
+        let count = H.SATS[1]
+        H.PAGE_ON[0] = 1
+        H.SATS[1] = 19
+        let actual = H.clampc(v, limit, 1)
+        assert(actual == expected, "clipped elements")
+        assert(H.SATS[1] == count, "saturation count")
+    }
+}
+for rows in [1, 63, 64, 65, 129] {
+    let v = rand32([rows, 131], rows, 2) - 2147483648
+    check(v)
+    check(transpose(v))
+    check(cast(v, "int32"))
+    check(v[0])
+}
+check(tensor([[-8, -7, 0, 7, 8], [2147483648, -2147483648, 2147483647, -2147483647, 0]], "int64"))
+print("paged saturation exact")

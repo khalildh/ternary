@@ -279,8 +279,12 @@
       // Observe the existing stream without buffering a second checkpoint.
       // HTTP content decoding can make Content-Length differ from body bytes.
       const length = Number(r.headers.get("Content-Length"));
+      // Reverse proxies can remove Content-Length or apply HTTP compression.
+      // This optional origin header describes the bytes after HTTP decoding.
+      const declared = Number(r.headers.get("X-Tern-Body-Bytes"));
       const coding = (r.headers.get("Content-Encoding") || "identity").toLowerCase();
-      const total = coding === "identity" && Number.isSafeInteger(length) && length > 0 ? length : null;
+      const total = Number.isSafeInteger(declared) && declared > 0 ? declared :
+        coding === "identity" && Number.isSafeInteger(length) && length > 0 ? length : null;
       const started = Date.now();
       let received = 0, lastProgress = -Infinity;
       const progress = force => {
@@ -349,7 +353,7 @@
         const now = Date.now();
         if (waitStarted === null) waitStarted = now;
         if (now - lastWaitStatus >= 10000) {
-          io.say('status', {text:`Waiting for an available training round. The server has not assigned work to this device yet (${Math.floor((now - waitStarted) / 1000)}s waiting; checking every ${Number(wait) / 1000}s).`,
+          io.say('status', {text:field(job,"reason") || `Waiting for an available training round. The server has not assigned work to this device yet (${Math.floor((now - waitStarted) / 1000)}s waiting; checking every ${Number(wait) / 1000}s).`,
             waitingForJob:true, elapsedMs:now - waitStarted});
           lastWaitStatus = now;
         }

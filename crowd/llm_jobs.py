@@ -8,8 +8,10 @@ docs/crowd_training.md "Training the LLM" has the design.
 
 import hashlib
 import os
+import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 from ternary.paths import BUILD, ROOT
@@ -103,6 +105,13 @@ def run(cmd, log=None, threads=2, timeout=None, env=None, device="cpu"):
                        cwd=ROOT)
     if log:
         Path(log).write_text(p.stdout + p.stderr)
+    evidence = e.get('TERN_GPU_EVIDENCE_LOG')
+    if evidence and device == 'gpu':
+        # Optional private qualification evidence. run() normally returns only
+        # stdout, so its caller otherwise loses the native CUDA launch log.
+        with Path(evidence).open('a') as stream:
+            stream.write(json.dumps(dict(executable=str(cmd[0]), operation=str(cmd[1]),
+                returncode=p.returncode, kernel_launches=p.stderr.count('gpu: kernel '))) + '\n')
     if p.returncode != 0:
         raise RuntimeError(f"{cmd[0]} {cmd[1] if len(cmd) > 1 else ''}: exit {p.returncode}: "
                            f"{(p.stderr or p.stdout).strip()[-600:]}")
@@ -234,6 +243,9 @@ def manifest_sha(d, names):
 
 
 def free_memory_percent():
+    if sys.platform == "linux":
+        from scripts.local_native_archive_guard import linux_free_percent
+        return linux_free_percent()
     try:
         out = subprocess.run(["memory_pressure"], capture_output=True, text=True, timeout=30).stdout
         for ln in out.splitlines():

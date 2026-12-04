@@ -1,0 +1,12 @@
+{
+  "date": "2026-12-01",
+  "scope": "Actual HTTP coordinator restart after both browser uploads; private GPU verifier continued unchanged",
+  "old_coordinator": "ta-01M8SRER1QYJF9BZ2JK018KSWR",
+  "new_coordinator": "ta-01M8SS8Q6AB2X7MCAMMTTNP1GR",
+  "round": 1,
+  "saved_parts": 2,
+  "previous_verified_rounds": 1,
+  "request_sha256": "3e0c41ccd609cccd247b54c1cabc52c05cea5c44008bfb1bba0957fb0ed96230",
+  "verification_call": "fc-01M8SS6K3EBXA50H83J6DPAXYQ",
+  "receiver_sha256": "2dce18378256a89e4c6ce0c9bcaaf583140fa01386ec679a5980de7d6d2f3baa"
+}

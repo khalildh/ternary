@@ -13,7 +13,8 @@ const enc = new TextEncoder();
   const data = C.bundle(new Map([['train.bin', new Uint8Array([1, 2, 3])]]));
   const dataHash = await C.sha256hex(data);
   for (const storage of [false, true]) {
-    for (const headerMode of ['length', 'unknown', 'encoded']) {
+    for (const headerMode of ['length', 'unknown', 'encoded', 'proxy']) {
+      const knownLength = headerMode === 'length' || headerMode === 'proxy';
       for (const corrupt of [false, true]) {
         const disk = new Map(), events = [];
         let trained = false;
@@ -31,6 +32,11 @@ const enc = new TextEncoder();
           let offset = 0;
           const headers = headerMode === 'unknown' ? {} : {'Content-Length': String(compressed.length)};
           if (headerMode === 'encoded') headers['Content-Encoding'] = 'gzip';
+          if (headerMode === 'proxy') {
+            headers['Content-Encoding'] = 'gzip';
+            headers['Content-Length'] = '17'; // Proxy's wire length is not the decoded body's size.
+            headers['X-Tern-Body-Bytes'] = String(compressed.length);
+          }
           return new Response(new ReadableStream({pull(controller) {
             if (offset === compressed.length) return controller.close();
             clock += 500;
@@ -71,10 +77,10 @@ const enc = new TextEncoder();
         assert.equal(updates.at(-1).download.receivedBytes, compressed.length);
         for (let i = 0; i < updates.length; i++) {
           assert.equal(updates[i].type, 'status');
-          assert.equal(updates[i].download.totalBytes, headerMode === 'length' ? compressed.length : null);
+          assert.equal(updates[i].download.totalBytes, knownLength ? compressed.length : null);
           assert.ok(updates[i].download.elapsedMs >= 0);
           const d = updates[i].download;
-          if (headerMode === 'length') {
+          if (knownLength) {
             assert.equal(d.percent, d.receivedBytes / compressed.length * 100);
             assert.ok(updates[i].text.includes(d.percent.toFixed(1) + '%'));
             if (d.remainingSeconds !== null && d.receivedBytes < compressed.length) {
@@ -89,7 +95,7 @@ const enc = new TextEncoder();
           }
           if (i) assert.ok(updates[i].download.receivedBytes >= updates[i-1].download.receivedBytes);
         }
-        if (headerMode === 'length') {
+        if (knownLength) {
           assert.match(updates[0].text, /estimating time left/);
           assert.ok(updates.some(e => e.download.remainingSeconds > 0));
           assert.equal(updates.at(-1).download.percent, 100);
