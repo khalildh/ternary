@@ -229,10 +229,22 @@ class Cfg:
         self.CQ = CQ
         # the Llama block (cfg.npy's 15th and 16th entries; docs/smollm_conversion.md "Stage 3"): KV key / value heads
         # (0 or absent: H; GQA: query head h reads key / value head h // (H / KV)) and FK the FFN (0 or absent: the
-        # triadic codes and cube; 1: SwiGLU, xy = [gate; up] (2F x D), C = W_down (D x F)). glu_fwd / glu_bwd below.
+        # triadic codes and cube; 1: SwiGLU, xy = [gate; up] (2F x D), C = W_down (D x F);
+        # 2: experiment-only normalized elementwise bilinear codes, C = D x F;
+        # 3: experiment-only 9x9 outer core plus 23 elementwise pairs (F = 32, C = D x 104);
+        # 4: experiment-only dense trilinear codes (3F x D, C = D x F^3);
+        # 5: experiment-only nearly dense bilinear control (F = 11, 15, or 25; selected C columns);
+        # 6/7/8: experiment-only rank-F products of 2/3/4 normalized code branches;
+        # 9: experiment-only full outer product of four normalized code branches;
+        # 10: experiment-only F=23 bilinear core plus four-way F=3 component.
         self.KV = KV or H
         assert H % self.KV == 0, f"KV = {KV}: the query heads H = {H} in groups of equal size"
-        assert FK in (0, 1)
+        assert FK in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+        assert FK != 3 or F == 32
+        assert FK != 5 or F in (11, 15, 25)
+        assert FK not in (6, 7, 8) or F == {6: 60, 7: 45, 8: 36}[FK]
+        assert FK != 9 or 2 <= F <= 12
+        assert FK != 10 or F == 23
         self.FK = FK
         # experts per layer (cfg.npy's 13th entry; 0 or absent: the dense FFN): a mixture of experts is the tern
         # trainer's (examples/hybrid_int_model.tern, moe/); the spec runs dense models only
@@ -259,12 +271,12 @@ class Cfg:
         self.DH = D // H
         assert D % H == 0 and self.DH % 2 == 0 and self.DH <= 128 and 1 <= KVQ <= 13
         # (SwiGLU, FK = 1: W_down's lin acc rshr(a e, 24) < 127^2 F 2^37 < 2^63, glu_fwd's notes)
-        assert T <= T_MAX and D <= 1024 and (F <= 90 if not FK else F <= 4160)
+        assert T <= T_MAX and D <= 1024 and (F <= 4160 if FK == 1 else F <= 90)
         assert self.N <= 1 << 15 and V <= (1 << 20 if NG else 1 << 17) and NL <= 31
         assert NG or self.N * V <= 1 << 31           # (the flat head's (N, V) logits)
         # the cube's row factor: a_xy <= 2^40 / CQ^2 (|code| <= 1), a' = rshr(a_xy sqd, 14), a' e < 2^63 (e < 2^29)
         assert 1 <= self.D0 <= D
-        assert 1 <= CQ <= 127 and (FK or ((((1 << 40) // (CQ * CQ) + 1) * sqd(self.D0)) >> 14) * E_MAX < 1 << 63)
+        assert 1 <= CQ <= 127 and (FK == 1 or ((((1 << 40) // (CQ * CQ) + 1) * sqd(self.D0)) >> 14) * E_MAX < 1 << 63)
         assert 0 <= DI <= 1024          # the projector is a lin of int8 rows like h (D <= 1024's bounds)
 
     @property
@@ -320,14 +332,35 @@ class Cfg:
         return np.array(v, dtype=I64)
 
 
+def code_branches(cfg):
+    """Number of independently normalized FFN code projections."""
+    if cfg.FK == 10:
+        return 6
+    if cfg.FK == 9:
+        return 4
+    if cfg.FK in (6, 7, 8):
+        return cfg.FK - 4
+    return 3 if cfg.FK == 4 else 2
+
+
+def code_widths(cfg):
+    """The normalized width of each FFN code branch."""
+    return [cfg.F, cfg.F, 3, 3, 3, 3] if cfg.FK == 10 else [cfg.F] * code_branches(cfg)
+
+
 def mat_names(cfg):
     """(name, rows, cols) of every matrix in the rule's order (E first, then per layer qkv o xy C)."""
     D, F = cfg.D, cfg.F
     out = [("E", cfg.V, D)]
     for l in range(cfg.NL):
         if getattr(cfg, "llama", False):    # (GQA: q | k | v of D + 2 KV DH rows; SwiGLU: C is W_down, D x F)
-            out += [(f"{l}.qkv", D + 2 * cfg.KVD, D), (f"{l}.o", D, D), (f"{l}.xy", 2 * F, D),
-                    (f"{l}.C", D, F if cfg.FK else F * F)]
+            width = (F if cfg.FK in (1, 2, 6, 7, 8) else 9 * 9 + F - 9 if cfg.FK == 3 else
+                     F ** 3 if cfg.FK == 4 else F ** 4 if cfg.FK == 9 else
+                     len(mixed_pair_columns(F)) + 3 ** 4 if cfg.FK == 10 else
+                     len(pair_columns(cfg)) if cfg.FK == 5 else F * F)
+            out += [(f"{l}.qkv", D + 2 * cfg.KVD, D), (f"{l}.o", D, D),
+                    (f"{l}.xy", sum(code_widths(cfg)), D),
+                    (f"{l}.C", D, width)]
             continue
         out += [(f"{l}.qkv", 3 * D, D), (f"{l}.o", D, D), (f"{l}.xy", 2 * F, D), (f"{l}.C", D, F * F)]
     if cfg.DI:
@@ -440,9 +473,13 @@ def from_float(cfg, flat, seed=0, groups=None):
         par[f"{l}.qkv"], par[f"{l}.qkv.e"] = quantize_rows(take(WQ * D).reshape(WQ, D))
         par[f"{l}.o"], par[f"{l}.o.e"] = quantize_rows(take(D * D).reshape(D, D))
         par[f"{l}.gm"] = np.round(take(D) * 65536).astype(I64)
-        par[f"{l}.xy"], par[f"{l}.xy.e"] = quantize_rows(take(2 * F * D).reshape(2 * F, D))
-        if getattr(cfg, "FK", 0):       # (SwiGLU: W_down (D x F) row-major as it is)
-            par[f"{l}.C"], par[f"{l}.C.e"] = quantize_rows(take(D * F).reshape(D, F))
+        code_rows = sum(code_widths(cfg))
+        par[f"{l}.xy"], par[f"{l}.xy.e"] = quantize_rows(take(code_rows * D).reshape(code_rows, D))
+        if getattr(cfg, "FK", 0):       # (SwiGLU / experimental structured bilinear: D x active pairs)
+            width = (F if cfg.FK in (1, 2, 6, 7, 8) else 9 * 9 + F - 9 if cfg.FK == 3 else
+                     F ** 3 if cfg.FK == 4 else F ** 4 if cfg.FK == 9 else
+                     len(mixed_pair_columns(F)) + 3 ** 4 if cfg.FK == 10 else len(pair_columns(cfg)))
+            par[f"{l}.C"], par[f"{l}.C.e"] = quantize_rows(take(D * width).reshape(D, width))
         else:
             par[f"{l}.C"], par[f"{l}.C.e"] = quantize_rows(take(F * F * D).reshape(F * F, D).T)
     par["gf"] = np.round(take(D) * 65536).astype(I64)
@@ -1221,19 +1258,21 @@ def colsum_dk(dS, qh):
 
 
 def codes(p, cfg):
-    """(c8 (N, 2F) int8, |c8| <= CQ, ac (N, 2) Q32, n (N, 2) Q16) of the code projections p (N, 2F) Q16."""
-    F = cfg.F
+    """Normalized integer codes of each FFN branch."""
+    widths = code_widths(cfg)
     c8 = np.zeros(p.shape, I64)
-    ac = np.zeros((p.shape[0], 2), I64)
-    n = np.zeros((p.shape[0], 2), I64)
-    for h in range(2):
-        P = p[:, h * F:(h + 1) * F]
+    ac = np.zeros((p.shape[0], len(widths)), I64)
+    n = np.zeros((p.shape[0], len(widths)), I64)
+    offset = 0
+    for h, width in enumerate(widths):
+        P = p[:, offset:offset + width]
         m = np.abs(P).max(axis=-1)
         Rq = np.where(m > 0, (I64(cfg.CQ) << 32) // np.maximum(m, 1), 0)
-        c8[:, h * F:(h + 1) * F] = np.sign(P) * ((np.abs(P) * Rq[:, None] + (I64(1) << 31)) >> 32)
+        c8[:, offset:offset + width] = np.sign(P) * ((np.abs(P) * Rq[:, None] + (I64(1) << 31)) >> 32)
         nn = R.isqrt((P * P).sum(axis=-1) + EPS_CODE)
         n[:, h] = nn
         ac[:, h] = (m << 32) // (cfg.CQ * nn)
+        offset += width
     return c8, ac, n
 
 
@@ -1424,6 +1463,125 @@ def pair(c8, ac, cfg):
     return xy, rshr(ac[:, 0] * ac[:, 1], 24)
 
 
+def pair_diag(c8, ac, cfg):
+    """The integer pair code restricted to matching x_i, y_i (FK=2)."""
+    F = cfg.F
+    return c8[:, :F] * c8[:, F:], rshr(ac[:, 0] * ac[:, 1], 24)
+
+
+def pair_hybrid(c8, ac, cfg):
+    """The 9x9 outer core and 23 separate elementwise pairs (FK=3)."""
+    F, core = cfg.F, 9
+    x, y = c8[:, :F], c8[:, F:]
+    cross = (x[:, :core, None] * y[:, None, :core]).reshape(-1, core * core)
+    diag = x[:, core:] * y[:, core:]
+    return np.concatenate([cross, diag], axis=-1), rshr(ac[:, 0] * ac[:, 1], 24)
+
+
+def triple_dense(c8, ac, cfg):
+    """Full trilinear features from three separately normalized code branches (FK=4)."""
+    F = cfg.F
+    xyz = (c8[:, :F, None, None] * c8[:, None, F:2 * F, None] *
+           c8[:, None, None, 2 * F:]).reshape(-1, F ** 3)
+    axyz = rshr(rshr(ac[:, 0] * ac[:, 1], 24) * ac[:, 2], 32)
+    return xyz, axyz
+
+
+def rank_product(c8, ac, cfg):
+    """Rank-F product of matching coordinates across n normalized branches (FK=6..8).
+
+    FK=8 gives the feature an extra 3 bits of scale, offset by its smaller C
+    weights, to keep the C-to-feature activation gradient inside int32.
+    """
+    F, branches = cfg.F, code_branches(cfg)
+    values = np.ones((c8.shape[0], F), I64)
+    for b in range(branches):
+        values *= c8[:, b * F:(b + 1) * F]
+    scale = rshr(ac[:, 0] * ac[:, 1], 24)
+    for b in range(2, branches):
+        scale = rshr(scale * ac[:, b], 32)
+    if cfg.FK == 8:
+        scale = scale << 3
+    return values, scale
+
+
+def outer4(c8, ac, cfg):
+    """Full F^4 tensor of four normalized code branches (FK=9).
+
+    The scale carries 8 guard bits through cube's per-row multiplier rounding.
+    cube and lin_dw remove them after that multiplication.
+    """
+    F = cfg.F
+    values = (c8[:, :F, None, None, None] * c8[:, None, F:2 * F, None, None] *
+              c8[:, None, None, 2 * F:3 * F, None] *
+              c8[:, None, None, None, 3 * F:]).reshape(-1, F ** 4)
+    scale = rshr(ac[:, 0] * ac[:, 1], 16)
+    scale = rshr(scale * ac[:, 2], 32)
+    scale = rshr(scale * ac[:, 3], 32)
+    return values, scale
+
+
+def mixed_pair_columns(F):
+    """A symmetric 506-of-529 bilinear mask for the FK=10 budget."""
+    assert F == 23
+    keep = np.ones(F * F, dtype=bool)
+    keep[0] = False
+    for i in range(1, 22, 2):
+        keep[i * F + i + 1] = False
+        keep[(i + 1) * F + i] = False
+    return np.flatnonzero(keep)
+
+
+def mixed_features(c8, ac, cfg):
+    """Nearly full bilinear core and full 3^4 component from six code branches."""
+    F = cfg.F
+    columns = mixed_pair_columns(F)
+    bi = c8[:, columns // F] * c8[:, F + columns % F]
+    abi = rshr(ac[:, 0] * ac[:, 1], 24)
+    q = c8[:, 2 * F:]
+    quad = (q[:, :3, None, None, None] * q[:, None, 3:6, None, None] *
+            q[:, None, None, 6:9, None] * q[:, None, None, None, 9:12]).reshape(-1, 3 ** 4)
+    aq = rshr(ac[:, 2] * ac[:, 3], 16)
+    aq = rshr(aq * ac[:, 4], 32)
+    aq = rshr(aq * ac[:, 5], 32)
+    return bi, abi, quad, aq
+
+
+def pair_budget(c8, ac, cfg):
+    """Nearly dense bilinear features with an exact FFN parameter budget (FK=5)."""
+    F = cfg.F
+    columns = pair_columns(cfg)
+    xy = c8[:, columns // F] * c8[:, F + columns % F]
+    return xy, rshr(ac[:, 0] * ac[:, 1], 24)
+
+
+def pair_columns(cfg):
+    """Locations of the structured pairs in the full F x F code matrix."""
+    F = cfg.F
+    if cfg.FK == 2:
+        return np.arange(F) * (F + 1)
+    if cfg.FK == 3:
+        return np.array([i * F + j for i in range(9) for j in range(9)] +
+                        [i * (F + 1) for i in range(9, F)])
+    if cfg.FK == 5:
+        keep = np.ones(F * F, dtype=bool)
+        if F == 11:
+            for i in (0, 5, 10):
+                keep[i * F + i] = False
+        elif F == 15:
+            for i in range(0, 14, 2):
+                keep[i * F + i] = False
+                keep[i * F + i + 1] = False
+                keep[(i + 1) * F + i] = False
+        else:
+            for i in range(0, 20, 2):
+                keep[i * F + i] = False
+                keep[i * F + i + 1] = False
+                keep[(i + 1) * F + i] = False
+        return np.flatnonzero(keep)
+    raise ValueError(f"no structured pair layout for FK={cfg.FK}")
+
+
 def sparse_pairs(xy, axy, thr):
     """Activation sparsity of the cube (docs/integer_hybrid.md "Sparse pairs"): pair k of row n is kept iff
     |xy[n, k]| a_xy[n] >= thr[k] (int64: |xy| <= CQ^2, a_xy <= 2^40 / CQ^2), else xy[n, k] := 0. thr (F^2) int64, one
@@ -1440,13 +1598,13 @@ def load_thr(path, cfg):
     return thr.astype(I64)
 
 
-def cube(xy, axy, C8, eC, xm, cfg, thr=None):
+def cube(xy, axy, C8, eC, xm, cfg, thr=None, output_shift=None):
     if thr is not None:
         xy = sparse_pairs(xy, axy, thr)
     acc = mm(xy, np.asarray(C8).T)
     a2 = rshr(axy * sqd(cfg.D0), 14)
     mult = rshr(a2[:, None] * np.asarray(eC, I64)[None, :], 34)
-    y = clampc(rshr(acc * mult, 22), I32MAX)
+    y = clampc(rshr(acc * mult, output_shift if output_shift is not None else 30 if cfg.FK == 9 else 22), I32MAX)
     return clampc(np.asarray(xm, I64) + y, I32MAX)
 
 
@@ -1759,11 +1917,91 @@ def rope_bwd(dy, cfg, table):
     return B.irope_bwd(np.asarray(dy).reshape(cfg.B, cfg.T, cfg.D), pos, cfg.H, table).reshape(cfg.N, cfg.D)
 
 
+def mixed_codes_bwd(dbi, dquad, c8, ac, p, n, cfg):
+    """Code gradients of the bilinear core plus full four-way component (FK=10)."""
+    F = cfg.F
+    d3 = np.zeros((dbi.shape[0], F * F), I64)
+    d3[:, mixed_pair_columns(F)] = dbi
+    d3 = d3.reshape(-1, F, F)
+    x, y = c8[:, :F], c8[:, F:2 * F]
+    sx = (d3 * y[:, None, :]).sum(axis=-1)
+    sy = (d3 * x[:, :, None]).sum(axis=-2)
+    dc = [satc(rshr(rshr(sx, 8) * ac[:, 1:2], 24)),
+          satc(rshr(rshr(sy, 8) * ac[:, 0:1], 24))]
+
+    q = c8[:, 2 * F:]
+    d5 = np.asarray(dquad, I64).reshape(-1, 3, 3, 3, 3)
+    for b in range(4):
+        product = d5
+        other_scale = None
+        for j in range(4):
+            if j == b:
+                continue
+            shape = [c8.shape[0], 1, 1, 1, 1]
+            shape[j + 1] = 3
+            product = product * q[:, j * 3:(j + 1) * 3].reshape(shape)
+            other_scale = ac[:, j + 2] if other_scale is None else rshr(other_scale * ac[:, j + 2], 32)
+        axes = tuple(j + 1 for j in range(4) if j != b)
+        summed = product.sum(axis=axes)
+        dc.append(satc(rshr(rshr(summed, 8) * other_scale[:, None], 24)))
+    return _l2_bwd(np.concatenate(dc, axis=-1), p, n, F, widths=code_widths(cfg))
+
+
 def codes_bwd(dXY, c8, ac, p, n, cfg, gate=None, p0=None):
     """dp (N, 2F) Q24 from dXY; with a gate (gated_codes) only through its kept coordinates: post dc := 0 where c8 =
     0, pre dp := 0 where p (the gated p) = 0. poly (mode 3): post dc through the polynomial at p (the raw p), pre
     through it at p0 (the raw p before the gate; p is g) after the l2norm's backward (poly_bwd)."""
     F = cfg.F
+    if cfg.FK == 9:
+        assert not gate_on(gate), "experimental 4-way outer FFN does not support code gates"
+        d5 = np.asarray(dXY, I64).reshape(-1, F, F, F, F)
+        dc = []
+        for b in range(4):
+            product = d5
+            other_scale = None
+            for j in range(4):
+                if j == b:
+                    continue
+                shape = [c8.shape[0], 1, 1, 1, 1]
+                shape[j + 1] = F
+                product = product * c8[:, j * F:(j + 1) * F].reshape(shape)
+                other_scale = ac[:, j] if other_scale is None else rshr(other_scale * ac[:, j], 32)
+            axes = tuple(j + 1 for j in range(4) if j != b)
+            summed = product.sum(axis=axes)
+            dc.append(satc(rshr(rshr(summed, 8) * other_scale[:, None], 24)))
+        return _l2_bwd(np.concatenate(dc, axis=-1), p, n, F)
+    if cfg.FK in (6, 7, 8):
+        assert not gate_on(gate), "experimental rank-product FFN does not support code gates"
+        branches = code_branches(cfg)
+        dc = []
+        for b in range(branches):
+            product = np.asarray(dXY, I64).copy()
+            other_scale = None
+            for j in range(branches):
+                if j == b:
+                    continue
+                product *= c8[:, j * F:(j + 1) * F]
+                other_scale = ac[:, j] if other_scale is None else rshr(other_scale * ac[:, j], 32)
+            if cfg.FK == 8:
+                other_scale = other_scale << 3
+            dc.append(satc(rshr(rshr(product, 8) * other_scale[:, None], 24)))
+        return _l2_bwd(np.concatenate(dc, axis=-1), p, n, F)
+    if cfg.FK == 4:
+        assert not gate_on(gate), "experimental trilinear FFN does not support code gates"
+        x, y, z = c8[:, :F], c8[:, F:2 * F], c8[:, 2 * F:]
+        d4 = np.asarray(dXY, I64).reshape(-1, F, F, F)
+        xy = rshr(ac[:, 0] * ac[:, 1], 32)
+        xz = rshr(ac[:, 0] * ac[:, 2], 32)
+        yz = rshr(ac[:, 1] * ac[:, 2], 32)
+        sx = (d4 * y[:, None, :, None] * z[:, None, None, :]).sum(axis=(2, 3))
+        sy = (d4 * x[:, :, None, None] * z[:, None, None, :]).sum(axis=(1, 3))
+        sz = (d4 * x[:, :, None, None] * y[:, None, :, None]).sum(axis=(1, 2))
+        dc = np.concatenate([
+            satc(rshr(rshr(sx, 8) * yz[:, None], 24)),
+            satc(rshr(rshr(sy, 8) * xz[:, None], 24)),
+            satc(rshr(rshr(sz, 8) * xy[:, None], 24)),
+        ], axis=-1)
+        return _l2_bwd(dc, p, n, F)
     d3 = np.asarray(dXY, I64).reshape(-1, F, F)
     cx, cy = c8[:, :F], c8[:, F:]
     sx = (d3 * cy[:, None, :]).sum(axis=-1)
@@ -1785,11 +2023,12 @@ def codes_bwd(dXY, c8, ac, p, n, cfg, gate=None, p0=None):
     return dp
 
 
-def _l2_bwd(dc, p, n, F):
+def _l2_bwd(dc, p, n, F, widths=None):
     dp = np.zeros(dc.shape, I64)
-    for h in range(2):
-        P = p[:, h * F:(h + 1) * F]
-        g = dc[:, h * F:(h + 1) * F]
+    offset = 0
+    for h, width in enumerate(widths if widths is not None else [F] * n.shape[1]):
+        P = p[:, offset:offset + width]
+        g = dc[:, offset:offset + width]
         Rn = (I64(1) << 62) // n[:, h]
         xh = rshr(P * Rn[:, None], 34)
         kk = np.maximum(bitlen(np.abs(g).max(axis=-1)) - 24, 0)
@@ -1797,7 +2036,8 @@ def _l2_bwd(dc, p, n, F):
         mu = rshr(s, 28 - kk)
         u = g - rshr(xh * mu[:, None], 28)
         t2 = np.maximum(bitlen(np.abs(u).max(axis=-1)) + bitlen(Rn) - 62, 0)
-        dp[:, h * F:(h + 1) * F] = satc(rshr(u * (Rn >> t2)[:, None], (46 - t2)[:, None]))
+        dp[:, offset:offset + width] = satc(rshr(u * (Rn >> t2)[:, None], (46 - t2)[:, None]))
+        offset += width
     return dp
 
 
@@ -2508,7 +2748,7 @@ class Trainer:
         return G
 
     def _ffn_forward(self, L, l, xm):
-        """One existing integer FFN residual update; overridable by CPU experiments."""
+        """One integer FFN residual update, including the experimental FK variants."""
         cfg = self.cfg
         F = cfg.F
         rot = getattr(self, "rot", None)
@@ -2518,7 +2758,7 @@ class Trainer:
         else:
             mq, ma, _ = RT.inorm(xm, self.g(f"{l}.gm"), cfg.D0)
         L["mq"], L["ma"] = mq, ma
-        if getattr(cfg, "FK", 0):           # SwiGLU (glu_fwd): x' = satc(xm + lin(quant(h), W_down))
+        if getattr(cfg, "FK", 0) == 1:      # SwiGLU (glu_fwd): x' = satc(xm + lin(quant(h), W_down))
             assert not self.has_lora(l, "xy") and not self.has_lora(l, "C") and self.codegate is None
             p = lin(mq, ma, self.W8(f"{l}.xy"), self.e(f"{l}.xy"), 20, QKV_MAX)
             h = glu_fwd(p, F)
@@ -2534,7 +2774,20 @@ class Trainer:
             p = lin(mq, ma, self.W8(f"{l}.xy"), self.e(f"{l}.xy"), 16, P_MAX)
         p0 = p
         p, c8, ac, nn = gated_codes(p, cfg, getattr(self, "codegate", None))
-        xy, axy = pair(c8, ac, cfg)
+        if cfg.FK == 10:
+            assert not gate_on(self.codegate) and self.thr is None
+            assert not self.has_lora(l, "xy") and not self.has_lora(l, "C")
+            bi, abi, quad, aq = mixed_features(c8, ac, cfg)
+            L.update(p=p, p0=p0, c8=c8, ac=ac, n=nn, bi=bi, abi=abi, quad=quad, aq=aq)
+            cut = bi.shape[1]
+            C8, eC = self.W8(f"{l}.C"), self.e(f"{l}.C")
+            x = cube(bi, abi, C8[:, :cut], eC, xm, cfg, output_shift=22)
+            x = cube(quad, aq, C8[:, cut:], eC, x, cfg, output_shift=30)
+            return x
+        pair_fn = (pair_diag if cfg.FK == 2 else pair_hybrid if cfg.FK == 3 else
+                   triple_dense if cfg.FK == 4 else pair_budget if cfg.FK == 5 else
+                   rank_product if cfg.FK in (6, 7, 8) else outer4 if cfg.FK == 9 else pair)
+        xy, axy = pair_fn(c8, ac, cfg)
         L.update(p=p, p0=p0, c8=c8, ac=ac, n=nn, xy=xy, axy=axy)
         x = cube(xy, axy, self.W8(f"{l}.C"), self.e(f"{l}.C"), xm, cfg, None if self.thr is None else self.thr[l])
         if self.has_lora(l, "C"):
@@ -2547,7 +2800,7 @@ class Trainer:
         cfg = self.cfg
         j = 4 * l
         rot = getattr(self, "rot", None)
-        if getattr(cfg, "FK", 0):           # SwiGLU: dh through W_down, [dg | du] (glu_bwd), dhm through Wxy
+        if getattr(cfg, "FK", 0) == 1:           # SwiGLU: dh through W_down, [dg | du] (glu_bwd), dhm through Wxy
             dh = lin_dx(dx, self.e(f"{l}.C"), self.W8(f"{l}.C"), se, ctr(j + 3, 0))
             if tr:
                 G[f"{l}.C"] = lin_dw(dx, L["ah"], L["h8"], 24, se, ctr(j + 3, 1))
@@ -2570,14 +2823,35 @@ class Trainer:
         """The triadic FFN's backward (x' = xm + sqrt(D) xy C): dhm, the gradient of the mlp norm's output."""
         cfg = self.cfg
         j = 4 * l
+        if cfg.FK == 10:
+            cut = L["bi"].shape[1]
+            C8, eC = self.W8(f"{l}.C"), self.e(f"{l}.C")
+            dbi = lin_dx(dx, eC, C8[:, :cut], se, ctr(j + 3, 0), cube_sqd=S)
+            dquad = lin_dx(dx, eC, C8[:, cut:], se, ctr(j + 3, 0), cube_sqd=S)
+            if tr:
+                G[f"{l}.C"] = np.concatenate([
+                    lin_dw(dx, L["abi"], L["bi"], 40, se, ctr(j + 3, 1), cube_sqd=S),
+                    lin_dw(dx, L["aq"], L["quad"], 48, se, ctr(j + 3, 1), cube_sqd=S),
+                ], axis=-1)
+            dp = mixed_codes_bwd(dbi, dquad, L["c8"], L["ac"], L["p"], L["n"], cfg)
+            dhm = lin_dx(dp, self.e(f"{l}.xy"), self.W8(f"{l}.xy"), se, ctr(j + 2, 0))
+            if tr:
+                G[f"{l}.xy"] = lin_dw(dp, L["ma"], L["mq"], 24, se, ctr(j + 2, 1))
+            return dhm
         # FFN: x' = xm + sqrt(D) xy C
         dxy = lin_dx(dx, self.e(f"{l}.C"), self.W8(f"{l}.C"), se, ctr(j + 3, 0), cube_sqd=S)
         if self.has_lora(l, "C"):
             xyl = L["xy"] if self.thr is None else sparse_pairs(L["xy"], L["axy"], self.thr[l])
             dxy = satc(dxy + self.lora_bwd(G, L, l, "C", dx, xyl, L["axy"], 40, sl, t))
         if tr:
-            G[f"{l}.C"] = lin_dw(dx, L["axy"], L["xy"], 40, se, ctr(j + 3, 1), cube_sqd=S)
-        dp = codes_bwd(dxy, L["c8"], L["ac"], L["p"], L["n"], cfg, getattr(self, "codegate", None), L.get("p0"))
+            G[f"{l}.C"] = lin_dw(dx, L["axy"], L["xy"], 48 if cfg.FK == 9 else 40,
+                                  se, ctr(j + 3, 1), cube_sqd=S)
+        if cfg.FK in (2, 3, 5):
+            dxy_codes = np.zeros((dxy.shape[0], cfg.F * cfg.F), I64)
+            dxy_codes[:, pair_columns(cfg)] = dxy
+        else:
+            dxy_codes = dxy
+        dp = codes_bwd(dxy_codes, L["c8"], L["ac"], L["p"], L["n"], cfg, getattr(self, "codegate", None), L.get("p0"))
         dhm = lin_dx(dp, self.e(f"{l}.xy"), self.W8(f"{l}.xy"), se, ctr(j + 2, 0))
         if self.has_lora(l, "xy"):
             dhm = satc(dhm + self.lora_bwd(G, L, l, "xy", dp, L["mq"], L["ma"], 24, sl, t))
