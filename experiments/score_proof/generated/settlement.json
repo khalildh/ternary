@@ -1,0 +1,15 @@
+{
+  "chain": "local Anvil",
+  "tx": "0xc1aeb57f892bd0fadf54089f0c53dae628344e3431c16c4dd92d0f35bf603ca1",
+  "baselineScores": [
+    1605,
+    1386
+  ],
+  "baselineVerificationGas": 740184,
+  "score": 1686,
+  "issuedToTrainer": 405,
+  "issuedToRelayer": 0,
+  "settlementGas": 412284,
+  "inflatedScoreReverted": true,
+  "duplicateReverted": true
+}

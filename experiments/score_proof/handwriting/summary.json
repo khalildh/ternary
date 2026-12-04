@@ -1,0 +1,35 @@
+{
+  "computation": "59917d205e5d7db144eeb5601065cfc2a148baf33a13edb0c21e5ad5167463ee",
+  "provider": "d574e08990c03f207c93ec93e8cf734f96b68bf934f2feb6f70073741f9e1cc4",
+  "weight_hash": "f4657fc51cba8585e06f0ea5dc20ed979fcea1a190baa6f4c1fbf54da7e3f617",
+  "baselines": [
+    1605,
+    1386
+  ],
+  "correct": 1686,
+  "reward": 405,
+  "allocations": {
+    "2ad217d13c183a30c60142636978411488cff3f631a5dab6326e59791497c1cc": 700
+  },
+  "num_test": 1797,
+  "num_train": 3823,
+  "training_ms": 20.50687500013737,
+  "verification_median_ms": 62.10849999479251,
+  "timings_ms": [
+    100.02429199812468,
+    80.59704100014642,
+    62.10849999479251,
+    82.46187500481028,
+    38.17062499729218,
+    56.542291000369005,
+    41.43504099920392
+  ],
+  "header": "5e6f7869fb66d5769a800eca544d4fdabf7f529b557803abb89dc8a2d7a56ed2",
+  "duplicate_payout": 0,
+  "capture_with_seven": {
+    "867213ea20746b8ebdd2072374d7595285f2446bffc7434931dc1c0d5757f684": 700
+  },
+  "quiet_three": {},
+  "unissued": 595,
+  "transcript_hash": "73410e9faa68486f695b3719d9e42e2417e52c2f74a6dd12bd5072d740883b41"
+}

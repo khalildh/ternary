@@ -1,0 +1,45 @@
+{
+  "network": "ephemeral local Anvil",
+  "contract": "0xdc64a140aa3e981100a9beca4e685f962f0cf6c9",
+  "startingScore": 1386,
+  "mergedScore": 1657,
+  "testExamples": 1797,
+  "improvement": 271,
+  "mergedCheckpointSHA256": "b067078ccea670d190409dbe3826110d1a692e863367465ee13973bc58c08f57",
+  "minted": 542,
+  "workers": [
+    {
+      "slot": 0,
+      "wallet": "0x70997970c51812dc3a010c7d01b50e0d17dc79c8",
+      "rows": 1912,
+      "earned": 271,
+      "updateSHA256": "368bf259b267334298eaa6d97aa7f8e6b1fb0735af340bb39ee2d37fb3ff0dff",
+      "submissionTx": "0x9e943aeb1214646b0613f842ee487dd47872f23b704f41d7cb137ee4199c4df7",
+      "submissionGas": 398928
+    },
+    {
+      "slot": 1,
+      "wallet": "0x3c44cdddb6a900fa2b585dd299e03d12fa4293bc",
+      "rows": 1911,
+      "earned": 271,
+      "updateSHA256": "ea847973b0c2052a223eb47815db879b1d8b4d136334787f8c6cefb09165dd50",
+      "submissionTx": "0x05bdc0e7e32ec3d080c084b2e4594c11632832de4a5c391db7c3e16c5cc1e86c",
+      "submissionGas": 381940
+    }
+  ],
+  "payoutTx": "0x2c6f230c31f9de8b7a6de04a76c0be8463cf37a2b9aa6eb2a9579ca24da90bc4",
+  "payoutGas": 1080598,
+  "revertedClaims": [
+    "unassigned sender",
+    "altered worker update",
+    "other shard's proof",
+    "duplicate shard",
+    "missing second worker",
+    "unrelated checkpoint with a valid score",
+    "understated starting score",
+    "inflated merged score",
+    "valid score proof for another model",
+    "second payout"
+  ],
+  "eachWorkerTransferredOneUnitAfterPayout": true
+}
