@@ -1,5 +1,14 @@
 # ternary
 
+**Experimental research.** Tern explores a programming language, integer language models,
+compiled skills and actors, and volunteer browser training. Capabilities and device support vary;
+this is not a production-ready assistant. Exact replay verifies a contribution’s computation,
+while a separate held-out quality gate decides whether to keep a model update. Neither proves
+broad capability or guarantees future improvement.
+
+Try the [browser training experiment](https://train.loveofdoing.com/) and follow the
+[research status](docs/research_status.md) for measured results and limitations.
+
 Two connected projects, developed on one Apple Silicon Mac:
 
 1. **tern**, a ternary-native programming language: balanced-ternary integers, trits and three-valued
@@ -101,3 +110,10 @@ merging ternary models (`mergelab/`), tern programs compiled into exact ternary-
 `uv` manages Python; `uv run pytest -q tests` runs the tests (`TERN_NO_GPU=1` off the GPU). Work lands
 through pull requests ([`docs/merging.md`](docs/merging.md)). Large artifacts (`data/`, `runs/`, `build/`)
 are git-ignored.
+
+## License
+
+Except where otherwise noted, original code and documentation in this repository are
+licensed under the [Apache License 2.0](LICENSE). Third-party code retains its existing
+licenses and notices. Datasets and separately distributed model artifacts are governed
+by their own accompanying terms; this repository license does not replace them.
