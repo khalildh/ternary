@@ -1,0 +1,10 @@
+{
+  "name": "tern-training-proxy",
+  "account_id": "7d821c1bf82d11252df02499df4925f7",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-06",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{"pattern": "train.loveofdoing.com", "custom_domain": true}],
+  "observability": {"enabled": false}
+}

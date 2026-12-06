@@ -1,0 +1,21 @@
+{
+  "date": "2026-12-06",
+  "domain": "https://train.loveofdoing.com",
+  "worker_version": "9f635d1a-8149-408d-be44-7e008f18f13b",
+  "node_tests_passed": 6,
+  "browser": "Chromium in-app browser on Mac",
+  "device": "WebGPU apple metal-3",
+  "checkpoint_files_verified": 449,
+  "steps_completed": 40,
+  "upload_bytes": 176368910,
+  "server_stage": "submitted",
+  "round": 3,
+  "shards_submitted": 1,
+  "native_replay_verified": false,
+  "scope": "Browser download, training and upload through custom domain. Cloud replay awaits the second donor; not evidence of quality promotion.",
+  "dns": {
+    "cloudflare_1_1_1_1": "resolved",
+    "google_8_8_8_8": "resolved",
+    "local_router": "NXDOMAIN after initial registration; stale negative answer consistent with 1800-second SOA negative TTL."
+  }
+}
