@@ -355,3 +355,17 @@ modal deploy scripts/webgpu_train/modal_public.py
 Back up the cloud journal and stop the previous deployment with `modal app stop
 APP_ID --yes` before deploying; the receiver still has exactly one writer.
 The recovery overlay does not change the $0 net paid spend cap or add a Volume.
+
+The December 7 live recovery reopened the existing public domain and retained
+the approved checkpoint and the first donor's admitted upload. The renewed
+second contract preserved the dataset, curriculum, seed, optimizer options and
+all replay/evaluation pins. A real WebGPU browser then completed all 40 updates
+in 682.9 seconds and durably submitted 181,785,223 bytes through the public
+domain. Its temporary browser files were removed after completion. The cloud
+verifier claimed the two-submission request; its result was still pending when
+this recovery evidence was recorded. Do not treat submission as a passed replay
+or model-quality result. See [the recovery evidence](reports/public_startup_recovery_20261207.json).
+
+Validation: 26 focused Python tests and four native CPU receiver/replay tests
+passed. The live browser test is separate full-model evidence; no physical phone
+was rerun for this recovery.

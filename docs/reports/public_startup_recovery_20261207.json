@@ -1,0 +1,71 @@
+{
+  "scope": "Public-service recovery on December 7, 2026; actual browser GPU donation through train.loveofdoing.com. Cloud native replay remains separate from browser completion.",
+  "deployment": {
+    "app": "ap-Lly5GrnU34iJ3KttRrPscv",
+    "receiver_image": "im-L0KdXks5ARMzNZ4oMwTzOk",
+    "qualified_base_image": "im-FI9I2o7uL4rumTbjIWJCCO",
+    "public_url": "https://train.loveofdoing.com",
+    "paid_spend_cap_changed": false,
+    "persistent_volume_added": false
+  },
+  "cause": "Checkpoint restoration ran before HTTP startup and exceeded the 600-second startup limit. The saved partial round also had an expired unsubmitted shard.",
+  "checks": {
+    "focused_python_tests": 26,
+    "native_cpu_replay_and_receiver_tests": 4,
+    "public_homepage_status": 200,
+    "cross_origin_isolation_headers": true,
+    "original_cloud_service_and_cloud_artifacts_unchanged": true
+  },
+  "recovery": {
+    "package_unchanged": true,
+    "approved_checkpoint_unchanged": true,
+    "submitted_job_unchanged": true,
+    "submitted_pending_pin_unchanged": true,
+    "submitted_pending_before_and_after": [
+      true,
+      true
+    ],
+    "renewed_job": "protected-974baa0fea179460f4f73b42",
+    "renewed_job_sha256": "43d21e7b8bf6787d4ad99df0f2b5b0999d369cf62cee4315f297181f9ee6c525",
+    "renewed_contract_preserved_fields": {
+      "package_id": true,
+      "steps": true,
+      "seq": true,
+      "seed": true,
+      "opts": true,
+      "dataset": true,
+      "dataset_sha256": true,
+      "curriculum_sha256": true,
+      "replay_pins": true,
+      "evaluation_pins": true
+    },
+    "old_job": "protected-bfc8c515d89f65f1209d0025",
+    "old_expiry": 1796594990,
+    "new_expiry": 1796643504
+  },
+  "live_donor": {
+    "name": "recovery-check-b",
+    "steps": 40,
+    "device": "WebGPU apple metal-3",
+    "status": "submitted_durably",
+    "trainer_seconds": 682.9,
+    "download_mb_displayed": 327,
+    "upload_bytes": 181785223,
+    "final_training_loss": 3.5768547199216343,
+    "final_local_validation_loss": 3.3970927000045776,
+    "local_validation_tokens": 7680,
+    "browser_saved_runs_after_completion": 0
+  },
+  "limitations": [
+    "This recovery run uses a Mac browser; it is not a new physical-phone qualification.",
+    "An exact replay proves update correctness; model improvement requires the separate unchanged held-out quality gate."
+  ],
+  "cloud_verification": {
+    "request_sha256": "94fd1faa2ecbcc1a6975c07cc709810cdc2d02f576067251ab7f87363e10cf43",
+    "receiver_snapshot": "079c88dfdb0e18211d3b36b730d33a565a6e344ec1035308869d6a4d73517606",
+    "phase": "verifying",
+    "shards_submitted": 2,
+    "private_claim_present": true,
+    "result_pending": true
+  }
+}
