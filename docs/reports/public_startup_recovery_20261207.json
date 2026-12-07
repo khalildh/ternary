@@ -63,9 +63,158 @@
   "cloud_verification": {
     "request_sha256": "94fd1faa2ecbcc1a6975c07cc709810cdc2d02f576067251ab7f87363e10cf43",
     "receiver_snapshot": "079c88dfdb0e18211d3b36b730d33a565a6e344ec1035308869d6a4d73517606",
-    "phase": "verifying",
+    "phase": "completed",
     "shards_submitted": 2,
     "private_claim_present": true,
-    "result_pending": true
+    "result_pending": false,
+    "completed": true,
+    "native_replay_verified": true,
+    "quality_approved": true,
+    "promoted": true,
+    "active_package_id": "afdc6fb134ddbc424edcb362a7e366c077d8f1dd705d498d278383f09182f2c6",
+    "checkpoint": "b5956918e4564428a8b86c20e3b0b828b4472dd4d873322d39c43d158ed72671",
+    "kernel_launches": 264208,
+    "shard_receipts": [
+      {
+        "job_sha256": "26c1404a103a6ca89881dc19fd0bac5284206445d341b487cb23d1283d057cc3",
+        "native_replay_verified": true,
+        "files_matched": 435
+      },
+      {
+        "job_sha256": "43d21e7b8bf6787d4ad99df0f2b5b0999d369cf62cee4315f297181f9ee6c525",
+        "native_replay_verified": true,
+        "files_matched": 435
+      }
+    ],
+    "guard": {
+      "returncode": 0,
+      "seconds": 841.6778260469999,
+      "peak_group_rss_kib": 3916816,
+      "stop_reason": null,
+      "leftover_owned_pids": []
+    },
+    "macro_base_loss": 2.5791370818073505,
+    "macro_candidate_loss": 2.2651868681330285,
+    "macro_loss_change_percent": -12.172684262843402,
+    "evaluation": {
+      "approved": true,
+      "candidate_package_id": "afdc6fb134ddbc424edcb362a7e366c077d8f1dd705d498d278383f09182f2c6",
+      "evaluation_pins": {
+        "heldout_sha256": "6273714eae79c35d85abb9774db0ce0473926b8d2fbe69511f810b1149f2e865",
+        "judge_config_sha256": "d72a55e1f8195f3c24bc3e3e754a5f7b88445150e26e6900c56235b8501f04ab",
+        "judge_dependencies_sha256": "6fece9187773290c27a050d244fcbd74d3867327b39cf8e21a0705da41e690c9",
+        "judge_entrypoint_sha256": "34150e7ef772ffe6b57115434d7c8f3df8f6ddddefc74237fe0cbf74c04d1fc5",
+        "judge_sha256": "14603e49cd880584b156548e1076b3bc99a7fcf27745781a036357978c6a8183"
+      },
+      "evidence_class": "native-replay",
+      "macro_gain_passed": true,
+      "regressed_families": [],
+      "scope": "frozen heldout policy loss; not a generated tool-use benchmark",
+      "scores": {
+        "base": {
+          "actor.delegate.depth1": {
+            "loss_sum_q16": 163388801,
+            "tokens": 634
+          },
+          "actor.delegate.depth2": {
+            "loss_sum_q16": 250040328,
+            "tokens": 1107
+          },
+          "big_text_filesystem": {
+            "loss_sum_q16": 17661839,
+            "tokens": 144
+          },
+          "dictionary_varied": {
+            "loss_sum_q16": 19919221,
+            "tokens": 164
+          },
+          "filesystem_varied": {
+            "loss_sum_q16": 17773222,
+            "tokens": 151
+          },
+          "json_varied": {
+            "loss_sum_q16": 19395210,
+            "tokens": 161
+          },
+          "language.replay": {
+            "loss_sum_q16": 961680772,
+            "tokens": 3892
+          },
+          "list_chain": {
+            "loss_sum_q16": 17698221,
+            "tokens": 225
+          },
+          "numeric_varied": {
+            "loss_sum_q16": 22724849,
+            "tokens": 186
+          },
+          "sha_retention": {
+            "loss_sum_q16": 223783083,
+            "tokens": 695
+          },
+          "spelling_varied": {
+            "loss_sum_q16": 18032246,
+            "tokens": 146
+          }
+        },
+        "candidate": {
+          "actor.delegate.depth1": {
+            "loss_sum_q16": 136598811,
+            "tokens": 634
+          },
+          "actor.delegate.depth2": {
+            "loss_sum_q16": 207979312,
+            "tokens": 1107
+          },
+          "big_text_filesystem": {
+            "loss_sum_q16": 14112099,
+            "tokens": 144
+          },
+          "dictionary_varied": {
+            "loss_sum_q16": 16401716,
+            "tokens": 164
+          },
+          "filesystem_varied": {
+            "loss_sum_q16": 15563332,
+            "tokens": 151
+          },
+          "json_varied": {
+            "loss_sum_q16": 15814976,
+            "tokens": 161
+          },
+          "language.replay": {
+            "loss_sum_q16": 961548393,
+            "tokens": 3892
+          },
+          "list_chain": {
+            "loss_sum_q16": 12729515,
+            "tokens": 225
+          },
+          "numeric_varied": {
+            "loss_sum_q16": 19014207,
+            "tokens": 186
+          },
+          "sha_retention": {
+            "loss_sum_q16": 220096711,
+            "tokens": 695
+          },
+          "spelling_varied": {
+            "loss_sum_q16": 15735404,
+            "tokens": 146
+          }
+        }
+      },
+      "source_package_id": "b62cea0251d67ce552a352a4c86c40bb8f4fc20fd872ba260eb8bde722262be1"
+    }
+  },
+  "post_promotion": {
+    "round": 4,
+    "phase": "ready",
+    "package_id": "afdc6fb134ddbc424edcb362a7e366c077d8f1dd705d498d278383f09182f2c6",
+    "checkpoint": "b5956918e4564428a8b86c20e3b0b828b4472dd4d873322d39c43d158ed72671",
+    "history_count": 4,
+    "dashboard_observed": true,
+    "dashboard_last_completed_round": 3,
+    "previous_submission_preserved_and_replayed": true
   }
 }

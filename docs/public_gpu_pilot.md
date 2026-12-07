@@ -362,9 +362,14 @@ second contract preserved the dataset, curriculum, seed, optimizer options and
 all replay/evaluation pins. A real WebGPU browser then completed all 40 updates
 in 682.9 seconds and durably submitted 181,785,223 bytes through the public
 domain. Its temporary browser files were removed after completion. The cloud
-verifier claimed the two-submission request; its result was still pending when
-this recovery evidence was recorded. Do not treat submission as a passed replay
-or model-quality result. See [the recovery evidence](reports/public_startup_recovery_20261207.json).
+verifier replayed both submissions exactly (435 files per donor), merged them
+and approved the candidate under the unchanged gate. Mean held-out family loss
+fell from 2.579137 to 2.265187 (12.173%); no family failed its regression limit.
+The guarded verification finished in 841.68 seconds with 264,208 GPU kernel
+launches. The checkpoint was durably saved, activated, and round 4 reopened.
+The public dashboard showed completed round 3 separately from ready round 4.
+These are held-out teacher-forced losses, not generated tool-use success rates.
+See [the recovery evidence](reports/public_startup_recovery_20261207.json).
 
 Validation: 26 focused Python tests and four native CPU receiver/replay tests
 passed. The live browser test is separate full-model evidence; no physical phone
