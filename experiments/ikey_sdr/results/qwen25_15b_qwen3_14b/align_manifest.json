@@ -1,0 +1,20 @@
+{
+  "score": 0.3663,
+  "trusted": true,
+  "route": "sharpened",
+  "found_rate": 0.3663,
+  "n_fit": 100000,
+  "kept": [
+    99987,
+    99998
+  ],
+  "seconds": 255.578950881958,
+  "ica_seeds": [
+    20
+  ],
+  "covariance": "chunked float64, same formula",
+  "cloud_storage": "float16 (same as source arrays)",
+  "comparison_tile": 512,
+  "state_chunk": 4096,
+  "upstream_commit": "65dc73683fa1624896ae1c03b03cb54b71b6598c"
+}

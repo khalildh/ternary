@@ -1,0 +1,114 @@
+{
+  "model_b": {
+    "config.json": {
+      "bytes": 939,
+      "sha256": "a54ec18ffe24f3c909e9556471dc156ed9b3b61b872008831c7cba9d4768b4a5"
+    },
+    "model-00001-of-00002.safetensors": {
+      "bytes": 5354381380,
+      "sha256": "5795efcfc7c96fd273e600562e8b111bfcc427415de9001d0a07e70cd99cff19"
+    },
+    "model-00002-of-00002.safetensors": {
+      "bytes": 2953517134,
+      "sha256": "2814562d654fe2d541fd4682804a0ccaa400e79701872c8e9f5998cf9481fdf8"
+    },
+    "model.safetensors.index.json": {
+      "bytes": 86266,
+      "sha256": "eb522fa2269e4a958bf625765bccde4a0677895a09eed23cdd8d1760dfc0259c"
+    },
+    "tokenizer.json": {
+      "bytes": 11422654,
+      "sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4"
+    },
+    "tokenizer_config.json": {
+      "bytes": 10218,
+      "sha256": "df4cb90aa149eddc2fb0c36fc800ad18b653873c24fac6fd2b037921eef8ab1f"
+    },
+    "vocab.json": {
+      "bytes": 2776833,
+      "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+    }
+  },
+  "inputs": {
+    "a_a.npy": {
+      "bytes": 368640128,
+      "sha256": "c793fef3afb9d2b9458acd4b86c791a56759955e58301cf38b79e94e8b889b7c"
+    },
+    "a_cal.npy": {
+      "bytes": 6291584,
+      "sha256": "8fa0136799fb7553ddf5cc87f7dfe86da3bc9ae771b65e01584ff09a27e129c8"
+    },
+    "a_facts.npy": {
+      "bytes": 3145856,
+      "sha256": "4d85e90c5394181520dc4d9f858476a1cce2d3c4aac537b5d183c1436ba2c72c"
+    },
+    "a_test.npy": {
+      "bytes": 6291584,
+      "sha256": "755eae3b87bed3612070206b4d5593bd21b15b6497dce59d1a20f89f1d47885a"
+    },
+    "b_b.npy": {
+      "bytes": 1228800128,
+      "sha256": "ae355e16ffc0f752791fbaccec29fc2d43a1827a3022b259d580fbb9bc960035"
+    },
+    "b_cal.npy": {
+      "bytes": 20971648,
+      "sha256": "8748f1c0c4cd5be266aef9e7b6510cb6f2081397bd2469b0f8abe76b2f9e9450"
+    },
+    "b_fact_prefix.npy": {
+      "bytes": 184709248,
+      "sha256": "0dcfcc05f6c053f94c656c019a1d54db64c83aa31b48ac5a4bfbb51561307065"
+    },
+    "b_facts.npy": {
+      "bytes": 10485888,
+      "sha256": "4eeb3f5876853881173239549850242e4c0ed13baf50abbe9b90fad4a6aae16b"
+    },
+    "b_test.npy": {
+      "bytes": 20971648,
+      "sha256": "a4f9eee54bda5500c238cb70e2b7f7a4bdef3c3ad7f6150fd0bd9153ce5bc0a9"
+    },
+    "b_validation_prefix.npy": {
+      "bytes": 983168,
+      "sha256": "6e681278ef5faa742fa45c693f60c285413a0138598f3d2d07b15dc0ff423581"
+    },
+    "counterfact.json": {
+      "bytes": 45108470,
+      "sha256": "d017056125178a13728594e66a801357a8db9ed7973a7425554bb4271de9fc6f"
+    },
+    "data.json": {
+      "bytes": 19549669,
+      "sha256": "58b2e34c92289f52e1caf27cdcd13478c23d0a9a9f1efe95ce322aafaa4b40c4"
+    }
+  },
+  "dataset": "rajpurkar/squad",
+  "dataset_revision": "7b6d24c440a36b6815f21b70d25016731768db1f",
+  "groups": {
+    "a": {
+      "passages": 7500,
+      "articles": 221,
+      "states": 120000
+    },
+    "b": {
+      "passages": 7500,
+      "articles": 221,
+      "states": 120000
+    },
+    "cal": {
+      "passages": 256,
+      "articles": 24,
+      "states": 2048
+    },
+    "test": {
+      "passages": 256,
+      "articles": 24,
+      "states": 2048
+    }
+  },
+  "title_intersections": {
+    "a/b": 0,
+    "a/cal": 0,
+    "a/test": 0,
+    "b/cal": 0,
+    "b/test": 0,
+    "cal/test": 0
+  }
+}
