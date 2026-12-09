@@ -10,3 +10,4 @@ pyarrow==26.0.1
 safetensors==0.8.0
 accelerate==1.16.0
 pytest==9.2.0
+faiss-cpu==1.16.0

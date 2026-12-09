@@ -13,7 +13,8 @@ from .trits import TritEncoder
 from .full_trit_codec import compress_full
 
 
-def run(out):
+def run(out,emeans=False,joint=False):
+    if joint:emeans=True
     import mlx.core as mx
     m,ax,mapped,concept=load_spaces(out)
     ra=json.loads((out/'a_facts.json').read_text());rb=json.loads((out/'b_facts.json').read_text())
@@ -46,28 +47,47 @@ def run(out):
     mean=m['muB'].astype(np.float32)
     enc=TritEncoder(width=hb.shape[1],bits=8192,k=160,seed=41)
     compression={}
+    codebook_stem='emeans_joint' if joint else 'emeans'
+    code_prefix=codebook_stem+'_trits' if emeans else 'full_trits'
+    result_stem='interventions_'+code_prefix
+    if emeans:
+        from .emeans_codec import compress_emeans
+        from .fit_emeans import assign_centroids
+        centers=np.load(out/f'{codebook_stem}_centroids.npy')
+        fit_info=json.loads((out/f'{codebook_stem}_fit.json').read_text())
+        assert hashlib.sha256((out/f'{codebook_stem}_centroids.npy').read_bytes()).hexdigest()==fit_info['centroid_file_sha256']
+        ib,_=assign_centroids(hb,centers);ia_code,_=assign_centroids(aligned,centers)
+        patches['emeans_only_donor_b']=centers[ib[donor]]
+        patches['emeans_only_donor_a']=centers[ia_code[donor]]
+        patches['emeans_only_self_b']=centers[ib[recipient]]
     for k in (160,640,1280):
         guard();enc.k=k
         decoded={}
         for label,values in (('native_b',hb),('mapped_a',aligned)):
-            payload,norms,reconstructed,metrics=compress_full(values,mean,enc)
+            if emeans:
+                code_ids,payload,norms,reconstructed,metrics=compress_emeans(values,centers,enc,mean)
+            else:
+                payload,norms,reconstructed,metrics=compress_full(values,mean,enc)
             decoded[label]=reconstructed;compression[f'{label}_{k}']=metrics
             # Actual compressed files are retained locally; never store clean rows in this format.
-            stem=out/f'full_trits_{label}_{k}'
+            stem=out/f'{code_prefix}_{label}_{k}'
             payload.tofile(str(stem)+'.indices');norms.tofile(str(stem)+'.norms')
             metrics['payload_sha256']=hashlib.sha256(payload.tobytes()).hexdigest()
             metrics['norms_sha256']=hashlib.sha256(norms.tobytes()).hexdigest()
-        patches[f'full_trits_{k}_donor_b']=decoded['native_b'][donor]
-        patches[f'full_trits_{k}_donor_a']=decoded['mapped_a'][donor]
-        patches[f'full_trits_{k}_self_b']=decoded['native_b'][recipient]
+            if emeans:
+                code_ids.tofile(str(stem)+'.centroids')
+                metrics['centroid_ids_sha256']=hashlib.sha256(code_ids.tobytes()).hexdigest()
+        patches[f'{code_prefix}_{k}_donor_b']=decoded['native_b'][donor]
+        patches[f'{code_prefix}_{k}_donor_a']=decoded['mapped_a'][donor]
+        patches[f'{code_prefix}_{k}_self_b']=decoded['native_b'][recipient]
         print('compressed',k,compression[f'native_b_{k}'],flush=True)
     # Equal-magnitude random corruption checks whether reconstruction errors are special.
     for k in (160,1280):
-        err=patches[f'full_trits_{k}_self_b']-hb[recipient]
+        err=patches[f'{code_prefix}_{k}_self_b']-hb[recipient]
         noise=np.random.default_rng(311+k).standard_normal(err.shape).astype(np.float32)
         noise*=np.linalg.norm(err,axis=1,keepdims=True)/np.linalg.norm(noise,axis=1,keepdims=True)
         patches[f'random_error_{k}_self_b']=hb[recipient]+noise
-    patches['full_trits_rescue']=hb[recipient].copy()
+    patches[code_prefix+'_rescue']=hb[recipient].copy()
     del enc,enc128,decoded,ha,a,b,ax,m,payload,reconstructed
     gc.collect();mx.clear_cache()
     meta=json.loads((out/'b_prefix_meta.json').read_text());offsets=meta['offsets']
@@ -79,7 +99,11 @@ def run(out):
         active_counts=[160,640,1280],storage_matched=False,projection_seed=41,
         centering='fixed B fitting-cloud mean from alignment.npz; no test fitting',
         decoding='normalized sum of packed signed projection columns times stored float32 donor norm, plus mean',
-        dictionary_used_to_decode=False,compression=compression,swap_ids=ids,methods={})
+        dictionary_used_to_decode=emeans,compression=compression,swap_ids=ids,methods={})
+    if emeans:
+        result.update(emeans_fit=fit_info,dictionary_kind='learned training centroids; no held-out activation dictionary',
+            centering='nearest e-means centroid fitted on native B and mapped A training states' if joint else 'nearest e-means centroid fitted on B training states',
+            decoding='stored centroid ID selects prototype; add packed sparse-trit residual scaled by its stored float32 norm')
     baseline=None
     for name,patch in patches.items():
         tops=[];target_lp=[];kl=[];base_log=[]
@@ -100,7 +124,7 @@ def run(out):
                 output_top1_retention=float(np.mean(tops[sel]==np.argmax(np.stack(baseline)[sel],axis=1))))
         result['methods'][name]=dict(uniform=stats(uniform_mask),jointly_known=stats(jointly),
             per_swap=dict(top=tops.tolist(),donor_correct=(tops==want).tolist(),recipient_correct=(tops==orig).tolist(),kl=kl.tolist()))
-        write_json(out/'interventions_full_trits_partial.json',result)
+        write_json(out/f'{result_stem}_partial.json',result)
         print(name,result['methods'][name]['jointly_known'],flush=True)
     for name in ('no_patch','identity_patch','oracle_within_b','oracle_mapped_a','ica_128_donor_delta','ica_trits_160'):
         old='trit_backproject_donor_delta' if name=='ica_trits_160' else name
@@ -108,9 +132,10 @@ def run(out):
             for field,value in previous['methods'][old][subset].items():
                 assert result['methods'][name][subset][field]==value,(name,subset,field)
     result['previous_controls_exact']=True
-    assert result['methods']['full_trits_rescue']['jointly_known']['mean_kl_from_original']==0
-    write_json(out/'interventions_full_trits.json',result)
+    assert result['methods'][code_prefix+'_rescue']['jointly_known']['mean_kl_from_original']==0
+    write_json(out/f'{result_stem}.json',result)
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('--out',type=Path,required=True)
-    run(p.parse_args().out)
+    p=argparse.ArgumentParser();p.add_argument('--out',type=Path,required=True);p.add_argument('--emeans',action='store_true')
+    p.add_argument('--emeans-joint',action='store_true')
+    args=p.parse_args();run(args.out,args.emeans,args.emeans_joint)

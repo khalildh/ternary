@@ -1,0 +1,17 @@
+{
+  "heldout": {
+    "n": 2048,
+    "indices_exact": true,
+    "max_distance_difference": 0.072509765625
+  },
+  "native_facts": {
+    "n": 1024,
+    "indices_exact": true,
+    "max_distance_difference": 0.064453125
+  },
+  "mapped_facts": {
+    "n": 1024,
+    "indices_exact": true,
+    "max_distance_difference": 304.0
+  }
+}

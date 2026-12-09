@@ -5,7 +5,8 @@ cross-model retrieval at 260 bytes per vector; sparse ternary 8192/148 retains
 93.80% at 259 bytes. Full 5,120-dimensional activation compression improves
 direct mapped-source first-token transfer to 17/65 at 1,280 trits, versus 2/65
 with the ICA-only decoder and 23/65 uncompressed. The report includes controls
-and limits.
+and limits. The e-means follow-up improves native-model transfer while reducing
+mapped-source transfer in the jointly-known group; its shared codebook is counted.
 
 A real-model experiment, separate from Tern's training/runtime. Python is used
 for the MLX model hooks, public iKey/PyTorch implementation, Hugging Face and
@@ -69,6 +70,19 @@ recipient self-reconstruction, matched-magnitude random errors, and original-sta
 restoration are tested on the same predetermined swaps. Per-swap outcomes and
 actual compressed-file hashes are recorded. Shared projection working memory
 is counted separately from per-vector storage in the report.
+
+The e-means follow-up uses the official Faiss 1.16.0 `NumpyEmeans`: 1,024
+prototypes fitted on B's first 100,000 fitting states, three epochs, seed 41.
+It compares prototype-only decoding with prototype-plus-sparse-trit residuals.
+The model's weights stay fixed, and factual states never enter codebook fitting.
+The 20 MiB real-valued shared codebook and two-byte prototype IDs are counted.
+Run fitting and model intervention as **separate Python processes**, as below:
+loading Faiss and the installed PyTorch build together crashed in the initial
+combined tests on this Mac. Runtime assignment uses NumPy instead; all 4,096
+checked prototype indices match Faiss exactly. The joint variant adds the first
+100,000 mapped-A fitting states to all 100,000 B states, keeps 1,024 prototypes
+and three epochs, and saves separate `emeans_joint_*` artifacts. The automatic
+batch/step recipe changes with the doubled training-set size.
 
 ## Extraction checks
 
@@ -139,8 +153,14 @@ python -m experiments.ikey_sdr.intervene --out build/ikey-sdr-run \
 python -m experiments.ikey_sdr.intervene --out build/ikey-sdr-run \
   --bits 8192 --active 148 --trits --tag trits_8192_148
 python -m experiments.ikey_sdr.intervene_full_trits --out build/ikey-sdr-run
+python -m experiments.ikey_sdr.fit_emeans --out build/ikey-sdr-run
+python -m experiments.ikey_sdr.fit_emeans --out build/ikey-sdr-run --validate-assignment
+python -m experiments.ikey_sdr.intervene_full_trits --out build/ikey-sdr-run --emeans
+python -m experiments.ikey_sdr.fit_emeans --out build/ikey-sdr-run --joint
+python -m experiments.ikey_sdr.fit_emeans --out build/ikey-sdr-run --joint --validate-assignment
+python -m experiments.ikey_sdr.intervene_full_trits --out build/ikey-sdr-run --emeans-joint
 python -m experiments.ikey_sdr.provenance --out build/ikey-sdr-run
-python -m pytest -o addopts= -q tests/test_ikey_sdr.py tests/test_ikey_full_trits.py
+python -m pytest -o addopts= -q tests/test_ikey_sdr.py tests/test_ikey_full_trits.py tests/test_ikey_emeans.py
 ```
 
 Model loading is sequential. Activation extraction runs just the model prefix.

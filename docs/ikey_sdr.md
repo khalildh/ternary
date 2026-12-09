@@ -22,6 +22,16 @@ from **2/65** with the ICA trit decoder to **12/65**, **14/65**, and **17/65**
 with 160, 640, and 1,280 full-space trits. These patches decode the stored trits
 and norm without a clean-activation lookup; the uncompressed reference is 23/65.
 
+An e-means follow-up learns a 1,024-prototype codebook before coding residuals.
+At 1,280 trits, native-model transfer rises from 25/65 to **29/65**, while mapped-
+source transfer falls from 17/65 to **14/65**. Geometry improves, but behavioral
+results are mixed; the codebook adds 20 MiB of shared learned state.
+
+Fitting prototypes on both native and mapped-source training states reduces
+mapped-source geometric error by 14%, but changes 1,280-trit mapped transfer by
+**0/65** (still 14/65). Native transfer rises to **30/65**; self-reconstruction
+preserves **60/65** recipient answers.
+
 This is one experimental Qwen2.5 → Qwen3 pair, not a reproduction of the iKey
 paper or a change to Tern's trained model. No LLM weights were trained.
 
@@ -348,16 +358,181 @@ and alternative amplitude quantization remain untested. One model pair, one
 projection seed, and this selected factual assay do not establish a general
 limit on ternary compression.
 
+## E-means prototypes plus sparse-trit residuals
+
+This follow-up uses the **official, unmodified Faiss 1.16.0 `NumpyEmeans`**
+implementation from the [pinned release](https://github.com/facebookresearch/faiss/tree/6ccfd5f9be2283ebc037564bb45c6ba63b71e96a/contrib/e_means),
+implementing [Bessa et al.'s e-means](https://arxiv.org/abs/2611.09501).
+It is not the repo's older integer HTM adaptation or Lloyd's algorithm renamed.
+
+The codebook is fitted on the first **100,000 existing B fitting states**, each
+5,120-dimensional, with **1,024 centroids, three epochs, and seed 41**. No
+CounterFact states, prompts, labels, or held-out article states enter fitting.
+The library selects batch 4096 and initial EMA step 0.301341, with its cosine
+schedule, mass-based revival, and last-pass mean finalization. LLM weights stay
+fixed. This fits continuous prototypes, not ternary model weights.
+
+Each activation gets a two-byte nearest-prototype index. The remaining residual
+is encoded by the same 8192-wide, 160/640/1280-active signed projection as before,
+plus its float32 norm. Decoding selects the learned prototype and adds the
+reconstructed residual. **This adds a learned real-valued codebook.** It does not
+look up a clean held-out activation, but it is not a trit-only decoder with no
+shared learned state. Prototype-only patches measure what the codebook supplies
+without any residual code. No storage-matched variant is added.
+
+Fitting took **12.85 s** with four CPU threads; this excludes activation
+extraction and model interventions. On 2,048 held-out states, prototype squared
+error is **4369.22**, versus **5885.46** for the fitting mean
+(**25.76% lower**). This is not a timing or quality comparison against Lloyd.
+
+Native-B factual-state direction cosine, averaged over all 1,024 states:
+
+| Active trits | Plain full-state code | E-means plus residual |
+|---|---:|---:|
+| 160 | 0.4268 | 0.5176 |
+| 640 | 0.6073 | 0.6683 |
+| 1,280 | 0.6826 | 0.7315 |
+
+Factual transfer on the same **65 jointly-known swaps**:
+
+| Active residual trits | Plain mapped-A transfer | E-means mapped-A transfer | Plain native-B transfer | E-means native-B transfer |
+|---|---:|---:|---:|---:|
+| 160 | 12/65 | 6/65 | 6/65 | 17/65 |
+| 640 | 14/65 | 11/65 | 22/65 | 25/65 |
+| 1,280 | 17/65 | 14/65 | 25/65 | 29/65 |
+
+In this jointly-known group, e-means increases native-B transfer at all three
+densities, but reduces mapped-A transfer. The uniform group below is mixed, and
+self-reconstruction loses slightly more correct answers. Lower geometric error
+therefore does not make this a consistent behavioral improvement.
+
+Uncompressed references remain 23/65 for mapped A and 32/65 for native B.
+These measure the donor first answer token, not a complete generated answer.
+
+Prototype-only patches transfer **0/65** from mapped A and
+**1/65** from native B; prototype-only self-reconstruction
+preserves **42/65** recipient answers.
+
+Uniform **128-swap** group (partly overlaps the jointly-known group):
+
+| Active residual trits | Plain mapped-A transfer | E-means mapped-A transfer | Plain native-B transfer | E-means native-B transfer |
+|---|---:|---:|---:|---:|
+| 160 | 5/128 | 7/128 | 5/128 | 9/128 |
+| 640 | 7/128 | 7/128 | 10/128 | 9/128 |
+| 1,280 | 9/128 | 7/128 | 9/128 | 10/128 |
+
+Self-reconstruction on the 65 initially correct recipient answers:
+
+| Active trits | Plain codec retained | E-means codec retained |
+|---|---:|---:|
+| 160 | 59/65 | 55/65 |
+| 640 | 60/65 | 59/65 |
+| 1,280 | 62/65 | 61/65 |
+
+All six repeated baseline/ICA methods reproduce exactly; the original-state
+restoration has zero KL. The codebook is a **20 MiB shared cost**, in addition to
+the existing 320 MiB explicit Gaussian projection. Per-activation records are
+286, 1,126, or 2,246 bytes, including centroid ID and norm. These costs are not
+hidden in the per-code storage figures. The learned codebook file remains in
+local build artifacts; its SHA-256 is in the committed fit manifest.
+
+The first combined test process encountered a native crash with Faiss and
+PyTorch loaded together. Fitting now runs in a separate process; model execution
+uses NumPy nearest-centroid assignment and never imports Faiss. Its centroid
+indices match Faiss **exactly on all 4,096 checked held-out/native/mapped states**;
+floating-point distance values are not bit-identical. All 17 targeted tests then
+pass in the same process. This isolation is part of the rerun instructions.
+
+[Fit recipe and source hashes](../experiments/ikey_sdr/results/qwen25_15b_qwen3_14b/emeans_fit.json),
+[assignment parity](../experiments/ikey_sdr/results/qwen25_15b_qwen3_14b/emeans_assignment_validation.json),
+and [full intervention results and per-swap outcomes](../experiments/ikey_sdr/results/qwen25_15b_qwen3_14b/interventions_emeans_trits.json)
+are included. One codebook size and seed are tested; improved geometric error
+does not by itself establish better causal transfer or semantic interpretability.
+
+## Joint native and mapped-source e-means fitting
+
+The joint variant trains the same 1,024-prototype codebook on **100,000 native B
+fitting states plus 100,000 A fitting states mapped into B's full 5,120-dimensional
+space**, using the existing fixed iKey alignment. The codebook still occupies
+20 MiB. It uses the same seed 41 and three epochs, with no CounterFact or held-out
+article states in fitting. Neither LLM is retrained.
+
+The total training sample grows from 100,000 to 200,000. Faiss's automatic recipe
+therefore changes batch size from 4096 to 8192 and initial step from 0.301341 to
+0.411787. Both runs have 75 updates. This comparison changes training coverage
+and amount, not just the input domain at an equal compute budget. Fitting takes
+24.74 s versus 12.85 s for B-only fitting; extraction and model tests are excluded.
+
+On the same 2,048 held-out states per domain, nearest-prototype squared error is:
+
+| Domain | B-only codebook | Joint codebook |
+|---|---:|---:|
+| Native B | 4369.22 | 4455.56 |
+| Mapped A | 4462.04 | 3830.64 |
+
+Mapped-A error decreases about 14.15%; native-B error increases about 1.98%.
+The model tests use the same swaps, decoder, norm storage, code densities and
+unchanged checkpoints as the earlier runs. Joint prototype assignments match
+Faiss exactly on the same 4,096 checked states.
+
+Donor first-answer-token transfer on the **65 jointly-known swaps**:
+
+| Active residual trits | Plain mapped A | B-only prototypes: mapped A | Joint prototypes: mapped A | Plain native B | B-only prototypes: native B | Joint prototypes: native B |
+|---|---:|---:|---:|---:|---:|---:|
+| 160 | 12/65 | 6/65 | 6/65 | 6/65 | 17/65 | 15/65 |
+| 640 | 14/65 | 11/65 | 12/65 | 22/65 | 25/65 | 27/65 |
+| 1,280 | 17/65 | 14/65 | 14/65 | 25/65 | 29/65 | 30/65 |
+
+Joint fitting gives only a small mapped-source change in this group: 6/11/14
+becomes 6/12/14 across the three densities. Native transfer becomes 15/27/30
+versus 17/25/29 with B-only prototypes, and self-reconstruction remains lossy.
+Better mapped-source geometric coverage has not closed the factual-transfer gap.
+
+Uncompressed references are 23/65 for mapped A and 32/65 for native B. These
+are first-token interventions at a single subject position, not complete QA
+accuracy or a compression test of all model states at once.
+
+Uniform **128-swap** group:
+
+| Active residual trits | Plain mapped A | B-only prototypes: mapped A | Joint prototypes: mapped A | Plain native B | B-only prototypes: native B | Joint prototypes: native B |
+|---|---:|---:|---:|---:|---:|---:|
+| 160 | 5/128 | 7/128 | 5/128 | 5/128 | 9/128 | 5/128 |
+| 640 | 7/128 | 7/128 | 8/128 | 10/128 | 9/128 | 9/128 |
+| 1,280 | 9/128 | 7/128 | 8/128 | 9/128 | 10/128 | 10/128 |
+
+Recipient self-reconstruction on the 65 initially correct answers:
+
+| Active trits | Plain full-state code | B-only prototypes | Joint prototypes |
+|---|---:|---:|---:|
+| 160 | 59/65 | 55/65 | 56/65 |
+| 640 | 60/65 | 59/65 | 58/65 |
+| 1,280 | 62/65 | 61/65 | 60/65 |
+
+Joint prototypes alone transfer 1/65 mapped-source and 1/65 native
+donor first tokens; self-reconstruction preserves 41/65 answers.
+All six baseline/ICA controls reproduce exactly and original-state restoration
+has zero KL. Actual packed-code, norm, and prototype-index files match their
+recorded hashes. There is no storage-matched variant: per-state sizes and shared
+decoder/codebook sizes are unchanged from the B-only e-means variant.
+
+[Joint fit manifest](../experiments/ikey_sdr/results/qwen25_15b_qwen3_14b/emeans_joint_fit.json),
+[assignment parity](../experiments/ikey_sdr/results/qwen25_15b_qwen3_14b/emeans_joint_assignment_validation.json),
+[held-out domain comparison](../experiments/ikey_sdr/results/qwen25_15b_qwen3_14b/emeans_domain_comparison.json),
+and [full joint intervention results](../experiments/ikey_sdr/results/qwen25_15b_qwen3_14b/interventions_emeans_joint_trits.json)
+are included. The runs use one seed and codebook size; differences on this
+selected factual assay do not establish general superiority of either fitting
+mixture or semantic interpretation of the centroids.
+
 ## Artifacts and limits
 
 [Code and rerun commands](../experiments/ikey_sdr/README.md),
 [recorded results and input/model hashes](../experiments/ikey_sdr/results/qwen25_15b_qwen3_14b/),
 and [targeted tests](../tests/test_ikey_sdr.py), including
-[full-state codec tests](../tests/test_ikey_full_trits.py), are included. Fifteen tests
+[full-state codec tests](../tests/test_ikey_full_trits.py) and
+[e-means codec tests](../tests/test_ikey_emeans.py), are included. Seventeen tests
 passed locally. CI was canceled at the user's request and was not rerun for the
-sparse-trit and full-activation extensions. Large model/data/activation files
-remain outside Git. The token
-trace contains eight sampled positions per held-out passage at the selected
+sparse-trit, full-activation, and e-means extensions. Large model/data/activation files
+remain outside Git. The token trace contains eight sampled positions per held-out passage at the selected
 layer, not a full layer-by-layer circuit trace.
 
 The evidence supports a compact discrete retrieval index and explicit
