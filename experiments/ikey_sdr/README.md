@@ -2,7 +2,10 @@
 
 [Measured results](../../docs/ikey_sdr.md): binary 8192/160 retains 93.99%
 cross-model retrieval at 260 bytes per vector; sparse ternary 8192/148 retains
-93.80% at 259 bytes. The report includes controls and limits.
+93.80% at 259 bytes. Full 5,120-dimensional activation compression improves
+direct mapped-source first-token transfer to 17/65 at 1,280 trits, versus 2/65
+with the ICA-only decoder and 23/65 uncompressed. The report includes controls
+and limits.
 
 A real-model experiment, separate from Tern's training/runtime. Python is used
 for the MLX model hooks, public iKey/PyTorch implementation, Hugging Face and
@@ -57,6 +60,15 @@ Arrow data interfaces. No language-model weights are trained.
   Compare permuted AND, real-valued circular convolution with dictionary
   cleanup, and an explicit sparse counter tensor indexed in all three roles.
   Tensor tests include missing bits in the two query keys.
+
+The full-activation follow-up uses all 5,120 recipient residual coordinates,
+a fixed fitting-cloud mean, and 8192/160, /640, and /1280 codes. It stores one
+float32 norm per state and decodes directly from packed indices/signs; there is
+no clean-state lookup or storage-matched variant. Native-B and mapped-A donors,
+recipient self-reconstruction, matched-magnitude random errors, and original-state
+restoration are tested on the same predetermined swaps. Per-swap outcomes and
+actual compressed-file hashes are recorded. Shared projection working memory
+is counted separately from per-vector storage in the report.
 
 ## Extraction checks
 
@@ -126,8 +138,9 @@ python -m experiments.ikey_sdr.intervene --out build/ikey-sdr-run \
   --bits 8192 --active 160 --trits --tag trits_8192_160
 python -m experiments.ikey_sdr.intervene --out build/ikey-sdr-run \
   --bits 8192 --active 148 --trits --tag trits_8192_148
+python -m experiments.ikey_sdr.intervene_full_trits --out build/ikey-sdr-run
 python -m experiments.ikey_sdr.provenance --out build/ikey-sdr-run
-python -m pytest -o addopts= -q tests/test_ikey_sdr.py
+python -m pytest -o addopts= -q tests/test_ikey_sdr.py tests/test_ikey_full_trits.py
 ```
 
 Model loading is sequential. Activation extraction runs just the model prefix.

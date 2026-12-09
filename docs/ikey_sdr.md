@@ -10,12 +10,17 @@ float32 ICA coordinates. Its held-out cross-model retrieval accuracy was
 Retrieving a stored full activation through that code also preserved most of
 the measured cross-model factual-transfer performance: **22/65** donor first
 answer tokens, versus **23/65** with continuous retrieval. Direct reconstruction
-from the code did not reproduce that effect. Simple permuted AND was not a
-workable reversible binding operation.
+from the 128-coordinate code did not reproduce that effect. Simple permuted AND
+was not a workable reversible binding operation.
 
 The sparse-trit follow-up retains **93.80%** retrieval at **259 bytes** with
 148 signed active positions. It improves approximate direction reconstruction
 slightly, but does not consistently outperform binary retrieval.
+
+A further full-activation test improves direct mapped-source factual transfer
+from **2/65** with the ICA trit decoder to **12/65**, **14/65**, and **17/65**
+with 160, 640, and 1,280 full-space trits. These patches decode the stored trits
+and norm without a clean-activation lookup; the uncompressed reference is 23/65.
 
 This is one experimental Qwen2.5 → Qwen3 pair, not a reproduction of the iKey
 paper or a change to Tern's trained model. No LLM weights were trained.
@@ -260,13 +265,98 @@ versions. Its dropout draws differ from the original binary-only memory test.
 The tensor still stores associations explicitly; these results do not make
 permuted AND invertible or establish learned linguistic relations.
 
+## Compressing the full recipient-space activation
+
+This follow-up encodes all **5,120 residual dimensions** at B's block 13, rather
+than projecting through the 128 ICA coordinates. It tests 160, 640, and 1,280
+active signed entries in a fixed 8,192-position Gaussian projection (seed 41).
+There is **no storage-matched variant** in this follow-up.
+
+The encoder subtracts the fixed B fitting-cloud mean, selects projections by
+absolute magnitude, and stores packed indices/signs plus a float32 norm. The
+decoder sums the corresponding signed projection columns, normalizes that sum,
+multiplies by the stored norm, and adds the mean. It reads no clean-activation
+dictionary. Projection and normalization arithmetic remain floating point;
+this is a sparse-trit representation of activations, not a ternary LLM conversion.
+Encoding and decoding use NumPy on CPU; model continuations use MLX on Metal.
+
+The decoder uses the same heuristic direction estimator as the earlier trit
+experiment, now across the full space. Native B donors and mapped A donors are
+tested separately. Each decoded donor replaces the entire subject-position
+state in B. Self-reconstruction patches instead compress and restore the
+recipient's own state, to measure how much ordinary factual behavior survives.
+The earlier ICA intervention retains the recipient's complementary residual
+subspace and uses its ICA norm; it is a different patch construction, not a
+purely dimension-controlled comparison. All six rerun baseline/ICA methods
+match the previous experiment exactly.
+
+The same 191 swaps are used: 65 jointly-known swaps and a partly overlapping
+128-swap uniform group. As before, transfer measures the **first answer token**,
+not complete factual answers. Direction metrics average all 1,024 fact states.
+Only one subject-position activation is compressed; the other token states are
+retained. No model or decoder weights are trained.
+
+| Active trits | Native-B direction cosine | Mapped-A direction cosine | Mapped-A donor transfer | Native-B donor transfer | Recipient answer after self-reconstruction |
+|---|---:|---:|---:|---:|---:|
+| 160 | 0.4268 | 0.4275 | 12/65 | 6/65 | 59/65 |
+| 640 | 0.6073 | 0.6079 | 14/65 | 22/65 | 60/65 |
+| 1,280 | 0.6826 | 0.6832 | 17/65 | 25/65 | 62/65 |
+
+Full-space coding improves direct transfer over the tested ICA-only decoder,
+with a remaining gap to uncompressed patches. The uniform group matches the
+uncompressed mapped-A count at 1,280 trits (9/128); that does not establish
+complete behavioral equivalence.
+
+References: uncompressed mapped A transfers **23/65**, uncompressed native B
+**32/65**, the exact ICA donor delta **3/65**, and the earlier ICA trit
+backprojection **2/65**. The uncompressed recipient preserves **65/65** answers.
+The earlier trit **retrieval plus clean full-activation lookup** transfers 21/65;
+that method retains a separate activation dictionary and is not compressed-only
+decoding.
+
+Uniform-group transfer and retention:
+
+| Active trits | Mapped-A donor transfer | Native-B donor transfer | Recipient answer after self-reconstruction |
+|---|---:|---:|---:|
+| 160 | 5/128 | 5/128 | 18/128 |
+| 640 | 7/128 | 10/128 | 19/128 |
+| 1,280 | 9/128 | 9/128 | 20/128 |
+
+The uncompressed uniform-group references are 9/128 mapped-A transfers,
+10/128 native-B transfers, and 20/128 correct recipient answers.
+
+For 160 active trits, equal-magnitude isotropic random corruption preserves 64/65
+recipient answers (KL 0.0631); reconstruction preserves
+59/65 (KL 0.1905).
+For 1,280 active trits, equal-magnitude isotropic random corruption preserves 64/65
+recipient answers (KL 0.0327); reconstruction preserves
+62/65 (KL 0.1221).
+Restoring the original recipient state restores zero KL. This is a patch-path
+control, not evidence of a discovered semantic mechanism.
+
+The actual code payloads plus one stored norm take **284, 1,124, and 2,244 bytes**
+per activation. These figures exclude the shared 20 KiB mean and **320 MiB**
+float64 Gaussian projection used by this implementation. The projection is
+regenerable from its seed, but that does not remove its working-memory cost.
+The uncompressed float32 state takes 20,480 bytes. A small dictionary may use
+less total memory than this explicit large-projection implementation despite
+its larger per-vector records; these are not end-to-end memory or speed wins.
+
+[Full results, per-swap outcomes, payload hashes, and reconstruction metrics](../experiments/ikey_sdr/results/qwen25_15b_qwen3_14b/interventions_full_trits.json)
+are recorded. Larger code widths, structured projections, fitted decoders,
+and alternative amplitude quantization remain untested. One model pair, one
+projection seed, and this selected factual assay do not establish a general
+limit on ternary compression.
+
 ## Artifacts and limits
 
 [Code and rerun commands](../experiments/ikey_sdr/README.md),
 [recorded results and input/model hashes](../experiments/ikey_sdr/results/qwen25_15b_qwen3_14b/),
-and [targeted tests](../tests/test_ikey_sdr.py) are included. Thirteen targeted tests
+and [targeted tests](../tests/test_ikey_sdr.py), including
+[full-state codec tests](../tests/test_ikey_full_trits.py), are included. Fifteen tests
 passed locally. CI was canceled at the user's request and was not rerun for the
-sparse-trit extension. Large model/data/activation files remain outside Git. The token
+sparse-trit and full-activation extensions. Large model/data/activation files
+remain outside Git. The token
 trace contains eight sampled positions per held-out passage at the selected
 layer, not a full layer-by-layer circuit trace.
 
