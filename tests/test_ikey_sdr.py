@@ -88,3 +88,27 @@ def test_tiled_mutual_neighbours_match_exhaustive_with_ties():
     for tile in (1,3,8,100):
         i,j=mutual_pairs(a,b,step=tile)
         assert torch.equal(i,ids[keep]) and torch.equal(j,nearest[keep])
+
+
+def test_active_index_storage_is_lossless_and_260_bytes():
+    from experiments.ikey_sdr.sdr import pack_active_indices,unpack_active_indices,packed_index_overlap
+    rng=np.random.default_rng(15)
+    codes=topk(rng.normal(size=(13,8192)),160)
+    payload,width,k=pack_active_indices(codes)
+    assert payload.shape==(13,260)
+    indices=unpack_active_indices(payload,width,k)
+    expected=np.nonzero(codes)[1].reshape(13,160)
+    np.testing.assert_array_equal(indices,expected)
+    np.testing.assert_array_equal(packed_index_overlap(payload[:5],payload,width,k,batch=3),overlap(codes[:5],codes))
+
+
+def test_active_indices_boundaries_and_malformed_payloads():
+    from experiments.ikey_sdr.sdr import pack_active_indices,unpack_active_indices
+    for width,k in ((17,3),(128,8),(2048,40),(65536,2)):
+        codes=np.zeros((1,width),bool);codes[0,np.linspace(0,width-1,k,dtype=int)]=True
+        packed,w,got=pack_active_indices(codes)
+        np.testing.assert_array_equal(unpack_active_indices(packed,w,got)[0],np.flatnonzero(codes[0]))
+    with pytest.raises(ValueError):unpack_active_indices(np.zeros((1,260),np.uint8),8192,160)
+    codes=np.zeros((1,17),bool);codes[0,[0,16]]=True
+    packed,w,k=pack_active_indices(codes);packed[0,-1]|=128
+    with pytest.raises(ValueError):unpack_active_indices(packed,w,k)

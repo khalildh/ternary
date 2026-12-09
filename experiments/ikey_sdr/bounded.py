@@ -1,4 +1,6 @@
-"""Memory-bounded equivalent of iKey's float64 covariance/whitener.
+"""Adapted from iKey (Yujia Zheng, MIT; see IKEY_LICENSE.txt).
+
+Memory-bounded equivalent of iKey's float64 covariance/whitener.
 
 The formula, eigenvectors, precision and ICA implementation are unchanged.
 Only the covariance reduction is chunked to avoid two full n-by-d float64 copies.

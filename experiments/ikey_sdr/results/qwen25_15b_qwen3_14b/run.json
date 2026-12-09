@@ -1,0 +1,28 @@
+{
+  "models": {
+    "a": {
+      "repository": "Qwen/Qwen2.5-1.5B-Instruct",
+      "revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+      "layer": 9,
+      "layers": 28,
+      "weight_precision": "bfloat16"
+    },
+    "b": {
+      "repository_label": "lmstudio-community/Qwen3-14B-MLX-4bit",
+      "identity": "content hashes in provenance.json; no assumed upstream revision",
+      "layer": 13,
+      "layers": 40,
+      "weight_precision": "4bit/group64",
+      "activation_precision": "bfloat16"
+    }
+  },
+  "fitting_states_per_model": 100000,
+  "internal_held_out_states_per_model": 20000,
+  "outer_test_states": 2048,
+  "outer_calibration_states": 2048,
+  "training_pair_labels_used_by_ikey": false,
+  "llm_weights_trained": false,
+  "projection_seed": 41,
+  "projection_dtype": "float64",
+  "validation": "10 targeted tests passed; full-model runs completed on Metal"
+}

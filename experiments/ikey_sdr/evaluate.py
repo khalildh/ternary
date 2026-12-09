@@ -68,9 +68,16 @@ def evaluate(out):
                 result['reconstruction'].append(dict(bits=bits,k=k,
                     mean_direction_cosine=float(np.mean((decoded*unit(y)).sum(1))),
                     packed_bytes_per_code=(bits+7)//8,
+                    unique_gallery_codes=int(len(np.unique(np.packbits(sy,axis=1),axis=0))),
                     original_float32_bytes_per_vector=128*4,
                     projection_bytes=enc.projection.nbytes,
                     clean_vector_memory_required_for_exact_retrieval=True))
+        # Encoding controls separate lossy coding from a possibly weak unpaired map.
+        for label,control in (('paired',paired),('same_model',y)):
+            cc=record(unit(control+eps)@unit(y).T,f'{label}_continuous_128',noise)
+            for bits,k in ((128,8),(2048,40),(8192,160)):
+                enc=Encoder(bits=bits,k=k)
+                record(overlap(enc.encode(control+eps),enc.encode(y)),f'{label}_sdr_{bits}_{k}',noise,cc)
         print(f'Retrieval noise={noise} complete',flush=True)
     # Token-position traces on held-out text. Similarity is descriptive, not proof of a circuit.
     enc=Encoder(bits=2048,k=40)

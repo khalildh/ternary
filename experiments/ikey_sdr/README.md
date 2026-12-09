@@ -1,5 +1,8 @@
 # iKey activations as sparse distributed representations
 
+[Measured results](../../docs/ikey_sdr.md): the 8192/160 code retains 93.99%
+cross-model retrieval at 260 bytes per vector; the report includes controls and limits.
+
 A real-model experiment, separate from Tern's training/runtime. Python is used
 for the MLX model hooks, public iKey/PyTorch implementation, Hugging Face and
 Arrow data interfaces. No language-model weights are trained.
@@ -21,17 +24,21 @@ Arrow data interfaces. No language-model weights are trained.
   refinement. A chunked float64 covariance calculation replaces the original
   full-matrix allocation, preserving the formula. The large clouds are stored
   in float16 (the source arrays already use float16); upstream arithmetic
-  converts each chunk to float32. This is not a reproduction
+  converts each chunk to float32. Exhaustive nearest-neighbor comparisons use
+  512-row tiles and state operations use 4,096-row chunks to fit the GPU cap. This is not a reproduction
   of the published model pairs, datasets, seed sweep, or benchmark.
 - A separate 128-axis iKey ICA basis is fitted on B's fitting data. A is first
   mapped into B's residual space; both are projected through the same basis.
   ICA axes here are **not manually validated named concepts**.
 - Fixed shared Gaussian projections and exact top-k produce 128/8, 2048/40,
-  and 8192/160 bit codes. Overlap is implemented as packed AND + popcount.
+  and 8192/160 bit codes. Dense-bitset overlap uses packed AND + popcount;
+  the stronger-version rerun uses exact intersections of packed active indices.
   Tied retrieval scores receive uniform expected credit, not first-index wins.
 - Compare continuous cosine and binary overlap at Gaussian noise standard
   deviations 0, .1, .25, .5, and 1 in the whitened concept space. Include
-  shuffled identities, same-model retrieval and same-token hard negatives.
+  shuffled identities, independent-projection controls, same-model retrieval,
+  a paired-alignment reference, and same-token hard negatives. Differences use
+  paired bootstrap intervals resampling whole passages rather than tokens.
 - CounterFact subject-state patches run the **complete** target model. Compare
   full continuous patches, ICA-subspace deltas, continuous and SDR dictionary
   retrieval, approximate binary backprojection, matched-norm random edits,
@@ -69,8 +76,13 @@ be counted. ICA reconstruction affects only its 128-dimensional subspace.
 
 An expanded bit does not correspond to a single ICA coordinate. Random expansion
 can change the geometry and robustness of matching, but cannot create information.
-An 8192-bit packed code is 1024 bytes, **larger** than 128 float32 coordinates
-(512 bytes). Projection matrices and memory dictionaries are additional storage.
+An 8192-position dense bitset is 1024 bytes, but storing its 160 active indices
+at 13 bits each takes **260 bytes**, nearly half of 128 float32 coordinates
+(512 bytes). Ordinary uint16 indices take 320 bytes. A float16 coordinate
+baseline takes 256 bytes. The codec stores fixed-width sorted indices and
+compares them without expanding each record into a dense bitset. Width and k
+are shared table metadata. Projection matrices and clean-vector dictionaries
+are additional storage; the projection can be regenerated from its fixed seed.
 
 Matching token states is not by itself semantic concept discovery. Same-token
 hard negatives help distinguish lexical identity from contextual matching.
@@ -82,6 +94,7 @@ original state tests the patch mechanism, not independent discovery of a mechani
 Use a dedicated environment with NumPy, SciPy, PyTorch, MLX, mlx-lm,
 Transformers, huggingface_hub, PyArrow and pytest. Install versions compatible
 with your Mac. `versions.txt` in the result artifacts records the actual run.
+The exact tested dependencies are in `requirements.txt`.
 Large data, activations and checkpoints belong under ignored `build/` or `runs/`.
 
 ```sh
@@ -97,6 +110,9 @@ python -m experiments.ikey_sdr.fit --out build/ikey-sdr-run \
   --upstream build/ikey-upstream --stage axes
 python -m experiments.ikey_sdr.evaluate --out build/ikey-sdr-run
 python -m experiments.ikey_sdr.intervene --out build/ikey-sdr-run
+python -m experiments.ikey_sdr.storage --out build/ikey-sdr-run
+python -m experiments.ikey_sdr.intervene --out build/ikey-sdr-run \
+  --bits 8192 --active 160 --packed-indices --tag 8192
 python -m experiments.ikey_sdr.provenance --out build/ikey-sdr-run
 python -m pytest -o addopts= -q tests/test_ikey_sdr.py
 ```
@@ -108,3 +124,6 @@ transformer layers and the output head still execute. Suffix attention retains
 access to every token position. This avoids loading all 8.3 GB of weights at once. MLX has an explicit memory/cache limit, and model execution stops
 if macOS reports less than 25% free memory. The 14B source is fingerprinted by
 file content rather than assuming a repository revision for an LM Studio copy.
+
+The extraction conventions and memory-bounded numerical adapters are derived
+from iKey. Its MIT notice is retained in `IKEY_LICENSE.txt`.

@@ -6,7 +6,7 @@ import numpy as np
 from .prepare import load_model,guard,write_json,LAYERS
 from .facts import forward
 from .evaluate import load_spaces
-from .sdr import Encoder,unit,overlap
+from .sdr import Encoder,unit,overlap,pack_active_indices,packed_index_overlap
 
 
 def log_probs(logits):
@@ -14,7 +14,7 @@ def log_probs(logits):
     return logits-m-np.log(np.exp(logits-m).sum(-1,keepdims=True))
 
 
-def run(out):
+def run(out,width=2048,active=40,packed=False,tag=None):
     import mlx.core as mx
     m,ax,mapped,concept=load_spaces(out)
     ra=json.loads((out/'a_facts.json').read_text()); rb=json.loads((out/'b_facts.json').read_text())
@@ -36,11 +36,16 @@ def run(out):
         choices=[i for i,r in enumerate(rows) if known[i] and r['relation']==rows[recipient]['relation'] and r['first']!=rows[recipient]['first']]
         if choices: eligible.append((int(rng.choice(choices)),int(recipient)))
     swaps=list(dict.fromkeys(uniform+eligible[:64]))
-    enc=Encoder(bits=2048,k=40)
+    enc=Encoder(bits=width,k=active)
     gallery=enc.encode(a)
     # Fixed noisy query in B; the dictionary stores clean A vectors, explicitly.
     query=b+0.25*rng.standard_normal(b.shape).astype(np.float32)
-    scores=overlap(enc.encode(query),gallery)
+    query_codes=enc.encode(query)
+    if packed:
+        pg,w,k=pack_active_indices(gallery);pq,_,_=pack_active_indices(query_codes)
+        scores=packed_index_overlap(pq,pg,w,k)
+    else:
+        scores=overlap(query_codes,gallery)
     # Random tie break seeded independently of identity; do not pick first row.
     retrieval=np.array([rng.choice(np.flatnonzero(s==s.max())) for s in scores])
     continuous=(unit(query)@unit(a).T).argmax(1)
@@ -49,7 +54,8 @@ def run(out):
     cr=b[recipient]; bits=enc.encode(cr)
     edited=bits.copy()
     strength=cr@enc.projection
-    delete=np.argsort(-strength,axis=1,kind='stable')[:,:8]
+    cleared=max(1,active//5)
+    delete=np.argsort(-strength,axis=1,kind='stable')[:,:cleared]
     np.put_along_axis(edited,delete,False,axis=1)
     norms=np.linalg.norm(cr,axis=1,keepdims=True)
     delta=(enc.backproject(edited)-enc.backproject(bits))*norms
@@ -75,6 +81,11 @@ def run(out):
         'ica_coordinate_ablation':hb[recipient]+ablate@ax['inverse'],
         'ica_coordinate_rescue':hb[recipient]+ablate@ax['inverse']-ablate@ax['inverse'],
     }
+    clear_name='clear_eight' if cleared==8 else f'clear_{cleared}'
+    if cleared!=8:
+        patches[clear_name+'_bits']=patches.pop('clear_eight_bits')
+        patches[clear_name+'_rescue']=patches.pop('clear_eight_rescue')
+    stem='interventions' if tag is None else f'interventions_{tag}'
     from .paged import suffix
     meta=json.loads((out/'b_prefix_meta.json').read_text())
     offsets=meta['offsets'];prefix_states=np.load(out/'b_fact_prefix.npy',mmap_mode='r')
@@ -105,9 +116,9 @@ def run(out):
                         donor_log_probability=float(target_lp[sel].mean()) if sel.any() else None,
                         mean_kl_from_original=float(kl[sel].mean()) if sel.any() else None)
         output[name]=dict(uniform=stats(uniform_idx),jointly_known=stats(idx))
-        write_json(out/'interventions_partial.json',output)
+        write_json(out/f'{stem}_partial.json',output)
         print(name,output[name],flush=True)
-    write_json(out/'interventions.json',dict(model='b',layer=LAYERS['b'],query_noise_std=.25,candidate_facts=len(rows),
+    write_json(out/f'{stem}.json',dict(model='b',bits=width,active=active,cleared_bits=cleared,packed_indices=packed,layer=LAYERS['b'],query_noise_std=.25,candidate_facts=len(rows),
         known_in_b=sum(r['known'] for r in rows),jointly_known_facts=int(known.sum()),swaps=len(swaps),
         continuous_retrieval_accuracy=float(np.mean(continuous==np.arange(len(rows)))),
         sdr_retrieval_accuracy=float(np.mean(retrieval==np.arange(len(rows)))),
@@ -117,4 +128,6 @@ def run(out):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--out',type=Path,required=True)
-    run(p.parse_args().out)
+    p.add_argument('--bits',type=int,default=2048);p.add_argument('--active',type=int,default=40)
+    p.add_argument('--packed-indices',action='store_true');p.add_argument('--tag')
+    args=p.parse_args();run(args.out,args.bits,args.active,args.packed_indices,args.tag)

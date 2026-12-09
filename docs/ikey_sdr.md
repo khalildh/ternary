@@ -1,0 +1,188 @@
+# iKey concept activations as sparse distributed representations
+
+The real-model test supports an SDR retrieval/memory interface, with limits on
+what the code can decode or causally control. The strongest tested code has
+8,192 possible positions and 160 active positions. Storing those positions at
+13 bits each takes **260 bytes per vector**, compared with 512 bytes for 128
+float32 ICA coordinates. Its held-out cross-model retrieval accuracy was
+**93.99%**, versus **94.73%** for continuous coordinates.
+
+Retrieving a stored full activation through that code also preserved most of
+the measured cross-model factual-transfer performance: **22/65** donor first
+answer tokens, versus **23/65** with continuous retrieval. Direct reconstruction
+from the code did not reproduce that effect. Simple permuted AND was not a
+workable reversible binding operation.
+
+This is one experimental Qwen2.5 → Qwen3 pair, not a reproduction of the iKey
+paper or a change to Tern's trained model. No LLM weights were trained.
+
+## Models, extraction, and checks
+
+- Qwen2.5-1.5B-Instruct, bfloat16, output of block 9/28.
+- Existing local Qwen3-14B-MLX-4bit, group size 64, output of block 13/40.
+- Both run through MLX/Metal on an Apple M4 Pro with 24 GiB RAM. The 14B's prefix
+  and suffix weights are loaded separately; complete sequence residual states
+  are preserved between them. All 40 blocks and the output head execute for
+  the factual tests.
+- Each model supplies 120,000 token states from 7,500 SQuAD Wikipedia passages:
+  100,000 fit states and 20,000 internal held-out states. Different models get
+  different articles. Separate sets of 24 articles each supply 2,048 paired
+  calibration states and 2,048 paired test states. There is no article overlap
+  among the four groups. Token samples within a passage are correlated.
+
+The extraction follows [iKey's text-state convention](https://github.com/kunwuz/ikey/blob/65dc73683fa1624896ae1c03b03cb54b71b6598c/experiments/hybrid/states.py):
+post-block residual output, before final model normalization; 48-token passages;
+exclude the start position; shuffle rows independently. Differences from its
+text defaults are MLX/checkpoint precision instead of PyTorch float32, these
+model checkpoints, the article source, and 16 rather than 7 sampled positions
+per passage. ICA axes are not assumed to be individually named semantic concepts.
+
+The numerical checks passed:
+
+| Check | Observed result |
+|---|---|
+| Saved activations vs normal MLX block hook, same batch size | Exact, both models |
+| Manual prefix vs normal MLX block hook | Exact in all tested batches |
+| Source-model split execution vs full forward logits | Exact in all four tested batches |
+| Target suffix vs normal MLX suffix API | Same top token; max logit difference 0.0625 |
+| Identity activation patches | Zero logit difference |
+| Start tokens and factual subject offsets | Match iKey's rule for all 1,024 facts per model |
+| Actual iKey PyTorch float32 hook vs saved MLX source states | Mean cosine 0.999885; relative L2 difference 1.545%, on 32 states |
+
+Changing MLX batch size produced about 0.9–1.1% relative activation drift. The
+14B check uses its normal prefix/suffix APIs; there is no float32 14B reference
+or simultaneous full-weight 14B parity claim.
+
+Unpaired alignment uses public iKey commit
+`65dc73683fa1624896ae1c03b03cb54b71b6598c`, seed 20 and default refinement.
+Memory adaptations preserve the formulas: chunked float64 covariance, float16
+cloud storage matching the input arrays, 4,096-row state chunks, and 512-row
+exhaustive nearest-neighbor tiles. A larger-tile attempt hit the GPU cap and was
+discarded. The completed fit scored **0.3663**, above iKey's internal 0.25
+threshold. That threshold is calibrated on name states; it is not the retrieval
+accuracy below. A separate B-side 128-axis ICA basis is fitted with seed 20.
+
+## Retrieval and storage
+
+Queries are A states mapped into B's space, then projected into B's ICA basis.
+The gallery contains the corresponding B states and 2,047 alternatives. The same
+fixed projection is used for both models. Ties receive uniform expected credit.
+Exact repeated causal prefixes make the same-model identity ceiling 98.73%.
+
+| Representation | Stored bytes/vector | No-noise top-1 |
+|---|---:|---:|
+| 128 float32 ICA coordinates | 512 | 94.73% |
+| 128 float16 ICA coordinates, decoded for cosine | 256 | 94.73% |
+| 128-position SDR, 8 active indices | 7 | 67.42% |
+| 2,048-position SDR, 40 active indices | 55 | 89.88% |
+| **8,192-position SDR, 160 active indices** | **260** | **93.99%** |
+
+The SDR byte counts use fixed-width packed indices: 7, 11, or 13 bits/index,
+respectively, with width and sparsity stored once per table. Ordinary uint16
+indices for the strongest SDR take 320 bytes; a dense bitset takes 1,024 bytes.
+The actual 2,048-row strong-code file is **532,480 bytes**, plus **116 bytes** of
+shared JSON metadata. All **4,194,304** packed-index overlap scores exactly
+matched dense-bitset popcounts. Matching decodes one gallery tile into indices,
+not a dense binary vector per record.
+
+The float16 baseline matters: the strong SDR is nearly half the float32 payload,
+but is not smaller than an equally dimensioned float16 vector. Its different
+benefit is a discrete, sparse set representation usable by symbolic memory.
+Shared transforms and any stored clean activations are additional storage. The
+projection used here occupies 8 MiB in working memory and can be regenerated from
+its seed; payload counts do not claim a reduction in total model memory.
+
+| Added noise std. in ICA coordinates | Continuous | SDR 128/8 | SDR 2048/40 | SDR 8192/160 |
+|---:|---:|---:|---:|---:|
+| 0 | 94.73% | 67.42% | 89.88% | 93.99% |
+| 0.1 | 94.78% | 67.04% | 89.77% | 94.21% |
+| 0.25 | 94.53% | 65.33% | 88.64% | 94.06% |
+| 0.5 | 93.96% | 57.34% | 85.91% | 91.95% |
+| 1.0 | 91.45% | 36.59% | 68.83% | 86.29% |
+
+Expansion greatly improves the binary code's robustness relative to direct
+128/8 sparsification, but no tested SDR beats continuous matching here. The
+no-noise difference for the strongest SDR is −0.74 percentage points; its paired
+passage-bootstrap 95% interval is **[−1.28, −0.24]** points. This is a single
+projection seed/noise realization per level, not a multi-seed performance claim.
+
+Controls: full aligned residual cosine scores 92.19%; a separate supervised
+paired linear reference scores 93.31%. Wrong label correspondences or independent
+random projections collapse toward chance. Restricting alternatives to the same
+token ID still gives 91.87% for continuous ICA and 91.07% for the strongest SDR.
+Thus these results are not explained solely by token identity; they still do
+not establish human-readable concept identities or equivalent circuits.
+
+One CPU measurement of the NumPy all-pairs implementations took 5.57 s for
+bitset overlap and 2.14 s for packed-index overlap. This is an implementation
+measurement, not a claim of beating optimized continuous-vector search.
+
+## Factual transfer and bit edits
+
+CounterFact supplies 1,024 prompts; initial first-answer-token correctness is
+155/1,024 in A and 132/1,024 in B, with 84 jointly correct facts. The test includes
+128 uniformly sampled eligible swaps and a separately selected jointly-correct
+subset: 191 distinct swaps total, with 65 jointly-correct swaps. The groups
+partly overlap. Donor and recipient share a relation but have different first
+answer tokens. This is a first-token intervention assay, not general QA accuracy.
+
+Here the direction is B query → stored A activation, with noise std. 0.25.
+Dictionary retrieval is 89.84% with continuous coordinates, 64.36% with SDR
+2048/40, and **84.57% with SDR 8192/160**. The strong run uses packed indices.
+
+| Patch method | Donor first token, jointly-correct swaps | Uniform swaps |
+|---|---:|---:|
+| No patch / identity patch | 0/65 | 0/128 |
+| True donor activation from B | 32/65 | 10/128 |
+| True donor activation mapped from A | 23/65 | 9/128 |
+| Continuous retrieval → full stored activation | 23/65 | 9/128 |
+| SDR 2048/40 retrieval → full stored activation | 17/65 | 8/128 |
+| **SDR 8192/160 retrieval → full stored activation** | **22/65** | **9/128** |
+| Random full-activation control, strong run | 2/65 | 1/128 |
+| Exact 128-coordinate donor delta in the ICA subspace | 3/65 | 3/128 |
+| Strong SDR heuristic backprojection into ICA subspace | 2/65 | 3/128 |
+
+Retrieving a continuous activation via a discrete index works much better than
+reconstructing an intervention from the 128-coordinate subspace with the tested
+minimum-norm decoder. The latter retains the recipient's residual complement;
+it cannot reproduce a full donor-state replacement. This does not prove that no
+better decoder or specifically selected causal features could work.
+
+Clearing 20% of active bits (8/40 or 32/160) under heuristic backprojection did
+not change any of the 65 initially correct recipient first tokens. Its output
+KL changes were similar to equal-norm random edits. The strong-code edit spreads
+its energy over about **44.5 effective ICA coordinates**, rather than one named
+concept. Original-state rescues restore zero KL difference. These controls
+validate the patch path but do not establish precise semantic bit controls.
+
+## Triadic memory
+
+These tests use real activation codes in **128 synthetic associations**. They
+are memory tests, not evidence of newly learned linguistic relations.
+
+- Permuted triple AND is empty for **98.44%** of the 2048/40 bindings (92.19%
+  for 8192/160). It loses information and has no general inverse.
+- An explicit sparse counter tensor, using 2048/8 codes and three role indexes,
+  recovers the exact missing code for **100%** of clean queries in all roles.
+  At 25% independent dropout of the two query keys, exact recall remains 100%;
+  at 50% dropout it is 98.44–100%, with empty query evidence recorded separately.
+  Identical stored codes can still make record identity ambiguous.
+- Centered real-valued circular convolution plus dictionary cleanup reaches
+  98.44–100% when the correct bound record is already supplied. A **single shared
+  superposition of all 128 records** reaches 84.38–88.28%, depending on the
+  missing role. Cleanup memory and interference matter; this is not reversible
+  binary AND.
+
+## Artifacts and limits
+
+[Code and rerun commands](../experiments/ikey_sdr/README.md),
+[recorded results and input/model hashes](../experiments/ikey_sdr/results/qwen25_15b_qwen3_14b/),
+and [targeted tests](../tests/test_ikey_sdr.py) are included. Ten targeted tests
+passed locally. Large model/data/activation files remain outside Git. The token
+trace contains eight sampled positions per held-out passage at the selected
+layer, not a full layer-by-layer circuit trace.
+
+The evidence supports a compact discrete retrieval index and explicit
+associative memory on this model pair. It does not establish superior noise
+robustness over continuous vectors, lossless binary inversion, named-concept
+editing, broad causal completeness of ICA, or Tern model integration.

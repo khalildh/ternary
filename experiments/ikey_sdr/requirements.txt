@@ -1,0 +1,12 @@
+# Tested on Apple Silicon/macOS. Separate from Tern's runtime dependencies.
+numpy==2.4.6
+scipy==1.16.3
+torch==2.15.0
+mlx==0.32.5
+mlx-lm==0.32.2
+transformers==5.27.0
+huggingface-hub==2.6.0
+pyarrow==26.0.1
+safetensors==0.8.0
+accelerate==1.16.0
+pytest==9.2.0
