@@ -13,6 +13,10 @@ answer tokens, versus **23/65** with continuous retrieval. Direct reconstruction
 from the code did not reproduce that effect. Simple permuted AND was not a
 workable reversible binding operation.
 
+The sparse-trit follow-up retains **93.80%** retrieval at **259 bytes** with
+148 signed active positions. It improves approximate direction reconstruction
+slightly, but does not consistently outperform binary retrieval.
+
 This is one experimental Qwen2.5 → Qwen3 pair, not a reproduction of the iKey
 paper or a change to Tern's trained model. No LLM weights were trained.
 
@@ -173,16 +177,100 @@ are memory tests, not evidence of newly learned linguistic relations.
   missing role. Cleanup memory and interference matter; this is not reversible
   binary AND.
 
+## Sparse trits versus bits
+
+The follow-up replaces binary top-k with **top-k by absolute projection value**,
+retaining each selected sign in {-1, 0, +1}. Retrieval scores are exact signed
+dot products: same-sign matches minus opposite-sign matches. This is a sparse
+ternary code for extracted activations; it does not ternarize either LLM's
+weights. It reuses the fitted alignment, ICA axes, projection seed, held-out
+states, and exact Gaussian noise draws from the binary experiment.
+
+A packed trit needs a 13-bit index plus one sign bit at width 8192. The equal-
+activity comparison uses 160 trits (280 bytes); the storage-matched comparison
+uses 148 trits (259 bytes), against 160 bits (260 bytes). Metadata, the shared
+projection, and any clean-activation dictionary remain additional costs.
+
+| Noise std. | Continuous ICA | Bits 8192/160 | Trits 8192/160 | Trits 8192/148 |
+|---|---:|---:|---:|---:|
+| 0 | 94.73% | 93.99% | 93.80% | 93.80% |
+| 0.1 | 94.78% | 94.21% | 93.88% | 93.73% |
+| 0.25 | 94.53% | 94.06% | 93.23% | 93.19% |
+| 0.5 | 93.96% | 91.95% | 92.18% | 92.11% |
+| 1.0 | 91.45% | 86.29% | 86.29% | 85.79% |
+
+These are 2,048-way held-out state retrieval results, with expected credit for
+uniform tie breaking. At zero noise, 160 trits minus 160 bits is -0.187 percentage
+points, with a paired passage-bootstrap 95% interval of [-0.822, +0.423] points.
+At noise 0.25, it is -0.834 points [-1.534, -0.110]. These single-seed intervals
+are descriptive, not a multiple-comparison-corrected discovery claim. There is
+**no consistent retrieval win from retaining signs** in this experiment.
+
+Signed backprojection does improve average concept-direction cosine:
+**0.9486** for 160 trits and **0.9457** for 148, versus **0.9388** for 160 bits.
+The small versions improve too: 128/8 rises from 0.6089 to 0.6568, and 2048/40
+from 0.8064 to 0.8322. Direction reconstruction and correct dictionary retrieval
+are different metrics; neither establishes reliable causal steering.
+
+All 20 repeated binary/continuous accuracy measurements exactly match the
+previous sweep. Same-token hard-negative accuracy is 90.80% for 160 trits and
+90.67% for 148, versus 91.07% for bits and 91.87% for continuous ICA.
+
+Packed scoring matches all **4,194,304** dense-reference scores in each clean
+configuration exactly. The reference uses float32 sums of at most 160 signed
+unit products, which are exact integers, avoiding int8 overflow. Search itself
+reads packed index/sign entries in tiles. Wrong-label, independent-projection,
+same-model, sign-reversal, and same-token controls are recorded in
+[`trit_retrieval.json`](../experiments/ikey_sdr/results/qwen25_15b_qwen3_14b/trit_retrieval.json).
+
+The real-model factual assay repeats the same 191 swaps and noisy B queries
+against 1,024 stored mapped-A activations. All eight shared continuous/oracle
+and non-code-specific control methods match the prior binary run exactly.
+
+| Code | Packed bytes | B→A dictionary retrieval | Donor token, jointly known | Donor token, uniform | Direct backprojection, jointly known |
+|---|---:|---:|---:|---:|---:|
+| Bits 8192/160 | 260 | 84.57% | 22/65 | 9/128 | 2/65 |
+| Trits 8192/160 | 280 | 83.98% | 21/65 | 9/128 | 2/65 |
+| Trits 8192/148 | 259 | 83.11% | 21/65 | 9/128 | 2/65 |
+
+Continuous retrieval reaches 89.84% and transfers 23/65 jointly-known donor
+first tokens. The signed codes preserve most of the retrieval-and-patching
+result, but their improved direction cosine does not produce better direct
+causal transfer. These small differences on 65 selected swaps do not establish
+an advantage for either discrete code.
+
+Clearing the strongest 32/160 trits leaves 64/65 recipient first tokens
+correct (KL 0.001359, versus 0.001313 for equal-norm random edits).
+Clearing the strongest 29/148 trits leaves 65/65 recipient first tokens
+correct (KL 0.001156, versus 0.001303 for equal-norm random edits).
+Both original-state rescues restore exactly zero KL. Edits still mix many ICA
+coordinates; neither isolated bit nor trit edits have acquired a validated named
+semantic meaning. Random controls are reproducible within each run, but differ
+across code variants: retrieval tie breaking consumes different numbers of random
+draws before the controls.
+
+Signed triadic memory writes products of three signed code values into an
+explicit counter tensor, and queries with products of the two known signed
+values. On 128 synthetic associations of real 2048/8 activation codes, both
+binary and signed versions recover **100%** of missing codes, including signs,
+with clean keys and at 25% query dropout. At 50% dropout, both recover
+99.22%, 100%, and 99.22% across the three missing roles. This follow-up uses a
+separate fixed dropout seed and matched active-position removal masks in both
+versions. Its dropout draws differ from the original binary-only memory test.
+The tensor still stores associations explicitly; these results do not make
+permuted AND invertible or establish learned linguistic relations.
+
 ## Artifacts and limits
 
 [Code and rerun commands](../experiments/ikey_sdr/README.md),
 [recorded results and input/model hashes](../experiments/ikey_sdr/results/qwen25_15b_qwen3_14b/),
-and [targeted tests](../tests/test_ikey_sdr.py) are included. Ten targeted tests
-passed locally. Large model/data/activation files remain outside Git. The token
+and [targeted tests](../tests/test_ikey_sdr.py) are included. Thirteen targeted tests
+passed locally. CI was canceled at the user's request and was not rerun for the
+sparse-trit extension. Large model/data/activation files remain outside Git. The token
 trace contains eight sampled positions per held-out passage at the selected
 layer, not a full layer-by-layer circuit trace.
 
 The evidence supports a compact discrete retrieval index and explicit
 associative memory on this model pair. It does not establish superior noise
-robustness over continuous vectors, lossless binary inversion, named-concept
+robustness over continuous vectors, lossless binary/ternary inversion, named-concept
 editing, broad causal completeness of ICA, or Tern model integration.

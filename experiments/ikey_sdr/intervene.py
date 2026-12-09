@@ -1,4 +1,4 @@
-"""Real-model patching with continuous/SDR retrieval, bit edits, and controls."""
+"""Real-model patching with continuous/binary/trit retrieval and edit controls."""
 import argparse
 import json
 from pathlib import Path
@@ -14,7 +14,7 @@ def log_probs(logits):
     return logits-m-np.log(np.exp(logits-m).sum(-1,keepdims=True))
 
 
-def run(out,width=2048,active=40,packed=False,tag=None):
+def run(out,width=2048,active=40,packed=False,tag=None,signed=False):
     import mlx.core as mx
     m,ax,mapped,concept=load_spaces(out)
     ra=json.loads((out/'a_facts.json').read_text()); rb=json.loads((out/'b_facts.json').read_text())
@@ -36,14 +36,17 @@ def run(out,width=2048,active=40,packed=False,tag=None):
         choices=[i for i,r in enumerate(rows) if known[i] and r['relation']==rows[recipient]['relation'] and r['first']!=rows[recipient]['first']]
         if choices: eligible.append((int(rng.choice(choices)),int(recipient)))
     swaps=list(dict.fromkeys(uniform+eligible[:64]))
-    enc=Encoder(bits=width,k=active)
+    from .trits import TritEncoder,pack_trits,trit_overlap
+    enc=(TritEncoder if signed else Encoder)(bits=width,k=active)
     gallery=enc.encode(a)
     # Fixed noisy query in B; the dictionary stores clean A vectors, explicitly.
     query=b+0.25*rng.standard_normal(b.shape).astype(np.float32)
     query_codes=enc.encode(query)
-    if packed:
-        pg,w,k=pack_active_indices(gallery);pq,_,_=pack_active_indices(query_codes)
-        scores=packed_index_overlap(pq,pg,w,k)
+    if packed or signed:
+        pack=pack_trits if signed else pack_active_indices
+        score=trit_overlap if signed else packed_index_overlap
+        pg,w,k=pack(gallery);pq,_,_=pack(query_codes)
+        scores=score(pq,pg,w,k)
     else:
         scores=overlap(query_codes,gallery)
     # Random tie break seeded independently of identity; do not pick first row.
@@ -55,7 +58,7 @@ def run(out,width=2048,active=40,packed=False,tag=None):
     edited=bits.copy()
     strength=cr@enc.projection
     cleared=max(1,active//5)
-    delete=np.argsort(-strength,axis=1,kind='stable')[:,:cleared]
+    delete=np.argsort(-np.abs(strength) if signed else -strength,axis=1,kind='stable')[:,:cleared]
     np.put_along_axis(edited,delete,False,axis=1)
     norms=np.linalg.norm(cr,axis=1,keepdims=True)
     delta=(enc.backproject(edited)-enc.backproject(bits))*norms
@@ -85,6 +88,9 @@ def run(out,width=2048,active=40,packed=False,tag=None):
     if cleared!=8:
         patches[clear_name+'_bits']=patches.pop('clear_eight_bits')
         patches[clear_name+'_rescue']=patches.pop('clear_eight_rescue')
+    if signed:
+        patches={name.replace('sdr_','trit_').replace('_bits','_trits'):value for name,value in patches.items()}
+    if signed and tag is None:tag=f'trits_{width}_{active}'
     stem='interventions' if tag is None else f'interventions_{tag}'
     from .paged import suffix
     meta=json.loads((out/'b_prefix_meta.json').read_text())
@@ -118,10 +124,14 @@ def run(out,width=2048,active=40,packed=False,tag=None):
         output[name]=dict(uniform=stats(uniform_idx),jointly_known=stats(idx))
         write_json(out/f'{stem}_partial.json',output)
         print(name,output[name],flush=True)
-    write_json(out/f'{stem}.json',dict(model='b',bits=width,active=active,cleared_bits=cleared,packed_indices=packed,layer=LAYERS['b'],query_noise_std=.25,candidate_facts=len(rows),
+    packed_bytes=(((width-1).bit_length()+int(signed))*active+7)//8
+    write_json(out/f'{stem}.json',dict(model='b',bits=width,active=active,signed_trits=signed,
+        packed_bytes_per_code=packed_bytes if packed or signed else None,cleared_bits=cleared,packed_indices=packed or signed,
+        layer=LAYERS['b'],query_noise_std=.25,candidate_facts=len(rows),
         known_in_b=sum(r['known'] for r in rows),jointly_known_facts=int(known.sum()),swaps=len(swaps),
         continuous_retrieval_accuracy=float(np.mean(continuous==np.arange(len(rows)))),
         sdr_retrieval_accuracy=float(np.mean(retrieval==np.arange(len(rows)))),
+        code_kind='trits' if signed else 'bits',
         retrieval_tie_fraction=float(np.mean((scores==scores.max(1,keepdims=True)).sum(1)>1)),
         bit_edit_effective_ica_coordinates=float(np.mean(np.sum(delta**2,axis=1)**2/np.maximum(np.sum(delta**4,axis=1),1e-20))),
         methods=output,swap_ids=[[rows[d]['id'],rows[r]['id']] for d,r in swaps]))
@@ -129,5 +139,5 @@ def run(out,width=2048,active=40,packed=False,tag=None):
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--out',type=Path,required=True)
     p.add_argument('--bits',type=int,default=2048);p.add_argument('--active',type=int,default=40)
-    p.add_argument('--packed-indices',action='store_true');p.add_argument('--tag')
-    args=p.parse_args();run(args.out,args.bits,args.active,args.packed_indices,args.tag)
+    p.add_argument('--packed-indices',action='store_true');p.add_argument('--tag');p.add_argument('--trits',action='store_true')
+    args=p.parse_args();run(args.out,args.bits,args.active,args.packed_indices,args.tag,args.trits)

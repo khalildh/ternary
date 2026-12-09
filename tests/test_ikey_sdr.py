@@ -112,3 +112,43 @@ def test_active_indices_boundaries_and_malformed_payloads():
     codes=np.zeros((1,17),bool);codes[0,[0,16]]=True
     packed,w,k=pack_active_indices(codes);packed[0,-1]|=128
     with pytest.raises(ValueError):unpack_active_indices(packed,w,k)
+
+
+def test_sparse_trits_preserve_sign_and_exact_budget():
+    from experiments.ikey_sdr.trits import TritEncoder,pack_trits,unpack_trits,trit_overlap
+    rng=np.random.default_rng(19);x=rng.normal(size=(7,128))
+    enc=TritEncoder(bits=8192,k=160);codes=enc.encode(x)
+    assert set(np.unique(codes))=={-1,0,1}
+    assert np.all(np.count_nonzero(codes,axis=1)==160)
+    np.testing.assert_array_equal(enc.encode(-x),-codes)
+    payload,width,k=pack_trits(codes);assert payload.shape==(7,280)
+    pos,sg=unpack_trits(payload,width,k)
+    restored=np.zeros_like(codes);np.put_along_axis(restored,pos,sg,axis=1)
+    np.testing.assert_array_equal(restored,codes)
+    exact=codes.astype(np.int32)@codes.astype(np.int32).T
+    np.testing.assert_array_equal(trit_overlap(payload,payload,width,k,batch=2),exact)
+    flipped,_,_=pack_trits(-codes)
+    np.testing.assert_array_equal(trit_overlap(payload,flipped,width,k),-exact)
+    matched=TritEncoder(bits=8192,k=148).encode(x)
+    assert pack_trits(matched)[0].shape==(7,259)
+
+
+def test_signed_triadic_memory_recovers_values_and_signs():
+    from experiments.ikey_sdr.trits import SignedTriadicMemory,signed_topk
+    codes=np.eye(12,dtype=np.int8).reshape(3,4,12)
+    codes[0,::2]*=-1;codes[1,1::2]*=-1;codes[2]*=-1
+    mem=SignedTriadicMemory(12)
+    for triple in zip(*codes):mem.write(*triple)
+    for missing in range(3):
+        known=[i for i in range(3) if i!=missing]
+        for j in range(4):
+            score=mem.read(codes[known[0],j],codes[known[1],j],missing)
+            np.testing.assert_array_equal(signed_topk(score[None],1)[0],codes[missing,j])
+
+
+def test_invalid_trit_payload_is_rejected():
+    from experiments.ikey_sdr.trits import pack_trits,unpack_trits
+    with pytest.raises(ValueError):pack_trits(np.array([[0,2,-1]]))
+    # Words 0 and 1 encode both signs of position zero, which is invalid.
+    payload=np.packbits(np.array([[0,0,0,1,0,0]],np.uint8),axis=1,bitorder='little')
+    with pytest.raises(ValueError):unpack_trits(payload,4,2)

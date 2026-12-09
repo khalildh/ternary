@@ -1,7 +1,8 @@
 # iKey activations as sparse distributed representations
 
-[Measured results](../../docs/ikey_sdr.md): the 8192/160 code retains 93.99%
-cross-model retrieval at 260 bytes per vector; the report includes controls and limits.
+[Measured results](../../docs/ikey_sdr.md): binary 8192/160 retains 93.99%
+cross-model retrieval at 260 bytes per vector; sparse ternary 8192/148 retains
+93.80% at 259 bytes. The report includes controls and limits.
 
 A real-model experiment, separate from Tern's training/runtime. Python is used
 for the MLX model hooks, public iKey/PyTorch implementation, Hugging Face and
@@ -34,6 +35,13 @@ Arrow data interfaces. No language-model weights are trained.
   and 8192/160 bit codes. Dense-bitset overlap uses packed AND + popcount;
   the stronger-version rerun uses exact intersections of packed active indices.
   Tied retrieval scores receive uniform expected credit, not first-index wins.
+- The sparse-trit extension keeps the largest **absolute** projections and their
+  signs. Scores are same-sign matches minus opposite-sign matches. It reuses
+  the binary experiment's axes, projections, held-out states, and exact noise
+  draws. Besides equal activity (8192/160), 8192/148 matches the binary storage
+  budget: 259 versus 260 bytes. Each trit stores a 13-bit index and one sign bit.
+  All 4,194,304 clean-query scores per configuration are checked against exact
+  dense signed dot products; packed search does not expand the stored codes.
 - Compare continuous cosine and binary overlap at Gaussian noise standard
   deviations 0, .1, .25, .5, and 1 in the whitened concept space. Include
   shuffled identities, independent-projection controls, same-model retrieval,
@@ -68,7 +76,7 @@ These implementation checks do not establish successful cross-model alignment.
 
 ## What the experiment cannot assume
 
-Binarization has no inverse. Positive scalar multiples get identical top-k
+Neither binarization nor sparse ternarization has an inverse. Positive scalar multiples get identical top-k
 codes. `backproject()` sums active projection directions and normalizes; it is
 an approximate direction estimator, not an inverse rotation. Exact clean-vector
 retrieval requires a separate continuous-vector dictionary, whose storage must
@@ -113,6 +121,11 @@ python -m experiments.ikey_sdr.intervene --out build/ikey-sdr-run
 python -m experiments.ikey_sdr.storage --out build/ikey-sdr-run
 python -m experiments.ikey_sdr.intervene --out build/ikey-sdr-run \
   --bits 8192 --active 160 --packed-indices --tag 8192
+python -m experiments.ikey_sdr.evaluate_trits --out build/ikey-sdr-run
+python -m experiments.ikey_sdr.intervene --out build/ikey-sdr-run \
+  --bits 8192 --active 160 --trits --tag trits_8192_160
+python -m experiments.ikey_sdr.intervene --out build/ikey-sdr-run \
+  --bits 8192 --active 148 --trits --tag trits_8192_148
 python -m experiments.ikey_sdr.provenance --out build/ikey-sdr-run
 python -m pytest -o addopts= -q tests/test_ikey_sdr.py
 ```
