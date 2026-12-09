@@ -1,0 +1,110 @@
+# iKey activations as sparse distributed representations
+
+A real-model experiment, separate from Tern's training/runtime. Python is used
+for the MLX model hooks, public iKey/PyTorch implementation, Hugging Face and
+Arrow data interfaces. No language-model weights are trained.
+
+## Protocol
+
+- Model A: Qwen2.5-1.5B-Instruct, bfloat16, layer 9/28.
+- Model B: an existing local Qwen3-14B-MLX-4bit, group size 64, layer 13/40.
+- SQuAD Wikipedia contexts: 7,500 disjoint passages per model, 48 tokens each,
+  16 sampled positions per passage, independently shuffled. There are 100,000
+  fitting states and 20,000 internal held-out states per model. The two fitting
+  sets use different articles. These are correlated token samples, not 120,000
+  independent documents.
+- Separate validation articles provide 2,048 paired calibration states and
+  2,048 paired test states. Neither their pairs nor identities enter iKey.
+  A **separate supervised linear reference** uses the calibration pairs.
+- Unpaired alignment uses iKey commit
+  `65dc73683fa1624896ae1c03b03cb54b71b6598c`, one seed (20), with its default
+  refinement. A chunked float64 covariance calculation replaces the original
+  full-matrix allocation, preserving the formula. The large clouds are stored
+  in float16 (the source arrays already use float16); upstream arithmetic
+  converts each chunk to float32. This is not a reproduction
+  of the published model pairs, datasets, seed sweep, or benchmark.
+- A separate 128-axis iKey ICA basis is fitted on B's fitting data. A is first
+  mapped into B's residual space; both are projected through the same basis.
+  ICA axes here are **not manually validated named concepts**.
+- Fixed shared Gaussian projections and exact top-k produce 128/8, 2048/40,
+  and 8192/160 bit codes. Overlap is implemented as packed AND + popcount.
+  Tied retrieval scores receive uniform expected credit, not first-index wins.
+- Compare continuous cosine and binary overlap at Gaussian noise standard
+  deviations 0, .1, .25, .5, and 1 in the whitened concept space. Include
+  shuffled identities, same-model retrieval and same-token hard negatives.
+- CounterFact subject-state patches run the **complete** target model. Compare
+  full continuous patches, ICA-subspace deltas, continuous and SDR dictionary
+  retrieval, approximate binary backprojection, matched-norm random edits,
+  ablations and restoration controls. Report a predetermined uniform subset
+  and a separately labelled subset of facts for which both models predict the correct first answer token. This
+  measures first-token transfer, not complete factual-answer accuracy.
+- Associative-memory tests use real activation codes but synthetic triples.
+  Compare permuted AND, real-valued circular convolution with dictionary
+  cleanup, and an explicit sparse counter tensor indexed in all three roles.
+  Tensor tests include missing bits in the two query keys.
+
+## Extraction checks
+
+Before alignment, the runner checks start tokens and all 1,024 CounterFact
+subject offsets against iKey's rules. A temporary hook on the ordinary MLX
+forward captures the same block output (the normal truncated model API for the
+14B, plus a separate normal-suffix-API check); it is compared with the manual prefix,
+custom intervention forward, and sampled states saved to disk. Several batch
+sizes expose batch-dependent numerical drift. The original layer is restored
+in a `finally` block.
+
+A separate process loads the 1.5B checkpoint in PyTorch float32 and uses iKey's
+actual `capture()` hook. This measures numerical differences against the MLX
+bfloat16 execution; bit equality is not assumed. The quantized 14B is checked
+against its normal MLX execution, not against nonexistent local float32 weights.
+These implementation checks do not establish successful cross-model alignment.
+
+## What the experiment cannot assume
+
+Binarization has no inverse. Positive scalar multiples get identical top-k
+codes. `backproject()` sums active projection directions and normalizes; it is
+an approximate direction estimator, not an inverse rotation. Exact clean-vector
+retrieval requires a separate continuous-vector dictionary, whose storage must
+be counted. ICA reconstruction affects only its 128-dimensional subspace.
+
+An expanded bit does not correspond to a single ICA coordinate. Random expansion
+can change the geometry and robustness of matching, but cannot create information.
+An 8192-bit packed code is 1024 bytes, **larger** than 128 float32 coordinates
+(512 bytes). Projection matrices and memory dictionaries are additional storage.
+
+Matching token states is not by itself semantic concept discovery. Same-token
+hard negatives help distinguish lexical identity from contextual matching.
+Similarity traces are descriptive, not causal circuit maps. Restoring an exact
+original state tests the patch mechanism, not independent discovery of a mechanism.
+
+## Run
+
+Use a dedicated environment with NumPy, SciPy, PyTorch, MLX, mlx-lm,
+Transformers, huggingface_hub, PyArrow and pytest. Install versions compatible
+with your Mac. `versions.txt` in the result artifacts records the actual run.
+Large data, activations and checkpoints belong under ignored `build/` or `runs/`.
+
+```sh
+git clone https://github.com/kunwuz/ikey build/ikey-upstream
+git -C build/ikey-upstream checkout 65dc73683fa1624896ae1c03b03cb54b71b6598c
+python -m experiments.ikey_sdr.prepare --out build/ikey-sdr-run --stage data
+python -m experiments.ikey_sdr.prepare --out build/ikey-sdr-run --stage a
+python -m experiments.ikey_sdr.prepare --out build/ikey-sdr-run --stage b \
+  --model-b /path/to/Qwen3-14B-MLX-4bit
+python -m experiments.ikey_sdr.fit --out build/ikey-sdr-run \
+  --upstream build/ikey-upstream --stage align
+python -m experiments.ikey_sdr.fit --out build/ikey-sdr-run \
+  --upstream build/ikey-upstream --stage axes
+python -m experiments.ikey_sdr.evaluate --out build/ikey-sdr-run
+python -m experiments.ikey_sdr.intervene --out build/ikey-sdr-run
+python -m experiments.ikey_sdr.provenance --out build/ikey-sdr-run
+python -m pytest -o addopts= -q tests/test_ikey_sdr.py
+```
+
+Model loading is sequential. Activation extraction runs just the model prefix.
+For the 14B answer tests, prefix and suffix weights are loaded separately; the
+entire sequence's intermediate residual state is cached in float32. All 40
+transformer layers and the output head still execute. Suffix attention retains
+access to every token position. This avoids loading all 8.3 GB of weights at once. MLX has an explicit memory/cache limit, and model execution stops
+if macOS reports less than 25% free memory. The 14B source is fingerprinted by
+file content rather than assuming a repository revision for an LM Studio copy.

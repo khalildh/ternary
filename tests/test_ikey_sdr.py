@@ -1,0 +1,90 @@
+import numpy as np
+import pytest
+from experiments.ikey_sdr.sdr import Encoder,topk,overlap,ranking,TriadicMemory,permuted_and
+
+
+def test_exact_packed_overlap_and_nonbyte_width():
+    rng=np.random.default_rng(7)
+    a=rng.random((9,17))<.3; b=rng.random((11,17))<.3
+    np.testing.assert_array_equal(overlap(a,b,batch=2),a.astype(int)@b.astype(int).T)
+
+
+def test_topk_ties_and_sparsity():
+    bits=topk(np.zeros((3,128)),8)
+    assert np.all(bits.sum(1)==8)
+    assert np.all(bits[:,:8]) and not bits[:,8:].any()
+    with pytest.raises(ValueError): topk(np.array([[np.nan]]),1)
+    with pytest.raises(ValueError): topk(np.ones((2,3)),4)
+
+
+def test_no_first_index_advantage():
+    score=np.zeros((7,7))
+    assert ranking(score)['top1']==pytest.approx(1/7)
+    assert ranking(score)['strict_top1']==0
+    assert ranking(np.eye(7))['top1']==1
+
+
+def test_shared_projection_and_information_loss():
+    a=Encoder(bits=2048,k=40); b=Encoder(bits=2048,k=40)
+    x=np.random.default_rng(9).normal(size=(4,128))
+    np.testing.assert_array_equal(a.encode(x),b.encode(x))
+    # Every positive scalar multiple has the same bits: magnitude is unrecoverable.
+    np.testing.assert_array_equal(a.encode(x),a.encode(3*x))
+    assert np.all(a.encode(x).sum(1)==40)
+    assert np.isfinite(a.backproject(a.encode(x))).all()
+
+
+def test_triadic_recall_any_two_and_and_collision():
+    codes=np.eye(12,dtype=bool).reshape(3,4,12)
+    mem=TriadicMemory(12)
+    for triple in zip(*codes): mem.write(*triple)
+    for missing in range(3):
+        known=[j for j in range(3) if j!=missing]
+        for i in range(4):
+            recovered=topk(mem.read(codes[known[0],i],codes[known[1],i],missing)[None,:],1)[0]
+            np.testing.assert_array_equal(recovered,codes[missing,i])
+    # Different third vectors can produce exactly the same AND (including zero).
+    a=np.array([[1,0,0,0]],bool); b=np.array([[0,1,0,0]],bool)
+    assert np.array_equal(a&b&np.array([[0,0,1,0]],bool),a&b&np.array([[0,0,0,1]],bool))
+
+
+def test_chunked_whitening_matches_full_covariance():
+    pytest.importorskip('torch')
+    from experiments.ikey_sdr.bounded import fit_whitener
+    x=np.random.default_rng(12).normal(size=(81,9)).astype(np.float32)
+    a=fit_whitener(x,5,chunk=7); b=fit_whitener(x,5,chunk=81)
+    np.testing.assert_allclose(a.mean,b.mean,atol=1e-7)
+    # Eigenvector signs are arbitrary; compare the induced metric.
+    np.testing.assert_allclose(a.weights@a.weights.T,b.weights@b.weights.T,atol=1e-6)
+    z=(x-a.mean)@a.weights
+    np.testing.assert_allclose(z.T@z/(len(x)-1),np.eye(5),atol=1e-6)
+
+
+def test_fact_tokenizer_wrapper_and_fast_tokenizer():
+    from experiments.ikey_sdr.facts import encode_facts
+    class Fast:
+        eos_token_id=9
+        _tokenizer=object()  # A fast HF tokenizer also has a low-level backend.
+        def __call__(self,text,**kw):
+            return dict(input_ids=[1,2,3],offset_mapping=[(0,3),(4,9),(10,12)])
+        def encode(self,text,**kw): return [1,2,3,4]
+    class Wrapper:
+        def __init__(self,tok): self._tokenizer=tok
+    rows=[dict(prompt='Ada lives in',end=3,answer='London')]
+    expected=encode_facts(Fast(),rows)
+    assert expected==encode_facts(Wrapper(Fast()),rows)
+    assert expected[0]['pos']==1 and expected[0]['ids']==[9,1,2,3]
+
+
+def test_tiled_mutual_neighbours_match_exhaustive_with_ties():
+    torch=pytest.importorskip('torch')
+    from experiments.ikey_sdr.bounded import mutual_pairs
+    gen=torch.Generator().manual_seed(9)
+    a=torch.randn(17,5,generator=gen);b=torch.randn(23,5,generator=gen)
+    a[1]=a[0];b[3]=b[2]
+    distance=(b*b).sum(1)[None]-2*a@b.T+(a*a).sum(1)[:,None]
+    nearest=distance.argmin(1);reverse=distance.argmin(0)
+    ids=torch.arange(len(a));keep=reverse[nearest]==ids
+    for tile in (1,3,8,100):
+        i,j=mutual_pairs(a,b,step=tile)
+        assert torch.equal(i,ids[keep]) and torch.equal(j,nearest[keep])
