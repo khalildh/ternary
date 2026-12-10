@@ -348,6 +348,92 @@ gpu kernel immh(A: buf[float16], B: buf[float16], C: buf[int32], R: buf[int32], 
     add_cnt(SAT, select(mode == 2, uint32(0), uint32(1)), nsat)
 }
 
+# immh for WebGPU (tern/wasm_webgpu.js runs it in immh's place when the page sets TERN_WEBGPU_WG=1): the same
+# parameters, grid and integers, without the matrix units WGSL lacks (immh's there are emulated: 12 subgroup shuffles
+# and 16 float multiply-adds per lane for each 8 x 8 product, every operand read from device memory). Tiled instead:
+# a 64 x 64 output tile per workgroup of 256 threads, A's 64 x 16 and B's 16 x 64 slices converted to int32 once into
+# workgroup memory, each thread a 4 x 4 block of int32 sums (rows ty + 16 i, columns tx + 16 j). Exact in int32 for
+# the same reason immh's int32 sums are (|acc| <= 127^2 K, or 2025 127 K for the pair code, below 2^31 at immh's K),
+# so no float accumulators and no flush (fl is unused). Its saturation counts are atomics per thread with a nonzero
+# count (no simdgroup sum), so it runs on any subgroup size.
+gpu kernel immh_wg(A: buf[float16], B: buf[float16], C: buf[int32], R: buf[int32], RA: buf[int64], CE: buf[int64],
+                   RK: buf[int64], SAT: buf[atomic_uint32], M: uint32, N: uint32, K: uint32, kp: uint32, mode: uint32,
+                   beta: uint32, kc: uint32, s1: int64, s2: int64, lim: int64, lda: uint32, ldb: uint32, coff: uint32,
+                   scm: uint32, scn: uint32, csp: uint32, fl: uint32) group 256 {
+    let As = shared("int32", 1024)                     # [kk][mm]: 16 x 64
+    let Bs = shared("int32", 1024)                     # [kk][nn]: 16 x 64
+    let acc = local("int32", 16)
+    let li = local_index()
+    let tx = floormod(li, 16)
+    let ty = floordiv(li, 16)
+    let m0 = group_id(1) * 64
+    let n0 = group_id(0) * 64
+    let sp = group_id(2)
+    let k = sp * kc * 8
+    let k1 = min(floordiv(K + 7, 8) * 8, k + kc * 8)
+    for q in uint32(0)..16 { acc[q] = 0 }
+    while k < k1 {
+        let e = li
+        while e < 1024 {                               # A: 64 rows x 16 k, k fastest (lda-contiguous reads)
+            let kk = floormod(e, 16)
+            let mm = floordiv(e, 16)
+            let v: int32 = 0
+            if k + kk < k1 { v = int32(A[(m0 + mm) * lda + k + kk]) }
+            As[kk * 64 + mm] = v
+            let nn = floormod(e, 64)                   # B: 16 k x 64 columns, columns fastest
+            let kb = k + floordiv(e, 64)
+            let w: int32 = 0
+            if kb < k1 { w = int32(B[select(kp > 0 & kb >= kp, kb - kp, kb) * ldb + n0 + nn]) }
+            Bs[floordiv(e, 64) * 64 + nn] = w
+            e = e + 256
+        }
+        barrier()
+        for kk in uint32(0)..16 {
+            for i in uint32(0)..4 {
+                let a = As[kk * 64 + ty + 16 * i]
+                for j in uint32(0)..4 { acc[4 * i + j] = acc[4 * i + j] + a * Bs[kk * 64 + tx + 16 * j] }
+            }
+        }
+        barrier()
+        k = k + 16
+    }
+    let nsat: uint32 = 0
+    for i in uint32(0)..4 {
+        let m = m0 + ty + 16 * i
+        for j in uint32(0)..4 {
+            let n = n0 + tx + 16 * j
+            if m < M & n < N {
+                let ci = coff + m * scm + n * scn
+                let a = int64(acc[4 * i + j])
+                if mode == 0 {
+                    C[ci + sp * csp] = int32(a)
+                } else if mode == 1 {
+                    let y = rshr(a * rshr(RA[m] * CE[n], s1), s2)
+                    nsat = nsat + clampn(y, lim)
+                    y = clamp(y, 0 - lim, lim)
+                    if beta == 1 {
+                        y = int64(R[ci]) + y
+                        nsat = nsat + clampn(y, 2147483647)
+                        y = clamp(y, -2147483647, 2147483647)
+                    }
+                    C[ci] = int32(y)
+                } else {
+                    let y = rshr(a * RA[m], 40 - RK[m])
+                    nsat = nsat + clampn(y, 2147483647)
+                    y = clamp(y, -2147483647, 2147483647)
+                    if beta == 1 {
+                        y = int64(R[ci]) + y
+                        nsat = nsat + clampn(y, 2147483647)
+                        y = clamp(y, -2147483647, 2147483647)
+                    }
+                    C[ci] = int32(y)
+                }
+            }
+        }
+    }
+    if nsat != 0 { atomic_add(SAT, select(mode == 2, uint32(0), uint32(1)), nsat) }
+}
+
 # a matrix's int8 copy W (rows x cols) as the GEMM's halves: WH[r ldh + c] and transposed WT[c ldt + r]
 gpu kernel w2h(W: buf[int8], WH: buf[float16], WT: buf[float16], rows: uint32, cols: uint32, ldh: uint32, ldt: uint32)
         group 256 {

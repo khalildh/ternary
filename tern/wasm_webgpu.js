@@ -146,6 +146,8 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
       gpu.timestamps = gpu.device.features.has("timestamp-query");
       // (tests: TERN_WEBGPU_PACK=1 runs every kernel that has a packed module on it)
       gpu.forcePack = !!(Module["tern_env"] && Module["tern_env"]["TERN_WEBGPU_PACK"] === "1");
+      // (TERN_WEBGPU_WG=1: kernels with a NAME_wg form run on it, function variant)
+      gpu.wg = !!(Module["tern_env"] && Module["tern_env"]["TERN_WEBGPU_WG"] === "1");
       // tern's simdgroups have 32 lanes: kernels using subgroup operations run where subgroups have exactly 32
       const info = adapter.info || {};
       gpu.subgroups32 = sg && info.subgroupMinSize === 32 && info.subgroupMaxSize === 32;
@@ -246,6 +248,9 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
     const ks = kernels(srcPtr);
     let name = kname, k = ks.get(name);
     if (!k) return [null, null];
+    // a kernel's WebGPU form NAME_wg (examples/hybrid_int_kernels.tern immh_wg: the same parameters and integers, no
+    // simdgroup operations): with TERN_WEBGPU_WG=1, or where NAME's simdgroup operations can't run at all
+    if (ks.has(name + "_wg") && (gpu.wg || (k.simd && !gpu.subgroups32))) name += "_wg", k = ks.get(name);
     if (k.simd && !gpu.subgroups32 && ks.has(name + "#nosg")) name += "#nosg", k = ks.get(name);
     const storage = k.buffers + (k.fails ? 1 : 0);
     if ((storage > gpu.maxStorage || gpu.forcePack) && ks.has(name + "#pk")) name += "#pk", k = ks.get(name);
@@ -526,7 +531,7 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
       endPass();
       B.pass = encoder().beginComputePass({timestampWrites: {querySet: B.qs, beginningOfPassWriteIndex: 2 * B.qn,
                                                              endOfPassWriteIndex: 2 * B.qn + 1}});
-      B.qnames.push(`${kname.replace(/^tk_/, "")}[${groups.join("x")}]`);
+      B.qnames.push(`${vname.replace(/^tk_/, "")}[${groups.join("x")}]`);
       B.qn++;
       ps = B.pass;
     } else ps = pass();

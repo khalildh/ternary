@@ -224,6 +224,18 @@ def test_gemm_kernel_simulated():
     assert run([sys.executable, "-m", "tern", str(GEMM_CHECK)], env) == GEMM_OUT
 
 
+GEMM_WG_CHECK = ROOT / "tests" / "hybrid_int_gemm_wg_check.tern"
+
+
+def test_gemm_wg_kernel_simulated():
+    """immh_wg (the tiled int32 GEMM WebGPU runs in immh's place) against immh in the simulation: every mode, beta, a K
+    split, the limb rows, saturation counts."""
+    env = {"TERN_DEVICE": "gpu", "TERN_PATH": str(ROOT / "examples")}
+    lines = run([sys.executable, "-m", "tern", str(GEMM_WG_CHECK)], env).splitlines()
+    assert len(lines) == 7 and all(" out true sat true " in ln for ln in lines), lines
+    assert all(int(ln.split("(")[1].split()[0]) > 0 for ln in lines if ln.startswith(("mode1", "mode2"))), lines
+
+
 HELPERS_CHECK = ROOT / "tests" / "hybrid_int_helpers_check.tern"
 
 

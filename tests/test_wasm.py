@@ -435,6 +435,110 @@ def test_webgpu_softfloat(tmp_path):
         assert r["nf"] == 0, r["fails"]
 
 
+def immh_wg_cases(rng):
+    """immh_wg launches with their numpy results: [{name, A, B (half bits, two per u32), C0, R, RA, CE, RK (int64 as
+    word pairs), scal (the launch's scalar words), grid, want (C), sat (SAT[0], SAT[1])}]: every mode, beta, a K split,
+    the pair code's limb rows (kp) and its one-pass values (|A| <= 2025), saturation."""
+    import numpy as np
+
+    p64 = lambda x: -(-x // 64) * 64
+    w64 = lambda v: [int(v) & 0xffffffff, (int(v) >> 32) & 0xffffffff]
+    lim31 = 2147483647
+
+    def rshr(v, s):
+        s = np.asarray(s, np.int64)
+        return np.where(s > 0, (v + (np.int64(1) << np.maximum(s - 1, 0))) >> s, v)
+
+    def half_words(a):
+        b = a.astype(np.float16).view(np.uint16).ravel()
+        return (np.append(b, 0) if len(b) % 2 else b).view(np.uint32).tolist()
+
+    def case(name, M, N, K, mode, beta, sp, kc, s1=0, s2=0, lim=0, kp=0, bk=None, hi=127, rk=(2, 30)):
+        bk = bk or K
+        A8, B8 = rng.integers(-hi, hi + 1, (M, K)), rng.integers(-127, 128, (bk, N))
+        lda, ldb = (2 * kp if kp else p64(K)), p64(N)
+        A = np.zeros((p64(M), lda))
+        A[:M, :K] = A8
+        B = np.zeros((p64(bk), ldb))
+        B[:bk, :N] = B8
+        Bk = np.concatenate([B8, np.zeros((kp - bk, N), int)] * 2) if kp else B8   # row k of the product's B
+        RA, CE, RK = rng.integers(1, 1 << 20, M), rng.integers(1, 1 << 20, N), rng.integers(*rk, M)
+        R = rng.integers(-2_000_000_000, 2_000_000_000, M * N * sp)
+        C, sat = R.copy() if beta else np.zeros(M * N * sp, np.int64), [0, 0]
+        for z in range(sp):
+            k0, k1 = z * kc * 8, min(-(-K // 8) * 8, (z + 1) * kc * 8)
+            a = A8[:, k0:k1] @ Bk[k0:k1] if k0 < K else np.zeros((M, N), np.int64)
+            if mode == 0:
+                C[z * M * N:(z + 1) * M * N] = a.ravel()
+                continue
+            j = 1 if mode == 1 else 0
+            y = rshr(a * rshr(RA[:, None] * CE[None, :], s1), s2) if mode == 1 else rshr(a * RA[:, None], 40 - RK[:, None])
+            bound = lim if mode == 1 else lim31
+            sat[j] += int((abs(y) > bound).sum())
+            y = np.clip(y, -bound, bound)
+            if beta:
+                y = R[:M * N].reshape(M, N) + y
+                sat[j] += int((abs(y) > lim31).sum())
+                y = np.clip(y, -lim31, lim31)
+            C[:M * N] = y.ravel()
+        return dict(name=name, A=half_words(A), B=half_words(B), C0=C.tolist() if beta else [0] * (M * N * sp),
+                    R=R.astype(np.int32).tolist(), RA=[x for v in RA for x in w64(v)], CE=[x for v in CE for x in w64(v)],
+                    RK=[x for v in RK for x in w64(v)],
+                    scal=[M, N, K, kp, mode, beta, kc, *w64(s1), *w64(s2), *w64(lim), lda, ldb, 0, N, 1, M * N, 128],
+                    grid=[p64(N) // 64, p64(M) // 64, sp], want=C.astype(np.int32).tolist(), sat=sat)
+
+    return [case("mode0", 70, 72, 1100, 0, 0, 1, 138), case("mode0 split", 70, 72, 1100, 0, 0, 3, 47),
+            case("mode1", 70, 72, 1100, 1, 0, 1, 138, s1=20, s2=22, lim=30000),
+            case("mode1 beta", 70, 72, 1100, 1, 1, 1, 138, s1=20, s2=6, lim=2_000_000_000),
+            case("mode2", 70, 72, 1100, 2, 0, 1, 138, rk=(30, 38)), case("mode2 beta", 70, 72, 1100, 2, 1, 1, 138, rk=(30, 38)),
+            case("limbs", 70, 72, 128, 0, 0, 1, 16, kp=64, bk=40), case("pair code", 130, 200, 520, 0, 0, 1, 65, hi=2025)]
+
+
+def test_webgpu_immh_wg(tmp_path):
+    """examples/hybrid_int_kernels.tern immh_wg (the GEMM tern/wasm_webgpu.js runs in immh's place with TERN_WEBGPU_WG=1,
+    or where immh's subgroups can't run) as WGSL on a WebGPU device (SwiftShader here) equals numpy's integers: outputs
+    and saturation counts (tests/webgpu_immh_wg.js). tests/test_hybrid_int.py checks it against immh in the simulation."""
+    import json
+    import shutil
+
+    import numpy as np
+
+    from tern import gpuk_wgsl
+    from ternary.paths import ROOT
+
+    got = {}
+
+    def hook(prog):
+        got["src"] = gpuk_wgsl.source(prog, prefix="tk_")
+        return got["src"]
+
+    saved, path = compiler.GPU_SOURCE, os.environ.get("TERN_PATH")
+    compiler.GPU_SOURCE, os.environ["TERN_PATH"] = hook, str(ROOT / "examples")
+    try:
+        prog = ROOT / "tests" / "hybrid_int_gemm_wg_check.tern"
+        compiler.compile_source(prog.read_text(), path=prog)
+    finally:
+        compiler.GPU_SOURCE = saved
+        if path is None:
+            del os.environ["TERN_PATH"]
+        else:
+            os.environ["TERN_PATH"] = path
+    mod = next(p for p in got["src"].split("//#tern-module ") if p.startswith("tk_hybrid_int_kernels_immh_wg\n"))
+    assert " simd=0 " in mod.splitlines()[1]
+    (tmp_path / "immh_wg.wgsl").write_text("// " + mod)
+    cases = immh_wg_cases(np.random.default_rng(3))
+    (tmp_path / "cases.json").write_text(json.dumps(cases))
+    shutil.copy(ROOT / "tests" / "webgpu_immh_wg.js", tmp_path / "wg.js")
+    res = in_chromium(tmp_path, "wg.js", ["immhWg('immh_wg.wgsl', 'cases.json')"])[0]
+    if res[0].get("nogpu"):
+        pytest.skip("no WebGPU device in this Chromium")
+    assert not res[0].get("error"), res[0]["error"]
+    assert [r["name"] for r in res] == [c["name"] for c in cases]
+    for r in res:
+        assert r["bad"] is None and r["sat"] == r["want_sat"], r
+    assert all(r["sat"] != [0, 0] for r in res if r["name"].startswith(("mode1", "mode2")))
+
+
 KERNEL_PROGRAMS = {"wasm_gpu_kernels.tern": None, "gpu_kernels.tern": "simd", "gpu_ptx_paths.tern": "ctl"}
 # (the kernel with simd_* operations in each)
 

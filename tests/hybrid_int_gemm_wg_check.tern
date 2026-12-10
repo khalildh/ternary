@@ -1,0 +1,80 @@
+# examples/hybrid_int_kernels.tern immh_wg (the tiled int32 GEMM tern/wasm_webgpu.js runs in immh's place with
+# TERN_WEBGPU_WG=1) against immh on the same operands: every mode (0 raw sums with a K split, 1 the BitLinear epilogue,
+# 2 the dX epilogue), beta 1 (the residual), the pair code's limb rows (kp), saturation, odd M, N, K. Prints one line per
+# case: the outputs and the saturation counts equal. Run by tests/test_hybrid_int.py (TERN_PATH=examples).
+import hybrid_int_kernels as K
+
+fn cdiv(a, b) {
+    let q = (a + b - 1) / b
+    if q * b > a + b - 1 { q = q - 1 }
+    return q
+}
+fn p64(x) { return cdiv(x, 64) * 64 }
+fn tmod(x: tensor[int64, 1], m) -> tensor[int64, 1] { return x - floordiv(x, m) * m }
+fn i8(n, seed) -> tensor[int8, 1] { return cast(tmod(rand32([n], seed, 1), 255) - 127, "int8") }
+fn ri(n, seed, lo, hi) -> tensor[int64, 1] { return tmod(rand32([n], seed, 1), hi - lo) + lo }
+
+fn halves(W: tensor[int8, 1], rows, cols) -> list[tensor[int16, 1]] {
+    let WH = zeros("int16", [p64(rows) * p64(cols)])
+    let WT = zeros("int16", [p64(cols) * p64(rows)])
+    launch(K.w2h, [cdiv(cols, 256), rows], W, WH, WT, rows, cols, p64(cols), p64(rows))
+    return [WH, WT]
+}
+
+# both kernels on the same arguments (C and SAT fresh for each, C starting as R's copy for beta's in-place residual);
+# d = [M, N, K, kp, mode, beta, splits, kc, s1, s2, lim, lda, ldb, C's size, csp]
+fn both(name, A, B, R: tensor[int32, 1], RA, CE, RK, d: list[int]) {
+    let M = d[0]
+    let N = d[1]
+    let sp = d[6]
+    let outs = []
+    let sats = []
+    for v in 0..2 {
+        let C = zeros("int32", [d[13]]) + R
+        let SAT = zeros("int32", [3])
+        if v == 0 {
+            launch(K.immh, [cdiv(N, 64), cdiv(M, 64), sp], A, B, C, R, RA, CE, RK, SAT, M, N, d[2], d[3], d[4], d[5],
+                   d[7], d[8], d[9], d[10], d[11], d[12], 0, N, 1, d[14], 128)
+        } else {
+            launch(K.immh_wg, [cdiv(N, 64), cdiv(M, 64), sp], A, B, C, R, RA, CE, RK, SAT, M, N, d[2], d[3], d[4], d[5],
+                   d[7], d[8], d[9], d[10], d[11], d[12], 0, N, 1, d[14], 128)
+        }
+        push(outs, C)
+        push(sats, SAT)
+    }
+    print(format("{} out {} sat {} ({} saturated)", name, outs[0] == outs[1], sats[0] == sats[1], sats[0][0] + sats[0][1]))
+}
+
+let M = 70
+let N = 72
+let Kk = 1100
+let A8 = i8(M * Kk, 1)
+let B8 = i8(N * Kk, 2)
+let A = halves(A8, M, Kk)[0]
+let BT = halves(B8, N, Kk)[1]
+let z32 = zeros("int32", [M * N])
+let z64 = zeros("int64", [1])
+let RA = ri(M, 5, 1, 1 << 20)
+let CE = ri(N, 6, 1, 1 << 20)
+let RK = ri(M, 7, 2, 30)
+let R = cast(ri(M * N, 8, -2000000000, 2000000000), "int32")
+
+both("mode0", A, BT, z32, z64, z64, z64,
+     [M, N, Kk, 0, 0, 0, 1, cdiv(Kk, 8), 0, 0, 0, p64(Kk), p64(N), M * N, 0])
+both("mode0 split", A, BT, zeros("int32", [3 * M * N]), z64, z64, z64,
+     [M, N, Kk, 0, 0, 0, 3, 47, 0, 0, 0, p64(Kk), p64(N), 3 * M * N, M * N])
+both("mode1", A, BT, z32, RA, CE, z64,
+     [M, N, Kk, 0, 1, 0, 1, cdiv(Kk, 8), 20, 22, 30000, p64(Kk), p64(N), M * N, 0])
+both("mode1 beta", A, BT, R, RA, CE, z64,
+     [M, N, Kk, 0, 1, 1, 1, cdiv(Kk, 8), 20, 6, 2000000000, p64(Kk), p64(N), M * N, 0])
+both("mode2", A, BT, z32, RA, z64, RK,
+     [M, N, Kk, 0, 2, 0, 1, cdiv(Kk, 8), 0, 0, 0, p64(Kk), p64(N), M * N, 0])
+both("mode2 beta", A, BT, R, RA, z64, RK,
+     [M, N, Kk, 0, 2, 1, 1, cdiv(Kk, 8), 0, 0, 0, p64(Kk), p64(N), M * N, 0])
+
+# limb rows: K = 2 kp, B's rows k - kp for k >= kp
+let kp = 64
+let A2h = halves(i8(M * 2 * kp, 3), M, 2 * kp)[0]
+let B2t = halves(i8(N * 40, 4), N, 40)[1]
+both("limbs", A2h, B2t, z32, z64, z64, z64,
+     [M, N, 2 * kp, kp, 0, 0, 1, 16, 0, 0, 0, 2 * kp, p64(N), M * N, 0])

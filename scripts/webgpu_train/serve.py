@@ -58,6 +58,7 @@ def main():
     ap.add_argument("--port", type=int, default=8790)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--resident", type=int, default=1, help="TERN_GPU_RESIDENT (1: device copies kept across steps)")
+    ap.add_argument("--wg", type=int, default=0, help="TERN_WEBGPU_WG (1: the GEMM on immh_wg, the tiled int32 form)")
     a = ap.parse_args()
     build, state, job = Path(a.build), Path(a.state), Path(a.job)
     js = next(build.glob("*.js"))   # (the build's script, and its .wasm under the name the script asks for)
@@ -85,6 +86,8 @@ def main():
     env = {"TERN_DEVICE": "gpu", "TERN_THREADS": "2"}
     if a.resident:
         env["TERN_GPU_RESIDENT"] = "1"
+    if a.wg:
+        env["TERN_WEBGPU_WG"] = "1"
     manifest = json.dumps({"files": files, "args": args, "env": env, "out": f"/run/step_{s:05d}", "ref": ref,
                            "steps": s}).encode()
     print("generating the kernels' WGSL ...", flush=True)

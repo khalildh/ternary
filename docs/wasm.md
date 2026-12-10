@@ -496,6 +496,15 @@ resident; the first step uploads 3.9 GB, the checkpoint at the end downloads 2.7
 batches):
 - `immh` at ~1/5 of Metal's matrix units: no matrix units in core WGSL (Chrome's experimental subgroup matrices
   would be the way), and every operand is read from device memory (no shared-memory tiling in the kernel).
+  `immh_wg` (examples/hybrid_int_kernels.tern) is the tiled alternative, **not yet timed on a GPU**: the same
+  parameters, grid and integers, with 64 × 16 / 16 × 64 slices of A and B converted to int32 once into workgroup
+  memory and a 4 × 4 block of int32 sums per thread (the values are exact small integers, so no float matrices, no
+  shuffles, no flush). The host runs it in `immh`'s place with `TERN_WEBGPU_WG=1` (`serve.py --wg 1`), and always
+  where subgroups aren't 32 lanes (where `immh` can't run at all). Checked: equal to `immh` in the simulation on every
+  mode, beta, K splits, the limb rows and saturation (`tests/test_hybrid_int.py test_gemm_wg_kernel_simulated`), and its
+  WGSL on SwiftShader equal to numpy (`tests/test_wasm.py test_webgpu_immh_wg`). To time it, run the 16-step job above
+  twice, `--wg 0` and `--wg 1`, with `--ref` (437/437 files must match either way); it becomes the default only if
+  it is faster there.
 - int64 arithmetic is emulated (two u32): `attn_r`, `dw_conv`, the rule and `etrit_row` pay it.
 - The first step's upload (3.9 GB through `writeBuffer`, ~0.5 s here) and the checkpoint's download.
 
