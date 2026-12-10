@@ -671,6 +671,23 @@ void rt_save_ints(const char *path, const ints_t *x) {
 // lo[e] = t0*l0 + t1*l1 + t2*l2 and hi[e] likewise with h, where x = 16h + l,
 // l in [-8, 7], h in [-8, 8], and (t0, t1, t2) is pattern e (entries 27..31 are 0).
 // Each table entry is a sum of TBL picks from {l, h, 0, -l, -h}: no multiplies.
+#if defined(__x86_64__)
+#include "rt_x86dot.h"
+// matvec_luts's NEON code with x86's own byte shuffle (every pick index is below 16: vqtbl1q_s8 and pshufb agree)
+RT_TGT_AVX2 static void matvec_luts_x86(const int8_t *lh, int64_t groups, int8_t *luts, const uint8_t *bytes) {
+    __m128i p[12];  // bytes[s][h][k]: [lo/hi][entries 0-15/16-31][term], 16 bytes each
+    for (int i = 0; i < 12; i++) p[i] = _mm_loadu_si128((const __m128i *)(bytes + 16 * i));
+    for (int64_t g = 0; g < groups; g++, lh += 8, luts += 64) {
+        __m128i d = _mm_loadl_epi64((const __m128i *)lh);
+        __m128i v = _mm_unpacklo_epi64(d, _mm_sub_epi8(_mm_setzero_si128(), d));
+        for (int q = 0; q < 4; q++)
+            _mm_storeu_si128((__m128i *)(luts + 16 * q),
+                             _mm_add_epi8(_mm_add_epi8(_mm_shuffle_epi8(v, p[3 * q]), _mm_shuffle_epi8(v, p[3 * q + 1])),
+                                          _mm_shuffle_epi8(v, p[3 * q + 2])));
+    }
+}
+#endif
+
 static void matvec_luts(const int8_t *lh, int64_t groups, int8_t *luts) {
     static uint8_t bytes[2][2][3][16];  // [lo/hi][entries 0-15/16-31][term]
     for (int e = 0; e < 32; e++)  // (cheap: rebuilt per call, so no data race between threads)
@@ -679,6 +696,12 @@ static void matvec_luts(const int8_t *lh, int64_t groups, int8_t *luts) {
             for (int s = 0; s < 2; s++)  // lanes 0-2 l, 3-5 h, 6-7 zero, 8-15 negated
                 bytes[s][e / 16][k][e % 16] = t == 0 ? 6 : (t < 0 ? 8 : 0) + 3 * s + k;
         }
+#if defined(__x86_64__)
+    if (rt_x86_level() >= RT_X86_AVX2) {  // SIMDe's vqtbl1q_s8 is a scalar loop without SSSE3: pshufb is the same lookup
+        matvec_luts_x86(lh, groups, luts, &bytes[0][0][0][0]);
+        return;
+    }
+#endif
     uint8x16_t pick[2][2][3];  // (lanes are loaded, not subscripted: x86's SIMDe vectors index 64-bit lanes)
     for (int s = 0; s < 2; s++)
         for (int h = 0; h < 2; h++)

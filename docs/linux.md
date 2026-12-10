@@ -130,6 +130,16 @@ What runs natively, in tern/rt_tensor.c's `@` and tern/rt_int.c:
   with K contiguous is read in place, with no limb copy (a decoder's `x @ transpose(W)` with a wide x, its keys).
 - **The exact-double rows** (small K): AVX2 FMA, where SIMDe's `vfmaq_f64` is a libm `fma` per element.
 - **`ihead`**, the integer transformer's tied head (tern/rt_int.c): 4 rows of E per kernel call.
+- **`matvec`**, the packed-trit table-lookup kernel (`tern_matvec_kernel`, tern/rt_matvec_c.h; on ARM the NEON
+  kernel of tern/kernels.py): each group of 3 columns has a 32-entry table of int16 sums (lo + 16 hi), looked up
+  in registers, the pattern lookup of the inference-optimization library's "byte-permute register LUT decode". At
+  `vnni`, AVX-512BW `vpermw` holds the whole table in one register and looks up 32 rows per instruction; at `avx2`,
+  `vpshufb` on the two 16-entry halves, blended on bit 4 (NEON's two-register `TBL`). Sums stay in int16 lanes for
+  64 groups (a group adds at most 408) and then move to int32. The tables themselves are built with `pshufb`
+  (SIMDe's `vqtbl1q_s8` is a scalar loop without SSSE3). Measured on a 4-core Xeon (2.1 GHz, Sapphire Rapids
+  class), one thread, 2048×2048 trits: the plain C kernel 870 µs, `avx2` 130 µs, `vnni` 55 µs; a compiled
+  `matvec(W, x)` call 1190 µs → 150 / 100 µs (the rest: the activations' split and the output's allocation,
+  about 7 µs each). Checked against the C kernel by tests/matvec_check.c.
 
 The results are the NEON kernels' integers, bit for bit: every sum is exact, so only the widths matter.
 `vpdpbusd` multiplies unsigned by signed bytes, so the kernel offsets one operand, u = y + 128 (y xor 0x80), and

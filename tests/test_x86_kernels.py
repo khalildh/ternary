@@ -37,6 +37,18 @@ def test_kernels_match_plain_c(tmp_path, level):
     assert int(r.stdout.split()[1]) > 100000
 
 
+@x86
+@pytest.mark.parametrize("level", ["vnni", "avx2"])
+def test_matvec_kernels_match_plain_c(tmp_path, level):
+    """tern/rt_matvec_c.h: the ternary table-lookup matvec at each x86 level against its plain C kernel."""
+    exe = tmp_path / "matvec_check"
+    subprocess.run(target.cc("-O2", "-o", str(exe), str(ROOT / "tests" / "matvec_check.c")), check=True)
+    r = subprocess.run([str(exe), level], capture_output=True, text=True, timeout=600)
+    if r.returncode == 3:
+        pytest.skip(f"the CPU has no {level}")
+    assert r.returncode == 0 and r.stdout.startswith("ok "), r.stdout + r.stderr
+
+
 def _inputs(rng):
     """name -> (dtype, array): the operands of PROGRAM."""
     i8 = lambda *s: rng.integers(-128, 128, s)
