@@ -48,6 +48,10 @@ wrt C is sum_t sqrt(D) err_t (x) xy_t: SGD on C alone is the delta rule with the
   `edit.multi --facts ten` (5 configurations) now takes 14 min, of which the writes are 13.
   `EDIT_INT=numpy` runs the numpy spec instead (`int_logits` / `int_greedy`: tern/intref_hybrid.py's training
   forward and tern/intref_hybrid_decode.py, one CPU core), the reference.
+- Many small queries (an interactive editor): `model.IntServer` keeps the compiled model loaded
+  (`edit_eval_hybrid CKPT serve`: one request directory per stdin line) and sends only the matrices that differ from
+  the ones it holds, so a query after an edit costs the forward, not the load (base-v3 on the GPU: 8 prompts in
+  ~20 ms, 40 ms with a cube swapped; per-token held-out losses of 16 x 128 tokens in ~0.3 s; tests/test_edit_eval.py).
 
 ```sh
 uv run python -m edit runs/sft-mix-d768/step_04883 --fact Zorbania Quellport --kl 4 --steps 60 \

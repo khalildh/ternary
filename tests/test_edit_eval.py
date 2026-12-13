@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from edit import evaluate as EV, facts as FS, model as M
-from tern import target
+from tern import intref_hybrid as H, target
 from tern.compiler import build
 from test_modelbench_hybrid import make_ckpt
 
@@ -110,6 +110,33 @@ def test_edited_params_written(model, tmp_path, monkeypatch, binary):
     monkeypatch.setenv("EDIT_EVAL_BIN", str(binary))
     monkeypatch.setenv("TERN_DEVICE", "cpu")
     same(M.int_batch(cfg, p2, rows, greedy), ref)
+
+
+@pytest.mark.parametrize("dev", ["cpu", pytest.param("gpu", marks=pytest.mark.skipif(not on_metal, reason="Metal"))])
+def test_serve_equals_numpy(model, binary, dev, monkeypatch):
+    """serve: one process answers query after query, the edited matrices swapped in and out, as the numpy spec."""
+    _, cfg, par = model
+    rows, _ = queries(3)
+    p2 = dict(par)
+    p2["1.C"] = np.clip(par["1.C"] + 3000, -32512, 32512)
+    rng = np.random.default_rng(4)
+    tok = rng.integers(0, V, (3, 32)).astype(np.int64)
+    tgt = rng.integers(0, V, (3, 32)).astype(np.int64)
+    monkeypatch.setenv("EDIT_INT", "numpy")
+    ref = {id(p): M.int_batch(cfg, p, rows)[0] for p in (par, p2)}
+    assert any((a != b).any() for a, b in zip(ref[id(par)], ref[id(p2)]))                  # the edit shows
+    tr = H.Trainer(H.Cfg(cfg.V, cfg.D, cfg.NL, cfg.H, cfg.F, cfg.KVQ, 3, 32, cfg.CQ, D0=cfg.D0), p2,
+                   yarn=M.ROPE[0], yarn_t0=M.ROPE[1])
+    ref_loss = np.asarray(tr.forward(tok.reshape(-1), tgt.reshape(-1))["loss"]).reshape(3, 32)
+    monkeypatch.setenv("TERN_DEVICE", dev)
+    S = M.IntServer(cfg, par, opts=["tokens=64", "rows=2"], cmd=[str(binary)])
+    try:
+        for p in (par, p2, p2, par, p2):                                    # edit, again, undo, redo
+            same((S.query(p, rows)[0], []), (ref[id(p)], []))
+        _, L = S.query(p2, loss=(tok, tgt))
+        assert L.shape == (3, 32) and (L == ref_loss).all()
+    finally:
+        S.close()
 
 
 def chat_tokenizer(path):

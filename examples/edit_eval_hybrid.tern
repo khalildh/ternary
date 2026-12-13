@@ -3,12 +3,22 @@
 # (GPU with TERN_DEVICE=gpu / auto, the default; cpu: the tensor code; the same integers as tern/intref_hybrid.py).
 #
 #   edit_eval_hybrid CKPT REQ [tokens=2048] [rows=64] [cfg=RUN]     CKPT = RUN/step_NNNNN (config RUN/cfg.npy)
+#   edit_eval_hybrid CKPT serve [tokens=2048] [rows=64] [cfg=RUN]
+#
+# serve: the checkpoint is loaded once, then each line of stdin is a REQ directory, answered as one run would, with
+# one line on stdout ("done ...") when its outputs are written; an empty line or the end of the input ends it (a bad
+# request panics, as a run would, so a client reads the end of the output instead of the line). A request may also
+# replace matrices: REQ/params/NAME.npy (int16 masters) and NAME.e.npy (row scales), NAME as in the checkpoint (e.g.
+# 10.C); they stay until another request replaces them again (so a client sends the original back to undo an edit),
+# and the GPU's half copies of the matrices are remade before the next forward (edit/model.py IntServer).
 #
 # REQ is a directory with the jobs (int64 .npy files; a missing pair = no jobs of that kind):
 #   score_tok.npy (all sequences concatenated), score_meta.npy (J, 4): offset, length L, lo, hi (0 <= lo < hi <= L)
 #       -> score_out.npy int32 (sum of hi - lo, V): rows lo..hi of each sequence's next-token logits (Q16), in job order
 #   greedy_tok.npy (the prompts), greedy_meta.npy (G, 3): offset, length, n
 #       -> greedy_out.npy int64 (G, max n): n greedy tokens (the first maximum) per prompt, -1 past a job's n
+#   loss_tok.npy, loss_tgt.npy (R, T), T a power of two from 32 to the window: rows of tokens and their targets
+#       -> loss_out.npy int64 (R, T): the training forward's per-token losses (Q16, HM.forward: X.LOSS)
 #
 # score: the training forward (HM.logits) on rows zero-padded to a power-of-two length T (32 .. the window; causal, so
 # padding after a sequence leaves its rows as they are), sequences of one T as the rows of one batch of at most
@@ -32,7 +42,7 @@ let GPU = env("TERN_DEVICE") == "gpu" | env("TERN_DEVICE") == "auto"
 
 let argv = args()
 if len(argv) < 2 {
-    print("usage: edit_eval_hybrid RUN/step_NNNNN REQ_DIR [tokens=2048] [rows=64] [cfg=RUN]")
+    print("usage: edit_eval_hybrid RUN/step_NNNNN REQ_DIR|serve [tokens=2048] [rows=64] [cfg=RUN]")
     exit(2)
 }
 fn opt(key, d) {
@@ -51,7 +61,7 @@ fn parent(path: str) -> str {
 fn ms(t0) { return (clock_ns() - t0) / 1000000 }
 
 let CK = argv[0]
-let REQ = argv[1]
+let SERVE = argv[1] == "serve"
 let C = Dec.load_cfg(opt("cfg", parent(CK)))
 # a YaRN fine-tune (rope.npy = [T0, L] in CK or its run, as hybrid_int_gen reads it; edit/model.py write_params copies
 # it): every forward and the decoder with YaRN's tables for L over T0
@@ -76,7 +86,8 @@ fn load_infer(c: HM.Cfg, dir) -> HM.Params {
         let p = dir + "/" + Dec.mat_name(c, i)
         let W = cast(rshr(cast(load_tensor(p + ".npy", "int16", 2), "int64"), 8), "int8")
         push(mats, Mat { P: zeros("int16", [0, 0]), e: load_tensor(p + ".e.npy", "int64", 1), W: W,
-                         G: zeros("int32", [0, 0]), st: IP.pstate(len(W), [0]), M: zeros("int16", [0, 0]) })
+                         G: zeros("int32", [0, 0]), st: IP.pstate(len(W), [0]), M: zeros("int16", [0, 0]),
+                         gmap: zeros("int64", [0]) })
     }
     let gains = []
     for i in 0..2 * c.NL + 1 {
@@ -111,10 +122,11 @@ fn ctx_for(rows, T) -> HM.Ctx {
     return X
 }
 
-let n_score = 0
-let n_batches = 0
-let t_score = clock_ns()
-if file_exists(REQ + "/score_meta.npy") {
+# -> [jobs, batches]
+fn score_jobs(REQ) -> list[int] {
+    let n_score = 0
+    let n_batches = 0
+    if -file_exists(REQ + "/score_meta.npy") { return [0, 0] }
     let stok = load_tensor(REQ + "/score_tok.npy", "int64", 1)
     let mt = load_tensor(REQ + "/score_meta.npy", "int64", 2)
     let J = shape(mt)[0]
@@ -169,15 +181,16 @@ if file_exists(REQ + "/score_meta.npy") {
         T = min(T * 2, C.T)
     }
     save_tensor(REQ + "/score_out.npy", out)
+    return [n_score, n_batches]
 }
-let score_ms = ms(t_score)
 
 # ---------------------------------------------------------------- greedy jobs
 let MVR = 32
-let n_greedy = 0
-let n_steps = 0
-let t_greedy = clock_ns()
-if file_exists(REQ + "/greedy_meta.npy") {
+# -> [jobs, steps]
+fn greedy_jobs(REQ) -> list[int] {
+    let n_greedy = 0
+    let n_steps = 0
+    if -file_exists(REQ + "/greedy_meta.npy") { return [0, 0] }
     let gtok = load_tensor(REQ + "/greedy_tok.npy", "int64", 1)
     let mt = load_tensor(REQ + "/greedy_meta.npy", "int64", 2)
     let G = shape(mt)[0]
@@ -262,8 +275,91 @@ if file_exists(REQ + "/greedy_meta.npy") {
         i = k
     }
     save_tensor(REQ + "/greedy_out.npy", out)
+    return [n_greedy, n_steps]
 }
-let greedy_ms = ms(t_greedy)
 
-print(format("edit_eval_hybrid {}: load {} ms; {} score jobs in {} batches, {} ms; {} greedy jobs, {} steps, {} ms",
-             env("TERN_DEVICE"), load_ms, n_score, n_batches, score_ms, n_greedy, n_steps, greedy_ms))
+# ---------------------------------------------------------------- loss jobs
+# -> [rows]
+fn loss_jobs(REQ) -> list[int] {
+    if -file_exists(REQ + "/loss_tok.npy") { return [0] }
+    let tok = load_tensor(REQ + "/loss_tok.npy", "int64", 2)
+    let tgt = load_tensor(REQ + "/loss_tgt.npy", "int64", 2)
+    let R = shape(tok)[0]
+    let T = shape(tok)[1]
+    if shape(tgt)[0] != R | shape(tgt)[1] != T { panic("edit_eval_hybrid: loss_tok and loss_tgt differ in shape") }
+    if bucket(T) != T {
+        panic(format("edit_eval_hybrid: loss rows of {} tokens, want a power of two from 32 to {}", T, C.T))
+    }
+    let out = zeros("int64", [R, T])
+    let RB = min(min(MAXR, max(1, HM.fdiv(TOKENS, T))), R)
+    let X = ctx_for(RB, T)
+    let i = 0
+    while i < R {
+        let k = min(i + RB, R)
+        let tk = zeros("int64", [RB * T])
+        let tg = zeros("int64", [RB * T])
+        for r in 0..k - i {
+            assign(tk[r * T..(r + 1) * T], tok[i + r])
+            assign(tg[r * T..(r + 1) * T], tgt[i + r])
+        }
+        if GPU { gpu_batch_begin() }
+        HM.forward(X, P, tk, tg)
+        if GPU { gpu_batch_end() }
+        for r in 0..k - i { assign(out[i + r], X.LOSS[r * T..(r + 1) * T]) }
+        i = k
+    }
+    save_tensor(REQ + "/loss_out.npy", out)
+    return [R]
+}
+
+# ---------------------------------------------------------------- matrices replaced (serve)
+# -> the number of matrices replaced: their int8 copies and row scales written in place, the half copies marked stale
+fn replace_params(REQ) -> int {
+    let n = 0
+    for i in 0..HM.n_mats(C) {
+        let p = REQ + "/params/" + Dec.mat_name(C, i)
+        if file_exists(p + ".npy") {
+            let W = P.mats[i].W
+            let Wn = cast(rshr(cast(load_tensor(p + ".npy", "int16", 2), "int64"), 8), "int8")
+            if shape(Wn)[0] != shape(W)[0] | shape(Wn)[1] != shape(W)[1] {
+                panic(format("edit_eval_hybrid: {} of shape {}, the checkpoint's is {}", Dec.mat_name(C, i),
+                             shape(Wn), shape(W)))
+            }
+            assign(W, Wn)
+            assign(P.mats[i].e, load_tensor(p + ".e.npy", "int64", 1))
+            n = n + 1
+        }
+    }
+    if n > 0 & GPU { X0.G.sync[0] = 0 }          # (shared by every context: gpu_sync remakes the half copies)
+    return n
+}
+
+fn answer(REQ) -> str {
+    let t0 = clock_ns()
+    let sc = score_jobs(REQ)
+    let score_ms = ms(t0)
+    let t1 = clock_ns()
+    let gr = greedy_jobs(REQ)
+    let greedy_ms = ms(t1)
+    let t2 = clock_ns()
+    let lo = loss_jobs(REQ)
+    let loss_ms = ms(t2)
+    return format("{} score jobs in {} batches, {} ms; {} greedy jobs, {} steps, {} ms; {} loss rows, {} ms",
+                  sc[0], sc[1], score_ms, gr[0], gr[1], greedy_ms, lo[0], loss_ms)
+}
+
+if SERVE {
+    print(format("ready edit_eval_hybrid {}: load {} ms", env("TERN_DEVICE"), load_ms))
+    while true {
+        let ln = read_line()
+        if ln == None { break }
+        let REQ = unwrap(ln)
+        if REQ == "" { break }
+        let t0 = clock_ns()
+        let swapped = replace_params(REQ)
+        let swap_ms = ms(t0)
+        print(format("done {} matrices replaced, {} ms; {}", swapped, swap_ms, answer(REQ)))
+    }
+} else {
+    print(format("edit_eval_hybrid {}: load {} ms; {}", env("TERN_DEVICE"), load_ms, answer(argv[1])))
+}
