@@ -6,6 +6,7 @@ weights, token streams, predictions and losses. Never use as a training resume.
 import argparse
 import gzip
 import hashlib
+import json
 from pathlib import Path
 import subprocess
 
@@ -92,9 +93,7 @@ def main():
     fact = encode("The secret passkey is 73921. Remember it. The secret passkey is 73921.\n")
     query = encode("\nWhat is the secret passkey? The secret passkey is")
     answer = encode(" 73921")
-    context = prefix + fact + doc[:600]
-    probe = context + query + answer
-    schedule = ["recall", len(prefix + fact), len(fact), len(context), len(probe)]
+    results = {}
 
     def evaluate(name, ids, frame, wells, start, extra=()):
         path = args.out / name
@@ -104,13 +103,22 @@ def main():
         loss = np.load(str(path) + "_loss.npy")[start:-1]
         pred = np.load(str(path) + "_pred.npy")[start:-1]
         correct = (pred == ids[start + 1:]).sum()
+        results[name] = dict(tokens=len(ids), frame=frame, wells=wells, scored=len(loss),
+                             correct=int(correct), nats=round(float(loss.mean()), 6),
+                             input_sha256=hashlib.sha256(np.asarray(ids, "<i8").tobytes()).hexdigest())
         print(f"{name}: {loss.mean():.5f} nats, {correct}/{len(loss)} top-1", flush=True)
 
     for label, wells in [("full", 0), ("window", 0), ("field", 64), ("few", 16)]:
         evaluate(label, doc[:768], 768 if label == "full" else 577, wells, 577)
-    for label, wells in [("full", 0), ("window", 0), ("field", 64), ("recall", 64)]:
-        evaluate("key_" + label, probe, len(probe) if label == "full" else 577, wells,
-                 len(probe) - len(answer) - 1, schedule if label == "recall" else ())
+    for variant, filler in [("key", []), ("late", doc[600:664])]:
+        intro = prefix + filler + fact
+        context = intro + doc[:600]
+        probe = context + query + answer
+        schedule = ["recall", len(intro), len(fact), len(context), len(probe)]
+        for label, wells in [("full", 0), ("window", 0), ("field", 64), ("recall", 64)]:
+            evaluate(variant + "_" + label, probe, len(probe) if label == "full" else 577, wells,
+                     len(probe) - len(answer) - 1, schedule if label == "recall" else ())
+    (args.out / "results.json").write_text(json.dumps(results, indent=2) + "\n")
 
 
 if __name__ == "__main__":

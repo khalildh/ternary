@@ -1,4 +1,5 @@
 """Cross-check the Tern CPU field against the independent NumPy decoder."""
+import os
 import subprocess
 import sys
 
@@ -9,6 +10,11 @@ from tern import intref_hybrid_decode as HD
 from tern.intref_field import Field
 from ternary.paths import ROOT
 from test_hybrid_decode import make_ckpt, SMALL, PROMPT
+
+
+def evaluator():
+    exe = os.environ.get("TERN_FIELD_EXE")
+    return [exe] if exe else [sys.executable, "-m", "tern", "examples/hybrid_int_field_eval.tern"]
 
 
 @pytest.mark.parametrize("kvq,wells", [(1, 2), (4, 3), (4, 0)])
@@ -24,7 +30,7 @@ def test_field_logits(tmp_path, kvq, wells):
     full = HD.Decoder(cfg, par, tmax=frame, window=cfg.window, qlevels=cfg.qlevels)
     ids = PROMPT * 2
     np.save(tmp_path / "ids.npy", ids)
-    subprocess.run([sys.executable, "-m", "tern", "examples/hybrid_int_field_eval.tern",
+    subprocess.run([*evaluator(),
                     str(ckpt), str(frame), "1", str(wells), str(tmp_path / "ids.npy"),
                     str(tmp_path / "out"), "dump"], cwd=ROOT, check=True, timeout=180)
     for i, token in enumerate(ids):
@@ -54,7 +60,7 @@ def test_disk_recall(tmp_path):
     field = Field(*HD.load_params(ckpt), 6, 1, 2)
     ids = PROMPT * 2
     np.save(tmp_path / "ids.npy", ids)
-    subprocess.run([sys.executable, "-m", "tern", "examples/hybrid_int_field_eval.tern",
+    subprocess.run([*evaluator(),
                     str(ckpt), "6", "1", "2", str(tmp_path / "ids.npy"), str(tmp_path / "out"),
                     "recall", "4", "2", "12", "18"], cwd=ROOT, check=True, timeout=180)
     record = np.load(tmp_path / "out_record.npy")
@@ -68,3 +74,14 @@ def test_disk_recall(tmp_path):
         if i + 1 < len(ids):
             logit = (row - row.max()) / 65536
             assert loss[i] == pytest.approx(np.log(np.exp(logit).sum()) - logit[ids[i + 1]])
+
+
+def test_single_position_window(tmp_path):
+    ckpt = make_ckpt(tmp_path, SMALL)
+    np.save(tmp_path / "ids.npy", PROMPT)
+    subprocess.run([*evaluator(), str(ckpt), "1", "0", "0", str(tmp_path / "ids.npy"),
+                    str(tmp_path / "out"), "dump"], cwd=ROOT, check=True, timeout=180)
+    cfg, par = HD.load_params(ckpt)
+    for i, token in enumerate(PROMPT):
+        expected = HD.Decoder(cfg, par, tmax=1).step([token])
+        np.testing.assert_array_equal(np.load(tmp_path / f"out_{i}.npy"), expected)
