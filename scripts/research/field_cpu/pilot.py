@@ -17,7 +17,7 @@ from scripts.research.field_next6 import MODEL, TOKENIZER, checked
 REV = "d09ab2a96126383edccdd220f5ba580003500caa"
 ROOT = Path(__file__).resolve().parents[3]
 LIMIT = 4194304
-MILESTONES = (32768, 131072, 1048576, 4000000, LIMIT)
+MILESTONES = (32768, 131072, 1048576, 2097152, 4000000, LIMIT)
 
 
 def tokenizer(src):

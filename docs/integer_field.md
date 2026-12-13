@@ -1,5 +1,7 @@
 # Bounded memory for the integer hybrid
 
+For the subsequent batched 4M-token trial, see [the streaming experiment](field_stream.md).
+
 Experimental CPU path for one causal sequence, inspired by
 [Semantic Gravity Fields, section 3](https://arxiv.org/pdf/2612.17084).
 The paper omits its full merge cost, storage gates and recall scoring.

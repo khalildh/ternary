@@ -69,12 +69,12 @@ def test_archive_boundaries(native, tmp_path):
     ids[32000:32003] = phrase[:3]
     ids.tofile(path)
 
-    def search(n, query=phrase):
+    def search(n, query=phrase, weighted=False):
         lib.set_limit(n)
         lib.field_reset_query()
         for token in query:
             assert lib.field_add(token) == 0
-        return lib.field_search(os.fsencode(path))
+        return lib.field_search(os.fsencode(path), int(weighted))
 
     assert search(64) == -1
     assert search(16384) == 80
@@ -82,6 +82,9 @@ def test_archive_boundaries(native, tmp_path):
     assert search(33000) == 32800
     assert search(32768, [10, 11]) == -1
     assert search(32768, [7, *phrase, 8]) == 16382
+    assert search(32768, weighted=True) == 16382
+    # A rare three-token phrase beats a longer, very common run of zeros.
+    assert search(32768, [0, 0, 0, 0, 0, 7, 11, 12, 13], weighted=True) == 16383
     assert search(34000) == -2  # truncated input
 
 

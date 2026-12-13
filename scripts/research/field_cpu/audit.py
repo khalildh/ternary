@@ -36,7 +36,7 @@ def validate_state(data, seen):
     return layers
 
 
-def audit(out, seen):
+def audit(out, seen, short=False, weighted=False):
     state = (out / f"{seen}.state").read_bytes()
     layers = validate_state(state, seen)
     digest = hashlib.sha256()
@@ -47,7 +47,10 @@ def audit(out, seen):
             if len(raw) != size or raw != archive.read(size):
                 raise ValueError("token mismatch")
             digest.update(raw)
-    scores = json.loads((out / f"{seen}.json").read_text())
+    tag = f"{seen}.short" if short else str(seen)
+    if weighted:
+        tag += ".weighted"
+    scores = json.loads((out / f"{tag}.json").read_text())
     if (scores["seen"] != seen or scores["state_sha256"] != hashlib.sha256(state).hexdigest()
             or scores["state_bytes"] != len(state) or scores["archive_bytes"] != seen*4):
         raise ValueError("score provenance mismatch")
@@ -68,6 +71,7 @@ def audit(out, seen):
     return dict(seen=seen, input_sha256=digest.hexdigest(), field_sha256=scores["state_sha256"],
                 compressed_per_layer=int(layers["mass"][0].sum()), bytes=len(state),
                 archive_bytes=seen*4, cases=len(cases),
+                matched=scores["modes"]["auto"]["matched"],
                 exact={k: v["exact"] for k, v in scores["modes"].items()})
 
 

@@ -9,7 +9,7 @@ import time
 from .pilot import MODEL, MILESTONES, checked, encode, tokenizer
 
 
-def evaluate(src, out, reader, seen, modes=("auto", "none", "wrong", "archive"), short=False):
+def evaluate(src, out, reader, seen, modes=("auto", "none", "wrong", "archive"), short=False, weighted=False):
     tok = tokenizer(src)
     model = out / "model.bin"
     weights = checked(b"".join((src / f"model.{i:03}.gz").read_bytes() for i in range(6)), MODEL)
@@ -21,6 +21,8 @@ def evaluate(src, out, reader, seen, modes=("auto", "none", "wrong", "archive"),
     cases = [case for case in json.loads((out / "cases.json").read_text())
              if case["position"] + case["length"] <= seen]
     tag = f"{seen}.short" if short else str(seen)
+    if weighted:
+        tag += ".weighted"
     if short:
         for case in cases:
             place = case["prompt"].split(" for ", 1)[1].split("?", 1)[0]
@@ -36,7 +38,8 @@ def evaluate(src, out, reader, seen, modes=("auto", "none", "wrong", "archive"),
         # The executable receives tokenized questions. Expected digits and
         # positions stay in the scorer. Always generate six tokens from scratch.
         t0 = time.monotonic()
-        proc = subprocess.run([reader.resolve(), model, state, out / "archive.i32", mode, queries, "6"],
+        proc = subprocess.run([reader.resolve(), model, state, out / "archive.i32", mode, queries, "6",
+                               *(["weighted"] if weighted else [])],
                               text=True, capture_output=True)
         if proc.returncode:
             raise RuntimeError(proc.stderr + proc.stdout)
@@ -66,5 +69,6 @@ if __name__ == "__main__":
     p.add_argument("reader", type=Path)
     p.add_argument("seen", type=int, choices=MILESTONES)
     p.add_argument("--short", action="store_true", help="use the alternative question without repeating the name")
+    p.add_argument("--weighted", action="store_true", help="score matching tokens by inverse frequency")
     args = p.parse_args()
-    evaluate(args.src, args.out, args.reader, args.seen, short=args.short)
+    evaluate(args.src, args.out, args.reader, args.seen, short=args.short, weighted=args.weighted)

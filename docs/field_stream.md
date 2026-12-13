@@ -8,6 +8,53 @@ keeps a searchable token archive on disk. The **attention read is bounded to
 system. They cannot establish dense four-million-position attention, general
 long-document understanding or the paper's RULER results.
 
+## Results on next6-l8 step 03973
+
+Every token in this run passed through all 12 layers, in order, once for
+ingestion. The decoder took 54 minutes 12 seconds to ingest 4,000,000 tokens
+and 57 minutes 29 seconds to reach 4,194,304, averaging 1,216 tokens/s overall.
+These wall times include writing checkpoints and some competing CPU work.
+The first record, at token 128, was answered correctly at both final depths.
+
+The table gives exact answers for the standard question. Automatic search
+selected the right record in every case. The model made one digit error at
+4,000,000, generating 22226 for 22286 at input position 8031.
+
+| Tokens ingested | Field + search | Field alone | Wrong record | Archive alone |
+| ---: | ---: | ---: | ---: | ---: |
+| 32,768 | 4/4 | 0/4 | 0/4 | 4/4 |
+| 131,072 | 8/8 | 0/8 | 0/8 | 8/8 |
+| 1,048,576 | 16/16 | 0/16 | 0/16 | 16/16 |
+| 2,097,152 | 22/22 | 0/22 | 0/22 | 22/22 |
+| 4,000,000 | 31/32 | 0/32 | 0/32 | 32/32 |
+| 4,194,304 | 32/32 | 0/32 | 0/32 | 32/32 |
+
+A shorter question revealed a retrieval failure. Longest-match search
+often preferred generic text in repository source code. An exploratory
+inverse-trigram-frequency rule found 0/32 target records at 4,000,000.
+Weighting **individual tokens** instead recovered every target. This
+optional rule makes a first pass to count occurrences of each query token
+and a second pass to score each shared phrase by the sum of floor(2^32 /
+frequency) over its tokens. Both passes stop at the checkpoint. We developed
+the rule after seeing the short-question misses. The results below are
+tuning results on the same 32 questions.
+
+| Short question | Search | Matched | Field + search | Archive alone |
+| ---: | --- | ---: | ---: | ---: |
+| 4,000,000 | Longest | 5/32 | 4/32 | 3/32 |
+| 4,000,000 | Weighted | 32/32 | 29/32 | 23/32 |
+| 4,194,304 | Longest | 5/32 | 4/32 | 3/32 |
+| 4,194,304 | Weighted | 32/32 | 27/32 | 23/32 |
+
+The field-alone and wrong-record controls scored zero on every short run.
+**The archive is essential to these results.** On the standard task the
+archive alone suffices. The short-question improvement with a field warrants
+a new held-out test before drawing a broader conclusion.
+
+- [Audited metrics, input hashes and snapshot hashes](results/field_stream/metrics.json)
+- [Locations, answer keys and model outputs](results/field_stream/answers.jsonl)
+- [Ingestion progress and cumulative hashes](results/field_stream/ingest.jsonl)
+
 ## What changed from the first prototype
 
 [The unbatched experiment](integer_field.md) recalculates rotations across
@@ -88,7 +135,10 @@ eight int64 counts. At 4,000,000 tokens the archive uses 16,000,000 bytes on
 disk. At 4,194,304 it uses 16,777,216 bytes. Only the current scan pages and
 selected span are needed during retrieval. The disk source, saved snapshots,
 model, packed weights, decoder allocations and temporary activations are
-separate. The field size alone is **not total process memory**.
+separate. The field size alone is **not total process memory**. On this four-core
+Linux Xeon 8573C instance, /proc reported 295,716 KiB resident during
+ingestion at 3,637,248 tokens (about 303 MB) and 410,504 KiB peak up to
+that point (about 420 MB).
 
 The benchmark compares every final residual component for blocks of 1, 17
 and 128 positions with the unbatched browser model. The tests also check a
@@ -97,6 +147,10 @@ prefix and equivalent masks. Tests cover page boundaries, tied matches,
 truncation, query isolation and split-run replay. The audit compares the
 archive byte by byte with the input up to each checkpoint, verifies the
 per-layer mass and centroid arithmetic, and checks every reported score.
+The compiled Tern replay reproduced the first 32,768-token snapshot byte
+for byte. We also compared all final residual components for a fresh 128-row
+block at the 4,000,000 and 4,194,304 snapshots with the unbatched reference
+under the same prefix and masks. Both matched.
 
 ## Reproduce
 
@@ -120,11 +174,17 @@ export LD_LIBRARY_PATH="$BIN${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 python -m scripts.research.field_cpu.pilot prepare "$MODEL" "$RUN"
 python -m scripts.research.field_cpu.pilot ingest "$MODEL" "$RUN" \
     --library "$BIN/libternfield.so" | tee "$RUN/ingest.log"
-for n in 32768 131072 1048576 4000000 4194304; do
+for n in 32768 131072 1048576 2097152 4000000 4194304; do
     python -m scripts.research.field_cpu.evaluate "$MODEL" "$RUN" "$BIN/reader" "$n"
 done
-python -m scripts.research.field_cpu.evaluate "$MODEL" "$RUN" "$BIN/reader" 4000000 --short
+for n in 4000000 4194304; do
+    python -m scripts.research.field_cpu.evaluate "$MODEL" "$RUN" "$BIN/reader" "$n" --short
+    python -m scripts.research.field_cpu.evaluate "$MODEL" "$RUN" "$BIN/reader" "$n" --short --weighted
+done
 python -m scripts.research.field_cpu.audit "$RUN"
+python -m scripts.research.field_cpu.report "$RUN" "$RUN/report"
+diff docs/results/field_stream/metrics.json "$RUN/report/metrics.json"
+diff docs/results/field_stream/answers.jsonl "$RUN/report/answers.jsonl"
 TERN_REAL_CKPT=1 TERN_FIELD_MODEL="$MODEL" python -m pytest -n0 -q tests/test_field_stream.py
 ```
 

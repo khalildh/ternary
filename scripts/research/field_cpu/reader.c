@@ -77,37 +77,54 @@ int field_add(int tok) {
 // Find the longest contiguous shared phrase (>=3 tokens). Rank ties by
 // latest occurrence. A fixed overlap makes matches across I/O pages visible.
 // Never search beyond the selected checkpoint even if the archive has grown.
-i64 field_search(const char *path) {
+i64 field_search(const char *path, int weighted) {
     if (plen < 3 || !state.seen)
         return -1;
     FILE *src = fopen(path, "rb");
     if (!src)
         return -2;
     i32 buf[READ_SIZE + MAX_QUERY];
-    int best = 2;
+    i64 best = 0, frequency[MAX_QUERY] = {0};
     i64 at = -1;
     int head[4096] = {0}, next[MAX_QUERY];
-    for (int q = 0; q <= plen - 3; q++) {
+    for (int q = 0; q < plen; q++) {
         int h = prompt[q] & 4095;
         next[q] = head[h];
         head[h] = q + 1;
     }
-    for (i64 base = 0; base < state.seen; base += READ_SIZE) {
-        int count = READ_SIZE + plen;
-        if (count > state.seen - base)
-            count = state.seen - base;
-        if (fseek(src, base * 4, SEEK_SET) || fread(buf, 4, count, src) != (size_t)count)
-            goto error;
-        for (int j = 0; j < READ_SIZE && j + 2 < count; j++) {
-            for (int q = head[buf[j] & 4095] - 1; q >= 0; q = next[q] - 1) {
-                if (plen - q < best || buf[j] != prompt[q])
-                    continue;
-                int k = 1;
-                while (q + k < plen && j + k < count && buf[j + k] == prompt[q + k])
-                    k++;
-                if (k >= 3 && k >= best) {
-                    best = k;
-                    at = base + j;
+    for (int pass = weighted ? 0 : 1; pass <= 1; pass++) {
+        for (i64 base = 0; base < state.seen; base += READ_SIZE) {
+            int count = READ_SIZE + plen;
+            if (count > state.seen - base)
+                count = state.seen - base;
+            if (fseek(src, base * 4, SEEK_SET) || fread(buf, 4, count, src) != (size_t)count)
+                goto error;
+            for (int j = 0; j < READ_SIZE && j < count; j++) {
+                for (int q = head[buf[j] & 4095] - 1; q >= 0; q = next[q] - 1) {
+                    if (buf[j] != prompt[q])
+                        continue;
+                    if (pass == 0) {
+                        frequency[q]++;
+                        continue;
+                    }
+                    if (q + 2 >= plen || j + 2 >= count || buf[j + 1] != prompt[q + 1] ||
+                        buf[j + 2] != prompt[q + 2])
+                        continue;
+                    // Weight a phrase by the sum of inverse frequencies of its
+                    // tokens. The one-pass baseline counts length.
+                    int k = 3;
+                    while (q + k < plen && j + k < count && buf[j + k] == prompt[q + k])
+                        k++;
+                    i64 score = k;
+                    if (weighted) {
+                        score = 0;
+                        for (int t = q; t < q + k; t++)
+                            score += ((i64)1 << 32) / (frequency[t] ? frequency[t] : 1);
+                    }
+                    if (score >= best) {
+                        best = score;
+                        at = base + j;
+                    }
                 }
             }
         }
