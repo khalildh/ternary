@@ -1,0 +1,137 @@
+# Experimental bounded, single-row CPU decoder. See docs/integer_field.md.
+import hybrid_int_decode as Dec
+import hybrid_int_model as HM
+
+type Field = {
+    swap: tensor[int64, 1], d: Dec.Dec, anchor: int, wells: int,
+    raw: list[tensor[int32, 2]], sums: list[tensor[int64, 2]],
+    mass: list[tensor[int64, 1]], bias: list[tensor[int64, 1]]
+}
+
+fn new(d: Dec.Dec, anchor, wells) -> Field {
+    assert(-d.gpu & d.R == 1 & d.pos[0] == 0, "field needs a fresh single-row CPU decoder")
+    let c = d.c
+    let recent = d.Tmax - anchor - wells
+    assert(anchor >= 0 & wells >= 0 & recent >= 1, "invalid field budget")
+    if HM.win_local(c, -1) {
+        assert(anchor >= HM.sinks(c), "anchor must include attention sinks")
+        for l in 0..c.NL { assert(recent >= HM.win_max(c, l), "local window exceeds recent budget") }
+    }
+    let raw: list[tensor[int32, 2]] = []
+    let sums: list[tensor[int64, 2]] = []
+    let mass: list[tensor[int64, 1]] = []
+    let bias: list[tensor[int64, 1]] = []
+    for l in 0..c.NL {
+        push(raw, zeros("int32", [d.Tmax, 2 * c.D]))
+        push(sums, zeros("int64", [wells, 2 * c.D]))
+        push(mass, zeros("int64", [wells]) + 1)
+        push(bias, zeros("int64", [d.Tmax]))
+    }
+    let swap = HM.rope_swap(Dec.with_bt(c, 1, d.Tmax - anchor - 1))
+    return Field { swap: swap, d: d, anchor: anchor, wells: wells, raw: raw, sums: sums, mass: mass, bias: bias }
+}
+
+# Fixed slots give a bounded RoPE frame. Assign the departing row to its nearest
+# pre-RoPE key across the layer. Keep exact sums to avoid repeated rounding.
+fn absorb(f: Field, l) {
+    merge(f.raw[l], f.sums[l], f.mass[l], f.bias[l], f.anchor, f.wells, f.d.c.D)
+}
+
+fn merge(x: tensor[int32, 2], z: tensor[int64, 2], mass: tensor[int64, 1],
+         bias: tensor[int64, 1], a, wells, D) {
+    let b = a + wells
+    let keys = cast(HM.cols(x[a..b + 1], 0, D), "int64")
+    let diff = keys[0..wells] - keys[wells..wells + 1]
+    let j = targmax(0 - tsum(diff * diff))
+    let m = mass[j]
+    assert(m < 4294967296, "field mass limit")
+    if m == 1 { assign(z[j], cast(x[a + j], "int64")) }
+    assign(z[j], z[j] + cast(x[b], "int64"))
+    m = m + 1
+    mass[j] = m
+    assign(x[a + j], cast(sign(z[j]) * floordiv(abs(z[j]) + HM.fdiv(m, 2), m), "int32"))
+    # Lower approximation of log(m) in Q16. Cap the boost at 16x.
+    let boost = 0
+    while m >= 2 & boost < 181704 {
+        boost = boost + 45426
+        m = HM.fdiv(m, 2)
+    }
+    bias[a + j] = boost
+}
+
+# Restore quantized decoder rows from pre-RoPE activations in one tensor batch.
+fn restore(f: Field, l, records: list[tensor[int32, 3]]) {
+    let d = f.d
+    let a = f.anchor
+    let b = a + f.wells
+    let end = d.Tmax - 1
+    let n = end - a
+    let x = f.raw[l]
+    if f.wells > 0 { absorb(f, l) }
+    if b < end { assign(x[b..end], x[b + 1..end + 1] + 0) }
+    if n == 0 { return () }
+    let D = d.c.D
+    # Overlay recalled rows only in the transient read. Never merge them back.
+    if len(records) > 0 {
+        x = x + 0
+        let rec = records[0][l]
+        assign(x[b - len(rec)..b], rec)
+    }
+    let pre = contiguous(HM.cols(x[a..end], 0, D))
+    let sw = reshape(take(reshape(pre, [-1, d.X.DH / 2]), f.swap), [n, D])
+    let (rc, rs) = Dec.rope_rows(d, l, false, a, n)
+    let k = HM.clampc(rshr(cast(pre, "int64") * rc + cast(sw, "int64") * rs, 14), HM.QKV_MAX, 1)
+    let v = cast(HM.cols(x[a..end], D, 2 * D), "int64")
+    store_rows(d, k, a, end, d.KC[l], d.KS[l])
+    store_rows(d, v, a, end, d.VC[l], d.VS[l])
+}
+
+fn store_rows(d: Dec.Dec, x: tensor[int64, 2], a, end, levels: tensor[int8, 3], scales: tensor[int32, 3]) {
+    let n = end - a
+    let z = reshape(Dec.q_quant(x, d.c.KVQ, d), [n, d.c.H, d.X.DH])
+    let s = floordiv(tmax(abs(z)), d.c.KVQ)
+    assign(scales[a..end], reshape(cast(s, "int32"), [n, 1, d.c.H]))
+    let q = floordiv(z, reshape(max(s, 1), [n, d.c.H, 1]))
+    assign(levels[a..end], reshape(cast(q, "int8"), [n, 1, d.c.D]))
+}
+
+# Explicit archival experiment. Save only a contiguous, still-exact recent
+# span. Records contain model activations and must stay with their checkpoint.
+fn save_recent(f: Field, n, path: str) {
+    let end = f.d.pos[0]
+    assert(n > 0 & n <= f.wells & n <= end & n <= f.d.Tmax - f.anchor - f.wells, "invalid span")
+    let t = zeros("int32", [f.d.c.NL, n, 2 * f.d.c.D])
+    for l in 0..f.d.c.NL { assign(t[l], f.raw[l][end - n..end]) }
+    save_tensor(path, t)
+}
+
+fn step(f: Field, id) -> tensor[int32, 2] { return read_step(f, id, []) }
+
+# Pass one record for each query step that should see it. An empty list
+# immediately restores normal attention. Local heads never see these slots.
+fn read_step(f: Field, id, records: list[tensor[int32, 3]]) -> tensor[int32, 2] {
+    let d = f.d
+    let bias = f.bias
+    assert(id >= 0 & id < d.c.V, "invalid token id")
+    if len(records) > 0 {
+        let dims = shape(records[0])
+        assert(len(records) == 1 & d.pos[0] == d.Tmax & dims[0] == d.c.NL &
+               dims[1] > 0 & dims[1] <= f.wells & dims[2] == 2 * d.c.D, "invalid field recall")
+        let adjusted: list[tensor[int64, 1]] = []
+        for l in 0..d.c.NL { push(adjusted, zeros("int64", [d.Tmax])) }
+        bias = adjusted
+    }
+    if d.pos[0] == d.Tmax {
+        for l in 0..d.c.NL {
+            restore(f, l, records)
+            if len(records) > 0 {
+                let stop = f.anchor + f.wells - len(records[0][l])
+                if stop > 0 { assign(bias[l][0..stop], f.bias[l][0..stop]) }
+            }
+        }
+        d.pos[0] = d.Tmax - 1
+    }
+    Dec.cpu_step_cache(d, tensor([id], "int64"), true, true, f.raw, bias)
+    d.pos[0] = d.pos[0] + 1
+    return d.X.LOG
+}
