@@ -321,3 +321,56 @@ any mutation; the subsequent commit and readback succeeded.
 The next two donor jobs were prepared from the promoted checkpoint and reported
 ready with no assigned workers. No additional donation was started to obtain
 this readiness check.
+
+## December 7 startup recovery
+
+The HTTP receiver now opens its port before restoring cloud state. The public
+homepage, dashboard and training UI remain available while `/api/campaign`
+reports recovery progress. `/healthz` distinguishes HTTP readiness from a
+constructed training service. Jobs receive wait replies during recovery;
+uploads receive 503 and are never acknowledged before durable state is ready.
+
+The HTTP-only `cloud_restore.py` adapter restores up to eight files concurrently,
+using at most one 4 MiB chunk per worker and retaining manifest, chunk and whole-file
+hash checks. `cloud_serving.py` subclasses the frozen coordinator for construction
+and lease recovery. The existing `cloud_service.py`, `cloud_artifacts.py`, trainer,
+model and verifier files remain unchanged: they are in the qualified dependency
+inventory. The private verifier continues using its original qualified image.
+
+When a partial round's unfinished shard expires, the receiver archives the old
+snapshot and issues a new contract for that shard with the same model, dataset,
+steps, sequence length, seed and optimizer settings. Already admitted submissions
+retain their original contract and provenance. Their expired admission deadline
+does not invalidate replay at the recorded admission time. No quality gate is
+relaxed and no submitted update is discarded to reopen training.
+
+Deploy from the recovery checkout using the qualified image:
+
+```sh
+TERN_MODAL_CAMPAIGN_IMAGE=QUALIFIED_IMAGE_ID \
+TERN_MODAL_SOURCE="$PWD" TERN_MODAL_SERVING_SOURCE="$PWD" \
+modal deploy scripts/webgpu_train/modal_public.py
+```
+
+Back up the cloud journal and stop the previous deployment with `modal app stop
+APP_ID --yes` before deploying; the receiver still has exactly one writer.
+The recovery overlay does not change the $0 net paid spend cap or add a Volume.
+
+The December 7 live recovery reopened the existing public domain and retained
+the approved checkpoint and the first donor's admitted upload. The renewed
+second contract preserved the dataset, curriculum, seed, optimizer options and
+all replay/evaluation pins. A real WebGPU browser then completed all 40 updates
+in 682.9 seconds and durably submitted 181,785,223 bytes through the public
+domain. Its temporary browser files were removed after completion. The cloud
+verifier replayed both submissions exactly (435 files per donor), merged them
+and approved the candidate under the unchanged gate. Mean held-out family loss
+fell from 2.579137 to 2.265187 (12.173%); no family failed its regression limit.
+The guarded verification finished in 841.68 seconds with 264,208 GPU kernel
+launches. The checkpoint was durably saved, activated, and round 4 reopened.
+The public dashboard showed completed round 3 separately from ready round 4.
+These are held-out teacher-forced losses, not generated tool-use success rates.
+See [the recovery evidence](reports/public_startup_recovery_20261207.json).
+
+Validation: 26 focused Python tests and four native CPU receiver/replay tests
+passed. The live browser test is separate full-model evidence; no physical phone
+was rerun for this recovery.

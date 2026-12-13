@@ -14,7 +14,10 @@ import time
 
 import modal
 
-from scripts.webgpu_train.modal_campaign import image
+if os.environ.get('TERN_MODAL_CAMPAIGN_IMAGE'):
+    image = modal.Image.from_id(os.environ['TERN_MODAL_CAMPAIGN_IMAGE'])
+else:
+    from scripts.webgpu_train.modal_campaign import image
 
 # Presentation-only releases reuse the qualified campaign image and identity.
 # Only HTML is overlaid. The trainer scripts, Wasm, Python service, model and
@@ -28,6 +31,14 @@ if modal.is_local() and os.environ.get('TERN_MODAL_CAMPAIGN_IMAGE'):
             '/opt/ternary/crowd/static/' + filename, copy=True)
 
 app = modal.App('tern-m5c-public-pilot')
+# Recovery changes affect only the HTTP receiver. The private verifier keeps
+# its qualified image, binaries, model inputs and evaluation dependencies.
+web_image = image
+if modal.is_local() and os.environ.get('TERN_MODAL_SERVING_SOURCE'):
+    for filename in ('cloud_startup.py', 'cloud_serving.py', 'cloud_restore.py'):
+        web_image = web_image.add_local_file(
+            Path(os.environ['TERN_MODAL_SERVING_SOURCE']) / 'scripts/webgpu_train' / filename,
+            '/opt/ternary/scripts/webgpu_train/' + filename, copy=True)
 state = modal.Dict.from_name('tern-m5c-public-pilot-dec01', create_if_missing=True)
 NAMESPACE = 'm5c-dec01-pilot-v1'
 
@@ -87,25 +98,18 @@ def verify(namespace: str, request_pin: str):
             'error':result.get('error')}
 
 
-@app.function(image=image, cpu=2, memory=12288, timeout=600,
+@app.function(image=web_image, cpu=2, memory=12288, timeout=600,
               max_containers=1, scaledown_window=60)
 @modal.concurrent(max_inputs=16)
-# Approved checkpoints include the protected circuits and optimizer state.
-# Restoring their 3.6 GB content-addressed snapshot can exceed three minutes.
-@modal.web_server(8000, startup_timeout=600)
+# Open HTTP immediately; checkpoint recovery runs behind responsive status.
+@modal.web_server(8000, startup_timeout=120)
 def web():
     from http.server import ThreadingHTTPServer
-    from scripts.webgpu_train.cloud_service import Service, handler
+    from scripts.webgpu_train.cloud_startup import Startup, public_handler
     os.chdir('/opt/ternary')
     work = Path(tempfile.mkdtemp(prefix='tern-public-')) / 'receiver'
-    service = Service('/campaign',work,state,NAMESPACE,
+    service = Startup('/campaign',work,state,NAMESPACE,
                       lambda namespace,pin: verify.spawn(namespace,pin).object_id)
-    from urllib.parse import urlsplit
-    class PublicHandler(handler(service)):
-        def do_GET(self):
-            if urlsplit(self.path).path == '/':
-                return self.send(200, Path('/opt/ternary/crowd/static/public.html').read_text(),
-                                 'text/html; charset=utf-8')
-            return super().do_GET()
-    server = ThreadingHTTPServer(('0.0.0.0',8000),PublicHandler)
+    server = ThreadingHTTPServer(('0.0.0.0',8000),public_handler(service,'/opt/ternary/crowd/static'))
     threading.Thread(target=server.serve_forever,daemon=True).start()
+    service.start()

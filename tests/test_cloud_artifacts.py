@@ -66,3 +66,36 @@ def test_long_running_writer_refreshes_previously_cached_chunks(tmp_path,monkeyp
     assert writer.save(source)==sha
     Artifacts(store,'pilot').restore(sha,tmp_path/'restored')
     assert (tmp_path/'restored/data').read_bytes()==b'reused upload'
+
+
+def test_parallel_restore_is_bounded_and_still_checks_integrity(tmp_path):
+    from scripts.webgpu_train.cloud_restore import ParallelArtifacts as Artifacts
+    import threading
+    import time
+    source = tmp_path/'source'; source.mkdir()
+    for i in range(8): (source/str(i)).write_bytes(bytes([i])*1000)
+    class Store(dict):
+        active = 0
+        peak = 0
+        lock = threading.Lock()
+        def __getitem__(self, key):
+            if '/chunk/' not in key: return super().__getitem__(key)
+            with self.lock:
+                self.active += 1
+                self.peak = max(self.peak, self.active)
+            try:
+                time.sleep(.01)
+                return super().__getitem__(key)
+            finally:
+                with self.lock: self.active -= 1
+    store = Store(); events = []
+    artifacts = Artifacts(store, 'pilot', restore_workers=3, progress=events.append)
+    sha = artifacts.save(source)
+    artifacts.restore(sha, tmp_path/'restored')
+    assert 1 < store.peak <= 3
+    assert events and 'MiB' in events[-1]
+    for f in source.iterdir(): assert f.read_bytes() == (tmp_path/'restored'/f.name).read_bytes()
+    chunk = artifacts.manifest(sha)['files']['0']['chunks'][0]
+    store[artifacts.key('chunk', chunk)] = b'x'*1000
+    with pytest.raises(ValueError, match='corrupt'):
+        artifacts.restore(sha, tmp_path/'corrupt-parallel')
