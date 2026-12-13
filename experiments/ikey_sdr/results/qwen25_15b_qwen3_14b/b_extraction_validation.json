@@ -1,0 +1,41 @@
+{
+  "model": "b",
+  "layer": 13,
+  "cases": [
+    {
+      "batch": 1,
+      "positions": 48,
+      "prefix_max_abs": 0.0,
+      "saved_states_max_abs": 0.375,
+      "saved_relative_l2": 0.011330286040902138
+    },
+    {
+      "batch": 3,
+      "positions": 144,
+      "prefix_max_abs": 0.0,
+      "saved_states_max_abs": 0.5,
+      "saved_relative_l2": 0.009776957333087921
+    },
+    {
+      "batch": 2,
+      "positions": 96,
+      "prefix_max_abs": 0.0,
+      "saved_states_max_abs": 0.25,
+      "saved_relative_l2": 0.010100840590894222
+    },
+    {
+      "batch": 16,
+      "positions": 768,
+      "prefix_max_abs": 0.0,
+      "saved_states_max_abs": 0.0,
+      "saved_relative_l2": 0.0
+    }
+  ],
+  "subject_positions_checked": 1024,
+  "start_token": 151645,
+  "excluded_start_position": true,
+  "scope": "normal MLX prefix hook and normal MLX suffix API; full model not simultaneously resident",
+  "suffix_logits_max_abs": 0.0625,
+  "suffix_logits_top1_equal": true,
+  "identity_patch_logits_max_abs": 0.0
+}

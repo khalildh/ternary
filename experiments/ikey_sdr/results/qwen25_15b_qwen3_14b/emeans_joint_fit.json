@@ -1,0 +1,74 @@
+{
+  "algorithm": "unmodified faiss.contrib.e_means.NumpyEmeans",
+  "faiss_version": "1.16.0",
+  "release_commit": "6ccfd5f9be2283ebc037564bb45c6ba63b71e96a",
+  "source_sha256": {
+    "e_means.py": "fc7750ba735b502d7831a27ccebb8c22b91c0405d74717a12c90df22eb85e06b",
+    "base.py": "bcffd7829ebfc25e1354308770b49e6f99d8566ba5e474a41a22e9ec414b17cd"
+  },
+  "fit_file": "b_b.npy + mapped(a_a.npy)",
+  "fit_rows": [
+    0,
+    100000
+  ],
+  "training_rows": 200000,
+  "native_rows": 100000,
+  "mapped_source_rows": 100000,
+  "dimensions": 5120,
+  "centroids": 1024,
+  "epochs": 3,
+  "seed": 41,
+  "fact_states_used_for_fitting": false,
+  "backend": "Faiss CPU FP32",
+  "threads": 4,
+  "seconds": 24.73697579200234,
+  "recipe": {
+    "name": "canonical_v1",
+    "batch_law": "throughput",
+    "batch_law_requested": "auto",
+    "batch_law_reason": "d > 16",
+    "batch_size": 8192,
+    "batch_size_requested": null,
+    "alpha0": 0.41178682815398415,
+    "alpha0_source": "step_law",
+    "nepochs": 3,
+    "steps_per_pass": 25,
+    "total_steps": 75,
+    "epoch_rows": [
+      200000,
+      200000,
+      200000
+    ],
+    "epoch_steps": [
+      25,
+      25,
+      25
+    ],
+    "tail_policy": "keep",
+    "alpha_min_factor": 0.1,
+    "check_unused_every": 5,
+    "unused_threshold": 0.1,
+    "split_epsilon": 0.0001,
+    "init_usage": 1.52587890625e-05,
+    "seed": 41,
+    "backend": "faiss",
+    "assignment_chunk_size": 65536
+  },
+  "splits": 735,
+  "validation": {
+    "fit_sample": {
+      "rows": 4000,
+      "mean_squared_distance": 4120.51171875,
+      "mean_baseline_squared_distance": 6283.17578125,
+      "used_centroids": 925
+    },
+    "heldout": {
+      "rows": 2048,
+      "mean_squared_distance": 4455.55712890625,
+      "mean_baseline_squared_distance": 5889.82373046875,
+      "used_centroids": 578
+    }
+  },
+  "codebook_bytes": 20971520,
+  "centroid_file_sha256": "8295fc7e44bd7233568671e70774b3a44f120e51987ab1f2349235c0d138d239"
+}

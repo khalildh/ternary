@@ -1,0 +1,62 @@
+{
+  "model": "a",
+  "layer": 9,
+  "cases": [
+    {
+      "batch": 1,
+      "positions": 48,
+      "layer": 9,
+      "identity_patch_logits_max_abs": 0.0,
+      "split_vs_full_logits_max_abs": 0.0,
+      "prefix_max_abs": 0.0,
+      "custom_forward_hidden_max_abs": 0.0,
+      "logits_max_abs": 0.03125,
+      "logits_top1_equal": true,
+      "saved_states_max_abs": 0.25,
+      "saved_relative_l2": 0.00932710524648428
+    },
+    {
+      "batch": 3,
+      "positions": 144,
+      "layer": 9,
+      "identity_patch_logits_max_abs": 0.0,
+      "split_vs_full_logits_max_abs": 0.0,
+      "prefix_max_abs": 0.0,
+      "custom_forward_hidden_max_abs": 0.0,
+      "logits_max_abs": 0.0625,
+      "logits_top1_equal": true,
+      "saved_states_max_abs": 0.5,
+      "saved_relative_l2": 0.010147417895495892
+    },
+    {
+      "batch": 2,
+      "positions": 96,
+      "layer": 9,
+      "identity_patch_logits_max_abs": 0.0,
+      "split_vs_full_logits_max_abs": 0.0,
+      "prefix_max_abs": 0.0,
+      "custom_forward_hidden_max_abs": 0.0,
+      "logits_max_abs": 0.0625,
+      "logits_top1_equal": true,
+      "saved_states_max_abs": 0.1875,
+      "saved_relative_l2": 0.010416862554848194
+    },
+    {
+      "batch": 16,
+      "positions": 768,
+      "layer": 9,
+      "identity_patch_logits_max_abs": 0.0,
+      "split_vs_full_logits_max_abs": 0.0,
+      "prefix_max_abs": 0.0,
+      "custom_forward_hidden_max_abs": 0.0,
+      "logits_max_abs": 0.0,
+      "logits_top1_equal": true,
+      "saved_states_max_abs": 0.0,
+      "saved_relative_l2": 0.0
+    }
+  ],
+  "subject_positions_checked": 1024,
+  "start_token": 151645,
+  "excluded_start_position": true,
+  "scope": "same-checkpoint normal MLX forward; not PyTorch numerical parity"
+}

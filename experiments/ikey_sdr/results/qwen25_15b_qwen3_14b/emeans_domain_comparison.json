@@ -1,0 +1,26 @@
+{
+  "emeans": {
+    "native_b": {
+      "n": 2048,
+      "mean_squared_distance": 4369.2216796875,
+      "used_centroids": 691
+    },
+    "mapped_a": {
+      "n": 2048,
+      "mean_squared_distance": 4462.044921875,
+      "used_centroids": 637
+    }
+  },
+  "emeans_joint": {
+    "native_b": {
+      "n": 2048,
+      "mean_squared_distance": 4455.5625,
+      "used_centroids": 578
+    },
+    "mapped_a": {
+      "n": 2048,
+      "mean_squared_distance": 3830.63818359375,
+      "used_centroids": 668
+    }
+  }
+}

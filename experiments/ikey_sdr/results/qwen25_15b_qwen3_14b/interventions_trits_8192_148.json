@@ -1,0 +1,1012 @@
+{
+  "model": "b",
+  "bits": 8192,
+  "active": 148,
+  "signed_trits": true,
+  "packed_bytes_per_code": 259,
+  "cleared_bits": 29,
+  "packed_indices": true,
+  "layer": 13,
+  "query_noise_std": 0.25,
+  "candidate_facts": 1024,
+  "known_in_b": 132,
+  "jointly_known_facts": 84,
+  "swaps": 191,
+  "continuous_retrieval_accuracy": 0.8984375,
+  "sdr_retrieval_accuracy": 0.8310546875,
+  "code_kind": "trits",
+  "retrieval_tie_fraction": 0.0341796875,
+  "bit_edit_effective_ica_coordinates": 44.72572238919559,
+  "methods": {
+    "no_patch": {
+      "uniform": {
+        "n": 128,
+        "donor_first_token_top1": 0.0,
+        "recipient_first_token_top1": 0.15625,
+        "donor_log_probability": -11.252243990078568,
+        "mean_kl_from_original": 0.0
+      },
+      "jointly_known": {
+        "n": 65,
+        "donor_first_token_top1": 0.0,
+        "recipient_first_token_top1": 1.0,
+        "donor_log_probability": -9.803705644607543,
+        "mean_kl_from_original": 0.0
+      }
+    },
+    "identity_patch": {
+      "uniform": {
+        "n": 128,
+        "donor_first_token_top1": 0.0,
+        "recipient_first_token_top1": 0.15625,
+        "donor_log_probability": -11.252243990078568,
+        "mean_kl_from_original": 0.0
+      },
+      "jointly_known": {
+        "n": 65,
+        "donor_first_token_top1": 0.0,
+        "recipient_first_token_top1": 1.0,
+        "donor_log_probability": -9.803705644607543,
+        "mean_kl_from_original": 0.0
+      }
+    },
+    "oracle_within_b": {
+      "uniform": {
+        "n": 128,
+        "donor_first_token_top1": 0.078125,
+        "recipient_first_token_top1": 0.046875,
+        "donor_log_probability": -7.482250836677849,
+        "mean_kl_from_original": 0.734998984336471
+      },
+      "jointly_known": {
+        "n": 65,
+        "donor_first_token_top1": 0.49230769230769234,
+        "recipient_first_token_top1": 0.35384615384615387,
+        "donor_log_probability": -2.8605214130563232,
+        "mean_kl_from_original": 2.1106357183808893
+      }
+    },
+    "oracle_mapped_a": {
+      "uniform": {
+        "n": 128,
+        "donor_first_token_top1": 0.0703125,
+        "recipient_first_token_top1": 0.0546875,
+        "donor_log_probability": -8.493013201863505,
+        "mean_kl_from_original": 0.6257429011805016
+      },
+      "jointly_known": {
+        "n": 65,
+        "donor_first_token_top1": 0.35384615384615387,
+        "recipient_first_token_top1": 0.4307692307692308,
+        "donor_log_probability": -4.327467944644964,
+        "mean_kl_from_original": 1.3825530408057742
+      }
+    },
+    "continuous_retrieved_a": {
+      "uniform": {
+        "n": 128,
+        "donor_first_token_top1": 0.0703125,
+        "recipient_first_token_top1": 0.046875,
+        "donor_log_probability": -8.516771691502072,
+        "mean_kl_from_original": 0.6345868952187175
+      },
+      "jointly_known": {
+        "n": 65,
+        "donor_first_token_top1": 0.35384615384615387,
+        "recipient_first_token_top1": 0.4153846153846154,
+        "donor_log_probability": -4.326458612428262,
+        "mean_kl_from_original": 1.4234975253697484
+      }
+    },
+    "trit_retrieved_a": {
+      "uniform": {
+        "n": 128,
+        "donor_first_token_top1": 0.0703125,
+        "recipient_first_token_top1": 0.046875,
+        "donor_log_probability": -8.547908766078763,
+        "mean_kl_from_original": 0.6705934651320149
+      },
+      "jointly_known": {
+        "n": 65,
+        "donor_first_token_top1": 0.3230769230769231,
+        "recipient_first_token_top1": 0.4153846153846154,
+        "donor_log_probability": -4.503113126525512,
+        "mean_kl_from_original": 1.3565966116085362
+      }
+    },
+    "random_a_control": {
+      "uniform": {
+        "n": 128,
+        "donor_first_token_top1": 0.015625,
+        "recipient_first_token_top1": 0.0546875,
+        "donor_log_probability": -10.008019437489565,
+        "mean_kl_from_original": 0.6431604218150824
+      },
+      "jointly_known": {
+        "n": 65,
+        "donor_first_token_top1": 0.0,
+        "recipient_first_token_top1": 0.47692307692307695,
+        "donor_log_probability": -7.624440358235286,
+        "mean_kl_from_original": 1.1744516164637528
+      }
+    },
+    "ica_128_donor_delta": {
+      "uniform": {
+        "n": 128,
+        "donor_first_token_top1": 0.0234375,
+        "recipient_first_token_top1": 0.140625,
+        "donor_log_probability": -10.381659604609013,
+        "mean_kl_from_original": 0.12723995947197864
+      },
+      "jointly_known": {
+        "n": 65,
+        "donor_first_token_top1": 0.046153846153846156,
+        "recipient_first_token_top1": 0.8615384615384616,
+        "donor_log_probability": -8.389922671134656,
+        "mean_kl_from_original": 0.1368412044347049
+      }
+    },
+    "trit_backproject_donor_delta": {
+      "uniform": {
+        "n": 128,
+        "donor_first_token_top1": 0.015625,
+        "recipient_first_token_top1": 0.1484375,
+        "donor_log_probability": -10.524481038562953,
+        "mean_kl_from_original": 0.09890529356661659
+      },
+      "jointly_known": {
+        "n": 65,
+        "donor_first_token_top1": 0.03076923076923077,
+        "recipient_first_token_top1": 0.8923076923076924,
+        "donor_log_probability": -8.648450393860157,
+        "mean_kl_from_original": 0.13324845993371967
+      }
+    },
+    "random_equal_norm_delta": {
+      "uniform": {
+        "n": 128,
+        "donor_first_token_top1": 0.0,
+        "recipient_first_token_top1": 0.15625,
+        "donor_log_probability": -11.24946436099708,
+        "mean_kl_from_original": 0.0015101034354358944
+      },
+      "jointly_known": {
+        "n": 65,
+        "donor_first_token_top1": 0.0,
+        "recipient_first_token_top1": 1.0,
+        "donor_log_probability": -9.792694214674142,
+        "mean_kl_from_original": 0.0013029358157767162
+      }
+    },
+    "ica_coordinate_ablation": {
+      "uniform": {
+        "n": 128,
+        "donor_first_token_top1": 0.0,
+        "recipient_first_token_top1": 0.1484375,
+        "donor_log_probability": -11.189878335222602,
+        "mean_kl_from_original": 0.013870316741844135
+      },
+      "jointly_known": {
+        "n": 65,
+        "donor_first_token_top1": 0.0,
+        "recipient_first_token_top1": 1.0,
+        "donor_log_probability": -9.814884647956262,
+        "mean_kl_from_original": 0.009801326956949196
+      }
+    },
+    "ica_coordinate_rescue": {
+      "uniform": {
+        "n": 128,
+        "donor_first_token_top1": 0.0,
+        "recipient_first_token_top1": 0.15625,
+        "donor_log_probability": -11.252243990078568,
+        "mean_kl_from_original": 0.0
+      },
+      "jointly_known": {
+        "n": 65,
+        "donor_first_token_top1": 0.0,
+        "recipient_first_token_top1": 1.0,
+        "donor_log_probability": -9.803705644607543,
+        "mean_kl_from_original": 0.0
+      }
+    },
+    "clear_29_trits": {
+      "uniform": {
+        "n": 128,
+        "donor_first_token_top1": 0.0,
+        "recipient_first_token_top1": 0.15625,
+        "donor_log_probability": -11.25508396141231,
+        "mean_kl_from_original": 0.0016508138537076888
+      },
+      "jointly_known": {
+        "n": 65,
+        "donor_first_token_top1": 0.0,
+        "recipient_first_token_top1": 1.0,
+        "donor_log_probability": -9.833409733038682,
+        "mean_kl_from_original": 0.001156125705613074
+      }
+    },
+    "clear_29_rescue": {
+      "uniform": {
+        "n": 128,
+        "donor_first_token_top1": 0.0,
+        "recipient_first_token_top1": 0.15625,
+        "donor_log_probability": -11.252243990078568,
+        "mean_kl_from_original": 0.0
+      },
+      "jointly_known": {
+        "n": 65,
+        "donor_first_token_top1": 0.0,
+        "recipient_first_token_top1": 1.0,
+        "donor_log_probability": -9.803705644607543,
+        "mean_kl_from_original": 0.0
+      }
+    }
+  },
+  "swap_ids": [
+    [
+      668,
+      12120
+    ],
+    [
+      7106,
+      5285
+    ],
+    [
+      14946,
+      5703
+    ],
+    [
+      13058,
+      14283
+    ],
+    [
+      17685,
+      20189
+    ],
+    [
+      17020,
+      4401
+    ],
+    [
+      925,
+      3469
+    ],
+    [
+      16200,
+      20763
+    ],
+    [
+      2899,
+      1792
+    ],
+    [
+      4401,
+      2653
+    ],
+    [
+      2810,
+      19456
+    ],
+    [
+      3161,
+      9467
+    ],
+    [
+      12619,
+      14387
+    ],
+    [
+      1726,
+      7259
+    ],
+    [
+      16717,
+      14320
+    ],
+    [
+      14790,
+      13432
+    ],
+    [
+      16653,
+      16419
+    ],
+    [
+      16680,
+      11512
+    ],
+    [
+      19918,
+      8703
+    ],
+    [
+      16373,
+      244
+    ],
+    [
+      20397,
+      11480
+    ],
+    [
+      1300,
+      9828
+    ],
+    [
+      10854,
+      4046
+    ],
+    [
+      17020,
+      3078
+    ],
+    [
+      20062,
+      20808
+    ],
+    [
+      4312,
+      11643
+    ],
+    [
+      19641,
+      925
+    ],
+    [
+      6970,
+      17688
+    ],
+    [
+      16717,
+      1759
+    ],
+    [
+      4710,
+      20612
+    ],
+    [
+      19042,
+      20878
+    ],
+    [
+      12676,
+      19697
+    ],
+    [
+      9107,
+      4965
+    ],
+    [
+      10082,
+      19409
+    ],
+    [
+      6103,
+      15234
+    ],
+    [
+      10386,
+      7484
+    ],
+    [
+      3469,
+      13955
+    ],
+    [
+      19681,
+      10604
+    ],
+    [
+      244,
+      5793
+    ],
+    [
+      9804,
+      13866
+    ],
+    [
+      16505,
+      6992
+    ],
+    [
+      12470,
+      6797
+    ],
+    [
+      11787,
+      9998
+    ],
+    [
+      17600,
+      6361
+    ],
+    [
+      21258,
+      21041
+    ],
+    [
+      15166,
+      15202
+    ],
+    [
+      3694,
+      15115
+    ],
+    [
+      7386,
+      4085
+    ],
+    [
+      3167,
+      2620
+    ],
+    [
+      3753,
+      4942
+    ],
+    [
+      13354,
+      3960
+    ],
+    [
+      9312,
+      15834
+    ],
+    [
+      3852,
+      18255
+    ],
+    [
+      20808,
+      3508
+    ],
+    [
+      19277,
+      14317
+    ],
+    [
+      21017,
+      12329
+    ],
+    [
+      10726,
+      10663
+    ],
+    [
+      18590,
+      19429
+    ],
+    [
+      11298,
+      19154
+    ],
+    [
+      16393,
+      13340
+    ],
+    [
+      256,
+      6253
+    ],
+    [
+      12143,
+      13475
+    ],
+    [
+      4019,
+      5061
+    ],
+    [
+      17169,
+      17023
+    ],
+    [
+      6467,
+      14705
+    ],
+    [
+      15612,
+      11450
+    ],
+    [
+      4966,
+      6548
+    ],
+    [
+      12593,
+      3211
+    ],
+    [
+      10917,
+      4844
+    ],
+    [
+      9804,
+      633
+    ],
+    [
+      13374,
+      15598
+    ],
+    [
+      7977,
+      4346
+    ],
+    [
+      11002,
+      20936
+    ],
+    [
+      9998,
+      11787
+    ],
+    [
+      16428,
+      6000
+    ],
+    [
+      20702,
+      2900
+    ],
+    [
+      21128,
+      16505
+    ],
+    [
+      13915,
+      21593
+    ],
+    [
+      840,
+      2870
+    ],
+    [
+      8203,
+      10623
+    ],
+    [
+      13814,
+      3217
+    ],
+    [
+      6971,
+      16988
+    ],
+    [
+      20936,
+      5536
+    ],
+    [
+      15035,
+      19828
+    ],
+    [
+      20470,
+      9949
+    ],
+    [
+      19043,
+      1755
+    ],
+    [
+      4988,
+      8607
+    ],
+    [
+      20004,
+      10894
+    ],
+    [
+      6985,
+      21322
+    ],
+    [
+      16901,
+      15166
+    ],
+    [
+      20270,
+      10510
+    ],
+    [
+      14783,
+      8813
+    ],
+    [
+      10964,
+      6498
+    ],
+    [
+      7787,
+      12783
+    ],
+    [
+      4844,
+      12666
+    ],
+    [
+      9708,
+      18864
+    ],
+    [
+      18991,
+      8604
+    ],
+    [
+      10967,
+      20062
+    ],
+    [
+      483,
+      16635
+    ],
+    [
+      21322,
+      898
+    ],
+    [
+      11587,
+      17908
+    ],
+    [
+      15024,
+      8776
+    ],
+    [
+      8929,
+      14029
+    ],
+    [
+      12530,
+      12946
+    ],
+    [
+      18525,
+      4050
+    ],
+    [
+      15937,
+      1338
+    ],
+    [
+      5825,
+      17311
+    ],
+    [
+      8089,
+      17654
+    ],
+    [
+      13975,
+      13120
+    ],
+    [
+      19588,
+      19863
+    ],
+    [
+      13869,
+      14028
+    ],
+    [
+      15087,
+      12263
+    ],
+    [
+      5203,
+      19069
+    ],
+    [
+      19043,
+      17135
+    ],
+    [
+      16625,
+      369
+    ],
+    [
+      15277,
+      4603
+    ],
+    [
+      436,
+      18611
+    ],
+    [
+      6833,
+      5020
+    ],
+    [
+      14875,
+      15209
+    ],
+    [
+      8885,
+      11930
+    ],
+    [
+      16555,
+      13049
+    ],
+    [
+      15087,
+      13768
+    ],
+    [
+      20676,
+      3592
+    ],
+    [
+      3307,
+      9885
+    ],
+    [
+      19189,
+      3848
+    ],
+    [
+      19232,
+      15417
+    ],
+    [
+      6143,
+      20021
+    ],
+    [
+      16505,
+      21128
+    ],
+    [
+      19042,
+      7627
+    ],
+    [
+      8024,
+      1756
+    ],
+    [
+      21063,
+      9701
+    ],
+    [
+      11330,
+      494
+    ],
+    [
+      5514,
+      11630
+    ],
+    [
+      9599,
+      13814
+    ],
+    [
+      8097,
+      937
+    ],
+    [
+      7953,
+      17562
+    ],
+    [
+      494,
+      14131
+    ],
+    [
+      19356,
+      6364
+    ],
+    [
+      10078,
+      5917
+    ],
+    [
+      7930,
+      6076
+    ],
+    [
+      14330,
+      15960
+    ],
+    [
+      6076,
+      10618
+    ],
+    [
+      5188,
+      8796
+    ],
+    [
+      3753,
+      8007
+    ],
+    [
+      5514,
+      21128
+    ],
+    [
+      9599,
+      14790
+    ],
+    [
+      8097,
+      19042
+    ],
+    [
+      17390,
+      12470
+    ],
+    [
+      7515,
+      8024
+    ],
+    [
+      801,
+      15303
+    ],
+    [
+      12120,
+      6226
+    ],
+    [
+      11341,
+      182
+    ],
+    [
+      9107,
+      16345
+    ],
+    [
+      12424,
+      2013
+    ],
+    [
+      7953,
+      5825
+    ],
+    [
+      9107,
+      21592
+    ],
+    [
+      6226,
+      21412
+    ],
+    [
+      17344,
+      8097
+    ],
+    [
+      5536,
+      21457
+    ],
+    [
+      16345,
+      12424
+    ],
+    [
+      17562,
+      12946
+    ],
+    [
+      9107,
+      9148
+    ],
+    [
+      9701,
+      20878
+    ],
+    [
+      9599,
+      14330
+    ],
+    [
+      19918,
+      19456
+    ],
+    [
+      5188,
+      7953
+    ],
+    [
+      21041,
+      1278
+    ],
+    [
+      13814,
+      19918
+    ],
+    [
+      7515,
+      17344
+    ],
+    [
+      1278,
+      10078
+    ],
+    [
+      21128,
+      5514
+    ],
+    [
+      15303,
+      801
+    ],
+    [
+      20878,
+      6467
+    ],
+    [
+      5917,
+      11341
+    ],
+    [
+      8285,
+      13935
+    ],
+    [
+      3848,
+      8285
+    ],
+    [
+      6226,
+      12120
+    ],
+    [
+      182,
+      21041
+    ],
+    [
+      12470,
+      11330
+    ],
+    [
+      9599,
+      11016
+    ],
+    [
+      10609,
+      3248
+    ],
+    [
+      8024,
+      19178
+    ],
+    [
+      11016,
+      3848
+    ],
+    [
+      21041,
+      17790
+    ],
+    [
+      7106,
+      8607
+    ],
+    [
+      21457,
+      3753
+    ],
+    [
+      12946,
+      5188
+    ],
+    [
+      3248,
+      13643
+    ],
+    [
+      13814,
+      10609
+    ],
+    [
+      3848,
+      17390
+    ],
+    [
+      17344,
+      7515
+    ]
+  ]
+}

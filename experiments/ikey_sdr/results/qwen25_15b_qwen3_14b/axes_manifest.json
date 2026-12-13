@@ -1,0 +1,14 @@
+{
+  "seed": 20,
+  "n_fit": 100000,
+  "dimensions": 128,
+  "ica_seeds": [
+    20
+  ],
+  "covariance": "chunked float64, same formula",
+  "cloud_storage": "float16 (same as source arrays)",
+  "comparison_tile": 512,
+  "state_chunk": 4096,
+  "seconds": 40.72320890426636,
+  "upstream_commit": "65dc73683fa1624896ae1c03b03cb54b71b6598c"
+}

@@ -1,0 +1,38 @@
+{
+  "bits": 8192,
+  "active": 160,
+  "index_bits": 13,
+  "index_payload_bytes_per_code": 260,
+  "uint16_indices_bytes_per_code": 320,
+  "dense_bitset_bytes_per_code": 1024,
+  "continuous_float32_bytes_per_code": 512,
+  "continuous_float16_bytes_per_code": 256,
+  "payload_fraction_of_float32": 0.5078125,
+  "serialized_gallery_bytes": 532480,
+  "shared_metadata_bytes": 116,
+  "rows": 2048,
+  "projection_dtype": "float64",
+  "projection_working_bytes": 8388608,
+  "overlap_counts_exact": true,
+  "comparisons": 4194304,
+  "retrieval": {
+    "top1": 0.9398600260416666,
+    "strict_top1": 0.93310546875,
+    "tied_queries": 0.02392578125,
+    "n": 2048,
+    "candidates": 2048
+  },
+  "float16_continuous_retrieval": {
+    "top1": 0.947265625,
+    "strict_top1": 0.943359375,
+    "tied_queries": 0.01611328125,
+    "n": 2048,
+    "candidates": 2048
+  },
+  "timing": {
+    "packing_both_tables_seconds": 0.10876195799937705,
+    "dense_overlap_seconds": 5.572122000005038,
+    "packed_index_overlap_seconds": 2.140046708002046,
+    "note": "one CPU run, NumPy reference implementations; includes score matrices, not an optimized serving benchmark"
+  }
+}
