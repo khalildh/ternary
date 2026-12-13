@@ -19,6 +19,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 
 import mlx.core as mx
@@ -399,6 +400,86 @@ def compiled_batch(cfg, par, rows, greedy, opts=(), cmd=None):
                         break
                 out_g.append(c)
     return out_r, out_g
+
+
+class IntServer:
+    """The compiled model kept loaded (examples/edit_eval_hybrid.tern serve) for many small queries: the checkpoint is
+    written and loaded once, then each query sends only the matrices of its par that differ from the ones the server
+    holds (edited cubes, or the originals back to undo them; compared by identity, as apply_delta leaves unedited
+    arrays as they were). The same integers as int_batch's score jobs; loss: the training forward's per-token losses.
+    Matrices only: par's gains must be the ones it started with. One query at a time (a lock); close() ends it.
+    opts, cmd: as compiled_batch's."""
+
+    def __init__(self, cfg, par, opts=(), cmd=None):
+        self.cfg = cfg
+        self.mats = [n for n, _, _ in H.mat_names(cfg)]
+        self.held = {n: par[n] for n in self.mats}
+        tmp_root = ROOT / "build" / "edit-eval"
+        tmp_root.mkdir(parents=True, exist_ok=True)
+        self.dir = Path(tempfile.mkdtemp(dir=tmp_root))
+        ck = write_params(cfg, par, self.dir / "run")
+        env = dict(os.environ)
+        from tern import target
+        env.setdefault("TERN_DEVICE", "auto" if target.METAL else "cpu")
+        opts = tuple(os.environ.get("EDIT_EVAL_OPTS", "").split()) + tuple(opts)
+        binary = cmd or [str(eval_binary())]
+        self.proc = subprocess.Popen([*binary, str(ck), "serve", *opts], cwd=ROOT, env=env, text=True,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.lock = threading.Lock()
+        self.n = 0
+        self.ready = self._line()
+        self.last_log = self.ready
+
+    def _line(self):
+        ln = self.proc.stdout.readline()
+        if not ln:
+            raise RuntimeError(f"edit_eval_hybrid serve ended (exit {self.proc.wait()})")
+        return ln.strip()
+
+    def query(self, par, rows=(), loss=None):
+        """rows: (seq, lo, hi) as int_batch's; loss: (tok, tgt) (R, T) int64, T a power of two from 32 to the window.
+        Returns (list of logit rows (Q16 int64), per-token losses (R, T) Q16 int64, or None)."""
+        rows = list(rows)
+        with self.lock:
+            self.n += 1
+            req = self.dir / f"req{self.n}"
+            req.mkdir()
+            send = [n for n in self.mats if par[n] is not self.held[n]]
+            if send:
+                (req / "params").mkdir()
+                for n in send:
+                    np.save(req / "params" / f"{n}.npy", np.ascontiguousarray(par[n], dtype=np.int16))
+                    np.save(req / "params" / f"{n}.e.npy", np.ascontiguousarray(par[n + ".e"], dtype=I64))
+            if rows:
+                seqs = [np.asarray(s, I64) for s, _, _ in rows]
+                offs = np.cumsum([0] + [len(s) for s in seqs])[:-1]
+                np.save(req / "score_tok.npy", np.concatenate(seqs))
+                np.save(req / "score_meta.npy", np.array([(o, len(s), lo, hi) for o, s, (_, lo, hi) in
+                                                          zip(offs, seqs, rows)], I64).reshape(-1, 4))
+            if loss is not None:
+                np.save(req / "loss_tok.npy", np.ascontiguousarray(loss[0], dtype=I64))
+                np.save(req / "loss_tgt.npy", np.ascontiguousarray(loss[1], dtype=I64))
+            self.proc.stdin.write(f"{req}\n")
+            self.proc.stdin.flush()
+            self.last_log = self._line()
+            for n in send:
+                self.held[n] = par[n]
+            out_r = []
+            if rows:
+                lg = np.load(req / "score_out.npy").astype(I64)
+                k = 0
+                for _, lo, hi in rows:
+                    out_r.append(lg[k:k + hi - lo])
+                    k += hi - lo
+            out_l = np.load(req / "loss_out.npy") if loss is not None else None
+            shutil.rmtree(req)
+            return out_r, out_l
+
+    def close(self):
+        if self.proc.poll() is None:
+            self.proc.stdin.close()
+            self.proc.wait()
+        shutil.rmtree(self.dir, ignore_errors=True)
 
 
 def tokenizer_path(ckpt):
