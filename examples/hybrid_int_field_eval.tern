@@ -1,0 +1,66 @@
+# CKPT frame anchor wells ids.npy output_prefix [dump | recall save_end span_length read_start read_end]
+import hybrid_int_decode as Dec
+import hybrid_int_field as Field
+import hybrid_int_model as HM
+
+let argv = args()
+assert(len(argv) >= 6, "CKPT frame anchor wells ids.npy output_prefix [dump | recall save_end span_length read_start read_end]")
+let dir = argv[0]
+let c = Dec.load_cfg(dir)
+let par = Dec.load_params_inference(c, dir)
+let ql = [0]
+let rope = [0, 0]
+for base in [dir + "/..", dir] {
+    if file_exists(base + "/rope.npy") {
+        let t = load_tensor(base + "/rope.npy", "int64", 1)
+        rope[0] = t[0]
+        rope[1] = t[1]
+    }
+    if file_exists(base + "/window.npy") { Dec.set_window(c, load_tensor(base + "/window.npy", "int64", 1)) }
+    if file_exists(base + "/qlevels.npy") { ql[0] = load_tensor(base + "/qlevels.npy", "int64", 1)[0] }
+    if file_exists(base + "/codegate.npy") { HM.set_codegate_rec(load_tensor(base + "/codegate.npy", "int64", 1)) }
+}
+let rg = Dec.load_rope_glob(dir)
+HM.set_rope_glob(rg[0], rg[1])
+let cfg = c
+if rope[0] > 0 { cfg = Dec.with_bt(c, 1, rope[0]) }
+let d = Dec.new_opts(cfg, par, 1, parse_int(argv[1]), false, [rope[1], ql[0], 1])
+let f = Field.new(d, parse_int(argv[2]), parse_int(argv[3]))
+let ids = load_tensor(argv[4], "int64", 1)
+let out = argv[5]
+let loss = zeros("float64", [len(ids)])
+let pred = zeros("int64", [len(ids)])
+let records: list[tensor[int32, 3]] = []
+let schedule = [-1, -1, -1, -1]
+let dump = false
+if len(argv) > 6 {
+    dump = argv[6] == "dump"
+    if -dump {
+        assert(len(argv) == 11 & argv[6] == "recall", "invalid field evaluation mode")
+        for j in 0..4 { schedule[j] = parse_int(argv[7 + j]) }
+        assert(schedule[0] > 0 & schedule[0] <= schedule[2] & schedule[2] >= d.Tmax &
+               schedule[2] < schedule[3] & schedule[3] <= len(ids), "invalid recall schedule")
+    }
+}
+for i in 0..len(ids) {
+    assert(ids[i] >= 0 & ids[i] < c.V, "invalid token id")
+    if i == schedule[2] { push(records, load_tensor(out + "_record.npy", "int32", 3)) }
+    if i == schedule[3] { records = [] }
+    let lg = Field.read_step(f, ids[i], records)
+    if i + 1 == schedule[0] { Field.save_recent(f, schedule[1], out + "_record.npy") }
+    if dump { save_tensor(format("{}_{}.npy", out, i), lg) }
+    let y = ids[min(i + 1, len(ids) - 1)]
+    if c.NG > 0 {
+        let (best, _, _) = Dec.greedy2(lg[0], d.X.GL[0])
+        pred[i] = best
+        let (lp, _, _) = Dec.logprob2(lg[0], d.X.GL[0], y)
+        loss[i] = -lp
+    } else {
+        pred[i] = targmax(lg[0])
+        let (lp, _, _) = Dec.logprob(lg[0], y)
+        loss[i] = -lp
+    }
+}
+if len(ids) > 0 { loss[len(ids) - 1] = 0.0 }
+save_tensor(out + "_pred.npy", pred)
+save_tensor(out + "_loss.npy", loss)

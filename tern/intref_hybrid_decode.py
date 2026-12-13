@@ -225,6 +225,7 @@ class Decoder:
         # visibility matrix over the flat cache. No actor policy lives here.
         self.attention_view = None
         self.attention_observer = None
+        self.cache_adapter = None  # optional CPU experiment, see intref_field
         # Optional experiment boundary after each complete transformer block.
         # The callback runs inside forward_rows, before the next block's norm,
         # QKV projection and attention. Ordinary decoding has no callback.
@@ -279,6 +280,8 @@ class Decoder:
         for l in range(cfg.NL):
             hq, ha, _ = RT.inorm(x, self.g[f"{l}.ga"], cfg.D0)
             qkv = H.lin(hq, ha, self.W8[f"{l}.qkv"], self.e[f"{l}.qkv"], 20, H.QKV_MAX)
+            if self.cache_adapter is not None:
+                self.cache_adapter.capture(l, p0, qkv[:, D:])
             q = self.rope_rows(qkv[:, :D], posn, True, l)
             k = H.kv_quant(self.rope_rows(qkv[:, D:2 * D], posn, False, l), self.c)
             v = H.kv_quant(qkv[:, 2 * D:], self.c)
@@ -314,6 +317,8 @@ class Decoder:
                 glob = np.ones(Hh, bool) if self.win is None else self.win[0][l] == 0
                 mask = mask & SP.keep(qe, kt * ks[..., None], p0, C, self.sparse[0], self.sparse[1], glob)
             S = np.where(mask, H.rshr(d * H.isq(DH), 23), np.iinfo(I64).min // 4)
+            if self.cache_adapter is not None:
+                S += self.cache_adapter.bias[l, :L]
             mx = S.max(axis=-1, keepdims=True)
             e = np.where(mask, R.iexp(np.where(mask, S - mx, 0)), 0)
             Ss = e.sum(axis=-1, keepdims=True)

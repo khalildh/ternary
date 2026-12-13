@@ -1,0 +1,31 @@
+# Exercise the same integer merge as Field.step without running a transformer.
+# Eight seeded clusters, noisy bounded keys, exact constant values per cluster.
+import hybrid_int_field as Field
+import hybrid_int_model as HM
+
+let count = parse_int(args()[0])
+let w = 8
+let D = 8
+let x = zeros("int32", [w + 1, D * 2])
+let sums = zeros("int64", [w, D * 2])
+let mass = zeros("int64", [w]) + 1
+let bias = zeros("int64", [w + 1])
+assert(count >= w, "need at least eight rows")
+for i in 0..w {
+    x[i][i] = 4096
+    x[i][D + i] = -1048575
+}
+for i in w..count {
+    let topic = i - HM.fdiv(i, w) * w
+    assign(x[w], cast(floordiv(rand32([D * 2], 17, i), 8388608) - 256, "int32"))
+    x[w][topic] = x[w][topic] + 4096
+    for j in 0..D { x[w][D + j] = 0 }
+    x[w][D + topic] = -1048575
+    Field.merge(x, sums, mass, bias, 0, w, D)
+}
+assert(tsum(mass) == count, "mass conservation")
+for j in 0..w {
+    assert(mass[j] == HM.fdiv(count + w - 1 - j, w), "incorrect assignment")
+    assert(x[j][D + j] == -1048575, "centroid drift")
+}
+print(format("{} rows, {} wells, {} total mass", count, w, tsum(mass)))

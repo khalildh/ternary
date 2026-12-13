@@ -1,0 +1,65 @@
+# One checkpoint, multiple independent tokenized queries. No answer tokens
+# or source positions cross this interface. Only the archive scan selects spans.
+extern "ternfield" {
+    fn field_open(path: str) -> int32
+    fn field_restore(path: str) -> int
+    fn field_append(path: str, count: int32) -> int32
+    fn field_save(path: str) -> int32
+    fn field_reset_query()
+    fn field_add(tok: int32) -> int32
+    fn field_search(path: str, weighted: int32) -> int
+    fn field_clear_prompt()
+    fn field_begin_answer() -> int32
+    fn field_generate(history: int32) -> int32
+}
+
+fn prompt(ids: str) {
+    for s in split(ids, ",") { assert(field_add(parse_int(s)) == 0, "bad query token or query too long") }
+}
+
+let argv = args()
+assert(len(argv) >= 5, "model.bin checkpoint archive.i32 mode queries.txt/count [generation length]")
+assert(field_open(argv[0]) == 0, "model load failed")
+let mode = argv[3]
+if mode == "ingest" {
+    assert(field_append(argv[2], parse_int(argv[4])) == 0, "stream ingest failed")
+    assert(field_save(argv[1]) == 0, "checkpoint write failed")
+} else {
+    assert(len(argv) == 6 | len(argv) == 7, "generation length required")
+    let weighted = 0
+    if len(argv) == 7 {
+        assert(argv[6] == "weighted", "unknown retrieval mode")
+        weighted = 1
+    }
+    assert(mode == "auto" | mode == "none" | mode == "wrong" | mode == "archive", "invalid mode")
+    let seen = field_restore(argv[1])
+    assert(seen > 0, "invalid checkpoint")
+    let n = parse_int(argv[5])
+    assert(n > 0 & n <= 16, "generate 1..16 tokens")
+    let history = 1
+    if mode == "archive" { history = 0 }
+    let queries = split(trim(read_file(argv[4])), "\n")
+    let previous = queries[len(queries) - 1]
+    for row in queries {
+        field_reset_query()
+        let pos = -1
+        if mode == "wrong" { prompt(previous) } else { prompt(row) }
+        if mode != "none" {
+            pos = field_search(argv[2], weighted)
+            assert(pos >= -1, "archive read failed")
+        }
+        if mode == "wrong" {
+            field_clear_prompt()
+            prompt(row)
+        }
+        assert(field_begin_answer() == 0, "empty prompt or no generation space")
+        let output = []
+        for j in 0..n {
+            let id = field_generate(history)
+            assert(id >= 0, "generation failed")
+            push(output, str(id))
+        }
+        print(format("{} {} {}", seen, pos, join(output, ",")))
+        previous = row
+    }
+}

@@ -1108,6 +1108,13 @@ fn cpu_step(d: Dec, tok: tensor[int64, 1]) {
 
 # Residual-entry clients share the exact same cached layers without a token head.
 fn cpu_step_mode(d: Dec, tok: tensor[int64, 1], embed: logic, head: logic) {
+    cpu_step_cache(d, tok, embed, head, [], [])
+}
+
+# Optional single-row CPU cache adapter. Capture before rotation and quantization.
+# bias is Q16, applied before masking. The normal decoder passes empty lists.
+fn cpu_step_cache(d: Dec, tok: tensor[int64, 1], embed: logic, head: logic,
+                  raw: list[tensor[int32, 2]], bias: list[tensor[int64, 1]]) {
     let c = d.c
     let X = d.X
     let P = d.P
@@ -1122,6 +1129,7 @@ fn cpu_step_mode(d: Dec, tok: tensor[int64, 1], embed: logic, head: logic) {
     for l in 0..c.NL {
         HM.inorm(X.X[l], P.gains[HM.gi(l, 0)].g[0], X.HQ[l], X.HA[l], c.D0)
         HM.lin(X.HQ[l], X.HA[l], P.mats[HM.mi(l, 0)], X.RAW, 20, HM.QKV_MAX, none, false)
+        if len(raw) > 0 { assign(raw[l][p..p + 1], HM.cols(X.RAW, D, 3 * D)) }
         let q = rope_at(d, contiguous(HM.cols(X.RAW, 0, D)), p, true, l)
         if d.ql > 0 { q = q_quant(q, d.ql, d) }
         let k = reshape(HM.kv_quant(rope_at(d, contiguous(HM.cols(X.RAW, D, 2 * D)), p, false, l), X), [R, H, DH])
@@ -1131,6 +1139,7 @@ fn cpu_step_mode(d: Dec, tok: tensor[int64, 1], embed: logic, head: logic) {
         # scores (R, H, 1, L), the integer softmax, O = rshr(sum_j (p_j s_j) n'_j, 11)
         let kt = cast(reshape(d.KC[l][0..L], [L, R, H, DH]), "int64")
         let s = rshr((reshape(q, [R, H, 1, DH]) @ transpose(kt, [1, 2, 3, 0])) * scales(d.KS[l], L, d) * X.isq, 23)
+        if len(bias) > 0 { s = s + reshape(bias[l][0..L], [1, 1, 1, L]) }
         if HM.win_local(c, l) {                       # local heads: the window and the sinks (HM.set_window)
             s = where(gt(HM.win_keep(c, l, HM.range_t(1) + p, HM.range_t(L)), 0), s, HM.MASKED)
         }
