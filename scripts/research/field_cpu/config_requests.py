@@ -2,6 +2,7 @@
 import json
 import re
 
+from tfs.path_edit import components
 from tfs.config_contract import parse, train
 from tfs.edit_language import ground, interpret, train as language
 from .contract_eval import fixture
@@ -45,6 +46,9 @@ def render(original, edits, section=None):
             raise ValueError("unknown or repeated setting")
         if op == "remove":
             changes[address] = b""
+        elif op == "path":
+            components(args[0])
+            changes[address] = f"\t{key} = {args[0]}\n".encode()
         elif op == "set" and re.fullmatch("[0-9]{1,6}", args[0]):
             changes[address] = f"\t{key} = {args[0]}\n".encode()
         else:

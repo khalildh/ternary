@@ -1214,3 +1214,25 @@ The host dispatches measurements, stores exported predictors, synthesizes
 Git plans on request and checks repository consistency. The numeric search
 and retry decisions now share one graph. Both component DAGs run on every
 tick, so this change does not establish a speedup.
+
+### Learning path transformations from GNU tools
+
+Run `python -m scripts.research.field_cpu.path_requests`. The harness probes
+`basename`, `dirname`, and two `cut` modes on three relative paths per mode.
+The learner receives only paired strings. Python splits components and
+assigns token IDs. The integer graph evaluates 576 possible contiguous spans
+whose inclusive endpoints count from the left or right. A query succeeds
+only when every surviving span yields the same nonempty output. For example,
+two examples with two components cannot distinguish the second component
+from the last one on a longer path. A three-component example can.
+
+Each mode supplied a rule for a three-edit request in a disposable Git
+repository. All 12 proposals matched expected files across three held-out
+paths per mode. The verifier calls the tool again on the actual path before
+creating a review branch. Switching from basename to dirname at verification
+blocked publication in a separate test.
+
+The commands, probe inputs, phrase binding and section scope are supplied.
+This covers simple relative paths with at most 12 components. It does not
+infer arbitrary string rewrites or filesystem semantics. The example uses
+a direct output check and does not automatically retrain after drift.
