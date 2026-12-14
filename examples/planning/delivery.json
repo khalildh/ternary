@@ -1,0 +1,12 @@
+{
+  "initial": ["at depot", "parcel at depot", "battery low"],
+  "require": ["delivered", "at depot"],
+  "exclude": ["carrying"],
+  "actions": {
+    "charge": {"require": ["at depot"], "add": ["charged"], "remove": ["battery low"]},
+    "load": {"require": ["at depot", "parcel at depot"], "add": ["carrying"], "remove": ["parcel at depot"]},
+    "drive out": {"require": ["charged", "at depot"], "add": ["at client"], "remove": ["at depot"]},
+    "unload": {"require": ["at client", "carrying"], "add": ["delivered"], "remove": ["carrying"]},
+    "return": {"require": ["at client"], "add": ["at depot", "battery low"], "remove": ["at client", "charged"]}
+  }
+}

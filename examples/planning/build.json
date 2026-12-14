@@ -1,0 +1,14 @@
+{
+  "initial": ["sources", "offline"],
+  "require": ["published", "offline"],
+  "actions": {
+    "publish": {"require": ["approval", "tests passed", "bundle"], "exclude": ["offline"], "add": ["published"]},
+    "connect": {"require": ["offline"], "remove": ["offline"]},
+    "disconnect": {"exclude": ["offline"], "add": ["offline"]},
+    "test": {"require": ["compiled"], "add": ["tests passed"]},
+    "review": {"require": ["tests passed"], "add": ["approval"]},
+    "compile": {"require": ["sources", "dependencies"], "add": ["compiled"]},
+    "package": {"require": ["compiled"], "add": ["bundle"]},
+    "fetch": {"exclude": ["offline"], "add": ["dependencies"]}
+  }
+}
