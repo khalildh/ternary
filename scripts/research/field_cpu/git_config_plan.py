@@ -57,9 +57,10 @@ def edit(tool, blob):
         return path.read_bytes()
 
 
-def learn(slots):
-    inputs = [fixture(i) for i in (0, 1)]
-    outputs = [fixture(i, True) for i in (0, 1)]
+def learn(slots, examples=None):
+    if examples is None:
+        examples = [(fixture(i), fixture(i, True)) for i in (0, 1)]
+    inputs, outputs = zip(*examples)
     return solve(inputs, outputs, range(len(slots)), lambda slot, x: edit(slots[slot], x),
                  width=512, limit=128)
 
@@ -113,13 +114,13 @@ def verified(original, result):
         result, b"[worker]", rb"\s*retries = 3\n")
 
 
-def propose(root, base, slots, ids):
+def propose(root, base, slots, ids, *, verifier=verified):
     """Only committed inputs are in scope. Compare-and-create never moves main."""
     original = git(root, "show", base+":service.conf").stdout
     result = original
     for i in ids:
         result = edit(slots[i], result)
-    if not verified(original, result):
+    if not verifier(original, result):
         return "rejected"
     with TemporaryDirectory() as temp:
         index = Path(temp) / "index"
@@ -131,7 +132,7 @@ def propose(root, base, slots, ids):
             return "rejected"
         if git(root, "show", tree+":service.conf").stdout != result:
             return "rejected"
-        commit = git(root, "commit-tree", tree, "-p", base, "-m", "Migrate worker configuration")
+        commit = git(root, "commit-tree", tree, "-p", base, "-m", "Migrate service configuration")
         oid = commit.stdout.strip().decode()
         commands = f"verify {BASE} {base}\ncreate {REVIEW} {oid}\n"
         published = git(root, "update-ref", "--stdin", data=commands.encode(), check=False)

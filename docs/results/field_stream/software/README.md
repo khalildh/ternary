@@ -963,3 +963,31 @@ A refused ref update can leave unreachable Git objects.
 This is a trusted fixture with a regular 100644 file, a fixed section
 format and an explicit migration contract. It does not isolate arbitrary
 repository hooks or commands. The CLI takes no external repository path.
+
+### Learning the migration verifier
+
+Run `python -m scripts.research.field_cpu.contract_eval` to reproduce
+contracts.json. Each of three migrations gets two input/output examples
+and a fresh set of five shuffled Git commands. The tensor frontier learns
+a program. A separate graph learns the expected edit for each addressed
+line from those same examples and checks the proposed result before a
+local review branch can be created. The original Git benchmark retains
+its explicit verifier by default.
+
+Host code parses a restricted syntax, aligns headers by section position
+and settings by key within that section, and interns complete lines.
+Tern selects copy, removal or constant replacement. Copy takes priority
+when a constant was unchanged in every example. The host emits the
+selected lines and compares exact bytes. Extra input keys, comments and
+blank lines must survive unchanged. Missing demonstrated keys, duplicate
+keys and changed input section sequences are rejected.
+
+Across worker, storage and service migrations, all 12 held-out proposals
+matched the independent fixture outputs. The learned checks rejected
+60/60 corruptions affecting extra keys, comments, paths, unrelated values
+or requested constants. All trials used disposable local repositories.
+
+The experiment supplies task-specific command options. The verifier
+shares the examples with the planner, so an incorrect demonstration can
+mislead both. This rule family cannot infer conditional replacements,
+arbitrary insertions, reordering or general Git configuration syntax.
