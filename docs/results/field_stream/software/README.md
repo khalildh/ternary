@@ -1524,3 +1524,35 @@ The host supplies approved command arguments, goal examples and the retry
 loop. The decoder supports signed permutations of at most 128 calibration
 bytes. Two probes cannot exclude every nonlinear or size-dependent tool.
 The hidden change is scripted and the tools stay stable after that change.
+
+### One byte model for ImageMagick, tr and dd
+
+Run `python -m scripts.research.field_cpu.byte_programs` to reproduce
+[the shared inventory run](byte_programs.json) with ImageMagick 7 and GNU
+coreutils. Seed 567 shuffles seven approved commands. Each gets the same
+264 probes on 48-byte inputs. The tensor decoder uses 256 uniform rows
+to learn each output position's byte function, six binary tags to locate
+its source, and two mixed rows to check predictions. It rejects the
+threshold operation. Neither task labels nor command names enter search.
+
+A host loop starts with a demonstration containing bytes 0 through 47.
+It executes each candidate against up to four demonstrations and adds
+the first counterexample to the next tensor search. The initial 128-state
+budget ran out during development. The recorded run uses 512 slots.
+
+| Goal | Initial calls | Final calls | Held-out exact matches |
+| --- | ---: | ---: | ---: |
+| Uppercase, shift letters and replace underscores | 0 | 3 | 6/6 |
+| Swap byte pairs, uppercase and shift letters | 1 | 3 | 4/4 |
+| Half turn and invert red | 3 | 3 | 4/4 |
+| Uppercase, shift letters, quarter turn and invert red | 2 | 4 | 4/4 |
+
+Each goal used four new random buffers of 48, 507, 12288 and 48387 bytes.
+The text goal also used two ASCII samples. Only the command sequence
+transfers to new lengths. The learned tables describe 48-byte buffers.
+This costs 1,848 calibration subprocesses for the inventory. The model
+assumes one distinct source per output, distinguishable responses to
+0 and 255, and stable behavior. Mixed probes can miss dependencies.
+The host supplies the commands and reference outputs and handles
+counterexamples. These four constructed goals test composition from
+examples with one shuffle and do not establish open-ended tool use.
