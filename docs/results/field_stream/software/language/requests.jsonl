@@ -1,0 +1,140 @@
+{"split": "train", "text": "median cost", "expected": 0, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "train", "text": "plot the prices", "expected": 0, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "train", "text": "how many entries", "expected": 0, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "train", "text": "ignore shipping", "expected": 0, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "train", "text": "show every weight", "expected": 0, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "train", "text": "sort by distance", "expected": 0, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "train", "text": "where is my package", "expected": 0, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "train", "text": "delete the first order", "expected": 0, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "train", "text": "lowest cost", "expected": 1, "lexical": 1, "next6": 1, "agreement": 1}
+{"split": "train", "text": "what is the minimum price", "expected": 1, "lexical": 1, "next6": 1, "agreement": 1}
+{"split": "train", "text": "smallest weight", "expected": 1, "lexical": 1, "next6": 1, "agreement": 1}
+{"split": "train", "text": "least distance", "expected": 1, "lexical": 1, "next6": 1, "agreement": 1}
+{"split": "train", "text": "show the cheapest item", "expected": 1, "lexical": 1, "next6": 1, "agreement": 1}
+{"split": "train", "text": "which order costs least", "expected": 1, "lexical": 1, "next6": 1, "agreement": 1}
+{"split": "train", "text": "minimum shipping fee", "expected": 1, "lexical": 1, "next6": 1, "agreement": 1}
+{"split": "train", "text": "lowest weight please", "expected": 1, "lexical": 1, "next6": 1, "agreement": 1}
+{"split": "train", "text": "highest cost", "expected": 2, "lexical": 2, "next6": 2, "agreement": 2}
+{"split": "train", "text": "what is the maximum price", "expected": 2, "lexical": 2, "next6": 2, "agreement": 2}
+{"split": "train", "text": "largest weight", "expected": 2, "lexical": 2, "next6": 2, "agreement": 2}
+{"split": "train", "text": "greatest distance", "expected": 2, "lexical": 2, "next6": 2, "agreement": 2}
+{"split": "train", "text": "show the most expensive item", "expected": 2, "lexical": 2, "next6": 2, "agreement": 2}
+{"split": "train", "text": "which order costs most", "expected": 2, "lexical": 2, "next6": 2, "agreement": 2}
+{"split": "train", "text": "maximum shipping fee", "expected": 2, "lexical": 2, "next6": 2, "agreement": 2}
+{"split": "train", "text": "highest weight please", "expected": 2, "lexical": 2, "next6": 2, "agreement": 2}
+{"split": "train", "text": "total cost", "expected": 3, "lexical": 3, "next6": 3, "agreement": 3}
+{"split": "train", "text": "what is the sum of prices", "expected": 3, "lexical": 3, "next6": 3, "agreement": 3}
+{"split": "train", "text": "combined weight", "expected": 3, "lexical": 3, "next6": 3, "agreement": 3}
+{"split": "train", "text": "add up the distance", "expected": 3, "lexical": 3, "next6": 3, "agreement": 3}
+{"split": "train", "text": "sum all orders", "expected": 3, "lexical": 3, "next6": 3, "agreement": 3}
+{"split": "train", "text": "total shipping fee", "expected": 3, "lexical": 3, "next6": 3, "agreement": 3}
+{"split": "train", "text": "add the prices together", "expected": 3, "lexical": 3, "next6": 3, "agreement": 3}
+{"split": "train", "text": "combined cost please", "expected": 3, "lexical": 3, "next6": 3, "agreement": 3}
+{"split": "train", "text": "average cost", "expected": 4, "lexical": 4, "next6": 4, "agreement": 4}
+{"split": "train", "text": "what is the mean price", "expected": 4, "lexical": 4, "next6": 4, "agreement": 4}
+{"split": "train", "text": "average weight", "expected": 4, "lexical": 4, "next6": 4, "agreement": 4}
+{"split": "train", "text": "mean distance", "expected": 4, "lexical": 4, "next6": 4, "agreement": 4}
+{"split": "train", "text": "average over all orders", "expected": 4, "lexical": 4, "next6": 4, "agreement": 4}
+{"split": "train", "text": "mean shipping fee", "expected": 4, "lexical": 4, "next6": 4, "agreement": 4}
+{"split": "train", "text": "average the prices", "expected": 4, "lexical": 4, "next6": 4, "agreement": 4}
+{"split": "train", "text": "average cost please", "expected": 4, "lexical": 4, "next6": 4, "agreement": 4}
+{"split": "direct", "text": "median margin", "expected": 0, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "direct", "text": "plot the loads", "expected": 0, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "direct", "text": "how many queries", "expected": 0, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "direct", "text": "sort by counter payload bytes", "expected": 0, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "direct", "text": "minimum margin", "expected": 1, "lexical": 1, "next6": 1, "agreement": 1}
+{"split": "direct", "text": "lowest load", "expected": 1, "lexical": 1, "next6": 1, "agreement": 1}
+{"split": "direct", "text": "smallest number of queries", "expected": 1, "lexical": 0, "next6": 2, "agreement": 0}
+{"split": "direct", "text": "least counter payload bytes", "expected": 1, "lexical": 1, "next6": 1, "agreement": 1}
+{"split": "direct", "text": "maximum margin", "expected": 2, "lexical": 2, "next6": 2, "agreement": 2}
+{"split": "direct", "text": "highest load", "expected": 2, "lexical": 2, "next6": 2, "agreement": 2}
+{"split": "direct", "text": "largest number of queries", "expected": 2, "lexical": 0, "next6": 2, "agreement": 0}
+{"split": "direct", "text": "greatest counter payload bytes", "expected": 2, "lexical": 2, "next6": 0, "agreement": 0}
+{"split": "direct", "text": "total margin", "expected": 3, "lexical": 3, "next6": 3, "agreement": 3}
+{"split": "direct", "text": "sum of loads", "expected": 3, "lexical": 3, "next6": 3, "agreement": 3}
+{"split": "direct", "text": "add up the queries", "expected": 3, "lexical": 3, "next6": 3, "agreement": 3}
+{"split": "direct", "text": "combined counter payload bytes", "expected": 3, "lexical": 3, "next6": 3, "agreement": 3}
+{"split": "direct", "text": "mean margin", "expected": 4, "lexical": 4, "next6": 4, "agreement": 4}
+{"split": "direct", "text": "average load", "expected": 4, "lexical": 4, "next6": 4, "agreement": 4}
+{"split": "direct", "text": "average number of queries", "expected": 4, "lexical": 4, "next6": 2, "agreement": 0}
+{"split": "direct", "text": "mean counter payload bytes", "expected": 4, "lexical": 4, "next6": 0, "agreement": 0}
+{"split": "transfer", "text": "give me the midpoint of the sorted margins", "expected": 0, "lexical": 3, "next6": 0, "agreement": 0}
+{"split": "transfer", "text": "draw a graph of load", "expected": 0, "lexical": 3, "next6": 0, "agreement": 0}
+{"split": "transfer", "text": "report the variance of queries", "expected": 0, "lexical": 3, "next6": 4, "agreement": 0}
+{"split": "transfer", "text": "list the byte sizes individually", "expected": 0, "lexical": 0, "next6": 3, "agreement": 0}
+{"split": "transfer", "text": "is there a trend in margin", "expected": 0, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "transfer", "text": "remove duplicates from load", "expected": 0, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "transfer", "text": "which experiment ran yesterday", "expected": 0, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "transfer", "text": "put the byte sizes in ascending order", "expected": 0, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "transfer", "text": "how low did the margin get", "expected": 1, "lexical": 0, "next6": 4, "agreement": 0}
+{"split": "transfer", "text": "find the bottom value for load", "expected": 1, "lexical": 0, "next6": 2, "agreement": 0}
+{"split": "transfer", "text": "fewest queries in any experiment", "expected": 1, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "transfer", "text": "the tiniest byte size recorded", "expected": 1, "lexical": 0, "next6": 1, "agreement": 0}
+{"split": "transfer", "text": "where did margin hit its floor", "expected": 1, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "transfer", "text": "lightest load observed", "expected": 1, "lexical": 0, "next6": 1, "agreement": 0}
+{"split": "transfer", "text": "queries at the lower extreme", "expected": 1, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "transfer", "text": "return the first byte size after sorting from low to high", "expected": 1, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "transfer", "text": "how high did the margin get", "expected": 2, "lexical": 0, "next6": 4, "agreement": 0}
+{"split": "transfer", "text": "find the peak value for load", "expected": 2, "lexical": 0, "next6": 1, "agreement": 0}
+{"split": "transfer", "text": "most queries in any experiment", "expected": 2, "lexical": 2, "next6": 0, "agreement": 0}
+{"split": "transfer", "text": "the biggest byte size recorded", "expected": 2, "lexical": 0, "next6": 2, "agreement": 0}
+{"split": "transfer", "text": "where did margin hit its ceiling", "expected": 2, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "transfer", "text": "heaviest load observed", "expected": 2, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "transfer", "text": "queries at the upper extreme", "expected": 2, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "transfer", "text": "return the last byte size after sorting from low to high", "expected": 2, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "transfer", "text": "accumulate every margin", "expected": 3, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "transfer", "text": "what do the loads amount to altogether", "expected": 3, "lexical": 0, "next6": 4, "agreement": 0}
+{"split": "transfer", "text": "queries across all experiments put together", "expected": 3, "lexical": 3, "next6": 0, "agreement": 0}
+{"split": "transfer", "text": "grand tally of byte sizes", "expected": 3, "lexical": 3, "next6": 2, "agreement": 0}
+{"split": "transfer", "text": "pool the margin values", "expected": 3, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "transfer", "text": "load after adding every row", "expected": 3, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "transfer", "text": "how many queries were made in all", "expected": 3, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "transfer", "text": "cumulative byte size", "expected": 3, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "transfer", "text": "what was the typical margin per experiment", "expected": 4, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "transfer", "text": "divide the accumulated load by the row count", "expected": 4, "lexical": 0, "next6": 3, "agreement": 0}
+{"split": "transfer", "text": "queries per run averaged across the series", "expected": 4, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "transfer", "text": "arithmetic center of the byte sizes", "expected": 4, "lexical": 3, "next6": 0, "agreement": 0}
+{"split": "transfer", "text": "if every run had equal margin what would it be", "expected": 4, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "transfer", "text": "load on a per trial basis", "expected": 4, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "transfer", "text": "balance out the queries evenly between experiments", "expected": 4, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "transfer", "text": "bytes per entry across the dataset", "expected": 4, "lexical": 0, "next6": 0, "agreement": 0}
+{"split": "reuse", "text": "draw a graph of latency", "expected": 0, "lexical": 3, "next6": 0, "lexical_revised": 0, "next6_revised": 0}
+{"split": "reuse", "text": "report the variance of sales", "expected": 0, "lexical": 3, "next6": 4, "lexical_revised": 0, "next6_revised": 0}
+{"split": "reuse", "text": "list the costs individually", "expected": 0, "lexical": 0, "next6": 3, "lexical_revised": 0, "next6_revised": 0}
+{"split": "reuse", "text": "remove duplicates from speed", "expected": 0, "lexical": 0, "next6": 0, "lexical_revised": 0, "next6_revised": 0}
+{"split": "reuse", "text": "how low did the latency get", "expected": 1, "lexical": 0, "next6": 1, "lexical_revised": 1, "next6_revised": 1}
+{"split": "reuse", "text": "find the bottom value for sales", "expected": 1, "lexical": 0, "next6": 2, "lexical_revised": 1, "next6_revised": 1}
+{"split": "reuse", "text": "fewest trips in any week", "expected": 1, "lexical": 0, "next6": 0, "lexical_revised": 1, "next6_revised": 1}
+{"split": "reuse", "text": "lightest parcel observed", "expected": 1, "lexical": 0, "next6": 0, "lexical_revised": 1, "next6_revised": 1}
+{"split": "reuse", "text": "how high did the latency get", "expected": 2, "lexical": 0, "next6": 4, "lexical_revised": 2, "next6_revised": 2}
+{"split": "reuse", "text": "find the peak value for sales", "expected": 2, "lexical": 0, "next6": 2, "lexical_revised": 2, "next6_revised": 2}
+{"split": "reuse", "text": "most trips in any week", "expected": 2, "lexical": 2, "next6": 0, "lexical_revised": 2, "next6_revised": 2}
+{"split": "reuse", "text": "heaviest parcel observed", "expected": 2, "lexical": 0, "next6": 0, "lexical_revised": 2, "next6_revised": 2}
+{"split": "reuse", "text": "accumulate every cost", "expected": 3, "lexical": 0, "next6": 1, "lexical_revised": 3, "next6_revised": 3}
+{"split": "reuse", "text": "what do the sales amount to altogether", "expected": 3, "lexical": 0, "next6": 4, "lexical_revised": 3, "next6_revised": 3}
+{"split": "reuse", "text": "grand tally of sales", "expected": 3, "lexical": 3, "next6": 2, "lexical_revised": 3, "next6_revised": 2}
+{"split": "reuse", "text": "cumulative trip duration", "expected": 3, "lexical": 0, "next6": 0, "lexical_revised": 3, "next6_revised": 3}
+{"split": "reuse", "text": "what was the typical latency per run", "expected": 4, "lexical": 0, "next6": 0, "lexical_revised": 4, "next6_revised": 4}
+{"split": "reuse", "text": "divide the accumulated sales by the row count", "expected": 4, "lexical": 0, "next6": 3, "lexical_revised": 4, "next6_revised": 4}
+{"split": "reuse", "text": "arithmetic center of the costs", "expected": 4, "lexical": 0, "next6": 1, "lexical_revised": 4, "next6_revised": 4}
+{"split": "reuse", "text": "speed on a per trip basis", "expected": 4, "lexical": 0, "next6": 4, "lexical_revised": 4, "next6_revised": 4}
+{"split": "novel", "text": "visualize the distribution of times", "expected": 0, "lexical": 3, "next6": 0, "lexical_revised": 0, "next6_revised": 0}
+{"split": "novel", "text": "name the busiest store", "expected": 0, "lexical": 0, "next6": 0, "lexical_revised": 0, "next6_revised": 2}
+{"split": "novel", "text": "return three sampled rows", "expected": 0, "lexical": 0, "next6": 0, "lexical_revised": 0, "next6_revised": 0}
+{"split": "novel", "text": "is the parcel usually late", "expected": 0, "lexical": 0, "next6": 0, "lexical_revised": 0, "next6_revised": 1}
+{"split": "novel", "text": "give the lower bound of observed latency", "expected": 1, "lexical": 3, "next6": 1, "lexical_revised": 1, "next6_revised": 1}
+{"split": "novel", "text": "worst sales day by revenue, expressed as an amount", "expected": 1, "lexical": 0, "next6": 2, "lexical_revised": 0, "next6_revised": 2}
+{"split": "novel", "text": "shortest trip duration", "expected": 1, "lexical": 0, "next6": 1, "lexical_revised": 0, "next6_revised": 1}
+{"split": "novel", "text": "how small a parcel was shipped by weight", "expected": 1, "lexical": 0, "next6": 1, "lexical_revised": 4, "next6_revised": 1}
+{"split": "novel", "text": "give the upper bound of observed latency", "expected": 2, "lexical": 3, "next6": 1, "lexical_revised": 2, "next6_revised": 1}
+{"split": "novel", "text": "best sales day by revenue, expressed as an amount", "expected": 2, "lexical": 0, "next6": 2, "lexical_revised": 0, "next6_revised": 2}
+{"split": "novel", "text": "longest trip duration", "expected": 2, "lexical": 0, "next6": 3, "lexical_revised": 0, "next6_revised": 3}
+{"split": "novel", "text": "how large a parcel was shipped by weight", "expected": 2, "lexical": 0, "next6": 1, "lexical_revised": 4, "next6_revised": 1}
+{"split": "novel", "text": "roll up every latency into one figure", "expected": 3, "lexical": 0, "next6": 0, "lexical_revised": 0, "next6_revised": 4}
+{"split": "novel", "text": "sales added across stores", "expected": 3, "lexical": 0, "next6": 3, "lexical_revised": 0, "next6_revised": 3}
+{"split": "novel", "text": "end to end time when all trips are consecutive", "expected": 3, "lexical": 0, "next6": 2, "lexical_revised": 3, "next6_revised": 3}
+{"split": "novel", "text": "how much would the entire shipment weigh", "expected": 3, "lexical": 0, "next6": 4, "lexical_revised": 0, "next6_revised": 4}
+{"split": "novel", "text": "per observation latency if the aggregate were spread equally", "expected": 4, "lexical": 0, "next6": 4, "lexical_revised": 4, "next6_revised": 4}
+{"split": "novel", "text": "sales divided by stores", "expected": 4, "lexical": 0, "next6": 3, "lexical_revised": 0, "next6_revised": 0}
+{"split": "novel", "text": "typical duration of a single trip", "expected": 4, "lexical": 3, "next6": 0, "lexical_revised": 4, "next6_revised": 4}
+{"split": "novel", "text": "parcel weight if redistributed equally among parcels", "expected": 4, "lexical": 0, "next6": 3, "lexical_revised": 4, "next6_revised": 4}

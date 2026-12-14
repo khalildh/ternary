@@ -1,0 +1,119 @@
+{
+  "train": {
+    "lexical": {
+      "exact": 40,
+      "wrong_suggestion": 0,
+      "unsupported_accepted": 0,
+      "declined": 8
+    },
+    "next6": {
+      "exact": 40,
+      "wrong_suggestion": 0,
+      "unsupported_accepted": 0,
+      "declined": 8
+    },
+    "agreement": {
+      "exact": 40,
+      "wrong_suggestion": 0,
+      "unsupported_accepted": 0,
+      "declined": 8
+    },
+    "cases": 40
+  },
+  "direct": {
+    "lexical": {
+      "exact": 18,
+      "wrong_suggestion": 0,
+      "unsupported_accepted": 0,
+      "declined": 6
+    },
+    "next6": {
+      "exact": 16,
+      "wrong_suggestion": 2,
+      "unsupported_accepted": 0,
+      "declined": 6
+    },
+    "agreement": {
+      "exact": 15,
+      "wrong_suggestion": 0,
+      "unsupported_accepted": 0,
+      "declined": 9
+    },
+    "cases": 20
+  },
+  "transfer": {
+    "lexical": {
+      "exact": 8,
+      "wrong_suggestion": 4,
+      "unsupported_accepted": 3,
+      "declined": 33
+    },
+    "next6": {
+      "exact": 9,
+      "wrong_suggestion": 9,
+      "unsupported_accepted": 2,
+      "declined": 28
+    },
+    "agreement": {
+      "exact": 8,
+      "wrong_suggestion": 0,
+      "unsupported_accepted": 0,
+      "declined": 40
+    },
+    "cases": 40
+  },
+  "reuse": {
+    "lexical": {
+      "exact": 4,
+      "wrong_suggestion": 2,
+      "unsupported_accepted": 2,
+      "declined": 16
+    },
+    "next6": {
+      "exact": 5,
+      "wrong_suggestion": 9,
+      "unsupported_accepted": 2,
+      "declined": 8
+    },
+    "lexical_revised": {
+      "exact": 20,
+      "wrong_suggestion": 0,
+      "unsupported_accepted": 0,
+      "declined": 4
+    },
+    "next6_revised": {
+      "exact": 19,
+      "wrong_suggestion": 1,
+      "unsupported_accepted": 0,
+      "declined": 4
+    },
+    "cases": 20
+  },
+  "novel": {
+    "lexical": {
+      "exact": 3,
+      "wrong_suggestion": 4,
+      "unsupported_accepted": 1,
+      "declined": 16
+    },
+    "next6": {
+      "exact": 10,
+      "wrong_suggestion": 8,
+      "unsupported_accepted": 0,
+      "declined": 6
+    },
+    "lexical_revised": {
+      "exact": 10,
+      "wrong_suggestion": 2,
+      "unsupported_accepted": 0,
+      "declined": 12
+    },
+    "next6_revised": {
+      "exact": 11,
+      "wrong_suggestion": 8,
+      "unsupported_accepted": 2,
+      "declined": 3
+    },
+    "cases": 20
+  }
+}
