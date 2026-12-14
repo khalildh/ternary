@@ -1,0 +1,102 @@
+{
+  "seed": 147,
+  "trials_per_rule": 10,
+  "rules": [
+    {
+      "mode": "bytes",
+      "column": 1,
+      "direction": "asc",
+      "calls": 1,
+      "identified": true,
+      "exact": 10
+    },
+    {
+      "mode": "bytes",
+      "column": 2,
+      "direction": "asc",
+      "calls": 1,
+      "identified": true,
+      "exact": 10
+    },
+    {
+      "mode": "bytes",
+      "column": 3,
+      "direction": "asc",
+      "calls": 1,
+      "identified": true,
+      "exact": 10
+    },
+    {
+      "mode": "bytes",
+      "column": 1,
+      "direction": "desc",
+      "calls": 1,
+      "identified": true,
+      "exact": 10
+    },
+    {
+      "mode": "bytes",
+      "column": 2,
+      "direction": "desc",
+      "calls": 1,
+      "identified": true,
+      "exact": 10
+    },
+    {
+      "mode": "bytes",
+      "column": 3,
+      "direction": "desc",
+      "calls": 1,
+      "identified": true,
+      "exact": 10
+    },
+    {
+      "mode": "integer",
+      "column": 1,
+      "direction": "asc",
+      "calls": 1,
+      "identified": true,
+      "exact": 10
+    },
+    {
+      "mode": "integer",
+      "column": 2,
+      "direction": "asc",
+      "calls": 1,
+      "identified": true,
+      "exact": 10
+    },
+    {
+      "mode": "integer",
+      "column": 3,
+      "direction": "asc",
+      "calls": 1,
+      "identified": true,
+      "exact": 10
+    },
+    {
+      "mode": "integer",
+      "column": 1,
+      "direction": "desc",
+      "calls": 1,
+      "identified": true,
+      "exact": 10
+    },
+    {
+      "mode": "integer",
+      "column": 2,
+      "direction": "desc",
+      "calls": 1,
+      "identified": true,
+      "exact": 10
+    },
+    {
+      "mode": "integer",
+      "column": 3,
+      "direction": "desc",
+      "calls": 1,
+      "identified": true,
+      "exact": 10
+    }
+  ]
+}
