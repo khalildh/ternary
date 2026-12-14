@@ -1470,3 +1470,28 @@ across contexts. It compares equal-length source phrases with equal-length
 canonical phrases, though source and canonical lengths may differ. It
 cannot identify arbitrary internal word boundaries or distinguish all
 coincidental correlations from valid substitutions.
+
+### Learning changes inside a phrase
+
+Run `python -m scripts.research.field_cpu.path_internal` to reproduce
+[path_internal.json](path_internal.json). The graph now compares different
+lengths and finds shared context at both ends of each pair of phrases.
+A change can be a multiword span in the middle. The graph requires a
+nonempty change on both sides of the comparison and matching context
+positions in the observed wording and inferred effect. The host merges
+consistent boundaries, compiles the replacements and replays the lessons.
+
+Four Spanish teaching clauses each supply two paired path changes. For
+example, “inicio” and “extremo derecho” occur between “partes del” and
+“de la ruta”. The experiment then recombines the learned directions and
+surrounding phrases. The whole-phrase baseline declined all four test
+requests. The new grammar produced four correct Git proposals using three
+or four path calls each, on the same ten-component target. The reloaded
+grammar passed 96 combinations of wording, direction and count. An
+independent prefix and suffix calculation checked 900 phrase comparisons.
+Five unsupported requests stopped before command probes.
+
+This is a controlled vocabulary transfer experiment. It uses two known
+path effects and assumes the teaching examples are accurate. The host
+still provides tokenization, the command adapters and the Git workflow.
+It does not establish general Spanish comprehension.

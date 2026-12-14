@@ -1,0 +1,22 @@
+[
+  {
+    "request": "Quita 4 partes del extremo izquierdo de la ruta",
+    "calls": 4,
+    "correct": true
+  },
+  {
+    "request": "Elimina 4 elementos del extremo derecho del recorrido",
+    "calls": 4,
+    "correct": true
+  },
+  {
+    "request": "Quita 3 elementos del inicio de la ruta",
+    "calls": 3,
+    "correct": true
+  },
+  {
+    "request": "Elimina 3 partes del final del recorrido",
+    "calls": 3,
+    "correct": true
+  }
+]
