@@ -1,0 +1,32 @@
+[
+  {
+    "request": "Remove the last 4 segments then drop the first 2 components",
+    "calls": 6,
+    "correct": true
+  },
+  {
+    "request": "Remove the first 4 segments and remove the last 3 components",
+    "calls": 7,
+    "correct": true
+  },
+  {
+    "request": "Select element 5 from the end",
+    "calls": 5,
+    "correct": true
+  },
+  {
+    "request": "Select element 7 from the beginning",
+    "calls": 6,
+    "correct": true
+  },
+  {
+    "request": "Drop the first 3 segments then select element 4 from the beginning",
+    "calls": 6,
+    "correct": true
+  },
+  {
+    "request": "Remove the last 3 components then select element 4 from the end",
+    "calls": 7,
+    "correct": true
+  }
+]

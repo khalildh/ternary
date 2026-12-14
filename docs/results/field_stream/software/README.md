@@ -1359,3 +1359,26 @@ The teaching groups, variable positions identified by digits, tool adapters
 and Git migration wrapper are supplied. A request must produce a nonempty
 span on the target and both generated examples. The experiment does not
 measure comprehension of unfamiliar paraphrases.
+
+### Transferring individual words between path requests
+
+Run `python -m scripts.research.field_cpu.path_paraphrases` to reproduce
+[path_paraphrases.json](path_paraphrases.json). Five trusted lessons each
+introduce one word in a familiar clause, with two input/output paths and
+no operation label. A tensor graph matches both the known words and the
+observed transformation to one template. The host records the substitution
+at that word position. A lookup inside the serialized grammar applies
+learned substitutions before matching the complete clause.
+
+For example, “select” was taught with “component” and “start”, while
+“element” was taught with “keep” and “end”. Together they support “select
+element 5 from the end”. The original grammar declined all six evaluation
+requests. The augmented grammar produced six correct Git proposals on one
+target with shuffled command IDs, using five to seven path calls each.
+A reload test checked 40 count and direction combinations. Eight negative
+cases stopped before any tool call, including swapped words and negation.
+
+This relies on the teaching pairs being accurate and on substitutions
+preserving meaning at the same position across templates. It cannot
+establish general synonymy, handle arbitrary word order or infer meanings
+for words absent from both the grammar and lessons.

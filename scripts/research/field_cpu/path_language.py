@@ -49,12 +49,13 @@ TASKS = (
 )
 
 
-def evaluate(seed=559):
-    language = path_language.train(lessons())
+def evaluate(seed=559, *, language=None, tasks=TASKS):
+    if language is None:
+        language = path_language.train(lessons())
     _, options = discover()
     rng = random.Random(seed)
     rows = []
-    for request, expected in TASKS:
+    for request, expected in tasks:
         tools = list(TOOLS)
         rng.shuffle(tools)
         readers = [lambda x, tool=t: measure(tool, x) for t in tools]
