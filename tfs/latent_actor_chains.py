@@ -56,13 +56,15 @@ def actor_digest(clock):
 
 
 def run(tr, cfg, params, actors, skill, case, layout_seed, interval,
-        *, override_node=None, exact_child=False, override_result=None, request_policy=None):
+        *, override_node=None, exact_child=False, override_result=None, request_policy=None,
+        transition=None):
     p = program(case, layout_seed, tr.cfg.V)
     clock = Clock(cfg, params, actors, skill, 'token', capacity=1024, registry=False,
                   override=override_result)
     clock.feed(prompt(case))
     # No target nodes, target skill results, or oracle files enter this stream.
-    stream = query_steps(tr, p['tok'], p['anchor'], depth=33, interval=interval)
+    stream = query_steps(tr, p['tok'], p['anchor'], depth=33, interval=interval,
+                         transition=transition)
     value = case['start']; selected = []; latent_hashes = []; error = None
     preserved = 0; resets = 0; root_generations = []
     try:
