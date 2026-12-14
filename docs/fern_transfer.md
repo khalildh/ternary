@@ -4,6 +4,9 @@ This follow-up to the [FERN pilot](fern_probe.md) separates two questions.
 Can a moving query stay on track when its memory changes? Can anchoring a
 language model to the original input make additional passes useful?
 
+The [integer follow-up](fern_integer.md) tests compiled actor execution and
+a separate byte model built on Tern’s reference trainer.
+
 ## Larger graphs and changing memory
 
 We doubled the number of nodes from 16 to 32 and the residual width from 32
