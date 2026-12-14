@@ -1,0 +1,87 @@
+"""Protected memory must compete for the existing field budget."""
+import numpy as np
+import pytest
+
+from scripts.research.field_cpu.audit import STATE
+from scripts.research.field_cpu.introgression import CAPACITY, MAX_SEEN, pack, select, unpack
+
+
+def state(seen):
+    data = np.zeros(1, STATE)
+    data["seen"] = seen
+    layer = data["layers"]
+    layer["mass"][:, :, 0] = seen - 33
+    layer["sums"][:, :, 0, ::2] = (seen - 33) * (2**20 - 1)
+    layer["sums"][:, :, 0, 1::2] = -(seen - 33) * (2**20 - 1)
+    layer["raw"][:, :, 1, ::2] = 2**20 - 1
+    layer["raw"][:, :, 1, 1::2] = -(2**20 - 1)
+    return data.tobytes()
+
+
+def test_frozen_budget_and_recovery():
+    data = state(MAX_SEEN)
+    ids = np.broadcast_to(np.int32(177146), MAX_SEEN)
+    frozen = pack(data, ids, range(CAPACITY))
+    assert len(frozen) == len(data) == 4203272
+    assert unpack(frozen) == data
+    with pytest.raises(ValueError):
+        unpack(data)
+    with pytest.raises(ValueError):
+        pack(data, ids, range(CAPACITY+1))
+    with pytest.raises(ValueError):
+        pack(data, ids, [MAX_SEEN-31])
+
+
+def test_repetition_across_boundaries():
+    ids = np.arange(1024, dtype=np.int32)
+    for end in (128, 271, 519, 1024):
+        ids[end-10:end] = ids[end-24:end-14]
+    assert select(ids) == [96, 239, 487, 992]
+    assert select(ids, capacity=2, chunk=128) == [487, 992]
+    assert select(ids[:127]) == [95]  # shorter repeat visible at this cutoff
+    assert select(np.zeros(20000, dtype=np.int32)) == []
+    assert select(np.arange(20000, dtype=np.int32)) == []
+
+
+def test_select_is_independent_of_batching():
+    rng = np.random.default_rng(13)
+    ids = rng.integers(0, 90, size=10000, dtype=np.int32)
+    for i in range(22, 9950, 52):
+        ids[i+16:i+27] = ids[i:i+11]
+    expected = select(ids, capacity=80)
+    assert len(expected) == 80
+    for size in (23, 64, 128, 1024):
+        assert select(ids, capacity=80, chunk=size) == expected
+
+
+def test_model_overlay(tmp_path):
+    """A frozen reader needs only its weights, protected snapshot and question."""
+    import os
+    from pathlib import Path
+    import subprocess
+    from scripts.research.field_cpu.pilot import encode, tokenizer
+
+    folder = os.environ.get("TERN_PROTECTED_BIN")
+    model = os.environ.get("TERN_FIELD_MODEL")
+    if not folder or not model:
+        pytest.skip("set TERN_PROTECTED_BIN and TERN_FIELD_MODEL")
+    model = Path(model)
+    tok = tokenizer(model)
+    phrase = "The secret passkey for Orange Garden is 69738."
+    donor = encode(tok, phrase+" Remember it. "+phrase)
+    assert len(donor) >= 32
+    ids = np.zeros(128, dtype="<i4")
+    ids[:32] = donor[:32]
+    snapshot = tmp_path / "frozen"
+    snapshot.write_bytes(pack(state(128), ids, [0]))
+    query = encode(tok, "\nWhat is the secret passkey for Orange Garden? The secret passkey for Orange Garden is")
+    questions = tmp_path / "questions"
+    questions.write_text((",".join(map(str, query))+"\n")*2)
+    from scripts.research.field_cpu.pilot import MODEL, checked
+    binary = tmp_path / "model.bin"
+    binary.write_bytes(checked(b"".join((model / f"model.{i:03}.gz").read_bytes() for i in range(6)), MODEL))
+    env = dict(os.environ, LD_LIBRARY_PATH=folder+":"+os.environ.get("LD_LIBRARY_PATH", ""), OMP_NUM_THREADS="1")
+    lines = subprocess.check_output([Path(folder)/"protected", binary, snapshot, questions, "overlay"],
+                                    cwd=tmp_path, env=env, text=True, timeout=90).splitlines()
+    assert len(lines) == 2 and lines[0] == lines[1] and lines[0].startswith("128 0 ")
+    assert snapshot.read_bytes() == pack(state(128), ids, [0])

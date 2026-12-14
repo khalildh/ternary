@@ -1,0 +1,39 @@
+# Frozen next6 plus a trained integer readout. No replay buffer at prediction.
+extern "ternfield" {
+    fn field_open(path: str) -> int32
+    fn field_reset_query()
+    fn field_add(tok: int32) -> int32
+    fn field_pool() -> int32
+    fn field_feature(j: int32) -> int32
+}
+
+let argv = args()
+assert(len(argv) == 3, "model.bin readout.npy queries.txt")
+assert(field_open(argv[0]) == 0, "model load failed")
+let w = load_tensor(argv[1], "int64", 1)
+assert(len(w) >= 2, "missing shape")
+let outputs = w[0]
+let classes = w[1]
+assert(outputs >= 1 & outputs <= 256 & classes >= 2 & classes <= 256, "bad shape")
+assert(len(w) == 2 + outputs * classes * 769, "wrong readout size")
+for row in split(trim(read_file(argv[2])), "\n") {
+    field_reset_query()
+    for s in split(row, ",") { assert(field_add(parse_int(s)) == 0, "bad query") }
+    assert(field_pool() == 0, "feature extraction failed")
+    let answers = []
+    for k in 0..outputs {
+        let best = 0
+        let label = 0
+        for c in 0..classes {
+            let offset = 2 + (k * classes + c) * 769
+            let score = w[offset + 768]
+            for j in 0..768 { score = score + field_feature(j) * w[offset + j] }
+            if c == 0 | score > best {
+                best = score
+                label = c
+            }
+        }
+        push(answers, str(label))
+    }
+    print(join(answers, ","))
+}

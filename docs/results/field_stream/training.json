@@ -1,0 +1,225 @@
+{
+  "admission": {
+    "repeat": {
+      "seen": 4032768,
+      "bytes": 4203272,
+      "short": false,
+      "state_sha256": "2e15c340fb197baeacd5817bf0d12c597e8f64dcbf9bdf5787bf4a2f14e1cb5b",
+      "protected_sha256": "2036826f8681b3063eb3161ded7ce5b829682473c38e40c01bcfb0ef13e9807b",
+      "modes": {
+        "overlay": {
+          "all": {
+            "queries": 32,
+            "matched": 32,
+            "exact": 32
+          },
+          "access code": {
+            "queries": 12,
+            "matched": 0,
+            "exact": 0
+          },
+          "secret passkey": {
+            "queries": 12,
+            "matched": 0,
+            "exact": 0
+          }
+        }
+      }
+    },
+    "trained": {
+      "seen": 4032768,
+      "bytes": 4203272,
+      "short": false,
+      "state_sha256": "2e15c340fb197baeacd5817bf0d12c597e8f64dcbf9bdf5787bf4a2f14e1cb5b",
+      "protected_sha256": "a0ce77eb31950b0a30b578ce625046f09a5a52e38bf7083bd2423af2da85a65a",
+      "modes": {
+        "overlay": {
+          "all": {
+            "queries": 32,
+            "matched": 32,
+            "exact": 31
+          },
+          "access code": {
+            "queries": 12,
+            "matched": 12,
+            "exact": 12
+          },
+          "secret passkey": {
+            "queries": 12,
+            "matched": 12,
+            "exact": 12
+          }
+        }
+      }
+    },
+    "hybrid": {
+      "seen": 4032768,
+      "bytes": 4203272,
+      "short": false,
+      "state_sha256": "2e15c340fb197baeacd5817bf0d12c597e8f64dcbf9bdf5787bf4a2f14e1cb5b",
+      "protected_sha256": "f4b1428e46b461d70931c2c8d5b45fac6a58ec4d90a40dd696d04a208dc5741e",
+      "modes": {
+        "overlay": {
+          "all": {
+            "queries": 32,
+            "matched": 32,
+            "exact": 32
+          },
+          "access code": {
+            "queries": 12,
+            "matched": 12,
+            "exact": 12
+          },
+          "secret passkey": {
+            "queries": 12,
+            "matched": 12,
+            "exact": 12
+          }
+        }
+      }
+    }
+  },
+  "gate": {
+    "tokens": 4194304,
+    "train_samples": 1536,
+    "updates": 110,
+    "weights": [
+      -1527,
+      4161,
+      1504,
+      -680,
+      -564,
+      -1342,
+      0,
+      1735,
+      2058,
+      1352,
+      1302,
+      2035,
+      737
+    ],
+    "test": {
+      "samples": 512,
+      "hits": 306,
+      "overrides": 84,
+      "max_distance": 3935970,
+      "exact": {
+        "base": 168,
+        "copy": 192,
+        "threshold8": 182,
+        "learned": 205
+      }
+    },
+    "refit_updates": 155,
+    "refit_weights": [
+      -2513,
+      5703,
+      2178,
+      -307,
+      3,
+      -1950,
+      0,
+      1883,
+      2575,
+      3027,
+      1963,
+      2696,
+      1249
+    ]
+  },
+  "dataset": {
+    "dtype": "uint32",
+    "vocab_size": 177147,
+    "split": 3145728,
+    "window": 128,
+    "train": {
+      "rows": 49151,
+      "targets": 3145664,
+      "retrieved": 24974,
+      "max_distance": 3134944,
+      "over_million": 3843
+    },
+    "valid": {
+      "rows": 16384,
+      "targets": 1048576,
+      "retrieved": 10143,
+      "max_distance": 4176858,
+      "over_million": 2957
+    }
+  },
+  "lora": {
+    "cutoff": 4128768,
+    "train_positions": [
+      250688,
+      512448,
+      768704,
+      1020608,
+      1286336,
+      1541248,
+      1798976,
+      2063296,
+      2320960,
+      2572416,
+      2825728,
+      3094080,
+      3345856,
+      3612416,
+      3865856,
+      4123520
+    ],
+    "train_distances": [
+      246314,
+      505297,
+      757132,
+      1019330,
+      1280374,
+      1527633,
+      1797720,
+      2061027,
+      2310278,
+      2568069,
+      2819608,
+      3089594,
+      3344296,
+      3606623,
+      3864427,
+      4122301
+    ],
+    "valid_positions": [
+      4128960,
+      4129088,
+      4129280,
+      4129344,
+      4129472,
+      4129664,
+      4129792,
+      4129856,
+      4129920,
+      4129984,
+      4130048,
+      4130112,
+      4130176,
+      4130240,
+      4130304,
+      4130432
+    ],
+    "local": {
+      "validation_nats": 4.118004128336906,
+      "nonzero_B": 191959,
+      "log": [
+        "step 10 | train 2.5669026613235473 | 14s | 89 tok/s | gmul 65536 | sat 0 0 0",
+        "step 16 | train 3.122599641482035 | 24s | 86 tok/s | gmul 65536 | sat 0 0 0",
+        "val 16 | tokens 2048 | 4.118004128336906 | 23.804843856s"
+      ]
+    },
+    "replay": {
+      "validation_nats": 4.113392040133476,
+      "nonzero_B": 191946,
+      "log": [
+        "step 10 | train 2.644641613960266 | 16s | 81 tok/s | gmul 65536 | sat 0 0 0",
+        "step 16 | train 3.4527333974838257 | 25s | 82 tok/s | gmul 65536 | sat 10 0 0",
+        "val 16 | tokens 2048 | 4.113392040133476 | 25.09780959s"
+      ]
+    }
+  }
+}

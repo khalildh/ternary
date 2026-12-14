@@ -1,0 +1,1193 @@
+{
+  "files": [
+    {
+      "capacity": 0,
+      "balanced": false,
+      "stage": 1,
+      "correct": [
+        48
+      ]
+    },
+    {
+      "capacity": 0,
+      "balanced": false,
+      "stage": 2,
+      "correct": [
+        44,
+        46
+      ]
+    },
+    {
+      "capacity": 0,
+      "balanced": false,
+      "stage": 3,
+      "correct": [
+        30,
+        29,
+        42
+      ]
+    },
+    {
+      "capacity": 48,
+      "balanced": false,
+      "stage": 1,
+      "correct": [
+        48
+      ]
+    },
+    {
+      "capacity": 48,
+      "balanced": false,
+      "stage": 2,
+      "correct": [
+        0,
+        48
+      ]
+    },
+    {
+      "capacity": 48,
+      "balanced": false,
+      "stage": 3,
+      "correct": [
+        0,
+        0,
+        48
+      ]
+    },
+    {
+      "capacity": 48,
+      "balanced": true,
+      "stage": 1,
+      "correct": [
+        48
+      ]
+    },
+    {
+      "capacity": 48,
+      "balanced": true,
+      "stage": 2,
+      "correct": [
+        46,
+        43
+      ]
+    },
+    {
+      "capacity": 48,
+      "balanced": true,
+      "stage": 3,
+      "correct": [
+        40,
+        46,
+        29
+      ]
+    },
+    {
+      "capacity": 144,
+      "balanced": false,
+      "stage": 1,
+      "correct": [
+        48
+      ]
+    },
+    {
+      "capacity": 144,
+      "balanced": false,
+      "stage": 2,
+      "correct": [
+        45,
+        43
+      ]
+    },
+    {
+      "capacity": 144,
+      "balanced": false,
+      "stage": 3,
+      "correct": [
+        37,
+        42,
+        38
+      ]
+    }
+  ],
+  "facts": [
+    {
+      "seed": 87,
+      "templates": [
+        0
+      ],
+      "stages": [
+        {
+          "stage": 1,
+          "mode": "sequential",
+          "seen": 24,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            1,
+            1
+          ]
+        },
+        {
+          "stage": 1,
+          "mode": "replay",
+          "seen": 24,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            1,
+            1
+          ]
+        },
+        {
+          "stage": 2,
+          "mode": "sequential",
+          "seen": 48,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            0,
+            0
+          ]
+        },
+        {
+          "stage": 2,
+          "mode": "replay",
+          "seen": 48,
+          "updated": 24,
+          "retained": 24,
+          "reworded": [
+            0,
+            0
+          ]
+        },
+        {
+          "stage": 3,
+          "mode": "sequential",
+          "seen": 72,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            0,
+            0
+          ]
+        },
+        {
+          "stage": 3,
+          "mode": "replay",
+          "seen": 72,
+          "updated": 24,
+          "retained": 48,
+          "reworded": [
+            0,
+            0
+          ]
+        },
+        {
+          "stage": 4,
+          "mode": "sequential",
+          "seen": 96,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            0,
+            0
+          ]
+        },
+        {
+          "stage": 4,
+          "mode": "replay",
+          "seen": 96,
+          "updated": 24,
+          "retained": 72,
+          "reworded": [
+            0,
+            0
+          ]
+        },
+        {
+          "stage": 5,
+          "mode": "sequential",
+          "seen": 96,
+          "updated": 16,
+          "retained": 2,
+          "reworded": [
+            1,
+            0
+          ]
+        },
+        {
+          "stage": 5,
+          "mode": "replay",
+          "seen": 96,
+          "updated": 16,
+          "retained": 80,
+          "reworded": [
+            0,
+            0
+          ]
+        }
+      ],
+      "checkpoint_bytes": 76006
+    },
+    {
+      "seed": 179,
+      "templates": [
+        0
+      ],
+      "stages": [
+        {
+          "stage": 1,
+          "mode": "sequential",
+          "seen": 24,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            0,
+            0
+          ]
+        },
+        {
+          "stage": 1,
+          "mode": "replay",
+          "seen": 24,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            0,
+            0
+          ]
+        },
+        {
+          "stage": 2,
+          "mode": "sequential",
+          "seen": 48,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            0,
+            0
+          ]
+        },
+        {
+          "stage": 2,
+          "mode": "replay",
+          "seen": 48,
+          "updated": 24,
+          "retained": 24,
+          "reworded": [
+            0,
+            0
+          ]
+        },
+        {
+          "stage": 3,
+          "mode": "sequential",
+          "seen": 72,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            1,
+            0
+          ]
+        },
+        {
+          "stage": 3,
+          "mode": "replay",
+          "seen": 72,
+          "updated": 24,
+          "retained": 48,
+          "reworded": [
+            0,
+            0
+          ]
+        },
+        {
+          "stage": 4,
+          "mode": "sequential",
+          "seen": 96,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            0,
+            0
+          ]
+        },
+        {
+          "stage": 4,
+          "mode": "replay",
+          "seen": 96,
+          "updated": 24,
+          "retained": 72,
+          "reworded": [
+            0,
+            0
+          ]
+        },
+        {
+          "stage": 5,
+          "mode": "sequential",
+          "seen": 96,
+          "updated": 16,
+          "retained": 0,
+          "reworded": [
+            0,
+            0
+          ]
+        },
+        {
+          "stage": 5,
+          "mode": "replay",
+          "seen": 96,
+          "updated": 16,
+          "retained": 80,
+          "reworded": [
+            0,
+            0
+          ]
+        }
+      ],
+      "checkpoint_bytes": 76006
+    },
+    {
+      "seed": 256,
+      "templates": [
+        0
+      ],
+      "stages": [
+        {
+          "stage": 1,
+          "mode": "sequential",
+          "seen": 24,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            1,
+            1
+          ]
+        },
+        {
+          "stage": 1,
+          "mode": "replay",
+          "seen": 24,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            1,
+            1
+          ]
+        },
+        {
+          "stage": 2,
+          "mode": "sequential",
+          "seen": 48,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            0,
+            0
+          ]
+        },
+        {
+          "stage": 2,
+          "mode": "replay",
+          "seen": 48,
+          "updated": 24,
+          "retained": 24,
+          "reworded": [
+            0,
+            0
+          ]
+        },
+        {
+          "stage": 3,
+          "mode": "sequential",
+          "seen": 72,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            0,
+            0
+          ]
+        },
+        {
+          "stage": 3,
+          "mode": "replay",
+          "seen": 72,
+          "updated": 24,
+          "retained": 48,
+          "reworded": [
+            0,
+            0
+          ]
+        },
+        {
+          "stage": 4,
+          "mode": "sequential",
+          "seen": 96,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            0,
+            0
+          ]
+        },
+        {
+          "stage": 4,
+          "mode": "replay",
+          "seen": 96,
+          "updated": 24,
+          "retained": 72,
+          "reworded": [
+            0,
+            0
+          ]
+        },
+        {
+          "stage": 5,
+          "mode": "sequential",
+          "seen": 96,
+          "updated": 16,
+          "retained": 1,
+          "reworded": [
+            0,
+            0
+          ]
+        },
+        {
+          "stage": 5,
+          "mode": "replay",
+          "seen": 96,
+          "updated": 16,
+          "retained": 80,
+          "reworded": [
+            0,
+            0
+          ]
+        }
+      ],
+      "checkpoint_bytes": 76006
+    },
+    {
+      "seed": 87,
+      "templates": [
+        0,
+        2,
+        3
+      ],
+      "stages": [
+        {
+          "stage": 1,
+          "mode": "sequential",
+          "seen": 24,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            6,
+            5
+          ]
+        },
+        {
+          "stage": 1,
+          "mode": "replay",
+          "seen": 24,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            6,
+            5
+          ]
+        },
+        {
+          "stage": 2,
+          "mode": "sequential",
+          "seen": 48,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            0,
+            1
+          ]
+        },
+        {
+          "stage": 2,
+          "mode": "replay",
+          "seen": 48,
+          "updated": 19,
+          "retained": 20,
+          "reworded": [
+            3,
+            1
+          ]
+        },
+        {
+          "stage": 3,
+          "mode": "sequential",
+          "seen": 72,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            5,
+            3
+          ]
+        },
+        {
+          "stage": 3,
+          "mode": "replay",
+          "seen": 72,
+          "updated": 11,
+          "retained": 15,
+          "reworded": [
+            0,
+            1
+          ]
+        },
+        {
+          "stage": 4,
+          "mode": "sequential",
+          "seen": 96,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            5,
+            2
+          ]
+        },
+        {
+          "stage": 4,
+          "mode": "replay",
+          "seen": 96,
+          "updated": 3,
+          "retained": 10,
+          "reworded": [
+            0,
+            0
+          ]
+        },
+        {
+          "stage": 5,
+          "mode": "sequential",
+          "seen": 96,
+          "updated": 16,
+          "retained": 2,
+          "reworded": [
+            1,
+            0
+          ]
+        },
+        {
+          "stage": 5,
+          "mode": "replay",
+          "seen": 96,
+          "updated": 7,
+          "retained": 18,
+          "reworded": [
+            0,
+            0
+          ]
+        }
+      ],
+      "checkpoint_bytes": 225958
+    },
+    {
+      "seed": 179,
+      "templates": [
+        0,
+        2,
+        3
+      ],
+      "stages": [
+        {
+          "stage": 1,
+          "mode": "sequential",
+          "seen": 24,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            1,
+            5
+          ]
+        },
+        {
+          "stage": 1,
+          "mode": "replay",
+          "seen": 24,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            1,
+            5
+          ]
+        },
+        {
+          "stage": 2,
+          "mode": "sequential",
+          "seen": 48,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            1,
+            1
+          ]
+        },
+        {
+          "stage": 2,
+          "mode": "replay",
+          "seen": 48,
+          "updated": 16,
+          "retained": 17,
+          "reworded": [
+            1,
+            0
+          ]
+        },
+        {
+          "stage": 3,
+          "mode": "sequential",
+          "seen": 72,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            1,
+            0
+          ]
+        },
+        {
+          "stage": 3,
+          "mode": "replay",
+          "seen": 72,
+          "updated": 9,
+          "retained": 17,
+          "reworded": [
+            2,
+            0
+          ]
+        },
+        {
+          "stage": 4,
+          "mode": "sequential",
+          "seen": 96,
+          "updated": 24,
+          "retained": 1,
+          "reworded": [
+            1,
+            1
+          ]
+        },
+        {
+          "stage": 4,
+          "mode": "replay",
+          "seen": 96,
+          "updated": 6,
+          "retained": 8,
+          "reworded": [
+            0,
+            0
+          ]
+        },
+        {
+          "stage": 5,
+          "mode": "sequential",
+          "seen": 96,
+          "updated": 16,
+          "retained": 1,
+          "reworded": [
+            0,
+            1
+          ]
+        },
+        {
+          "stage": 5,
+          "mode": "replay",
+          "seen": 96,
+          "updated": 6,
+          "retained": 22,
+          "reworded": [
+            0,
+            0
+          ]
+        }
+      ],
+      "checkpoint_bytes": 225958
+    },
+    {
+      "seed": 256,
+      "templates": [
+        0,
+        2,
+        3
+      ],
+      "stages": [
+        {
+          "stage": 1,
+          "mode": "sequential",
+          "seen": 24,
+          "updated": 22,
+          "retained": 0,
+          "reworded": [
+            6,
+            4
+          ]
+        },
+        {
+          "stage": 1,
+          "mode": "replay",
+          "seen": 24,
+          "updated": 22,
+          "retained": 0,
+          "reworded": [
+            6,
+            4
+          ]
+        },
+        {
+          "stage": 2,
+          "mode": "sequential",
+          "seen": 48,
+          "updated": 24,
+          "retained": 1,
+          "reworded": [
+            4,
+            1
+          ]
+        },
+        {
+          "stage": 2,
+          "mode": "replay",
+          "seen": 48,
+          "updated": 16,
+          "retained": 16,
+          "reworded": [
+            1,
+            1
+          ]
+        },
+        {
+          "stage": 3,
+          "mode": "sequential",
+          "seen": 72,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            3,
+            1
+          ]
+        },
+        {
+          "stage": 3,
+          "mode": "replay",
+          "seen": 72,
+          "updated": 10,
+          "retained": 20,
+          "reworded": [
+            1,
+            1
+          ]
+        },
+        {
+          "stage": 4,
+          "mode": "sequential",
+          "seen": 96,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            3,
+            3
+          ]
+        },
+        {
+          "stage": 4,
+          "mode": "replay",
+          "seen": 96,
+          "updated": 1,
+          "retained": 9,
+          "reworded": [
+            0,
+            0
+          ]
+        },
+        {
+          "stage": 5,
+          "mode": "sequential",
+          "seen": 96,
+          "updated": 16,
+          "retained": 1,
+          "reworded": [
+            1,
+            1
+          ]
+        },
+        {
+          "stage": 5,
+          "mode": "replay",
+          "seen": 96,
+          "updated": 5,
+          "retained": 9,
+          "reworded": [
+            0,
+            0
+          ]
+        }
+      ],
+      "checkpoint_bytes": 225958
+    }
+  ],
+  "structured": [
+    {
+      "seed": 87,
+      "templates": [
+        0
+      ],
+      "stages": [
+        {
+          "stage": 1,
+          "mode": "sequential",
+          "seen": 24,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            24,
+            24
+          ]
+        },
+        {
+          "stage": 1,
+          "mode": "replay",
+          "seen": 24,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            24,
+            24
+          ]
+        },
+        {
+          "stage": 2,
+          "mode": "sequential",
+          "seen": 48,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            24,
+            24
+          ]
+        },
+        {
+          "stage": 2,
+          "mode": "replay",
+          "seen": 48,
+          "updated": 24,
+          "retained": 24,
+          "reworded": [
+            48,
+            48
+          ]
+        },
+        {
+          "stage": 3,
+          "mode": "sequential",
+          "seen": 72,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            24,
+            24
+          ]
+        },
+        {
+          "stage": 3,
+          "mode": "replay",
+          "seen": 72,
+          "updated": 24,
+          "retained": 48,
+          "reworded": [
+            72,
+            72
+          ]
+        },
+        {
+          "stage": 4,
+          "mode": "sequential",
+          "seen": 96,
+          "updated": 24,
+          "retained": 1,
+          "reworded": [
+            25,
+            25
+          ]
+        },
+        {
+          "stage": 4,
+          "mode": "replay",
+          "seen": 96,
+          "updated": 24,
+          "retained": 72,
+          "reworded": [
+            96,
+            96
+          ]
+        },
+        {
+          "stage": 5,
+          "mode": "sequential",
+          "seen": 96,
+          "updated": 16,
+          "retained": 4,
+          "reworded": [
+            20,
+            20
+          ]
+        },
+        {
+          "stage": 5,
+          "mode": "replay",
+          "seen": 96,
+          "updated": 15,
+          "retained": 79,
+          "reworded": [
+            94,
+            94
+          ]
+        }
+      ],
+      "checkpoint_bytes": 76006
+    },
+    {
+      "seed": 179,
+      "templates": [
+        0
+      ],
+      "stages": [
+        {
+          "stage": 1,
+          "mode": "sequential",
+          "seen": 24,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            24,
+            24
+          ]
+        },
+        {
+          "stage": 1,
+          "mode": "replay",
+          "seen": 24,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            24,
+            24
+          ]
+        },
+        {
+          "stage": 2,
+          "mode": "sequential",
+          "seen": 48,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            24,
+            24
+          ]
+        },
+        {
+          "stage": 2,
+          "mode": "replay",
+          "seen": 48,
+          "updated": 24,
+          "retained": 24,
+          "reworded": [
+            48,
+            48
+          ]
+        },
+        {
+          "stage": 3,
+          "mode": "sequential",
+          "seen": 72,
+          "updated": 24,
+          "retained": 1,
+          "reworded": [
+            25,
+            25
+          ]
+        },
+        {
+          "stage": 3,
+          "mode": "replay",
+          "seen": 72,
+          "updated": 24,
+          "retained": 48,
+          "reworded": [
+            72,
+            72
+          ]
+        },
+        {
+          "stage": 4,
+          "mode": "sequential",
+          "seen": 96,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            24,
+            24
+          ]
+        },
+        {
+          "stage": 4,
+          "mode": "replay",
+          "seen": 96,
+          "updated": 24,
+          "retained": 72,
+          "reworded": [
+            96,
+            96
+          ]
+        },
+        {
+          "stage": 5,
+          "mode": "sequential",
+          "seen": 96,
+          "updated": 16,
+          "retained": 0,
+          "reworded": [
+            16,
+            16
+          ]
+        },
+        {
+          "stage": 5,
+          "mode": "replay",
+          "seen": 96,
+          "updated": 16,
+          "retained": 80,
+          "reworded": [
+            96,
+            96
+          ]
+        }
+      ],
+      "checkpoint_bytes": 76006
+    },
+    {
+      "seed": 256,
+      "templates": [
+        0
+      ],
+      "stages": [
+        {
+          "stage": 1,
+          "mode": "sequential",
+          "seen": 24,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            24,
+            24
+          ]
+        },
+        {
+          "stage": 1,
+          "mode": "replay",
+          "seen": 24,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            24,
+            24
+          ]
+        },
+        {
+          "stage": 2,
+          "mode": "sequential",
+          "seen": 48,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            24,
+            24
+          ]
+        },
+        {
+          "stage": 2,
+          "mode": "replay",
+          "seen": 48,
+          "updated": 24,
+          "retained": 24,
+          "reworded": [
+            48,
+            48
+          ]
+        },
+        {
+          "stage": 3,
+          "mode": "sequential",
+          "seen": 72,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            24,
+            24
+          ]
+        },
+        {
+          "stage": 3,
+          "mode": "replay",
+          "seen": 72,
+          "updated": 24,
+          "retained": 48,
+          "reworded": [
+            72,
+            72
+          ]
+        },
+        {
+          "stage": 4,
+          "mode": "sequential",
+          "seen": 96,
+          "updated": 24,
+          "retained": 0,
+          "reworded": [
+            24,
+            24
+          ]
+        },
+        {
+          "stage": 4,
+          "mode": "replay",
+          "seen": 96,
+          "updated": 24,
+          "retained": 72,
+          "reworded": [
+            96,
+            96
+          ]
+        },
+        {
+          "stage": 5,
+          "mode": "sequential",
+          "seen": 96,
+          "updated": 16,
+          "retained": 2,
+          "reworded": [
+            18,
+            18
+          ]
+        },
+        {
+          "stage": 5,
+          "mode": "replay",
+          "seen": 96,
+          "updated": 16,
+          "retained": 80,
+          "reworded": [
+            96,
+            96
+          ]
+        }
+      ],
+      "checkpoint_bytes": 76006
+    }
+  ]
+}

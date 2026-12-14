@@ -1,5 +1,7 @@
 # Streaming the public next6-l8 checkpoint on a four-core CPU
 
+See [indexed retrieval and incremental ingestion](field_index.md) for the accelerated reader.
+
 This opt-in research runner tests a specific long-context task. Given a named
 location, can next6-l8 generate a five-digit value written much earlier? The
 runner processes every input token through all 12 transformer layers. It also

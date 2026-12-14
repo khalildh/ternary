@@ -1,0 +1,130 @@
+{
+  "token_sha256": "6097786a5140254c01b142e5d009960bddc40b4afdd6e58986015d1b086aeb46",
+  "state_sha256": "a44d89a2ad78ad289db9cc4572b1616b7806641592ab27ead0d7dc51e33a5500",
+  "index_bytes": 34263036,
+  "build_from_ids_seconds": 0.882,
+  "search_median_three_passes": [
+    {
+      "tokens": 32768,
+      "variant": "standard",
+      "questions": 4,
+      "scan_ms": 0.356,
+      "index_ms": 0.05
+    },
+    {
+      "tokens": 131072,
+      "variant": "standard",
+      "questions": 8,
+      "scan_ms": 2.268,
+      "index_ms": 0.068
+    },
+    {
+      "tokens": 1048576,
+      "variant": "standard",
+      "questions": 16,
+      "scan_ms": 45.567,
+      "index_ms": 0.209
+    },
+    {
+      "tokens": 2097152,
+      "variant": "standard",
+      "questions": 22,
+      "scan_ms": 125.514,
+      "index_ms": 0.501
+    },
+    {
+      "tokens": 4000000,
+      "variant": "standard",
+      "questions": 32,
+      "scan_ms": 374.201,
+      "index_ms": 1.069
+    },
+    {
+      "tokens": 4000000,
+      "variant": ".short",
+      "questions": 32,
+      "scan_ms": 363.347,
+      "index_ms": 0.736
+    },
+    {
+      "tokens": 4000000,
+      "variant": ".short.weighted",
+      "questions": 32,
+      "scan_ms": 742.652,
+      "index_ms": 0.93
+    },
+    {
+      "tokens": 4194304,
+      "variant": "standard",
+      "questions": 32,
+      "scan_ms": 377.105,
+      "index_ms": 0.936
+    },
+    {
+      "tokens": 4194304,
+      "variant": ".short",
+      "questions": 32,
+      "scan_ms": 377.499,
+      "index_ms": 1.174
+    },
+    {
+      "tokens": 4194304,
+      "variant": ".short.weighted",
+      "questions": 32,
+      "scan_ms": 764.219,
+      "index_ms": 0.983
+    }
+  ],
+  "reader": [
+    {
+      "variant": "4194304",
+      "mode": "fast",
+      "seconds": 4.868,
+      "questions": 32,
+      "correct": 32
+    },
+    {
+      "variant": "4194304",
+      "mode": "auto",
+      "seconds": 2.995,
+      "questions": 32,
+      "correct": 32
+    },
+    {
+      "variant": "4194304.short.weighted",
+      "mode": "fast",
+      "seconds": 2.64,
+      "questions": 32,
+      "correct": 23
+    },
+    {
+      "variant": "4194304.short.weighted",
+      "mode": "auto",
+      "seconds": 3.153,
+      "questions": 32,
+      "correct": 27
+    }
+  ],
+  "ingest_8192": [
+    {
+      "build": "before",
+      "tokens_per_second": 1128.52,
+      "state_sha256": "0d8f45a7f0d6e8f6ebdf85608d0dbe8f01d861b89d886f00e32735f4873bb43e"
+    },
+    {
+      "build": "after",
+      "tokens_per_second": 1408.0,
+      "state_sha256": "0d8f45a7f0d6e8f6ebdf85608d0dbe8f01d861b89d886f00e32735f4873bb43e"
+    },
+    {
+      "build": "after",
+      "tokens_per_second": 1473.08,
+      "state_sha256": "0d8f45a7f0d6e8f6ebdf85608d0dbe8f01d861b89d886f00e32735f4873bb43e"
+    },
+    {
+      "build": "before",
+      "tokens_per_second": 1491.05,
+      "state_sha256": "0d8f45a7f0d6e8f6ebdf85608d0dbe8f01d861b89d886f00e32735f4873bb43e"
+    }
+  ]
+}
