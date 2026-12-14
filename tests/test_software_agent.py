@@ -43,3 +43,15 @@ def test_language_roundtrip(tmp_path):
     assert classify(graph, "Verify it") == 28
     for text in ["", "arbitrary unknown", "Do not compress", "Never verify it", "pack and restore"]:
         assert classify(graph, text) == 0
+
+
+def test_learns_switching_formats(agent):
+    graph, tools = agent
+    memory = graph.fresh()
+    for i in range(18):
+        codec = list(PACK)[i % 3]
+        row = run(graph, memory, tools, 10, codec, bytes([i]), 28, carry=memory)
+        assert row["success"]
+        if i >= 4:
+            assert len(row["trace"]) == 2
+    assert memory["transitions"].sum(axis=1).max() <= 8

@@ -65,7 +65,7 @@ def discover(graph, tools):
     raise RuntimeError("discovery did not finish")
 
 
-def run(graph, trained, tools, start, codec, payload, goal, *, faults=(), budget=24, corrupt=False):
+def run(graph, trained, tools, start, codec, payload, goal, *, faults=(), budget=24, corrupt=False, carry=None):
     state = {k: v.copy() for k, v in trained.items()}
     state["goals"] = ((np.arange(len(state["goals"])) & goal) == goal).astype(np.int64)
     trace = []
@@ -95,7 +95,11 @@ def run(graph, trained, tools, start, codec, payload, goal, *, faults=(), budget
             valid = (root / "manifest").read_text().split() == [hashlib.sha256(payload).hexdigest(), "restored"]
         if valid and goal & 16:
             valid = (root / "verified").read_bytes() == b"restored: OK\n"
-        return dict(success=valid, final=final, trace=trace)
+        if carry is not None:
+            for key in ("previous", "prior", "transitions"):
+                carry[key] = state[key]
+            carry["costs"] = state["prior"].copy()
+        return dict(success=valid, final=final, trace=trace, costs=state["costs"].tolist())
 
 
 def build(out, seed, attempts=5):

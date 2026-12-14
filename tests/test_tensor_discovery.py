@@ -54,3 +54,25 @@ def test_conflicting_effects_and_absent_tool():
     assert obs["conflict"].tolist() == [1, 0]
     assert np.all(obs["edges"] == -1)
     assert state["tried"][1] == 8
+
+
+def test_hidden_hypotheses_survive_reload_and_switch(tmp_path):
+    graph = compile_agent(2, 3, attempts=5)
+    state, _ = train(graph, lambda a, x: x | (1 if a < 2 else 2))
+    state["goals"][[1, 3]] = 1
+    state = report(graph, state, -1, live=True)
+    assert state["costs"].tolist() == [2, 0, 0]
+    assert graph(state)[1]["action"].item() == 1
+    state = report(graph, state, 1, live=True)
+    graph.initial.update(state)
+    graph.initial["current"] = np.array([0])
+    graph.initial["misses"] = np.zeros(3, np.int64)
+    graph.save(tmp_path)
+    graph = Graph.load(tmp_path)
+    state = graph.fresh()
+    state["goals"][[1, 3]] = 1
+    assert state["costs"].tolist() == [4, 0, 0]
+    for _ in range(2):
+        assert graph(state)[1]["action"].item() == 1
+        state = report(graph, state, -1, live=True)
+    assert graph(state)[1]["action"].item() == 0

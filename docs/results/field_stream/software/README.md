@@ -41,3 +41,33 @@ without explicitly estimating the hidden format.
   were declined. The other five were abstentions. These examples informed
   preprocessing changes and are not a blind language benchmark. The classifier
   cannot handle arbitrary instructions. Never treat it as an authorization layer.
+
+## Hidden context across files
+
+Run `python -m scripts.research.field_cpu.context_eval /tmp/new-stream`.
+The tensor graph groups tools with identical learned transition columns.
+It maintains bounded costs for which tool will work. A failure adds two
+bits of cost, modeling a one-in-four transient failure. A success favors
+that tool with odds capped at 16 to 1. These are heuristic scores.
+A second tensor tracks transitions between successful tools in each group,
+halving a row at eight observations. Its most frequent next tools receive
+priority on the next file. No file name, codec ID or stream schedule is
+provided to the planner. Host code copies memory between episodes.
+
+Seed 701 uses the same files and fault positions across three policies per
+condition. Each cell below gives total attempts / successful tasks out of
+60. Reset forgets earlier files, carry retains the last costs and adaptive
+uses the learned transition counts. The paired.json file includes first
+decoder accuracy. The simulator cycles codecs in a fixed order.
+
+| Files per format | Fault probability | Reset | Carry | Adaptive |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 0 | 180 / 60 | 298 / 60 | 125 / 60 |
+| 1 | 0.25 | 275 / 59 | 342 / 60 | 206 / 58 |
+| 10 | 0 | 180 / 60 | 136 / 60 | 134 / 60 |
+| 10 | 0.25 | 257 / 60 | 184 / 60 | 178 / 60 |
+
+Adaptive memory reduced attempts in all four conditions. It also completed
+one fewer task than reset on the noisy rotating stream. Failures consume
+attempts and the retry cap is unchanged. These experiments do not establish
+a universal reliability improvement or arbitrary hidden-state inference.
