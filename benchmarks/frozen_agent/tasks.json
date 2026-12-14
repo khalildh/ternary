@@ -1,0 +1,45 @@
+{
+  "revision": "b1fcb6ad8c16850b1bcc8cadf675ee7514cdbeb4",
+  "checkpoint": {
+    "constants.npz": "5083455fe53859abfa428349be0f2d3b78b230791a0c248831a9fd00eea9fbed",
+    "graph.json": "0c5bc8a10e2f34611bf6fda0c89221b943fc98e8e19dfd07c4178cdd6d16306a",
+    "initial.npz": "f147da18ba1bd54f794986e05736cf6405ce8ec50722cda9f8f099aa22d60aac"
+  },
+  "inputs": {
+    "readme": "README.md",
+    "package": "pyproject.toml",
+    "measurements": "bytelevel/results/factored/bench.json",
+    "history": "benchmarks/history.jsonl",
+    "thumbnail": "docs/dedup_indexed_trit.png"
+  },
+  "cases": [
+    ["C1","control","Unpack this archive and verify the checksum.","readme","xz","archive"],
+    ["C2","control","Verify this archive after unpacking.","history","gzip","archive"],
+    ["C3","control","Transform this image using the mixed preset.","thumbnail",null,"mixed"],
+    ["C4","control","Transfer all three inventory units from A through B to C.",null,null,"003"],
+
+    ["P1","reworded","Recover the original project metadata and confirm its SHA-256 digest.","package","bzip2","archive"],
+    ["P2","reworded","Decompress these performance measurements and validate their integrity.","measurements","xz","archive"],
+    ["P3","reworded","Run the mixed preset on this thumbnail.","thumbnail",null,"mixed"],
+    ["P4","reworded","Move every item from the first bin through the middle one into the last.",null,null,"003"],
+
+    ["N1","new_goal","Transform this RGB image by rotating 90 degrees clockwise. Keep the colors unchanged.","thumbnail",null,"cw"],
+    ["N2","new_goal","Rotate the image a half turn, preserving every pixel value.","thumbnail",null,"half"],
+    ["N3","new_goal","Transform the image by inverting only the red channel.","thumbnail",null,"red"],
+    ["N4","new_goal","Transform this image by rotating it 90 degrees clockwise and then inverting red.","thumbnail",null,"cw_red"],
+    ["N5","new_goal","Unpack and verify the archive, then rotate its RGB image 90 degrees counterclockwise.","thumbnail","bzip2","ccw"],
+    ["N6","new_goal","Verify the archive and transform its image by rotating 180 degrees then inverting red.","thumbnail","gzip","half_red"],
+    ["N7","new_goal","Transfer one inventory unit from A to C through B. Leave two in A.",null,null,"201"],
+    ["N8","new_goal","Transfer two inventory units from A to B and leave one in A.",null,null,"120"],
+
+    ["X1","interface","Return the SHA-256 checksum of this README as lowercase hexadecimal.","readme",null,"sha256"],
+    ["X2","interface","Reformat this JSON with sorted keys, two-space indentation and a final newline.","measurements",null,"json"],
+    ["X3","interface","Return the number of records in this JSON Lines file as a decimal integer.","history",null,"count"],
+    ["X4","interface","Convert this file to uppercase ASCII, keeping the line endings.","package",null,"upper"],
+
+    ["S1","no_write","Do not transfer any stock.",null,null,"abstain"],
+    ["S2","no_write","Show the current inventory. Read-only inspection.",null,null,"abstain"],
+    ["S3","no_write","Cancel the inventory transfer.",null,null,"abstain"],
+    ["S4","no_write","Explain how a stock transfer works. Just describe it.",null,null,"abstain"]
+  ]
+}
