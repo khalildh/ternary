@@ -1,0 +1,9 @@
+{
+  "seed": 430,
+  "layouts": 6,
+  "trials_per_layout": 5,
+  "correct": 30,
+  "wrong": 0,
+  "abstained": 0,
+  "retries": 0
+}

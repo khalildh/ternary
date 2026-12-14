@@ -641,3 +641,29 @@ records and a fixed number of rows removed per stage. Arbitrary
 sorts, content transformations and data-dependent selections fall outside
 this rule family. Holding full traces increases memory use with file size
 and program length.
+
+### Sorting and removing adjacent duplicates
+
+Run `python -m scripts.research.field_cpu.order_eval` to reproduce
+order.json. The ordered policy adds three candidates to the slice rules.
+The graph compares the first differing byte of adjacent records to detect
+ascending or descending C-locale order and verifies record multiplicities
+against the input. A separate candidate counts consecutive runs and checks
+that the output contains one copy of each run in its original order.
+The host encodes raw bytes and exact record IDs. Tern selects a unique
+rule per stage using two demonstration traces. Ambiguity causes a retry
+and then abstention if it persists.
+
+The task is to produce the distinct records in ascending order without
+the smallest record. The frontier receives two input/output examples and
+three opaque slots backed by GNU sort, uniq and tail. Each of six slot
+arrangements starts with a fresh agent. On five new files per arrangement
+the learned three-call pipeline returned 30/30 correct results with no
+retries. Test records include blank lines, prefixes, NUL and high bytes.
+Python sorting and set operations are used only to score final test output.
+
+The ordered policy requires nonempty LF-terminated files throughout,
+at most 256 rows per stage and at most 512 bytes per record. Frequency
+and run checks use quadratic space in the number of rows. Numeric sorting,
+field-specific sort keys and locale-dependent collation remain outside
+the learned rule family.

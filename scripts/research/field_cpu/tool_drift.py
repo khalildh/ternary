@@ -7,7 +7,7 @@ import random
 
 import numpy as np
 
-from tfs.pipeline_monitor import encode_trace, monitor, row_monitor
+from tfs.pipeline_monitor import encode_ordered_trace, encode_trace, monitor, row_monitor
 from tfs.table_dialogue import verification_graph
 from tfs.tensor_frontier import solve
 from .manual_tools import execute
@@ -34,8 +34,9 @@ def run(program, invoke, data, *, rows=False):
 
 
 class Agent:
-    def __init__(self, policy):
-        if policy not in ("frozen", "always", "adaptive", "monitored", "monitor_only", "rows"):
+    def __init__(self, policy, *, examples=EXAMPLES):
+        self.examples = examples
+        if policy not in ("frozen", "always", "adaptive", "monitored", "monitor_only", "rows", "ordered"):
             raise ValueError("unknown policy")
         self.policy = policy
         self.graph = verification_graph()
@@ -47,14 +48,14 @@ class Agent:
     def discover(self, invoke):
         self.program = None
         self.counts["discoveries"] += 1
-        examples, goals = zip(*EXAMPLES)
+        examples, goals = zip(*self.examples)
         cached = lru_cache(maxsize=512)(invoke)
         result = solve(examples, goals, range(3), cached, width=64, limit=128)
         if result["status"] != "solved":
             raise ValueError(result["status"])
         program = tuple(result["ids"])
-        first, second = [run(program, cached, x, rows=self.policy == "rows")[1] for x in examples]
-        if self.policy != "rows":
+        first, second = [run(program, cached, x, rows=self.policy in ("rows", "ordered"))[1] for x in examples]
+        if self.policy not in ("rows", "ordered"):
             self.monitor = monitor(*first.shape)
         self.reference = dict(first=first, second=second)
         self.counts["max_steps"] = max(self.counts["max_steps"], len(program))
@@ -67,12 +68,22 @@ class Agent:
 
     def violated(self, trace):
         state = dict(self.reference, current=trace)
-        if self.policy == "rows":
+        if self.policy in ("rows", "ordered"):
             width = max(blob.count(b"\n") for blob in chain.from_iterable(state.values()))
-            graph = row_monitor(len(self.program), width)
             if any(not blob.endswith(b"\n") for blob in chain.from_iterable(state.values())):
                 return True
-            state = {name:encode_trace(blobs, width) for name, blobs in state.items()}
+            if self.policy == "ordered":
+                size = max(len(row) for blob in chain.from_iterable(state.values())
+                           for row in blob.split(b"\n"))
+                if width > 256 or size > 512:
+                    return True
+                size = max(1, size)
+                graph = row_monitor(len(self.program), width, row_bytes=size)
+                state = {key:array for name, blobs in state.items()
+                         for key, array in encode_ordered_trace(name, blobs, width, size).items()}
+            else:
+                graph = row_monitor(len(self.program), width)
+                state = {name:encode_trace(blobs, width) for name, blobs in state.items()}
         else:
             graph = self.monitor
         return graph(state)[1]["retry"].item()
@@ -80,17 +91,17 @@ class Agent:
     def answer(self, invoke, data):
         if self.program is None:
             self.discover(invoke)
-        elif self.policy not in ("frozen", "monitor_only", "rows"):
+        elif self.policy not in ("frozen", "monitor_only", "rows", "ordered"):
             _, obs = self.graph(self.state)
             if self.policy == "always" or obs["due"].item():
                 self.counts["checks"] += 1
-                if any(run(self.program, invoke, x)[0] != y for x, y in EXAMPLES):
+                if any(run(self.program, invoke, x)[0] != y for x, y in self.examples):
                     self.discover(invoke)
                 else:
                     self.confirm()
         for attempt in range(2):
-            output, trace = run(self.program, invoke, data, rows=self.policy == "rows")
-            check = self.policy in ("monitored", "monitor_only", "rows")
+            output, trace = run(self.program, invoke, data, rows=self.policy in ("rows", "ordered"))
+            check = self.policy in ("monitored", "monitor_only", "rows", "ordered")
             if not check or not self.violated(trace):
                 self.state["uses"] = self.state["uses"]+1
                 return output
