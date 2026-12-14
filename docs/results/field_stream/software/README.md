@@ -1721,3 +1721,40 @@ changing slots and missing replies. It requires retryable pure commands
 and a model accurate enough to check their results. The test uses
 synthetic schedules and does not cover irreversible actions or arbitrary
 external state changes.
+
+### Verifying writes after missing replies and restarts
+
+Run `python -m scripts.research.field_cpu.ledger_programs` for the
+[SQLite transfer trials](ledger_programs.json). Each trial shuffles four
+transfer commands and moves six units through three bins. Two probes
+per slot run against disposable databases. The tensor frontier infers
+additive changes, discards inconsistent actions and searches for a plan
+within the counter bounds. Every solution here takes twelve transfers.
+
+The serializable execution graph reads a dedicated append-only ledger
+from sequence zero. It advances only on a row matching the job, step,
+command and complete change vector. An unavailable read prompts another
+read. A confirmed absence permits a conditional append. A competing
+record causes a conflict. Completion requires checking the end of the
+ledger. A restarted controller uses the same job and plan and checks
+the existing prefix before continuing.
+
+The ledger row itself is the transfer. SQLite computes balances from
+the immutable starting counts and the rows. The host uses a write lock
+to check the sequence, action effect and bounds before inserting, with
+unique sequence and job/step keys. All participants must use this
+protocol. This assumes contiguous immutable rows, a dedicated database
+with the expected initial balances and reliable reads when available.
+
+In 32 seeded runs the harness discarded every write acknowledgement,
+dropped 133 requests before execution and withheld 307 of 1,392 reads.
+Once per trial it closed the connection immediately after a randomly
+selected commit and discarded controller state. All 32 fresh controllers
+finished with the expected balances and exact event sequences. There
+were 517 write attempts and 384 committed rows. Each controller instance
+had a 96-call limit. Separate tests cover a competing writer, a changed
+action and a prolonged read outage after a commit.
+
+Individual transfers persist on interruption. A stopped job may have
+a committed prefix. The experiment does not establish exactly-once
+execution for external services without comparable storage guarantees.
