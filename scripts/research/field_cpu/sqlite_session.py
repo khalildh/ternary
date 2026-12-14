@@ -22,6 +22,17 @@ def database():
             yield writer, reader
 
 
+def act(writer, action):
+    if action == 0:
+        writer.execute("UPDATE counter SET value=min(3,value+1)")
+    elif action == 1:
+        writer.execute("UPDATE counter SET value=max(0,value-1)")
+    elif action == 2:
+        writer.commit()
+    else:
+        writer.rollback()
+
+
 def audit_reader(model, actions, prepare, invoke):
     """Score the frozen model from each fixture state without returning labels to it."""
     transitions, readings = interface(model, actions, bytes([5]))
@@ -65,15 +76,7 @@ def evaluate(seed=1287, *, partial=False, reader_only=False):
             if reader_only and slot not in (0, 1, 2, 3, 5):
                 raise AssertionError("hidden sensor accessed")
             if slot < 4:
-                action = operations[slot]
-                if action == 0:
-                    writer.execute("UPDATE counter SET value=min(3,value+1)")
-                elif action == 1:
-                    writer.execute("UPDATE counter SET value=max(0,value-1)")
-                elif action == 2:
-                    writer.commit()
-                else:
-                    writer.rollback()
+                act(writer, operations[slot])
                 return 10
             if slot == 6:
                 return int(writer.in_transaction)
