@@ -1,0 +1,80 @@
+{
+  "seed": 951,
+  "files": 13,
+  "filters": [
+    {
+      "command": [
+        "/usr/bin/sed",
+        "s/a/A/3"
+      ],
+      "states": 4,
+      "probes": 222,
+      "refinements": 1,
+      "fresh_exact": 20,
+      "sparse_states": 4,
+      "sparse_exact": 13,
+      "previous_byte": 0,
+      "learned": 13
+    },
+    {
+      "command": [
+        "/usr/bin/tr",
+        "-d",
+        "_"
+      ],
+      "states": 1,
+      "probes": 53,
+      "refinements": 0,
+      "fresh_exact": 20,
+      "sparse_states": 1,
+      "sparse_exact": 13,
+      "previous_byte": 13,
+      "learned": 13
+    },
+    {
+      "command": [
+        "/usr/bin/tr",
+        "-s",
+        "b"
+      ],
+      "states": 2,
+      "probes": 88,
+      "refinements": 0,
+      "fresh_exact": 20,
+      "sparse_states": 2,
+      "sparse_exact": 13,
+      "previous_byte": 13,
+      "learned": 13
+    },
+    {
+      "command": [
+        "/usr/bin/sed",
+        "s/b/B/2"
+      ],
+      "states": 3,
+      "probes": 203,
+      "refinements": 1,
+      "fresh_exact": 20,
+      "sparse_states": 2,
+      "sparse_exact": 1,
+      "previous_byte": 0,
+      "learned": 13
+    }
+  ],
+  "plan": {
+    "status": "solved",
+    "probes": 80,
+    "states": 42,
+    "capacity": 64,
+    "ids": [
+      0,
+      1,
+      2,
+      3
+    ]
+  },
+  "exact": 13,
+  "fresh_seed": 23718,
+  "fresh_files": 20,
+  "fresh_exact": 20
+}
