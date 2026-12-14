@@ -1,0 +1,74 @@
+[
+  {
+    "tool": [
+      "basename"
+    ],
+    "adaptive": false,
+    "correct": 24,
+    "calls": 118
+  },
+  {
+    "tool": [
+      "basename"
+    ],
+    "adaptive": true,
+    "correct": 24,
+    "calls": 102
+  },
+  {
+    "tool": [
+      "dirname"
+    ],
+    "adaptive": false,
+    "correct": 24,
+    "calls": 104
+  },
+  {
+    "tool": [
+      "dirname"
+    ],
+    "adaptive": true,
+    "correct": 24,
+    "calls": 96
+  },
+  {
+    "tool": [
+      "cut",
+      "-d/",
+      "-f2-"
+    ],
+    "adaptive": false,
+    "correct": 24,
+    "calls": 104
+  },
+  {
+    "tool": [
+      "cut",
+      "-d/",
+      "-f2-"
+    ],
+    "adaptive": true,
+    "correct": 24,
+    "calls": 96
+  },
+  {
+    "tool": [
+      "cut",
+      "-d/",
+      "-f2"
+    ],
+    "adaptive": false,
+    "correct": 24,
+    "calls": 118
+  },
+  {
+    "tool": [
+      "cut",
+      "-d/",
+      "-f2"
+    ],
+    "adaptive": true,
+    "correct": 24,
+    "calls": 102
+  }
+]

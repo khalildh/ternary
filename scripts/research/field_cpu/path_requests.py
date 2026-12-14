@@ -24,14 +24,14 @@ def measure(tool, path):
     return result.stdout.decode().removesuffix("\n")
 
 
-def migrate(root, rule, options, observe, *, attempts=1):
+def migrate(root, rule, options, observe, *, attempts=1, probes=PROBES):
     """A caller can opt into bounded relearning while keeping the Git base pinned."""
     grammar = train(extend(EXAMPLES, "normalize location", ("transform", "location")))
     request = "normalize artifact, remove trace and rename staging to release"
     base = head(root)
     original = git(root, "show", base+":service.conf").stdout
     path = settings(original)[b"staging.artifact"].decode()
-    probes = tuple(p for p in PROBES if p != path)
+    probes = tuple(p for p in probes if p != path)
     graph = path_edit.recovery(rule, path, probes, attempts)
     state = graph.fresh()
 
