@@ -696,3 +696,34 @@ The numeric and bytewise modes see the same integer strings. Pairwise
 comparison uses quadratic space in row count. An unfamiliar operation
 can agree with a candidate on a finite probe pool. No general guarantee
 of equivalence follows from identification.
+
+### Learning byte filters before planning
+
+Run `python -m scripts.research.field_cpu.induce_filters` to reproduce
+induction.json. Five shuffled GNU tr and sed filters implement deletion,
+substitution, expansion, run compression and a context-dependent rewrite.
+The learner receives callbacks and the alphabet `Aab_1`. It gets no command
+names, flags or list of transformation types.
+
+The host enumerates the empty input, all single bytes and all pairs.
+A Tern graph checks that extending each observed prefix preserves the earlier
+output, then extracts the additional bytes for each transition. The resulting
+table becomes a constant in a second graph. It looks up emissions for every
+pair of previous and current bytes in parallel. The host packs the bytes
+and rejects unseen inputs. Three longer checks per tool test the one-byte
+context assumption before search.
+
+Each tool required 31 discovery calls and three validation calls. On 20
+shared held-out strings of length 12–49, all 100 predictions agreed with
+the real filters. A tensor frontier received two before/after examples
+and explored 209 transitions across 97 states using the learned graphs.
+Each transition evaluated both examples without a subprocess. The selected
+four-command program was executed with the real binaries and matched an
+independent Python reference on all 20 held-out inputs. Discovery, validation
+and scoring still use subprocesses. No runtime speedup is assumed.
+
+This model requires deterministic, prefix-preserving output, an empty
+initial response and at most one preceding input byte of context. Finite
+checks can miss violations. The default probe output bound is eight bytes.
+Probe count grows quadratically with alphabet size. A larger alphabet or
+a different task may make direct tool execution cheaper.

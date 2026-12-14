@@ -1,0 +1,51 @@
+{
+  "seed": 410,
+  "tools": [
+    [
+      "/usr/bin/sed",
+      "s/a/ab/g"
+    ],
+    [
+      "/usr/bin/sed",
+      "s/ba/bA/g"
+    ],
+    [
+      "/usr/bin/tr",
+      "A",
+      "a"
+    ],
+    [
+      "/usr/bin/tr",
+      "-s",
+      "b"
+    ],
+    [
+      "/usr/bin/tr",
+      "-d",
+      "_"
+    ]
+  ],
+  "probes_per_tool": 31,
+  "validation_per_tool": 3,
+  "trials": 20,
+  "individual": [
+    20,
+    20,
+    20,
+    20,
+    20
+  ],
+  "search": {
+    "status": "solved",
+    "probes": 209,
+    "states": 97,
+    "capacity": 128,
+    "ids": [
+      2,
+      0,
+      4,
+      3
+    ]
+  },
+  "pipeline_exact": 20
+}
