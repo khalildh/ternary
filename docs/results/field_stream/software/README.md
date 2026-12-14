@@ -244,3 +244,48 @@ byte-width failures have distinct statuses. The table is scanned linearly
 each tick, and space grows with the number and size of observations. Search
 assumes pure deterministic filters and fully observed outputs. It does not
 solve arbitrary or unbounded program synthesis.
+
+## Observing hidden state before a single attempt
+
+Run the following three conditions on Linux with gzip, bzip2, xz, grep and cut.
+
+```sh
+python -m scripts.research.field_cpu.active_import /tmp/import-a
+python -m scripts.research.field_cpu.active_import /tmp/import-b --budget 96
+python -m scripts.research.field_cpu.active_import /tmp/import-c --budget 96 --odds 3
+```
+
+Each file has an unknown codec and one of four delimiters. One import
+attempt must produce the second column exactly. The graph can first ask
+binary questions via 15 read-only probes. Each probe invokes either a codec
+test or decompression followed by a literal separator check. The twelve
+candidate actions decompress and extract a column. These are host-supplied
+wrappers. Calibration measures every sensor and action against one labeled
+fixture per combination and one unsupported case. The graph receives only
+binary calibration matrices and subsequent answers, with shuffled columns.
+
+Assuming equal case priors and independent sensor errors, Tern accumulates
+mismatch counts. Integer weights approximate the relative likelihood of
+each case. The policy probes the most balanced split of remaining weight,
+breaking ties in favor of less-used sensors. It commits when one action
+covers at least 99% of the weight, rejects when unsupported rows carry at
+least 99%, and otherwise abstains at exhaustion. This threshold depends on
+the model assumptions. Duplicate rows count as separate prior mass.
+
+Seed 449 supplies 60 fresh supported payloads and 12 random unsupported
+blobs. Paired noise sequences flip sensor answers independently of actual
+command success. The action runs once with no injected errors. At 25%
+noise, the three runs in observation.json gave the following results.
+
+| Assumed error | Probe cap | Exact imports | Unsupported declined | Probes per supported file |
+| --- | ---: | ---: | ---: | ---: |
+| 10% | 24 | 39/60 | 8/12 | 14.5 |
+| 10% | 96 | 51/60 | 7/12 | 16.8 |
+| 25% | 96 | 59/60 | 12/12 | 24.5 |
+
+The conservative policy made one wrong commitment at 25% noise. It passed
+60/60 imports and declined all unsupported blobs at both zero and 10%
+noise. More probes alone did not prevent errors from an overconfident
+model. This measures simulated sensor corruption in a known family of
+formats. It does not cover adversarial inputs, correlated failures or
+open-world recognition of unsupported data.
