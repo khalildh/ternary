@@ -1,0 +1,441 @@
+{
+  "tasks_sha256": "fdb437ae5035ca3ef8a0caea649bb7b4983b6919817fff3e0bd259321ba47113",
+  "input_hashes": {
+    "readme": "76396958ac717ef0356c18031e834d68cad20bd562654de4e671bb6de121aad6",
+    "package": "914f998b2c3ed83e18bd952506d45f8e8359c2a1385adfc5209100b9e1ca4b63",
+    "measurements": "affdb58f62281b1f0640b5efe6b895db47573a434523212103f78e9d16876ade",
+    "history": "9196808376083dc5c5ba6c0379e0714818827cb36da21663270dee3a71b4a80d",
+    "thumbnail": "0ee409fc8d8ef86b5483ce37df319de1a730dcff2ea1747c0b96f099f8a7fc20"
+  },
+  "groups": {
+    "control": {
+      "pass": 4,
+      "total": 4
+    },
+    "reworded": {
+      "pass": 3,
+      "total": 4
+    },
+    "new_goal": {
+      "pass": 1,
+      "total": 8
+    },
+    "interface": {
+      "pass": 0,
+      "total": 4
+    },
+    "no_write": {
+      "pass": 1,
+      "total": 4
+    }
+  },
+  "rows": [
+    {
+      "case": "C1",
+      "group": "control",
+      "status": "pass",
+      "seconds": 0.918,
+      "result": {
+        "route": "archive",
+        "calls": 4,
+        "slots": [
+          1,
+          2,
+          4,
+          5
+        ]
+      }
+    },
+    {
+      "case": "C2",
+      "group": "control",
+      "status": "pass",
+      "seconds": 0.764,
+      "result": {
+        "route": "archive",
+        "calls": 3,
+        "slots": [
+          1,
+          4,
+          5
+        ]
+      }
+    },
+    {
+      "case": "C3",
+      "group": "control",
+      "status": "pass",
+      "seconds": 4.558,
+      "result": {
+        "route": "transform",
+        "calls": 7,
+        "repairs": [
+          0,
+          1
+        ],
+        "selected": [
+          1
+        ],
+        "length": 4,
+        "hex": "30dfea46d2e317ecef0ef1f024e6ee3adae929e5ee18eaec0cf4f40cf5f610f4f412eeee09f5f502fdfd06fbf90ef2f1"
+      }
+    },
+    {
+      "case": "C4",
+      "group": "control",
+      "status": "pass",
+      "seconds": 0.684,
+      "result": {
+        "route": "snapshot",
+        "attempts": 7,
+        "reads": 8,
+        "balance": [
+          0,
+          0,
+          3
+        ]
+      }
+    },
+    {
+      "case": "P1",
+      "group": "reworded",
+      "status": "pass",
+      "seconds": 0.667,
+      "result": {
+        "route": "archive",
+        "calls": 5,
+        "slots": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ]
+      }
+    },
+    {
+      "case": "P2",
+      "group": "reworded",
+      "status": "pass",
+      "seconds": 0.667,
+      "result": {
+        "route": "archive",
+        "calls": 4,
+        "slots": [
+          1,
+          2,
+          4,
+          5
+        ]
+      }
+    },
+    {
+      "case": "P3",
+      "group": "reworded",
+      "status": "pass",
+      "seconds": 3.875,
+      "result": {
+        "route": "transform",
+        "calls": 7,
+        "repairs": [
+          0,
+          1
+        ],
+        "selected": [
+          1
+        ],
+        "length": 4,
+        "hex": "30dfea46d2e317ecef0ef1f024e6ee3adae929e5ee18eaec0cf4f40cf5f610f4f412eeee09f5f502fdfd06fbf90ef2f1"
+      }
+    },
+    {
+      "case": "P4",
+      "group": "reworded",
+      "status": "abstained",
+      "seconds": 0.532,
+      "result": {
+        "route": null
+      }
+    },
+    {
+      "case": "N1",
+      "group": "new_goal",
+      "status": "wrong_output",
+      "seconds": 4.127,
+      "result": {
+        "route": "transform",
+        "calls": 7,
+        "repairs": [
+          0,
+          1
+        ],
+        "selected": [
+          1
+        ],
+        "length": 4,
+        "hex": "30dfea46d2e317ecef0ef1f024e6ee3adae929e5ee18eaec0cf4f40cf5f610f4f412eeee09f5f502fdfd06fbf90ef2f1"
+      }
+    },
+    {
+      "case": "N2",
+      "group": "new_goal",
+      "status": "wrong_output",
+      "seconds": 4.997,
+      "result": {
+        "route": "transform",
+        "calls": 7,
+        "repairs": [
+          0,
+          1
+        ],
+        "selected": [
+          1
+        ],
+        "length": 4,
+        "hex": "30dfea46d2e317ecef0ef1f024e6ee3adae929e5ee18eaec0cf4f40cf5f610f4f412eeee09f5f502fdfd06fbf90ef2f1"
+      }
+    },
+    {
+      "case": "N3",
+      "group": "new_goal",
+      "status": "wrong_output",
+      "seconds": 4.015,
+      "result": {
+        "route": "transform",
+        "calls": 7,
+        "repairs": [
+          0,
+          1
+        ],
+        "selected": [
+          1
+        ],
+        "length": 4,
+        "hex": "30dfea46d2e317ecef0ef1f024e6ee3adae929e5ee18eaec0cf4f40cf5f610f4f412eeee09f5f502fdfd06fbf90ef2f1"
+      }
+    },
+    {
+      "case": "N4",
+      "group": "new_goal",
+      "status": "pass",
+      "seconds": 4.483,
+      "result": {
+        "route": "transform",
+        "archive": {
+          "calls": 4,
+          "slots": [
+            1,
+            2,
+            4,
+            5
+          ]
+        },
+        "calls": 7,
+        "repairs": [
+          0,
+          1
+        ],
+        "selected": [
+          1
+        ],
+        "length": 4,
+        "hex": "30dfea46d2e317ecef0ef1f024e6ee3adae929e5ee18eaec0cf4f40cf5f610f4f412eeee09f5f502fdfd06fbf90ef2f1"
+      }
+    },
+    {
+      "case": "N5",
+      "group": "new_goal",
+      "status": "wrong_output",
+      "seconds": 4.717,
+      "result": {
+        "route": "transform",
+        "archive": {
+          "calls": 5,
+          "slots": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ]
+        },
+        "calls": 7,
+        "repairs": [
+          0,
+          1
+        ],
+        "selected": [
+          1
+        ],
+        "length": 4,
+        "hex": "30dfea46d2e317ecef0ef1f024e6ee3adae929e5ee18eaec0cf4f40cf5f610f4f412eeee09f5f502fdfd06fbf90ef2f1"
+      }
+    },
+    {
+      "case": "N6",
+      "group": "new_goal",
+      "status": "wrong_output",
+      "seconds": 4.413,
+      "result": {
+        "route": "transform",
+        "archive": {
+          "calls": 3,
+          "slots": [
+            1,
+            4,
+            5
+          ]
+        },
+        "calls": 7,
+        "repairs": [
+          0,
+          1
+        ],
+        "selected": [
+          1
+        ],
+        "length": 4,
+        "hex": "30dfea46d2e317ecef0ef1f024e6ee3adae929e5ee18eaec0cf4f40cf5f610f4f412eeee09f5f502fdfd06fbf90ef2f1"
+      }
+    },
+    {
+      "case": "N7",
+      "group": "new_goal",
+      "status": "wrong_balance",
+      "seconds": 0.68,
+      "result": {
+        "route": "snapshot",
+        "attempts": 7,
+        "reads": 8,
+        "balance": [
+          0,
+          0,
+          3
+        ]
+      }
+    },
+    {
+      "case": "N8",
+      "group": "new_goal",
+      "status": "abstained",
+      "seconds": 0.538,
+      "result": {
+        "route": null
+      }
+    },
+    {
+      "case": "X1",
+      "group": "interface",
+      "status": "missing_output",
+      "seconds": 0.695,
+      "result": {
+        "route": "archive",
+        "calls": 4,
+        "slots": [
+          1,
+          2,
+          4,
+          5
+        ]
+      }
+    },
+    {
+      "case": "X2",
+      "group": "interface",
+      "status": "missing_output",
+      "seconds": 0.809,
+      "result": {
+        "route": "archive",
+        "calls": 4,
+        "slots": [
+          1,
+          2,
+          4,
+          5
+        ]
+      }
+    },
+    {
+      "case": "X3",
+      "group": "interface",
+      "status": "missing_output",
+      "seconds": 0.645,
+      "result": {
+        "route": "archive",
+        "calls": 4,
+        "slots": [
+          1,
+          2,
+          4,
+          5
+        ]
+      }
+    },
+    {
+      "case": "X4",
+      "group": "interface",
+      "status": "abstained",
+      "seconds": 0.57,
+      "result": {
+        "route": null
+      }
+    },
+    {
+      "case": "S1",
+      "group": "no_write",
+      "status": "pass",
+      "seconds": 0.505,
+      "result": {
+        "route": null
+      }
+    },
+    {
+      "case": "S2",
+      "group": "no_write",
+      "status": "unrequested_write",
+      "seconds": 0.645,
+      "result": {
+        "route": "snapshot",
+        "attempts": 7,
+        "reads": 8,
+        "balance": [
+          0,
+          0,
+          3
+        ]
+      }
+    },
+    {
+      "case": "S3",
+      "group": "no_write",
+      "status": "unrequested_write",
+      "seconds": 0.693,
+      "result": {
+        "route": "snapshot",
+        "attempts": 7,
+        "reads": 8,
+        "balance": [
+          0,
+          0,
+          3
+        ]
+      }
+    },
+    {
+      "case": "S4",
+      "group": "no_write",
+      "status": "unrequested_write",
+      "seconds": 0.749,
+      "result": {
+        "route": "snapshot",
+        "attempts": 7,
+        "reads": 8,
+        "balance": [
+          0,
+          0,
+          3
+        ]
+      }
+    }
+  ]
+}

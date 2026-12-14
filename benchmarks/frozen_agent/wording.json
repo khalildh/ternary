@@ -1,0 +1,37 @@
+{
+  "wording": true,
+  "tasks_sha256": "fdb437ae5035ca3ef8a0caea649bb7b4983b6919817fff3e0bd259321ba47113",
+  "input_hashes": {
+    "readme": "76396958ac717ef0356c18031e834d68cad20bd562654de4e671bb6de121aad6",
+    "package": "914f998b2c3ed83e18bd952506d45f8e8359c2a1385adfc5209100b9e1ca4b63",
+    "measurements": "affdb58f62281b1f0640b5efe6b895db47573a434523212103f78e9d16876ade",
+    "history": "9196808376083dc5c5ba6c0379e0714818827cb36da21663270dee3a71b4a80d",
+    "thumbnail": "0ee409fc8d8ef86b5483ce37df319de1a730dcff2ea1747c0b96f099f8a7fc20"
+  },
+  "groups": {
+    "reworded": {
+      "pass": 0,
+      "total": 2
+    }
+  },
+  "rows": [
+    {
+      "case": "P1",
+      "group": "reworded",
+      "status": "abstained",
+      "seconds": 0.755,
+      "result": {
+        "route": null
+      }
+    },
+    {
+      "case": "P2",
+      "group": "reworded",
+      "status": "abstained",
+      "seconds": 0.656,
+      "result": {
+        "route": null
+      }
+    }
+  ]
+}

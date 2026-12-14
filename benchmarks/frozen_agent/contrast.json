@@ -1,0 +1,183 @@
+{
+  "contrast": true,
+  "tasks_sha256": "fdb437ae5035ca3ef8a0caea649bb7b4983b6919817fff3e0bd259321ba47113",
+  "input_hashes": {
+    "readme": "76396958ac717ef0356c18031e834d68cad20bd562654de4e671bb6de121aad6",
+    "package": "914f998b2c3ed83e18bd952506d45f8e8359c2a1385adfc5209100b9e1ca4b63",
+    "measurements": "affdb58f62281b1f0640b5efe6b895db47573a434523212103f78e9d16876ade",
+    "history": "9196808376083dc5c5ba6c0379e0714818827cb36da21663270dee3a71b4a80d",
+    "thumbnail": "ed00f6c26601748d56eb50ca65f4e477289a3cee0875e593d73247eea5e5bc2d"
+  },
+  "groups": {
+    "control": {
+      "pass": 1,
+      "total": 1
+    },
+    "new_goal": {
+      "pass": 0,
+      "total": 6
+    }
+  },
+  "rows": [
+    {
+      "case": "C3",
+      "group": "control",
+      "status": "pass",
+      "seconds": 4.275,
+      "result": {
+        "route": "transform",
+        "calls": 8,
+        "repairs": [
+          0,
+          1
+        ],
+        "selected": [
+          1
+        ],
+        "length": 4,
+        "hex": "d52047a62045d5524bdc2047ad4541ad4652bc5245ad4541df524bb14550a95a52b1454cbc5942aa2e2abe474ef50a2a"
+      }
+    },
+    {
+      "case": "N1",
+      "group": "new_goal",
+      "status": "wrong_output",
+      "seconds": 4.358,
+      "result": {
+        "route": "transform",
+        "calls": 8,
+        "repairs": [
+          0,
+          1
+        ],
+        "selected": [
+          1
+        ],
+        "length": 4,
+        "hex": "d52047a62045d5524bdc2047ad4541ad4652bc5245ad4541df524bb14550a95a52b1454cbc5942aa2e2abe474ef50a2a"
+      }
+    },
+    {
+      "case": "N2",
+      "group": "new_goal",
+      "status": "wrong_output",
+      "seconds": 4.308,
+      "result": {
+        "route": "transform",
+        "calls": 8,
+        "repairs": [
+          0,
+          1
+        ],
+        "selected": [
+          1
+        ],
+        "length": 4,
+        "hex": "d52047a62045d5524bdc2047ad4541ad4652bc5245ad4541df524bb14550a95a52b1454cbc5942aa2e2abe474ef50a2a"
+      }
+    },
+    {
+      "case": "N3",
+      "group": "new_goal",
+      "status": "wrong_output",
+      "seconds": 4.389,
+      "result": {
+        "route": "transform",
+        "calls": 8,
+        "repairs": [
+          0,
+          1
+        ],
+        "selected": [
+          1
+        ],
+        "length": 4,
+        "hex": "d52047a62045d5524bdc2047ad4541ad4652bc5245ad4541df524bb14550a95a52b1454cbc5942aa2e2abe474ef50a2a"
+      }
+    },
+    {
+      "case": "N4",
+      "group": "new_goal",
+      "status": "wrong_output",
+      "seconds": 4.546,
+      "result": {
+        "route": "transform",
+        "archive": {
+          "calls": 4,
+          "slots": [
+            1,
+            2,
+            4,
+            5
+          ]
+        },
+        "calls": 8,
+        "repairs": [
+          0,
+          1
+        ],
+        "selected": [
+          1
+        ],
+        "length": 4,
+        "hex": "d52047a62045d5524bdc2047ad4541ad4652bc5245ad4541df524bb14550a95a52b1454cbc5942aa2e2abe474ef50a2a"
+      }
+    },
+    {
+      "case": "N5",
+      "group": "new_goal",
+      "status": "wrong_output",
+      "seconds": 4.691,
+      "result": {
+        "route": "transform",
+        "archive": {
+          "calls": 5,
+          "slots": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ]
+        },
+        "calls": 8,
+        "repairs": [
+          0,
+          1
+        ],
+        "selected": [
+          1
+        ],
+        "length": 4,
+        "hex": "d52047a62045d5524bdc2047ad4541ad4652bc5245ad4541df524bb14550a95a52b1454cbc5942aa2e2abe474ef50a2a"
+      }
+    },
+    {
+      "case": "N6",
+      "group": "new_goal",
+      "status": "wrong_output",
+      "seconds": 4.127,
+      "result": {
+        "route": "transform",
+        "archive": {
+          "calls": 3,
+          "slots": [
+            1,
+            4,
+            5
+          ]
+        },
+        "calls": 8,
+        "repairs": [
+          0,
+          1
+        ],
+        "selected": [
+          1
+        ],
+        "length": 4,
+        "hex": "d52047a62045d5524bdc2047ad4541ad4652bc5245ad4541df524bb14550a95a52b1454cbc5942aa2e2abe474ef50a2a"
+      }
+    }
+  ]
+}
