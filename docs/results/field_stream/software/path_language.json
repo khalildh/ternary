@@ -1,0 +1,32 @@
+[
+  {
+    "request": "Drop the first 4 components and drop the last 3 components",
+    "calls": 7,
+    "correct": true
+  },
+  {
+    "request": "Drop the last 4 components then drop the first 2 components",
+    "calls": 6,
+    "correct": true
+  },
+  {
+    "request": "Keep component 5 from the end",
+    "calls": 5,
+    "correct": true
+  },
+  {
+    "request": "Keep component 7 from the start",
+    "calls": 6,
+    "correct": true
+  },
+  {
+    "request": "Drop the last 3 components then keep component 4 from the end",
+    "calls": 7,
+    "correct": true
+  },
+  {
+    "request": "Drop the first 3 components then keep component 4 from the start",
+    "calls": 6,
+    "correct": true
+  }
+]

@@ -1334,3 +1334,28 @@ The host supplies the approved command adapters, the phrase binding and
 paired goal examples. Each tool must fit a contiguous span model. The
 search is bounded to 128 states by default. These tests do not establish
 open-ended command discovery or natural-language planning.
+
+### Planning from path instructions
+
+Run `python -m scripts.research.field_cpu.path_language` to reproduce
+[path_language.json](path_language.json). Four phrase templates have two
+teaching counts each, with two paired paths per count. Tern identifies the
+span endpoints in those examples and learns whether each endpoint stays
+fixed, advances or retreats as the number changes. The harness splits
+requests into clauses, passes the numeric arguments to the learned graphs
+and applies the resulting spans in order. It generates planning examples
+at depths 11 and 12. No additional goal examples are supplied at test time.
+
+For example, “Drop the last 3 components then keep component 4 from the end”
+produced a seven-call program over anonymous commands. All six requests
+matched expected files on one ten-component target with shuffled GNU tool
+IDs. Program lengths ranged from five to seven, excluding discovery probes
+and Git operations. A separate test checks the reloaded phrase models on
+220 single-clause cases at depths 3 through 12. Seven invalid requests
+failed before tool calls.
+
+This is transfer of counts and clause combinations within learned wording.
+The teaching groups, variable positions identified by digits, tool adapters
+and Git migration wrapper are supplied. A request must produce a nonempty
+span on the target and both generated examples. The experiment does not
+measure comprehension of unfamiliar paraphrases.
