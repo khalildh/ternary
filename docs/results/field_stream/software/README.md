@@ -1170,3 +1170,26 @@ The controller tests compare every transition of 125 three-input sequences
 against a reference policy for two attempts. They also exercise serialization,
 failed discovery and terminal states. The Git experiment retains the same
 36 migration cases and concurrent-update and instability checks.
+
+### Recurrent numeric discovery
+
+The inner learner now compiles a single graph per search. Each tick stores
+one reply and emits the next probe or a terminal result. The graph owns the
+four observation slots, support threshold, probe budget and final slope and
+offset. Python dispatches each requested measurement, validates the reply
+and packages the accepted coefficients as a two-operation prediction graph.
+The outer retry controller and this learner still use separate graphs.
+
+Run `python -m pytest -n0 -q tests/test_numeric_discovery.py`. An independent
+set-based reference checks full probe traces on 2,000 seeded trials with
+varying pools and up to three perturbed responses. All traces matched
+(1,642 accepted and 358 declined). Agreement measures policy equivalence.
+Recovery is only guaranteed within the assumed family and error budget.
+
+A local CPU microbenchmark against commit 2225aff used the eight inputs in
+`active_numeric.POOL`, a callback returning 7x−2 and predictions at 42.
+Median times over five batches of 100 searches and 1,000 predictions per
+batch were 1.26 ms per search and 268 µs per prediction before, versus
+2.25 ms and 8.6 µs after. The new graph evaluates the full search even on
+the first reply. Repeated predictions benefit from dropping the search
+workspace (55 operations down to two). These timings exclude external tools.
