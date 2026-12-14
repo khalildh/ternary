@@ -94,3 +94,44 @@ def test_tracking_uses_categories_and_blocks_stale_followup(models, tmp_path):
                                 category=category, expected=answers[category]))
     assert result["candidates"] == ["z"]
     assert live.turn('minimum delay for "C"')["result"] == "1"
+
+
+def test_recheck_followup_and_category_memory(models, tmp_path):
+    path = tmp_path / "data"
+    path.write_bytes(gzip.compress(b"site,x,y\nA,1,2\nB,2,1\n"))
+    live = LiveTable(models, path, recheck_after=2)
+    item = dict(revision=live.turn({})["revision"], phrase="wait time", category="A",
+                expected=1, operation="min", probe_categories=["A"])
+    for _ in range(2):
+        live.turn(item)
+    assert live.turn('total wait time for "A"')["result"] == "1"
+    assert live.turn("maximum?")["field"] == "x"
+    check = live.turn('and for "B"?')
+    assert check["phrase"] == "wait time"
+    assert check["next_category"] == "A"
+    assert "result" not in check
+    assert "abstained" in live.turn("maximum?")
+    assert "abstained" in live.turn("total wait time")
+    for value in (2, 1, 2):
+        answer = live.turn(dict(item, expected=value))
+    assert answer["candidates"] == ["y"]
+    assert live.turn('total wait time for "B"')["result"] == "1"
+    assert live.turn("total x")["field"] == "x"
+    assert live.turn("minimum?")["field"] == "x"
+    assert live.turn("maximum wait time")["field"] == "y"
+    assert "result" not in live.turn("maximum wait time")
+
+
+def test_recheck_unseparated_fields_stay_ambiguous(models, tmp_path):
+    path = tmp_path / "data"
+    path.write_bytes(gzip.compress(b"site,x,y\nA,1,2\nB,2,1\n"))
+    live = LiveTable(models, path, recheck_after=1)
+    item = dict(revision=live.turn({})["revision"], phrase="cost", category="A",
+                expected=1, operation="min")
+    for _ in range(2):
+        live.turn(item)
+    assert live.turn("minimum cost")["field"] == "x"
+    check = live.turn("minimum cost")
+    assert check["candidates"] == ["x", "y"]
+    assert "next_operation" not in check
+    assert "abstained" in live.turn("total cost")
