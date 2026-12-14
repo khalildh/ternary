@@ -1,0 +1,152 @@
+{
+  "odds=9, budget=24": [
+    {
+      "noise": 0,
+      "known": true,
+      "cases": 60,
+      "correct": 60,
+      "abstained": 0,
+      "observations": 385
+    },
+    {
+      "noise": 0,
+      "known": false,
+      "cases": 12,
+      "correct": 12,
+      "abstained": 12,
+      "observations": 132
+    },
+    {
+      "noise": 0.1,
+      "known": true,
+      "cases": 60,
+      "correct": 59,
+      "abstained": 1,
+      "observations": 531
+    },
+    {
+      "noise": 0.1,
+      "known": false,
+      "cases": 12,
+      "correct": 12,
+      "abstained": 12,
+      "observations": 186
+    },
+    {
+      "noise": 0.25,
+      "known": true,
+      "cases": 60,
+      "correct": 39,
+      "abstained": 13,
+      "observations": 868
+    },
+    {
+      "noise": 0.25,
+      "known": false,
+      "cases": 12,
+      "correct": 8,
+      "abstained": 8,
+      "observations": 224
+    }
+  ],
+  "odds=9, budget=96": [
+    {
+      "noise": 0,
+      "known": true,
+      "cases": 60,
+      "correct": 60,
+      "abstained": 0,
+      "observations": 385
+    },
+    {
+      "noise": 0,
+      "known": false,
+      "cases": 12,
+      "correct": 12,
+      "abstained": 12,
+      "observations": 132
+    },
+    {
+      "noise": 0.1,
+      "known": true,
+      "cases": 60,
+      "correct": 60,
+      "abstained": 0,
+      "observations": 532
+    },
+    {
+      "noise": 0.1,
+      "known": false,
+      "cases": 12,
+      "correct": 12,
+      "abstained": 12,
+      "observations": 187
+    },
+    {
+      "noise": 0.25,
+      "known": true,
+      "cases": 60,
+      "correct": 51,
+      "abstained": 1,
+      "observations": 1007
+    },
+    {
+      "noise": 0.25,
+      "known": false,
+      "cases": 12,
+      "correct": 7,
+      "abstained": 7,
+      "observations": 321
+    }
+  ],
+  "odds=3, budget=96": [
+    {
+      "noise": 0,
+      "known": true,
+      "cases": 60,
+      "correct": 60,
+      "abstained": 0,
+      "observations": 605
+    },
+    {
+      "noise": 0,
+      "known": false,
+      "cases": 12,
+      "correct": 12,
+      "abstained": 12,
+      "observations": 240
+    },
+    {
+      "noise": 0.1,
+      "known": true,
+      "cases": 60,
+      "correct": 60,
+      "abstained": 0,
+      "observations": 808
+    },
+    {
+      "noise": 0.1,
+      "known": false,
+      "cases": 12,
+      "correct": 12,
+      "abstained": 12,
+      "observations": 310
+    },
+    {
+      "noise": 0.25,
+      "known": true,
+      "cases": 60,
+      "correct": 59,
+      "abstained": 0,
+      "observations": 1471
+    },
+    {
+      "noise": 0.25,
+      "known": false,
+      "cases": 12,
+      "correct": 12,
+      "abstained": 12,
+      "observations": 694
+    }
+  ]
+}
