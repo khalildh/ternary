@@ -1,0 +1,15 @@
+{
+  "trials_per_kind": 12,
+  "fixed": {
+    "paused": 0,
+    "change": 0,
+    "outlier": 12,
+    "change_with_noise": 0
+  },
+  "tracking": {
+    "paused": 36,
+    "change": 12,
+    "outlier": 12,
+    "change_with_noise": 12
+  }
+}

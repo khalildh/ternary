@@ -9,16 +9,36 @@ from .tensor_recurrence import Graph
 from .phrase_memory import Memory, pattern as phrase_pattern
 
 
-def evidence_graph(n, error_budget=0):
+def evidence_graph(n, error_budget=0, *, track_changes=False):
     """Keep fields consistent with all but a bounded number of numeric replies."""
     g = Graph()
     prior = g.state("possible", np.ones(n, np.int64))
     match = g.state("match", np.zeros(n, np.int64))
     valid = g.state("valid", np.ones(n, np.int64))
     errors = g.state("errors", np.zeros(n, np.int64))
-    proposed = g.op("add", errors, g.op("sub", g.const(1), match))
+    active, previous = prior, errors
+    if track_changes:
+        if error_budget != 1:
+            raise ValueError("change tracking requires a one-reply error budget")
+        op, c = g.op, g.const
+
+        def any_field(mask):
+            return op("max", mask, axis=0)
+
+        # Reopen only a settled alias contradicted by a plausible alternative.
+        delta = op("sub", op("sum", prior, axis=0), c(1))
+        settled = op("sub", c(1), op("sign", op("abs", delta)))
+        hit = op("mul", valid, match)
+        supported = any_field(hit)
+        disagrees = op("sub", any_field(op("mul", prior, valid)), any_field(op("mul", prior, hit)))
+        reopen = op("mul", settled, op("mul", supported, disagrees))
+        active = op("where", reopen, valid, prior)
+        active = op("mul", active, supported)
+        previous = op("where", reopen, c(0), errors)
+        g.observers.update(reopened=reopen)
+    proposed = g.op("add", previous, g.op("sub", g.const(1), match))
     within = g.op("maximum", g.const(0), g.op("sign", g.op("sub", g.const(error_budget+1), proposed)))
-    remaining = g.op("mul", prior, g.op("mul", valid, within))
+    remaining = g.op("mul", active, g.op("mul", valid, within))
     count = g.op("sum", remaining, axis=0)
     # A contradiction is reported without erasing earlier demonstrations.
     g.outputs.update(possible=g.op("where", count, remaining, prior), match=match)
@@ -53,9 +73,12 @@ def canonical(text):
 
 
 class Dialogue:
-    def __init__(self, model, table, aliases=None, phrases=None, *, error_budget=0):
+    def __init__(self, model, table, aliases=None, phrases=None, *, error_budget=0, track_changes=False):
         if type(error_budget) is not int or error_budget not in (0, 1):
             raise ValueError("expected zero or one incorrect reply per alias")
+        if track_changes and error_budget != 1:
+            raise ValueError("change tracking requires a one-reply error budget")
+        self.track_changes = track_changes
         self.error_budget = error_budget
         self.errors = {}
         self.model = model
@@ -85,7 +108,7 @@ class Dialogue:
             raise ValueError("invalid answer") from exc
         if not value.is_finite() or value.copy_abs() > 1 << 62:
             raise ValueError("invalid answer")
-        g = evidence_graph(len(self.headers), self.error_budget)
+        g = evidence_graph(len(self.headers), self.error_budget, track_changes=self.track_changes)
         s = g.fresh()
         if name in self.errors:
             s["errors"] = self.errors[name]
@@ -102,6 +125,8 @@ class Dialogue:
         state, obs = g(s)
         if obs["count"].item() == 0:
             raise ValueError("answer contradicts available fields")
+        if self.track_changes and obs["reopened"].item():
+            self.last = self.pending = None
         possible = [h for h, flag in zip(self.headers, state["possible"]) if flag]
         if self.error_budget:
             self.errors[name] = state["errors"]

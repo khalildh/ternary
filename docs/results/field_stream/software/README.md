@@ -481,3 +481,32 @@ identified the intended column and answered the follow-up correctly in all
 11 cases. A fixed session retained the old data throughout each change.
 This tests observable file changes with a known tool set. It does not
 detect a change in meaning when the file stays identical.
+
+### Changes in the meaning of a field alias
+
+Use `--track-changes` with live_table to recheck a settled alias when a
+numeric correction disagrees with its current field and fits a different
+field. This implies a one-reply error budget. The tensor graph reopens
+valid alternatives, counts the conflicting answer as evidence and starts
+a new round of clarification. The dialogue clears the pending request and
+last result so a follow-up cannot silently use the old interpretation.
+Unrelated aliases are retained. A correction matching no valid column is
+rejected in this mode.
+
+Reproduce shifts.json with
+`python -m scripts.research.field_cpu.alias_shifts /tmp/table-model`.
+The experiment keeps one compressed file fixed and tests all 12 ordered
+pairs among four columns with distinct values. After two replies teaching
+the original column, each trial supplies three more numeric replies.
+
+| Replies | Fixed mapping correct | Tracking correct |
+|---|---:|---:|
+| New, new, new | 0/12 | 12/12 |
+| New, old, old (one outlier) | 12/12 | 12/12 |
+| New, old, new (one outlier after a change) | 0/12 | 12/12 |
+
+Tracking suspended the alias after the first conflict in all 36 trials.
+A separate test covers three equal column distributions distinguishable
+only by category. Feedback is simulated. The controller requires evidence
+of disagreement and cannot infer a silent change. Two consistent mistakes
+can still establish the wrong mapping.
