@@ -63,9 +63,10 @@ int field_save(const char *path) {
 
 enum { READ_SIZE = 16384, MAX_QUERY = 64, SPAN = 48 };
 static i32 input[BLOCK], prompt[MAX_QUERY];
-static int used, plen;
+static int used, plen, cached, with_history;
+#include "postings.h"
 
-void field_reset_query(void) { used = plen = 0; }
+void field_reset_query(void) { used = plen = cached = 0; }
 
 int field_add(int tok) {
     if (tok < 0 || tok >= M.V || plen >= MAX_QUERY)
@@ -160,7 +161,11 @@ int field_generate(int history) {
     i64 saved = state.seen;
     if (!history)
         state.seen = 0; // read the selected text with no recurrent prefix
-    int id = stream_next(input, used);
+    if (history != with_history)
+        cached = 0;
+    int id = next_cached(input + cached, used - cached, cached);
+    cached = used;
+    with_history = history;
     state.seen = saved;
     if (id >= 0)
         input[used++] = id;

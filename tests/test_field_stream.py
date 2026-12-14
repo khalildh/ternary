@@ -95,6 +95,7 @@ def test_next6_stream_replay(native, tmp_path):
     if not src:
         pytest.skip("set TERN_FIELD_MODEL to the public model directory")
     code = """
+import ctypes as ct
 from pathlib import Path
 import sys
 import numpy as np
@@ -114,6 +115,21 @@ expected = d.snapshot()
 validate_state(expected, 384)
 assert d.lib.stream_check(ptr(x), 128) == 0
 assert d.lib.stream_next(ptr(x), 17) >= 0
+# Reuse the prefix only inside a question. Compare every greedy token
+# against recomputing the entire prompt and generated suffix.
+for history in (1, 0, 1):
+    row = x[:21].copy()
+    d.lib.field_reset_query()
+    for token in row:
+        assert d.lib.field_add(int(token)) == 0
+    assert d.lib.field_begin_answer() == 0
+    predicted = [d.lib.field_generate(history) for _ in range(4)]
+    if not history:
+        ct.c_int64.from_address(d.state).value = 0
+    for token in predicted:
+        assert token >= 0 and token == d.lib.stream_next(ptr(row), len(row))
+        row = np.append(row, np.int32(token))
+    ct.c_int64.from_address(d.state).value = 384
 assert d.snapshot() == expected
 d.load(snap)
 for i in (128, 256):
@@ -122,3 +138,77 @@ assert d.snapshot() == expected
 """
     subprocess.run([sys.executable, "-c", code, src, native, tmp_path / "saved"], cwd=ROOT, check=True,
                    env=dict(os.environ, OMP_NUM_THREADS="2", OPENBLAS_NUM_THREADS="1"), timeout=180)
+
+
+def test_incremental_index(native, tmp_path):
+    from scripts.research.field_cpu.index import build, segments
+    lib = ct.CDLL(str(native))
+    for name in ("field_search", "field_lookup", "field_index_open"):
+        getattr(lib, name).restype = ct.c_int64
+    path, raw = tmp_path / "docs.tfi", tmp_path / "tokens.i32"
+    rng = np.random.default_rng(77)
+    ids = rng.integers(0, 10, 20000, dtype=np.int32)
+    ids[98:104] = ids[16382:16388] = [1, 2, 3, 4, 177146, 1]
+    ids.tofile(raw)
+    assert build(path, [ids[:100]]) == 100
+    assert build(path, [ids[100:101], ids[101:16384], ids[16384:]], True) == len(ids)
+    np.testing.assert_array_equal(np.concatenate(list(segments(path))), ids)
+    with pytest.raises(ValueError):
+        build(path, [[177147]], True)
+    with pytest.raises(FileExistsError):
+        build(path, [[0]])
+    for n in (100, 104, 16384, 16388, len(ids)):
+        lib.set_limit(n)
+        assert lib.field_index_open(os.fsencode(path), ct.c_int64(n)) == n
+        for weighted in (0, 1):
+            for q in ([1, 2], [177146]*3, ids[98:104], [3, 4, 177146], [1]*5,
+                      *[ids[j:j+11] for j in rng.integers(0, n, 16)]):
+                lib.field_reset_query()
+                for token in q:
+                    assert lib.field_add(int(token)) == 0
+                assert lib.field_lookup(weighted) == lib.field_search(os.fsencode(raw), weighted)
+    assert lib.field_index_open(os.fsencode(path), ct.c_int64(len(ids)+1)) < 0
+    path.write_bytes(path.read_bytes()[:-4])
+    assert lib.field_index_open(os.fsencode(path), ct.c_int64(0)) < 0
+
+
+def test_deepen_split_and_resume(tmp_path):
+    from scripts.research.field_cpu.deepen import advance
+    from scripts.research.field_cpu.index import build
+
+    class Recorder:
+        def __init__(self):
+            self.lib = self
+            self.data = b""
+
+        def stream_block(self):
+            return 128
+
+        def stream_seen(self):
+            return len(self.data) // 4
+
+        def stream_ingest(self, ids, n):
+            assert n % 128 == 0
+            self.data += ct.string_at(ids, n*4)
+            return 0
+
+        def snapshot(self):
+            return self.data
+
+        def load(self, path):
+            self.data = path.read_bytes()
+
+    ids = np.arange(33333, dtype="<i4")
+    path, run = tmp_path / "library.tfi", tmp_path / "checkpoints"
+    build(path, [ids[:3], ids[3:510]])
+    assert advance(Recorder(), path, run)["pending"] == 126
+    build(path, [ids[510:511], ids[511:]], True)
+    stream = Recorder()
+    result = advance(stream, path, run)
+    assert result["ingested"] == 33280 - 384 and result["pending"] == 53
+    assert stream.data == ids[:33280].tobytes()
+    assert advance(Recorder(), path, run)["ingested"] == 0
+    other = tmp_path / "foreign.tfi"
+    build(other, [ids[::-1]])
+    with pytest.raises(ValueError, match="prefix"):
+        advance(Recorder(), other, run)
