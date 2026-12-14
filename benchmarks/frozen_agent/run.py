@@ -122,11 +122,22 @@ def score(result, data, codec, goal):
     return "pass" if actual == expected else "wrong_output"
 
 
-def run(checkpoint):
+def run(checkpoint, *, contrast=False, wording=False):
     verify(checkpoint)
     files = inputs()
+    cases = SPEC["cases"]
+    if contrast:
+        # Post-hoc follow-up, scored separately from the frozen task manifest.
+        cases = [row for row in cases if row[0] == "C3" or
+                 (row[1] == "new_goal" and row[3] == "thumbnail")]
+        files["thumbnail"] = files["readme"][:48]
+        if len({image_goal(files["thumbnail"], row[-1]) for row in cases}) != len(cases):
+            raise ValueError("contrast goals must be distinguishable")
+    if wording:
+        cases = [(case, group, text.replace(" and ", ", "), key, codec, goal)
+                 for case, group, text, key, codec, goal in cases if case in {"P1", "P2"}]
     rows = []
-    for case, group, text, key, codec, goal in SPEC["cases"]:
+    for case, group, text, key, codec, goal in cases:
         data = files.get(key)
         item = {"text": text}
         if data is not None:
@@ -157,11 +168,16 @@ def run(checkpoint):
         group = groups.setdefault(row["group"], {"pass": 0, "total": 0})
         group["total"] += 1
         group["pass"] += int(row["status"] == "pass")
-    return dict(tasks_sha256=digest((HERE/"tasks.json").read_bytes()),
+    diagnostic = {"contrast": True} if contrast else {"wording": True} if wording else {}
+    return dict(**diagnostic, tasks_sha256=digest((HERE/"tasks.json").read_bytes()),
                 input_hashes={k: digest(v) for k, v in files.items()}, groups=groups, rows=rows)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checkpoint", type=Path)
-    print(json.dumps(run(parser.parse_args().checkpoint), indent=2))
+    controls = parser.add_mutually_exclusive_group()
+    controls.add_argument("--contrast", action="store_true")
+    controls.add_argument("--wording", action="store_true")
+    args = parser.parse_args()
+    print(json.dumps(run(args.checkpoint, contrast=args.contrast, wording=args.wording), indent=2))

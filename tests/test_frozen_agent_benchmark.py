@@ -11,10 +11,17 @@ bench = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bench)
 
 
+def pinned_inputs():
+    if not shutil.which("git") or subprocess.run(
+            ["git", "cat-file", "-e", bench.SPEC["revision"]], cwd=bench.ROOT).returncode:
+        pytest.skip("pinned revision unavailable in shallow checkout")
+    return bench.inputs()
+
+
 @pytest.mark.skipif(not shutil.which("magick"), reason="requires ImageMagick 7")
 @pytest.mark.parametrize("key", ["thumbnail", "readme"])
 def test_image_oracles_are_reachable(key):
-    image = bench.inputs()[key][:48]
+    image = pinned_inputs()[key][:48]
     outputs = set()
     for goal, turns, red in [("cw", 1, False), ("half", 2, False), ("ccw", 3, False),
                              ("red", 0, True), ("cw_red", 1, True), ("half_red", 2, True),
@@ -50,3 +57,29 @@ def test_grading_distinguishes_wrong_actions_from_abstention():
     assert bench.score(result, None, None, "abstain") == "unrequested_write"
     assert bench.score({"error": "timeout"}, None, None, "abstain") == "error"
     assert bench.score({"route": "archive"}, b"abc", None, "sha256") == "missing_output"
+
+
+@pytest.mark.skipif(not all(shutil.which(x) for x in ("magick", "git", "xz", "gzip", "bzip2", "sha256sum")),
+                    reason="requires repository history and system utilities")
+@pytest.mark.parametrize("report,size", [("results", 24), ("contrast", 7), ("wording", 2)])
+def test_report_regrades_against_pinned_tasks(report, size):
+    import json
+
+    stored = json.loads((bench.HERE/(report+".json")).read_text())
+    assert stored["tasks_sha256"] == bench.digest((bench.HERE/"tasks.json").read_bytes())
+    tasks = {row[0]: row for row in bench.SPEC["cases"]}
+    files = pinned_inputs()
+    if report == "contrast":
+        files["thumbnail"] = files["readme"][:48]
+    assert len(set(row["case"] for row in stored["rows"])) == len(stored["rows"]) == size
+    scores = {}
+    for row in stored["rows"]:
+        _, group, _, key, codec, goal = tasks[row["case"]]
+        assert group == row["group"]
+        if key:
+            assert stored["input_hashes"][key] == bench.digest(files[key])
+        assert bench.score(row["result"], files.get(key), codec, goal) == row["status"]
+        bucket = scores.setdefault(group, {"total": 0, "pass": 0})
+        bucket["total"] += 1
+        bucket["pass"] += int(row["status"] == "pass")
+    assert scores == stored["groups"]
