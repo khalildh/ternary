@@ -35,9 +35,11 @@ def test_disjoint_prompts_and_operands():
 
 def test_outcome_discovery_rejects_ambiguous_or_bad_rewards(net):
     assert [PROGRAMS[identify(net, i)] for i in range(len(TASKS))] == GOLD
-    for examples in ([(2, 2, 4)], [(2, 2, 999)]):
+    for examples in ([(2, 2, 4)], [(2, 2, 29)]):
         with pytest.raises(ValueError, match="ambiguous"):
             discover(net, examples)
+    with pytest.raises(ValueError, match="numeric outcomes"):
+        discover(net, [(2, 2, 999)])
 
 
 def test_real_tool_chain_and_invalid_result(net):
