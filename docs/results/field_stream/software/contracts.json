@@ -1,0 +1,26 @@
+{
+  "seed": 702,
+  "examples_per_task": 2,
+  "files_per_task": 4,
+  "corruptions_per_file": 5,
+  "results": [
+    {
+      "section": "legacy",
+      "steps": 3,
+      "verified": 4,
+      "rejected": 20
+    },
+    {
+      "section": "cache",
+      "steps": 3,
+      "verified": 4,
+      "rejected": 20
+    },
+    {
+      "section": "frontend",
+      "steps": 3,
+      "verified": 4,
+      "rejected": 20
+    }
+  ]
+}
