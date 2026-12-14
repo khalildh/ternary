@@ -1255,3 +1255,26 @@ These controlled switches exercise one held-out path where all four modes
 give distinct answers. Recovery assumes the tool stabilizes and its new
 behavior fits a contiguous span. A change after the last check can escape
 detection.
+
+### Adaptive path probes
+
+Run `python -m scripts.research.field_cpu.path_selection` to reproduce
+[path_selection.json](path_selection.json). Recovery starts with the first
+supplied probe. At compilation, the host groups candidate spans by their
+outputs for each path, including a group for undefined results. After each
+reply the recurrent graph ranks unused paths by the largest group of rules
+that could survive. It chooses the smallest such group, breaking ties by
+input order. Set `adaptive=False` on `path_edit.recovery` for fixed order.
+
+The experiment replays measured GNU outputs for 24 permutations of four
+paths and four tool changes on one target. Both policies recovered in all
+96 cases. Adaptive selection used 204 independent probes versus 252 in
+fixed order, a 19% reduction. Including initial and final target checks,
+the totals were 396 and 444 observations respectively. The original pool
+with distinct depths already required only two training probes. Savings
+depend on redundant choices in the supplied pool. These are query counts,
+with no claim about execution time.
+
+A live Git test switches from dirname to basename and checks the exact
+review file. The graph probes `a/b`, skips `c/d` and `x/y/y`, selects
+`m/n/o`, and verifies the target again before publication.

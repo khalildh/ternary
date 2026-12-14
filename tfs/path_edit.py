@@ -107,7 +107,33 @@ def export_rule(hits):
     return g
 
 
-def recovery(rule, path, probes, attempts=3):
+def _partitions(rows):
+    """Group span IDs by identical output on each known probe, including undefined."""
+    table = Graph()
+    table.observers["outputs"] = _spans(table, table.const(rows), len(rows))
+    outputs = table({})[1]["outputs"]
+    groups = [np.unique(row, axis=0, return_inverse=True)[1].reshape(-1) for row in outputs]
+    labels = np.arange(max(ids.max() for ids in groups)+1)
+    return (np.array(groups)[:, None, :] == labels[None, :, None]).astype(np.int8)
+
+
+def _choose(g, rows, survivors, unused, adaptive):
+    """Minimize the worst remaining group, breaking ties by input order."""
+    op, c = g.op, g.const
+    n = len(rows)
+    rank = c(np.arange(n, 0, -1))
+    if adaptive:
+        counts = op("matmul", c(_partitions(rows)), survivors)
+        worst = op("max", counts, axis=1)
+        gain = op("sub", op("sum", survivors, axis=0), worst)
+        rank = op("add", rank, op("mul", c(n), gain))
+    scores = op("mul", unused, rank)
+    best = op("max", scores, axis=0)
+    winner = op("sub", c(1), op("sign", op("sub", best, scores)))
+    return op("matmul", op("mul", winner, unused), c(np.arange(1, n+1)))
+
+
+def recovery(rule, path, probes, attempts=3, *, adaptive=True):
     """Index zero verifies the task. Positive indices request independent probes."""
     if type(attempts) is not int or attempts < 1:
         raise ValueError("invalid attempt budget")
@@ -145,17 +171,24 @@ def recovery(rule, path, probes, attempts=3):
     exhausted = equal(remaining, zero)
     verified = op("where", confirmed, one, op("where", exhausted, c(-1), zero))
     restart = op("mul", checking, equal(verified, zero))
-    # Require evidence from at least two independent paths.
-    enough = op("maximum", zero, op("sign", op("sub", index, one)))
+    # Seed each search with the first path. Subsequent probes depend on
+    # the surviving rules, so index no longer measures evidence or budget.
+    seen = g.state("seen", np.zeros(len(probes), np.int64))
+    visited = equal(c(np.arange(1, len(probes)+1)), index)
+    seen = op("maximum", seen, op("mul", learning, visited))
+    seen = op("where", restart, c(np.zeros(len(probes), np.int64)), seen)
+    unused = op("sub", one, seen)
+    choice = _choose(g, rows[1:], survivors, unused, adaptive and attempts > 1)
+    enough = op("maximum", zero, op("sign", op("sub", op("sum", seen, axis=0), one)))
     ready = op("mul", learning, op("mul", equal(count, one), enough))
-    failed = op("maximum", equal(count, zero), equal(index, c(len(probes))))
+    failed = op("maximum", equal(count, zero), equal(choice, zero))
     learned = op("where", ready, zero, op("sub", zero, failed))
     outcome = op("where", verify, verified, learned)
     status = op("where", running, outcome, status)
-    advance = op("where", ready, zero, op("add", index, one))
+    advance = op("where", ready, zero, op("where", restart, one, choice))
     next_index = op("where", status, index, advance)
     update = op("where", restart, c(np.ones_like(initial)), survivors)
-    g.outputs.update(index=next_index, left=remaining, status=status,
+    g.outputs.update(index=next_index, left=remaining, status=status, seen=seen,
                      hits=op("where", op("add", restart, learning), update, hits),
                      reply=c(np.zeros(WIDTH, np.int64)))
     g.observers.update(replan=ready)
