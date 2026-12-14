@@ -1,0 +1,428 @@
+{
+  "seed": 19237,
+  "requests": 480,
+  "policies": {
+    "0": {
+      "stale": 155,
+      "replies": 0,
+      "cost": 1240,
+      "streams": [
+        {
+          "rate": 0,
+          "stale": 0,
+          "replies": 0
+        },
+        {
+          "rate": 0.01,
+          "stale": 0,
+          "replies": 0
+        },
+        {
+          "rate": 0.05,
+          "stale": 31,
+          "replies": 0
+        },
+        {
+          "rate": 0.15,
+          "stale": 32,
+          "replies": 0
+        },
+        {
+          "rate": 0.35,
+          "stale": 50,
+          "replies": 0
+        },
+        {
+          "rate": 0.5,
+          "stale": 42,
+          "replies": 0
+        }
+      ]
+    },
+    "1": {
+      "stale": 0,
+      "replies": 948,
+      "cost": 948,
+      "streams": [
+        {
+          "rate": 0,
+          "stale": 0,
+          "replies": 158
+        },
+        {
+          "rate": 0.01,
+          "stale": 0,
+          "replies": 158
+        },
+        {
+          "rate": 0.05,
+          "stale": 0,
+          "replies": 158
+        },
+        {
+          "rate": 0.15,
+          "stale": 0,
+          "replies": 158
+        },
+        {
+          "rate": 0.35,
+          "stale": 0,
+          "replies": 158
+        },
+        {
+          "rate": 0.5,
+          "stale": 0,
+          "replies": 158
+        }
+      ]
+    },
+    "2": {
+      "stale": 39,
+      "replies": 468,
+      "cost": 780,
+      "streams": [
+        {
+          "rate": 0,
+          "stale": 0,
+          "replies": 78
+        },
+        {
+          "rate": 0.01,
+          "stale": 0,
+          "replies": 78
+        },
+        {
+          "rate": 0.05,
+          "stale": 1,
+          "replies": 78
+        },
+        {
+          "rate": 0.15,
+          "stale": 6,
+          "replies": 78
+        },
+        {
+          "rate": 0.35,
+          "stale": 14,
+          "replies": 78
+        },
+        {
+          "rate": 0.5,
+          "stale": 18,
+          "replies": 78
+        }
+      ]
+    },
+    "3": {
+      "stale": 56,
+      "replies": 312,
+      "cost": 760,
+      "streams": [
+        {
+          "rate": 0,
+          "stale": 0,
+          "replies": 52
+        },
+        {
+          "rate": 0.01,
+          "stale": 0,
+          "replies": 52
+        },
+        {
+          "rate": 0.05,
+          "stale": 3,
+          "replies": 52
+        },
+        {
+          "rate": 0.15,
+          "stale": 9,
+          "replies": 52
+        },
+        {
+          "rate": 0.35,
+          "stale": 18,
+          "replies": 52
+        },
+        {
+          "rate": 0.5,
+          "stale": 26,
+          "replies": 52
+        }
+      ]
+    },
+    "4": {
+      "stale": 69,
+      "replies": 228,
+      "cost": 780,
+      "streams": [
+        {
+          "rate": 0,
+          "stale": 0,
+          "replies": 38
+        },
+        {
+          "rate": 0.01,
+          "stale": 0,
+          "replies": 38
+        },
+        {
+          "rate": 0.05,
+          "stale": 7,
+          "replies": 38
+        },
+        {
+          "rate": 0.15,
+          "stale": 18,
+          "replies": 38
+        },
+        {
+          "rate": 0.35,
+          "stale": 20,
+          "replies": 38
+        },
+        {
+          "rate": 0.5,
+          "stale": 24,
+          "replies": 38
+        }
+      ]
+    },
+    "5": {
+      "stale": 87,
+      "replies": 180,
+      "cost": 876,
+      "streams": [
+        {
+          "rate": 0,
+          "stale": 0,
+          "replies": 30
+        },
+        {
+          "rate": 0.01,
+          "stale": 0,
+          "replies": 30
+        },
+        {
+          "rate": 0.05,
+          "stale": 8,
+          "replies": 30
+        },
+        {
+          "rate": 0.15,
+          "stale": 22,
+          "replies": 30
+        },
+        {
+          "rate": 0.35,
+          "stale": 32,
+          "replies": 30
+        },
+        {
+          "rate": 0.5,
+          "stale": 25,
+          "replies": 30
+        }
+      ]
+    },
+    "6": {
+      "stale": 95,
+      "replies": 156,
+      "cost": 916,
+      "streams": [
+        {
+          "rate": 0,
+          "stale": 0,
+          "replies": 26
+        },
+        {
+          "rate": 0.01,
+          "stale": 0,
+          "replies": 26
+        },
+        {
+          "rate": 0.05,
+          "stale": 3,
+          "replies": 26
+        },
+        {
+          "rate": 0.15,
+          "stale": 30,
+          "replies": 26
+        },
+        {
+          "rate": 0.35,
+          "stale": 28,
+          "replies": 26
+        },
+        {
+          "rate": 0.5,
+          "stale": 34,
+          "replies": 26
+        }
+      ]
+    },
+    "7": {
+      "stale": 103,
+      "replies": 132,
+      "cost": 956,
+      "streams": [
+        {
+          "rate": 0,
+          "stale": 0,
+          "replies": 22
+        },
+        {
+          "rate": 0.01,
+          "stale": 0,
+          "replies": 22
+        },
+        {
+          "rate": 0.05,
+          "stale": 2,
+          "replies": 22
+        },
+        {
+          "rate": 0.15,
+          "stale": 23,
+          "replies": 22
+        },
+        {
+          "rate": 0.35,
+          "stale": 40,
+          "replies": 22
+        },
+        {
+          "rate": 0.5,
+          "stale": 38,
+          "replies": 22
+        }
+      ]
+    },
+    "8": {
+      "stale": 107,
+      "replies": 108,
+      "cost": 964,
+      "streams": [
+        {
+          "rate": 0,
+          "stale": 0,
+          "replies": 18
+        },
+        {
+          "rate": 0.01,
+          "stale": 0,
+          "replies": 18
+        },
+        {
+          "rate": 0.05,
+          "stale": 11,
+          "replies": 18
+        },
+        {
+          "rate": 0.15,
+          "stale": 26,
+          "replies": 18
+        },
+        {
+          "rate": 0.35,
+          "stale": 30,
+          "replies": 18
+        },
+        {
+          "rate": 0.5,
+          "stale": 40,
+          "replies": 18
+        }
+      ]
+    },
+    "adaptive": {
+      "stale": 43,
+      "replies": 338,
+      "cost": 682,
+      "streams": [
+        {
+          "rate": 0,
+          "stale": 0,
+          "replies": 32
+        },
+        {
+          "rate": 0.01,
+          "stale": 0,
+          "replies": 32
+        },
+        {
+          "rate": 0.05,
+          "stale": 1,
+          "replies": 50
+        },
+        {
+          "rate": 0.15,
+          "stale": 8,
+          "replies": 72
+        },
+        {
+          "rate": 0.35,
+          "stale": 15,
+          "replies": 76
+        },
+        {
+          "rate": 0.5,
+          "stale": 19,
+          "replies": 76
+        }
+      ]
+    }
+  },
+  "replay_100_seeds": {
+    "0": {
+      "stale": 17122,
+      "replies": 0,
+      "cost": 136976
+    },
+    "1": {
+      "stale": 0,
+      "replies": 94800,
+      "cost": 94800
+    },
+    "2": {
+      "stale": 4276,
+      "replies": 46800,
+      "cost": 81008
+    },
+    "3": {
+      "stale": 6370,
+      "replies": 31200,
+      "cost": 82160
+    },
+    "4": {
+      "stale": 7746,
+      "replies": 22800,
+      "cost": 84768
+    },
+    "5": {
+      "stale": 8722,
+      "replies": 18000,
+      "cost": 87776
+    },
+    "6": {
+      "stale": 9354,
+      "replies": 15600,
+      "cost": 90432
+    },
+    "7": {
+      "stale": 10005,
+      "replies": 13200,
+      "cost": 93240
+    },
+    "8": {
+      "stale": 10892,
+      "replies": 10800,
+      "cost": 97936
+    },
+    "adaptive": {
+      "stale": 4755,
+      "replies": 34472,
+      "cost": 72512
+    }
+  }
+}

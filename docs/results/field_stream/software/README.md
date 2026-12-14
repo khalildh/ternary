@@ -542,3 +542,41 @@ plus one dialogue without a switch. Simulated replies are accurate.
 Every check took two replies because live change tracking tolerates one
 mistake. Initial teaching is excluded from the extra replies. These
 numbers depend on the switch schedule and on receiving fresh feedback.
+
+### Learning when to check
+
+Use `--adaptive` in live_table to learn a separate interval for each
+alias. The option enables change tracking and is mutually exclusive with
+`--recheck-after`. Host code counts successful uses. A serializable Tern
+graph tracks observed field changes and elapsed uses between resolutions,
+starting with one change in 16 uses. Only settled answers update the
+estimate. Multiple switches between observations can cancel out.
+
+For observed rate p the graph selects the smallest integer k from 1 to 8
+minimizing 2/k + 4p(k−1). This approximates a check costing two replies
+and stale answers costing eight replies each, with stale probability
+increasing linearly since the last check. These costs are experimental
+assumptions. Harder ambiguities may require more replies.
+
+Run `python -m scripts.research.field_cpu.adaptive_checks /tmp/table-model`.
+See adaptive.json for all intervals. Six aliases have independent switch
+probabilities of 0, 1, 5, 15, 35 and 50 percent per turn, hidden from
+the policy. Each receives 80 requests. All simulated replies are correct.
+
+The live file dialogue ran one seed, with 43 stale answers and 338 extra
+replies for adaptive checks. The replay matched the stale and reply counts
+for every policy and alias on that seed. The table below uses graph replay
+with a two-reply oracle over 100 seeds including the live seed, totaling
+48,000 requests per policy. Initial teaching is excluded.
+
+| Interval | Stale answers | Extra replies | Weighted cost |
+|---|---:|---:|---:|
+| Disabled | 17,122 | 0 | 136,976 |
+| 1 | 0 | 94,800 | 94,800 |
+| 2 | 4,276 | 46,800 | 81,008 |
+| 3 | 6,370 | 31,200 | 82,160 |
+| Adaptive | 4,755 | 34,472 | 72,512 |
+
+The best fixed cost occurred at two uses. Adaptive checks saved 12,328
+replies while producing 479 more stale answers. The ranking depends on
+the cost assumptions and switch distribution.

@@ -170,3 +170,24 @@ def test_serialized_reopening_is_selective(tmp_path):
     updated, obs = graph(updated)
     assert obs["reopened"].item() == 0
     assert updated["possible"].tolist() == [0, 1, 0]
+
+
+def test_verification_graph_cost_minimum(tmp_path):
+    from tfs.table_dialogue import verification_graph
+    from tfs.tensor_recurrence import Graph
+
+    verification_graph().save(tmp_path / "schedule")
+    graph = Graph.load(tmp_path / "schedule")
+    for exposure in (16, 20, 64, 256):
+        for changes in range(1, 16):
+            state = graph.fresh()
+            state["changes"][:] = changes
+            state["exposure"][:] = exposure
+            # Exact expected cost for a linear approximation of the stale probability.
+            interval = min(range(1, 9), key=lambda k: 2/k + 4*(k-1)*changes/exposure)
+            for age in (interval-1, interval):
+                state["uses"][:] = age
+                updated, obs = graph(state)
+                assert obs["interval"].item() == interval
+                assert obs["due"].item() == int(age == interval)
+                assert updated["exposure"].item() == exposure
