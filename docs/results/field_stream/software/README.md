@@ -615,3 +615,29 @@ pipeline with external writes would require different safeguards.
 Boundary checks can miss interior changes and can reject valid files
 with repeated rows. Tests cover all 30 directed layout changes using
 in-process stand-ins, plus a repeated-row abstention case.
+
+### Checking every row in a learned pipeline
+
+Run `python -m scripts.research.field_cpu.row_faults` to reproduce
+row_faults.json. The optional `Agent("rows")` policy records intermediate
+bytes from two demonstrations and each new run. The host assigns equal
+integer IDs to byte-identical rows within each trace, including blank
+records. A Tern graph infers how many rows each stage removes and whether
+it copies a contiguous run from the front or back, starting at offsets
+zero through three. It requires a unique rule per stage that fits both
+examples. All output positions must agree with the rule. Unresolved
+violations cause abstention after one rediscovery and retry.
+
+| Four trials per case | Boundary monitor | Row monitor |
+|---|---|---|
+| Identical rows | 4 abstentions | 4 correct |
+| Interior substitution once | 4 wrong | 4 correct after retry |
+| Interior substitution on both attempts | 4 wrong | 4 abstentions |
+
+The harness runs real command-line filters and injects a changed record
+in the middle of the first stage's output on payload files. Discovery
+examples stay intact. This experiment assumes nonempty files of LF-terminated
+records and a fixed number of rows removed per stage. Arbitrary
+sorts, content transformations and data-dependent selections fall outside
+this rule family. Holding full traces increases memory use with file size
+and program length.
