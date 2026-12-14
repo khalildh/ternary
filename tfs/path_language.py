@@ -115,7 +115,7 @@ def learn_words(language, demonstrations):
     be combined in subsequent requests but cannot recursively teach each other.
     """
     grammar, models = language
-    if grammar.meta.get("word_transfer"):
+    if grammar.meta.get("word_transfer") or grammar.meta.get("order_transfer"):
         raise ValueError("teach all word lessons against the original grammar")
     vocab = grammar.meta["vocab"].copy()
     width = grammar.meta["width"]
@@ -163,4 +163,74 @@ def learn_words(language, demonstrations):
     normalized = graph.op("take", graph.const(mapping.ravel()), offsets)
     _, obs = inline(graph, grammar, dict(tokens=normalized))
     graph.observers.update(obs)
+    return graph, models
+
+
+def _alignment(patterns, effects, observed, tokens):
+    """Infer canonical-to-input positions from both path effects and token identity."""
+    g = Graph()
+    op, c = g.op, g.const
+
+    def equal(a, b):
+        return op("sub", c(1), op("sign", op("abs", op("sub", a, b))))
+
+    length = len(tokens)
+    links = equal(c(patterns[:, :length, None]), c(tokens))
+    # A valid template must use each word once in both directions.
+    rows = equal(op("sum", links, axis=2), c(1))
+    cols = equal(op("sum", links, axis=1), c(1))
+    complete = equal(op("sum", op("mul", rows, cols), axis=1), c(length))
+    lengths = op("sum", op("sign", op("abs", c(patterns))), axis=1)
+    compatible = op("mul", complete, equal(lengths, c(length)))
+    distance = op("max", op("abs", op("sub", c(effects), c(observed))), axis=1)
+    hits = op("mul", compatible, equal(distance, c(0)))
+    orders = op("matmul", links, c(np.arange(length)))
+    g.observers.update(count=op("sum", hits, axis=0), order=op("matmul", hits, orders))
+    result = g({})[1]
+    if result["count"].item() != 1:
+        raise ValueError("no unique word order consistent with the effect")
+    return result["order"]
+
+
+def learn_order(language, phrase, pairs):
+    """Learn a word-order change from one canonical-vocabulary clause and path pairs."""
+    grammar, models = language
+    if grammar.meta.get("order_transfer"):
+        raise ValueError("expected grammar without a learned order")
+    clauses = edit_language._clauses(phrase)
+    words = clauses[0].split()
+    width = grammar.meta["width"]
+    numbers = [w for w in words if w.isdigit()]
+    if len(clauses) != 1 or len(words) > width or len(numbers) != 1:
+        raise ValueError("expected one clause with a count")
+    arg = np.asarray(_count(numbers[0]))
+    tokens = [-1 if w.isdigit() else grammar.meta["vocab"].get(w, -2) for w in words]
+    patterns = grammar(grammar.fresh())[1]["patterns"]
+    effects = np.stack([models[label](dict(arg=arg))[1]["hits"]
+                        for label in grammar.meta["labels"]])
+    goal = path_edit.train(pairs)
+    order = _alignment(patterns, effects, goal(goal.fresh())[1]["hits"], tokens)
+    if np.array_equal(order, np.arange(len(words))):
+        raise ValueError("already in canonical order")
+
+    graph = Graph()
+    graph.meta.update(grammar.meta, order_transfer=True)
+    op, c = graph.op, graph.const
+    raw = graph.state("tokens", np.zeros(width, np.int64))
+    graph.outputs["tokens"] = raw
+    # Keep padding and the unused argument sentinel fixed.
+    permutation = np.concatenate((order, np.arange(len(words), width+1)))
+    reordered = op("take", raw, c(permutation[:-1]))
+    _, original = inline(graph, grammar, dict(tokens=raw))
+    _, alternate = inline(graph, grammar, dict(tokens=reordered))
+    length = op("sum", op("sign", raw), axis=0)
+    same = op("sub", c(1), op("sign", op("abs", op("sub", length, c(len(words))))))
+    count = op("mul", same, alternate["count"])
+    # Ambiguous matches are rejected by interpret before using the label or slots.
+    unique = op("sub", c(1), op("sign", op("abs", op("sub", count, c(1)))))
+    slots = op("take", c(permutation), op("where", unique, alternate["args"], c(0)))
+    graph.observers.update(patterns=original["patterns"], count=op("add", original["count"], count),
+                           label=op("where", unique, alternate["label"], original["label"]),
+                           args=op("where", unique, slots, original["args"]))
+    edit_language.interpret(graph, phrase)
     return graph, models

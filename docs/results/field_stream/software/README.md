@@ -1382,3 +1382,27 @@ This relies on the teaching pairs being accurate and on substitutions
 preserving meaning at the same position across templates. It cannot
 establish general synonymy, handle arbitrary word order or infer meanings
 for words absent from both the grammar and lessons.
+
+### Learning a change of word order from path effects
+
+Run `python -m scripts.research.field_cpu.path_order` to reproduce
+[path_order.json](path_order.json). One additional lesson pairs “from the
+start keep component 2” with two path changes. The training graph checks
+the demonstrated effect and requires a one-to-one alignment of the words
+and numeric slot with one existing template. The resulting grammar tries
+both the original order and the learned permutation, then maps the count
+slot back to the original input. It rejects ambiguous matches.
+
+All four new requests were declined before the lesson and produced correct
+Git files afterward. They combined the new order with the previous word
+lessons and used five to seven path commands on one target. The reloaded
+grammar accepted exactly two of the 720 permutations of “select element 4
+from the end”. Both returned the fourth component from the end. Tests also
+cover 24 count and direction combinations and six invalid requests that
+must stop before tool invocation.
+
+This experiment supports one learned permutation for clauses of the same
+length. The teaching phrase must use canonical vocabulary and unambiguous
+word positions. The language model assumes that applying the permutation
+to another matching template preserves meaning. It cannot infer arbitrary
+syntax or verify the accuracy of a teacher's examples.

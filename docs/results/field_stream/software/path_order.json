@@ -1,0 +1,22 @@
+[
+  {
+    "request": "From the end select element 5",
+    "calls": 5,
+    "correct": true
+  },
+  {
+    "request": "From the beginning select element 7",
+    "calls": 6,
+    "correct": true
+  },
+  {
+    "request": "Remove the first 3 segments then from the beginning keep element 4",
+    "calls": 6,
+    "correct": true
+  },
+  {
+    "request": "Drop the last 3 components then from the end select component 4",
+    "calls": 7,
+    "correct": true
+  }
+]
