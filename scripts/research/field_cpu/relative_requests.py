@@ -1,7 +1,7 @@
 """Learn single-key transformations, then specialize compound plans to Git snapshots."""
 import re
 
-from tfs import numeric_edit
+from tfs import numeric_edit, path_edit
 from tfs.config_contract import parse
 from tfs.edit_language import extend, interpret, train
 from .config_requests import render
@@ -59,7 +59,10 @@ def prepare(graph, rules, request, original, options, *, section=None):
     source = dict(lines)
     concrete = []
     for action, key, *args in edits:
-        if action in rules:
+        if action in rules and rules[action].meta.get("kind") == "path":
+            path = source.get(prefix + key, b"").partition(b"=")[2].strip().decode()
+            concrete.append(("path", key, path_edit.predict(rules[action], path)))
+        elif action in rules:
             current = number(source.get(prefix + key, b""))
             result = numeric_edit.predict(rules[action], current)
             concrete.append(("set", key, str(result)))
