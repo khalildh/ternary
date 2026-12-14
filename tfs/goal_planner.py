@@ -23,7 +23,7 @@ def problem(table, start, goals):
     return dict(edges=table.astype(np.int64), current=np.array([start], np.int64), goals=mask)
 
 
-def lower(g, n, m, edges=None, *, penalties=None, max_penalty=0, goals=None):
+def lower(g, n, m, edges=None, *, penalties=None, max_penalty=0, goals=None, horizon=None):
     """Produce action, successor and distance wires. A distance of -1 is failure."""
     if min(n, m) < 1:
         raise ValueError("empty planning domain")
@@ -42,7 +42,10 @@ def lower(g, n, m, edges=None, *, penalties=None, max_penalty=0, goals=None):
     # Values are n minus distance. Reserve zero for unreachable, including
     # the sentinel gathered by -1 edges. A simple shortest path has < n edges.
     value = op("mul", goals, c(n))
-    for _ in range(n-1):
+    if horizon is not None and (type(horizon) is not int or horizon < 0):
+        raise ValueError("invalid planning horizon")
+    rounds = n-1 if horizon is None else min(n-1, horizon)
+    for _ in range(rounds):
         adjacent = op("take", op("pack", value, zero), edges)
         best = op("max", adjacent, axis=1)
         value = op("maximum", value, op("sub", best, one))
@@ -66,9 +69,11 @@ def lower(g, n, m, edges=None, *, penalties=None, max_penalty=0, goals=None):
     return action, active, current
 
 
-def compile_planner(n, m):
+def compile_planner(n, m, *, horizon=None):
     graph = Graph()
-    lower(graph, n, m)
+    lower(graph, n, m, horizon=horizon)
+    if horizon is not None:
+        graph.meta["horizon"] = horizon
     graph.outputs["current"] = graph.observers["successor"]
     graph.meta.update(states=n, actions=m, format="unit-cost-planner-v1")
     return graph
