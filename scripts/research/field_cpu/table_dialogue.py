@@ -21,6 +21,26 @@ def session(models, data, memory=None, *, error_budget=0):
     return Dialogue(language, table, stored.get(key), stored.get(KEY), error_budget=error_budget), key
 
 
+def respond(dialogue, item):
+    if isinstance(item, str):
+        response = dialogue.ask_or_clarify(item)
+    elif isinstance(item, dict) and "field" in item:
+        response = dialogue.specify(**item)
+    elif isinstance(item, dict):
+        item = item.copy()
+        categories = item.pop("probe_categories", [])
+        if not isinstance(categories, list) or not all(isinstance(v, str) for v in categories):
+            raise ValueError("probe_categories must be a list of strings")
+        candidates = dialogue.teach(**item)
+        question = dialogue.next_question(item["phrase"], categories)
+        response = dict(candidates=candidates, next_operation=question and question["operation"])
+        if question and question["category"] is not None:
+            response["next_category"] = question["category"]
+    else:
+        raise ValueError("expected a request string or a teaching object")
+    return response
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("models", type=Path)
@@ -37,21 +57,7 @@ def main():
     for line in sys.stdin:
         try:
             item = json.loads(line)
-            if isinstance(item, str):
-                response = dialogue.ask_or_clarify(item)
-            elif isinstance(item, dict) and "field" in item:
-                response = dialogue.specify(**item)
-            elif isinstance(item, dict):
-                categories = item.pop("probe_categories", [])
-                if not isinstance(categories, list) or not all(isinstance(v, str) for v in categories):
-                    raise ValueError("probe_categories must be a list of strings")
-                candidates = dialogue.teach(**item)
-                question = dialogue.next_question(item["phrase"], categories)
-                response = dict(candidates=candidates, next_operation=question and question["operation"])
-                if question and question["category"] is not None:
-                    response["next_category"] = question["category"]
-            else:
-                raise ValueError("expected a request string or a teaching object")
+            response = respond(dialogue, item)
         except (ValueError, TypeError) as error:
             response = dict(abstained=str(error))
         print(json.dumps(response), flush=True)
