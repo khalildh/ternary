@@ -95,6 +95,14 @@ def query(model, headers, rows, text):
 
 def aggregate(headers, rows, index, operation, category=None):
     """Compute a resolved query without reparsing the names as language."""
+    obs, condition = reduction_result(headers, rows, index, operation, category)
+    result = Decimal(obs["numerator"].item())/(SCALE*obs["denominator"].item())
+    return dict(field=headers[index], operation=operation, condition=condition, category=category,
+                rows=obs["count"].item(), result=str(result))
+
+
+def reduction_result(headers, rows, index, operation, category):
+    """Expose exact integer statistics for comparing candidate answers."""
     if not rows or any(len(row) != len(headers) for row in rows):
         raise ValueError("empty or ragged table")
     label = OPS.index(operation)+1
@@ -121,6 +129,4 @@ def aggregate(headers, rows, index, operation, category=None):
         numbers.append(scaled)
     _, obs = reduction()(dict(values=np.array(numbers, np.int64), mask=mask,
                               operation=np.array([label-1], np.int64)))
-    result = Decimal(obs["numerator"].item())/(SCALE*obs["denominator"].item())
-    return dict(field=headers[index], operation=OPS[label-1], condition=condition, category=category,
-                rows=obs["count"].item(), result=str(result))
+    return obs, condition

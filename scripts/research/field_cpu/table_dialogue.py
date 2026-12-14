@@ -40,8 +40,14 @@ def main():
             elif isinstance(item, dict) and "field" in item:
                 response = dialogue.specify(**item)
             elif isinstance(item, dict):
+                categories = item.pop("probe_categories", [])
+                if not isinstance(categories, list) or not all(isinstance(v, str) for v in categories):
+                    raise ValueError("probe_categories must be a list of strings")
                 candidates = dialogue.teach(**item)
-                response = dict(candidates=candidates, next_operation=dialogue.clarify(item["phrase"]))
+                question = dialogue.next_question(item["phrase"], categories)
+                response = dict(candidates=candidates, next_operation=question and question["operation"])
+                if question and question["category"] is not None:
+                    response["next_category"] = question["category"]
             else:
                 raise ValueError("expected a request string or a teaching object")
         except (ValueError, TypeError) as error:
