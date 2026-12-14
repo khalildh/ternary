@@ -1,0 +1,9 @@
+{
+  "clarified": 3,
+  "templates": 6,
+  "requests": 4,
+  "files_per_request": 3,
+  "correct": 12,
+  "unsupported": 10,
+  "declined": 10
+}
