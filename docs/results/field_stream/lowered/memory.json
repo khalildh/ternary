@@ -1,0 +1,53 @@
+{
+  "samples": [
+    {
+      "name": "amber",
+      "before": false,
+      "restart": true,
+      "revised": true
+    },
+    {
+      "name": "pearl",
+      "before": false,
+      "restart": true,
+      "revised": true
+    },
+    {
+      "name": "violet",
+      "before": true,
+      "restart": true,
+      "revised": true
+    },
+    {
+      "name": "ruby",
+      "before": false,
+      "restart": true,
+      "revised": true
+    },
+    {
+      "name": "teal",
+      "before": false,
+      "restart": true,
+      "revised": true
+    },
+    {
+      "name": "azure",
+      "before": false,
+      "restart": true,
+      "revised": true
+    },
+    {
+      "name": "ivory",
+      "before": false,
+      "restart": true,
+      "revised": true
+    },
+    {
+      "name": "coral",
+      "before": false,
+      "restart": true,
+      "revised": true
+    }
+  ],
+  "slots": 8
+}

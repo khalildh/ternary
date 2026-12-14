@@ -1,5 +1,7 @@
 # Learning to choose Tern tools from outcomes
 
+See [the lowered agent](field_lowered.md) for trained delegation and persistent corrections inside the graph.
+
 The [continual readout](field_continual.md) on frozen next6-l8 chooses one
 of 30 programs. A program consists of one or two calls to the existing
 [actor skill circuit](../examples/wire/actor_multi_skill_net.tern). The five
