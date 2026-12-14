@@ -1680,3 +1680,44 @@ Timing starts before tool setup and ends after calibration, graph
 construction, search, recovery, replay and held-out execution. Python
 startup, imports and the comparison of learned models are excluded.
 These are repeated measurements of one task on the same four buffers.
+
+### Repeated changes while executing a learned program
+
+Run `python -m scripts.research.field_cpu.byte_execution` for the
+[seeded live results](byte_execution.json). After 88 calibration calls,
+the planner learned a four-step program from three demonstrations.
+The execution graph receives the learned rules, program and fresh input.
+It has no reference output or access to the hidden schedule. It commits
+a step only when the live reply matches the predicted bytes for that
+step. It retains the last accepted buffer on failure and returns no
+result when the call budget runs out.
+
+For each response the graph compares all known effects on that buffer.
+It remembers compatible effects for the responding slot. A unique match
+lowers the priority of other slots for that effect. Failed slots wait
+until all alternatives have been tried on the current input. The harness
+dispatches a real tr or ImageMagick process on each request and simulates
+reply loss after execution. The fixed program, same-slot retries and
+rerouting see the same sequence of permutations and drops by call number.
+Both feedback strategies have a 32-call budget and use the same verifier.
+
+| Schedule | Fixed correct | Retry correct | Rerouted correct | Mean retry calls | Mean rerouted calls |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stable slots | 16 | 16 | 16 | 4 | 4 |
+| Shuffle initially and every 8 calls | 1 | 2 | 16 | 29 | 8 |
+| Shuffle every call | 0 | 15 | 16 | 16.38 | 15.94 |
+| Shuffle every call, 25% drop probability | 0 | 13 | 16 | 18.75 | 17.94 |
+| Shuffle every call, all replies dropped | 0 | 0 | 0 | 32 | 32 |
+
+Each row uses the same 16 held-out 48-byte buffers. All 16 complete
+outages stopped without emitting a partial result. The largest observed
+benefit of choosing another slot came when assignments persisted for
+eight calls. With independent permutations on every call, earlier replies
+cannot predict the next assignment. Small differences between retry
+policies in those rows may be sampling variation.
+
+The program's intended effects stay fixed. This tests routing through
+changing slots and missing replies. It requires retryable pure commands
+and a model accurate enough to check their results. The test uses
+synthetic schedules and does not cover irreversible actions or arbitrary
+external state changes.
