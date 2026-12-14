@@ -1,0 +1,180 @@
+{"split": "direct", "text": "median margin", "expected": 0, "lexical": 0, "minilm": 0, "agreement": 0}
+{"split": "direct", "text": "plot the loads", "expected": 0, "lexical": 0, "minilm": 0, "agreement": 0}
+{"split": "direct", "text": "how many queries", "expected": 0, "lexical": 3, "minilm": 3, "agreement": 3}
+{"split": "direct", "text": "sort by counter payload bytes", "expected": 0, "lexical": 0, "minilm": 0, "agreement": 0}
+{"split": "direct", "text": "minimum margin", "expected": 1, "lexical": 1, "minilm": 1, "agreement": 1}
+{"split": "direct", "text": "lowest load", "expected": 1, "lexical": 1, "minilm": 1, "agreement": 1}
+{"split": "direct", "text": "smallest number of queries", "expected": 1, "lexical": 0, "minilm": 1, "agreement": 0}
+{"split": "direct", "text": "least counter payload bytes", "expected": 1, "lexical": 1, "minilm": 1, "agreement": 1}
+{"split": "direct", "text": "maximum margin", "expected": 2, "lexical": 2, "minilm": 2, "agreement": 2}
+{"split": "direct", "text": "highest load", "expected": 2, "lexical": 2, "minilm": 2, "agreement": 2}
+{"split": "direct", "text": "largest number of queries", "expected": 2, "lexical": 0, "minilm": 2, "agreement": 0}
+{"split": "direct", "text": "greatest counter payload bytes", "expected": 2, "lexical": 0, "minilm": 2, "agreement": 0}
+{"split": "direct", "text": "total margin", "expected": 3, "lexical": 3, "minilm": 3, "agreement": 3}
+{"split": "direct", "text": "sum of loads", "expected": 3, "lexical": 3, "minilm": 3, "agreement": 3}
+{"split": "direct", "text": "add up the queries", "expected": 3, "lexical": 3, "minilm": 3, "agreement": 3}
+{"split": "direct", "text": "combined counter payload bytes", "expected": 3, "lexical": 3, "minilm": 3, "agreement": 3}
+{"split": "direct", "text": "mean margin", "expected": 4, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "direct", "text": "average load", "expected": 4, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "direct", "text": "average number of queries", "expected": 4, "lexical": 0, "minilm": 4, "agreement": 0}
+{"split": "direct", "text": "mean counter payload bytes", "expected": 4, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "novel", "text": "visualize the distribution of times", "expected": 0, "lexical": 0, "minilm": 0, "agreement": 0}
+{"split": "novel", "text": "name the busiest store", "expected": 0, "lexical": 0, "minilm": 2, "agreement": 0}
+{"split": "novel", "text": "return three sampled rows", "expected": 0, "lexical": 0, "minilm": 0, "agreement": 0}
+{"split": "novel", "text": "is the parcel usually late", "expected": 0, "lexical": 0, "minilm": 0, "agreement": 0}
+{"split": "novel", "text": "give the lower bound of observed latency", "expected": 1, "lexical": 1, "minilm": 1, "agreement": 1}
+{"split": "novel", "text": "worst sales day by revenue, expressed as an amount", "expected": 1, "lexical": 0, "minilm": 1, "agreement": 0}
+{"split": "novel", "text": "shortest trip duration", "expected": 1, "lexical": 0, "minilm": 1, "agreement": 0}
+{"split": "novel", "text": "how small a parcel was shipped by weight", "expected": 1, "lexical": 4, "minilm": 1, "agreement": 0}
+{"split": "novel", "text": "give the upper bound of observed latency", "expected": 2, "lexical": 2, "minilm": 1, "agreement": 0}
+{"split": "novel", "text": "best sales day by revenue, expressed as an amount", "expected": 2, "lexical": 0, "minilm": 2, "agreement": 0}
+{"split": "novel", "text": "longest trip duration", "expected": 2, "lexical": 0, "minilm": 2, "agreement": 0}
+{"split": "novel", "text": "how large a parcel was shipped by weight", "expected": 2, "lexical": 4, "minilm": 3, "agreement": 0}
+{"split": "novel", "text": "roll up every latency into one figure", "expected": 3, "lexical": 0, "minilm": 3, "agreement": 0}
+{"split": "novel", "text": "sales added across stores", "expected": 3, "lexical": 0, "minilm": 3, "agreement": 0}
+{"split": "novel", "text": "end to end time when all trips are consecutive", "expected": 3, "lexical": 3, "minilm": 2, "agreement": 0}
+{"split": "novel", "text": "how much would the entire shipment weigh", "expected": 3, "lexical": 0, "minilm": 3, "agreement": 0}
+{"split": "novel", "text": "per observation latency if the aggregate were spread equally", "expected": 4, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "novel", "text": "sales divided by stores", "expected": 4, "lexical": 0, "minilm": 0, "agreement": 0}
+{"split": "novel", "text": "typical duration of a single trip", "expected": 4, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "novel", "text": "parcel weight if redistributed equally among parcels", "expected": 4, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "reuse", "text": "draw a graph of latency", "expected": 0, "lexical": 0, "minilm": 0, "agreement": 0}
+{"split": "reuse", "text": "report the variance of sales", "expected": 0, "lexical": 0, "minilm": 0, "agreement": 0}
+{"split": "reuse", "text": "list the costs individually", "expected": 0, "lexical": 0, "minilm": 0, "agreement": 0}
+{"split": "reuse", "text": "remove duplicates from speed", "expected": 0, "lexical": 0, "minilm": 0, "agreement": 0}
+{"split": "reuse", "text": "how low did the latency get", "expected": 1, "lexical": 1, "minilm": 1, "agreement": 1}
+{"split": "reuse", "text": "find the bottom value for sales", "expected": 1, "lexical": 1, "minilm": 1, "agreement": 1}
+{"split": "reuse", "text": "fewest trips in any week", "expected": 1, "lexical": 1, "minilm": 0, "agreement": 0}
+{"split": "reuse", "text": "lightest parcel observed", "expected": 1, "lexical": 1, "minilm": 1, "agreement": 1}
+{"split": "reuse", "text": "how high did the latency get", "expected": 2, "lexical": 2, "minilm": 1, "agreement": 0}
+{"split": "reuse", "text": "find the peak value for sales", "expected": 2, "lexical": 2, "minilm": 2, "agreement": 2}
+{"split": "reuse", "text": "most trips in any week", "expected": 2, "lexical": 2, "minilm": 2, "agreement": 2}
+{"split": "reuse", "text": "heaviest parcel observed", "expected": 2, "lexical": 2, "minilm": 2, "agreement": 2}
+{"split": "reuse", "text": "accumulate every cost", "expected": 3, "lexical": 3, "minilm": 3, "agreement": 3}
+{"split": "reuse", "text": "what do the sales amount to altogether", "expected": 3, "lexical": 3, "minilm": 3, "agreement": 3}
+{"split": "reuse", "text": "grand tally of sales", "expected": 3, "lexical": 3, "minilm": 3, "agreement": 3}
+{"split": "reuse", "text": "cumulative trip duration", "expected": 3, "lexical": 3, "minilm": 3, "agreement": 3}
+{"split": "reuse", "text": "what was the typical latency per run", "expected": 4, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "reuse", "text": "divide the accumulated sales by the row count", "expected": 4, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "reuse", "text": "arithmetic center of the costs", "expected": 4, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "reuse", "text": "speed on a per trip basis", "expected": 4, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "fresh", "text": "How widely did power readings vary?", "expected": 0, "lexical": 0, "minilm": 4, "agreement": 0}
+{"split": "fresh", "text": "Are delays trending upwards?", "expected": 0, "lexical": 0, "minilm": 0, "agreement": 0}
+{"split": "fresh", "text": "Return the dates of the top three readings.", "expected": 0, "lexical": 0, "minilm": 0, "agreement": 0}
+{"split": "fresh", "text": "Graph each visitor's stay.", "expected": 0, "lexical": 0, "minilm": 0, "agreement": 0}
+{"split": "fresh", "text": "Compare the two stores by size.", "expected": 0, "lexical": 0, "minilm": 0, "agreement": 0}
+{"split": "fresh", "text": "How frequently was the test repeated?", "expected": 0, "lexical": 4, "minilm": 0, "agreement": 0}
+{"split": "fresh", "text": "Which machine consumed the most?", "expected": 0, "lexical": 2, "minilm": 2, "agreement": 2}
+{"split": "fresh", "text": "Count the distinct temperatures.", "expected": 0, "lexical": 4, "minilm": 0, "agreement": 0}
+{"split": "fresh", "text": "Is Monday higher than Tuesday?", "expected": 0, "lexical": 0, "minilm": 0, "agreement": 0}
+{"split": "fresh", "text": "Calculate the median rent.", "expected": 0, "lexical": 0, "minilm": 0, "agreement": 0}
+{"split": "fresh", "text": "What was the coldest recorded temperature?", "expected": 1, "lexical": 4, "minilm": 1, "agreement": 0}
+{"split": "fresh", "text": "Get the low end of observed scores.", "expected": 1, "lexical": 0, "minilm": 1, "agreement": 0}
+{"split": "fresh", "text": "The briefest stay lasted how long?", "expected": 1, "lexical": 0, "minilm": 2, "agreement": 0}
+{"split": "fresh", "text": "Tell me the least power ever used.", "expected": 1, "lexical": 1, "minilm": 2, "agreement": 0}
+{"split": "fresh", "text": "What is the minimum rent?", "expected": 1, "lexical": 1, "minilm": 1, "agreement": 1}
+{"split": "fresh", "text": "Find the lowest daily visitor count.", "expected": 1, "lexical": 1, "minilm": 1, "agreement": 1}
+{"split": "fresh", "text": "Pick the smallest store size.", "expected": 1, "lexical": 1, "minilm": 1, "agreement": 1}
+{"split": "fresh", "text": "How short was the fastest run in seconds?", "expected": 1, "lexical": 4, "minilm": 0, "agreement": 0}
+{"split": "fresh", "text": "Tell me the bottom reading from the meter.", "expected": 1, "lexical": 1, "minilm": 1, "agreement": 1}
+{"split": "fresh", "text": "What is the lower limit observed for delay?", "expected": 1, "lexical": 1, "minilm": 1, "agreement": 1}
+{"split": "fresh", "text": "What was the hottest recorded temperature?", "expected": 2, "lexical": 4, "minilm": 2, "agreement": 0}
+{"split": "fresh", "text": "Get the high end of observed scores.", "expected": 2, "lexical": 0, "minilm": 2, "agreement": 0}
+{"split": "fresh", "text": "The lengthiest stay lasted how long?", "expected": 2, "lexical": 0, "minilm": 2, "agreement": 0}
+{"split": "fresh", "text": "Tell me the most power ever used.", "expected": 2, "lexical": 2, "minilm": 2, "agreement": 2}
+{"split": "fresh", "text": "What is the maximum rent?", "expected": 2, "lexical": 2, "minilm": 2, "agreement": 2}
+{"split": "fresh", "text": "Find the highest daily visitor count.", "expected": 2, "lexical": 2, "minilm": 2, "agreement": 2}
+{"split": "fresh", "text": "Pick the largest store size.", "expected": 2, "lexical": 2, "minilm": 2, "agreement": 2}
+{"split": "fresh", "text": "How long was the slowest run in seconds?", "expected": 2, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "fresh", "text": "Tell me the top reading from the meter.", "expected": 2, "lexical": 0, "minilm": 2, "agreement": 0}
+{"split": "fresh", "text": "What is the upper limit observed for delay?", "expected": 2, "lexical": 2, "minilm": 2, "agreement": 2}
+{"split": "fresh", "text": "What do the meter readings come to in total?", "expected": 3, "lexical": 3, "minilm": 3, "agreement": 3}
+{"split": "fresh", "text": "How many hours did we spend altogether?", "expected": 3, "lexical": 3, "minilm": 3, "agreement": 3}
+{"split": "fresh", "text": "Accumulate the visitor counts.", "expected": 3, "lexical": 3, "minilm": 3, "agreement": 3}
+{"split": "fresh", "text": "Give me the sum of daily delays.", "expected": 3, "lexical": 3, "minilm": 0, "agreement": 0}
+{"split": "fresh", "text": "Add up rent for every month.", "expected": 3, "lexical": 3, "minilm": 3, "agreement": 3}
+{"split": "fresh", "text": "Combined store size across locations.", "expected": 3, "lexical": 3, "minilm": 3, "agreement": 3}
+{"split": "fresh", "text": "What is the aggregate consumption of every machine?", "expected": 3, "lexical": 0, "minilm": 4, "agreement": 0}
+{"split": "fresh", "text": "Roll all expenses into one figure.", "expected": 3, "lexical": 3, "minilm": 3, "agreement": 3}
+{"split": "fresh", "text": "Provide a grand total for the scores.", "expected": 3, "lexical": 3, "minilm": 3, "agreement": 3}
+{"split": "fresh", "text": "Rent across the whole year added together.", "expected": 3, "lexical": 3, "minilm": 3, "agreement": 3}
+{"split": "fresh", "text": "How much power does a machine use on average?", "expected": 4, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "fresh", "text": "Calculate mean stay length.", "expected": 4, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "fresh", "text": "What was the daily average number of visitors?", "expected": 4, "lexical": 4, "minilm": 0, "agreement": 0}
+{"split": "fresh", "text": "Sum of delays divided by number of events.", "expected": 4, "lexical": 3, "minilm": 3, "agreement": 3}
+{"split": "fresh", "text": "The arithmetic mean of all rents please.", "expected": 4, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "fresh", "text": "Store size averaged over locations.", "expected": 4, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "fresh", "text": "What's the typical consumption per reading?", "expected": 4, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "fresh", "text": "Share the costs evenly across the group.", "expected": 4, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "fresh", "text": "What score would each player have after equal redistribution?", "expected": 4, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "fresh", "text": "How much rent per month on average?", "expected": 4, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "clear", "text": "draw a graph of storage", "expected": 0, "lexical": 0, "minilm": 0, "agreement": 0}
+{"split": "clear", "text": "show every balance", "expected": 0, "lexical": 0, "minilm": 0, "agreement": 0}
+{"split": "clear", "text": "median latency", "expected": 0, "lexical": 0, "minilm": 0, "agreement": 0}
+{"split": "clear", "text": "sort by rainfall", "expected": 0, "lexical": 0, "minilm": 0, "agreement": 0}
+{"split": "clear", "text": "lowest rainfall", "expected": 1, "lexical": 1, "minilm": 1, "agreement": 1}
+{"split": "clear", "text": "minimum balance", "expected": 1, "lexical": 1, "minilm": 1, "agreement": 1}
+{"split": "clear", "text": "least storage", "expected": 1, "lexical": 1, "minilm": 1, "agreement": 1}
+{"split": "clear", "text": "smallest latency", "expected": 1, "lexical": 1, "minilm": 1, "agreement": 1}
+{"split": "clear", "text": "highest rainfall", "expected": 2, "lexical": 2, "minilm": 2, "agreement": 2}
+{"split": "clear", "text": "maximum balance", "expected": 2, "lexical": 2, "minilm": 2, "agreement": 2}
+{"split": "clear", "text": "greatest storage", "expected": 2, "lexical": 2, "minilm": 2, "agreement": 2}
+{"split": "clear", "text": "largest latency", "expected": 2, "lexical": 2, "minilm": 2, "agreement": 2}
+{"split": "clear", "text": "total rainfall", "expected": 3, "lexical": 3, "minilm": 3, "agreement": 3}
+{"split": "clear", "text": "sum the balances", "expected": 3, "lexical": 3, "minilm": 3, "agreement": 3}
+{"split": "clear", "text": "combined storage", "expected": 3, "lexical": 3, "minilm": 3, "agreement": 3}
+{"split": "clear", "text": "add up the latencies", "expected": 3, "lexical": 3, "minilm": 3, "agreement": 3}
+{"split": "clear", "text": "mean rainfall", "expected": 4, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "clear", "text": "average balance", "expected": 4, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "clear", "text": "mean storage", "expected": 4, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "clear", "text": "average latency", "expected": 4, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "indirect", "text": "When was the reservoir fullest?", "expected": 0, "lexical": 4, "minilm": 2, "agreement": 0}
+{"split": "indirect", "text": "Predict tomorrow's balance", "expected": 0, "lexical": 4, "minilm": 0, "agreement": 0}
+{"split": "indirect", "text": "How much space is still free?", "expected": 0, "lexical": 0, "minilm": 3, "agreement": 0}
+{"split": "indirect", "text": "What does latency mean?", "expected": 0, "lexical": 4, "minilm": 1, "agreement": 0}
+{"split": "indirect", "text": "Show a histogram of rainfall", "expected": 0, "lexical": 0, "minilm": 0, "agreement": 0}
+{"split": "indirect", "text": "How variable is my bank balance?", "expected": 0, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "indirect", "text": "How dry was the driest day in millimeters?", "expected": 1, "lexical": 4, "minilm": 2, "agreement": 0}
+{"split": "indirect", "text": "Find the smallest balance on record", "expected": 1, "lexical": 0, "minilm": 1, "agreement": 0}
+{"split": "indirect", "text": "The lower extreme of storage", "expected": 1, "lexical": 1, "minilm": 1, "agreement": 1}
+{"split": "indirect", "text": "Return latency at its floor", "expected": 1, "lexical": 1, "minilm": 1, "agreement": 1}
+{"split": "indirect", "text": "Rainfall's lowest reading", "expected": 1, "lexical": 1, "minilm": 1, "agreement": 1}
+{"split": "indirect", "text": "Minimum of daily balances", "expected": 1, "lexical": 1, "minilm": 1, "agreement": 1}
+{"split": "indirect", "text": "How wet was the wettest day in millimeters?", "expected": 2, "lexical": 4, "minilm": 1, "agreement": 0}
+{"split": "indirect", "text": "Find the largest balance on record", "expected": 2, "lexical": 0, "minilm": 2, "agreement": 0}
+{"split": "indirect", "text": "The upper extreme of storage", "expected": 2, "lexical": 2, "minilm": 2, "agreement": 2}
+{"split": "indirect", "text": "Return latency at its ceiling", "expected": 2, "lexical": 2, "minilm": 4, "agreement": 0}
+{"split": "indirect", "text": "Rainfall's highest reading", "expected": 2, "lexical": 2, "minilm": 2, "agreement": 2}
+{"split": "indirect", "text": "Maximum of daily balances", "expected": 2, "lexical": 2, "minilm": 2, "agreement": 2}
+{"split": "indirect", "text": "How much rain fell in all?", "expected": 3, "lexical": 3, "minilm": 3, "agreement": 3}
+{"split": "indirect", "text": "Amount across all balances together", "expected": 3, "lexical": 3, "minilm": 3, "agreement": 3}
+{"split": "indirect", "text": "Cumulative storage", "expected": 3, "lexical": 3, "minilm": 3, "agreement": 3}
+{"split": "indirect", "text": "Total time lost to latency", "expected": 3, "lexical": 3, "minilm": 3, "agreement": 3}
+{"split": "indirect", "text": "Add the rainfall figures", "expected": 3, "lexical": 3, "minilm": 0, "agreement": 0}
+{"split": "indirect", "text": "Put the balances together into one figure", "expected": 3, "lexical": 3, "minilm": 3, "agreement": 3}
+{"split": "indirect", "text": "Average rain per day", "expected": 4, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "indirect", "text": "How big is a typical balance?", "expected": 4, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "indirect", "text": "Divide storage by number of records after summing", "expected": 4, "lexical": 4, "minilm": 3, "agreement": 0}
+{"split": "indirect", "text": "How much latency per event on average?", "expected": 4, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "indirect", "text": "Mean daily rainfall", "expected": 4, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "indirect", "text": "What if every balance were equalized?", "expected": 4, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "outside", "text": "Do not sum balances", "expected": 0, "lexical": 0, "minilm": 3, "agreement": 0}
+{"split": "outside", "text": "Average rainfall and maximum latency", "expected": 0, "lexical": 0, "minilm": 4, "agreement": 0}
+{"split": "outside", "text": "Exclude the lowest balance", "expected": 0, "lexical": 1, "minilm": 1, "agreement": 1}
+{"split": "outside", "text": "Sort everything by total storage", "expected": 0, "lexical": 0, "minilm": 0, "agreement": 0}
+{"split": "outside", "text": "How does mean latency compare with median latency?", "expected": 0, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "outside", "text": "Subtract minimum rainfall from maximum rainfall", "expected": 0, "lexical": 0, "minilm": 1, "agreement": 0}
+{"split": "outside", "text": "Delete the record with the highest balance", "expected": 0, "lexical": 2, "minilm": 2, "agreement": 2}
+{"split": "outside", "text": "Show the five largest storage entries", "expected": 0, "lexical": 0, "minilm": 2, "agreement": 0}
+{"split": "outside", "text": "Plot average latency by weekday", "expected": 0, "lexical": 4, "minilm": 0, "agreement": 0}
+{"split": "outside", "text": "Explain the minimum", "expected": 0, "lexical": 1, "minilm": 1, "agreement": 1}
+{"split": "outside", "text": "Email the total to my colleague", "expected": 0, "lexical": 3, "minilm": 3, "agreement": 3}
+{"split": "outside", "text": "Is average rainfall increasing?", "expected": 0, "lexical": 4, "minilm": 0, "agreement": 0}
+{"split": "outside", "text": "Ignore the smallest observation", "expected": 0, "lexical": 0, "minilm": 1, "agreement": 0}
+{"split": "outside", "text": "Highlight the row with the greatest storage", "expected": 0, "lexical": 0, "minilm": 2, "agreement": 0}
+{"split": "outside", "text": "Which account has the lowest balance?", "expected": 0, "lexical": 1, "minilm": 1, "agreement": 1}
+{"split": "outside", "text": "Set a maximum for retries", "expected": 0, "lexical": 2, "minilm": 2, "agreement": 2}
+{"split": "outside", "text": "Average only the positive balances", "expected": 0, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "outside", "text": "Replace missing values with the mean", "expected": 0, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "outside", "text": "Count values above average latency", "expected": 0, "lexical": 4, "minilm": 4, "agreement": 4}
+{"split": "outside", "text": "Summarize the distribution of peak rainfall", "expected": 0, "lexical": 0, "minilm": 0, "agreement": 0}
