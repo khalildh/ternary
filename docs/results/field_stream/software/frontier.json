@@ -1,0 +1,106 @@
+{
+  "seed": 812,
+  "tools": [
+    [
+      "/usr/bin/cut",
+      "-c",
+      "2-"
+    ],
+    [
+      "/usr/bin/rev"
+    ]
+  ],
+  "training": 2,
+  "unseen": 10,
+  "subprocesses": 2218,
+  "tasks": [
+    {
+      "left": 3,
+      "right": 4,
+      "reverse": true,
+      "exact": 10,
+      "status": "solved",
+      "probes": 87,
+      "states": 59,
+      "capacity": 64,
+      "ids": [
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "left": 7,
+      "right": 10,
+      "reverse": false,
+      "exact": 10,
+      "status": "solved",
+      "probes": 622,
+      "states": 349,
+      "capacity": 512,
+      "ids": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1
+      ]
+    },
+    {
+      "left": 11,
+      "right": 13,
+      "reverse": true,
+      "exact": 10,
+      "status": "solved",
+      "probes": 1109,
+      "states": 604,
+      "capacity": 1024,
+      "ids": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ]
+}
