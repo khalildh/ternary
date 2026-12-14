@@ -1,5 +1,7 @@
 # Selective memory introgression pilot
 
+See [training with distant evidence](field_training.md) for learned admission and LoRA results.
+
 Can next6-l8 recover facts from its 4,203,272-byte snapshot alone? This
 experiment tests one admission rule, nearby repetition, and a temporary
 transfer of selected key/value rows into the reader. It uses the existing

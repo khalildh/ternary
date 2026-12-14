@@ -43,12 +43,18 @@ def prepare(model, library, background, out):
 
 
 def evaluate(model, binary, reader, run, seen, out, short=False):
-    tok = tokenizer(model)
     out.mkdir(exist_ok=False)
     state = run / f"{seen}.state"
     # Finish admission before loading any questions or target labels.
     for name in ("protected", "random"):
         build(state, run / "input.i32", out / name, random=name == "random")
+    score(model, binary, reader, run, seen, out, short,
+          ("none", "overlay", "wrong", "random", "replay"))
+
+
+def score(model, binary, reader, run, seen, out, short, modes):
+    tok = tokenizer(model)
+    state = run / f"{seen}.state"
     cases = [c for c in json.loads((run / "cases.json").read_text()) if c["position"]+c["length"] <= seen]
     questions = []
     for c in cases:
@@ -64,7 +70,7 @@ def evaluate(model, binary, reader, run, seen, out, short=False):
     result = dict(seen=seen, bytes=state.stat().st_size, short=short,
                   state_sha256=hashlib.sha256(state.read_bytes()).hexdigest(),
                   protected_sha256=hashlib.sha256((out / "protected").read_bytes()).hexdigest(), modes={})
-    for mode in ("none", "overlay", "wrong", "random", "replay"):
+    for mode in modes:
         memory = out / ("random" if mode == "random" else "protected")
         args = [reader.resolve(), binary.resolve(), memory.resolve(), path.resolve(),
                 "overlay" if mode == "random" else mode]
