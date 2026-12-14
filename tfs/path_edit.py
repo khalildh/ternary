@@ -133,15 +133,58 @@ def _choose(g, rows, survivors, unused, adaptive):
     return op("matmul", op("mul", winner, unused), c(np.arange(1, n+1)))
 
 
-def recovery(rule, path, probes, attempts=3, *, adaptive=True):
-    """Index zero verifies the task. Positive indices request independent probes."""
+def _depth_choice(g, hits, unused):
+    """Score synthetic paths with distinct components, longest depth first."""
+    op, c = g.op, g.const
+    # Each valid output [a,b] has four possible left/right anchor encodings.
+    # Gather those four live bits instead of storing any probe strings.
+    depth = np.arange(WIDTH, 1, -1)[:, None]
+    a, b = np.triu_indices(WIDTH)
+    encodings = np.stack([(a+WIDTH-i*depth)*(2*WIDTH) + b+WIDTH-j*depth
+                          for i in (0, 1) for j in (0, 1)], axis=2)
+    groups = op("sum", op("take", hits, c(encodings)), axis=2)
+    groups = op("mul", groups, c((b < depth).astype(np.int64)))
+    covered = op("sum", groups, axis=1)
+    undefined = op("sub", op("sum", hits, axis=0), covered)
+    largest = op("maximum", undefined, op("max", groups, axis=1))
+    gain = op("sub", op("sum", hits, axis=0), largest)
+    # Prefer greater coverage, then shorter paths when separation ties.
+    rank = op("add", op("mul", gain, c((2*WIDTH)**2+1)), covered)
+    indices = c(np.arange(1, WIDTH))
+    scores = op("mul", unused, op("add", op("mul", rank, c(WIDTH)), indices))
+    best = op("max", scores, axis=0)
+    winner = op("sub", c(1), op("sign", op("sub", best, scores)))
+    return op("matmul", op("mul", winner, unused), indices)
+
+
+def _alphabet(vocab):
+    """Reserve fresh token names disjoint from the task path."""
+    prefix = "probe"
+    while any(name.startswith(prefix) for name in vocab):
+        prefix += "_"
+    start = len(vocab)+1
+    for i in range(WIDTH):
+        vocab[f"{prefix}{i}"] = start+i
+    return np.arange(start, start+WIDTH)
+
+
+def recovery(rule, path, probes=None, attempts=3, *, adaptive=True):
+    """Index zero verifies the task. Positive indices request independent probes.
+
+    Without a rule, start discovery immediately. Without a probe list, generate
+    distinct-token paths at depths WIDTH through two. The adaptive selector
+    scores unused depths after each reply.
+    """
     if type(attempts) is not int or attempts < 1:
         raise ValueError("invalid attempt budget")
-    if len(probes) < 2 or len(set((path, *probes))) != len(probes)+1:
+    generate = probes is None
+    if not generate and (len(probes) < 2 or len(set((path, *probes))) != len(probes)+1):
         raise ValueError("need distinct independent probes")
-    initial = rule(rule.fresh())[1]["hits"]
+    n = WIDTH-1 if generate else len(probes)
+    cold = rule is None
+    initial = np.ones((2*WIDTH)**2, np.int64) if cold else rule(rule.fresh())[1]["hits"]
     vocab = {}
-    inputs = [path, *probes]
+    inputs = [path] if generate else [path, *probes]
     rows = [_encode(p, vocab) for p in inputs]
     g = Graph()
     g.meta.update(inputs=inputs, vocab=vocab)
@@ -151,7 +194,7 @@ def recovery(rule, path, probes, attempts=3, *, adaptive=True):
     def equal(a, b):
         return op("sub", one, op("sign", op("abs", op("sub", a, b))))
 
-    index = g.state("index", 0)
+    index = g.state("index", int(cold))
     status = g.state("status", 0)
     left = g.state("left", attempts)
     hits = g.state("hits", initial)
@@ -160,7 +203,11 @@ def recovery(rule, path, probes, attempts=3, *, adaptive=True):
     verify = equal(index, zero)
     checking = op("mul", running, verify)
     learning = op("sub", running, checking)
-    row = op("take", c(rows), index)
+    if generate:
+        alphabet = _alphabet(vocab)
+        row = g.state("query", alphabet if cold else rows[0])
+    else:
+        row = op("take", c(rows), index)
     candidates = op("take", _spans(g, op("expand", row, axis=0), 1), zero)
     matches = op("max", op("abs", op("sub", candidates, reply)), axis=1)
     survivors = op("mul", hits, equal(matches, zero))
@@ -173,12 +220,16 @@ def recovery(rule, path, probes, attempts=3, *, adaptive=True):
     restart = op("mul", checking, equal(verified, zero))
     # Seed each search with the first path. Subsequent probes depend on
     # the surviving rules, so index no longer measures evidence or budget.
-    seen = g.state("seen", np.zeros(len(probes), np.int64))
-    visited = equal(c(np.arange(1, len(probes)+1)), index)
+    seen = g.state("seen", np.zeros(n, np.int64))
+    visited = equal(c(np.arange(1, n+1)), index)
     seen = op("maximum", seen, op("mul", learning, visited))
-    seen = op("where", restart, c(np.zeros(len(probes), np.int64)), seen)
+    seen = op("where", restart, c(np.zeros(n, np.int64)), seen)
     unused = op("sub", one, seen)
-    choice = _choose(g, rows[1:], survivors, unused, adaptive and attempts > 1)
+    if generate:
+        choice = (_depth_choice(g, survivors, unused) if adaptive else
+                  _choose(g, range(n), survivors, unused, False))
+    else:
+        choice = _choose(g, rows[1:], survivors, unused, adaptive and (cold or attempts > 1))
     enough = op("maximum", zero, op("sign", op("sub", op("sum", seen, axis=0), one)))
     ready = op("mul", learning, op("mul", equal(count, one), enough))
     failed = op("maximum", equal(count, zero), equal(choice, zero))
@@ -191,11 +242,19 @@ def recovery(rule, path, probes, attempts=3, *, adaptive=True):
     g.outputs.update(index=next_index, left=remaining, status=status, seen=seen,
                      hits=op("where", op("add", restart, learning), update, hits),
                      reply=c(np.zeros(WIDTH, np.int64)))
+    if generate:
+        depth = op("sub", c(WIDTH+1), next_index)
+        mask = op("maximum", zero, op("sign", op("sub", depth, c(np.arange(WIDTH)))))
+        g.outputs["query"] = op("where", next_index, op("mul", mask, c(alphabet)), c(rows[0]))
     g.observers.update(replan=ready)
     return g
 
 
 def observe(graph, state, read):
-    path = graph.meta["inputs"][state["index"].item()]
+    if "query" in state:
+        names = {i: name for name, i in graph.meta["vocab"].items()}
+        path = "/".join(names[i] for i in state["query"] if i)
+    else:
+        path = graph.meta["inputs"][state["index"].item()]
     reply = _encode(read(path), graph.meta["vocab"].copy())
     return graph(dict(state, reply=np.array(reply, np.int64)))

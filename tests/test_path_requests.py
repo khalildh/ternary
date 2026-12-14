@@ -68,7 +68,7 @@ def test_recover_all_ordered_tool_switches():
 
             with repository(fixture(path)) as root:
                 base = head(root)
-                assert migrate(root, rule, options, observe, attempts=2) == "created"
+                assert migrate(root, rule, options, observe, attempts=2, probes=PROBES) == "created"
                 assert calls == [path, *PROBES[:2], path]
                 expected = f"[release]\n\tartifact = {measure(current, path)}\n[other]\n\tartifact = keep\n"
                 assert git(root, "show", REVIEW+":service.conf").stdout == expected.encode()
