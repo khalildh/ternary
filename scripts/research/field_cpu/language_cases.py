@@ -42,3 +42,26 @@ TRANSFER = (
      "if every run had equal margin what would it be", "load on a per trial basis",
      "balance out the queries evenly between experiments", "bytes per entry across the dataset"),
 )
+
+# Independent follow-ups for the correction experiment. The first set reuses
+# one expression from each earlier pair with new fields. The second avoids it.
+REUSE = (
+    ("draw a graph of latency", "report the variance of sales", "list the costs individually", "remove duplicates from speed"),
+    ("how low did the latency get", "find the bottom value for sales", "fewest trips in any week", "lightest parcel observed"),
+    ("how high did the latency get", "find the peak value for sales", "most trips in any week", "heaviest parcel observed"),
+    ("accumulate every cost", "what do the sales amount to altogether", "grand tally of sales", "cumulative trip duration"),
+    ("what was the typical latency per run", "divide the accumulated sales by the row count",
+     "arithmetic center of the costs", "speed on a per trip basis"),
+)
+NOVEL = (
+    ("visualize the distribution of times", "name the busiest store",
+     "return three sampled rows", "is the parcel usually late"),
+    ("give the lower bound of observed latency", "worst sales day by revenue, expressed as an amount",
+     "shortest trip duration", "how small a parcel was shipped by weight"),
+    ("give the upper bound of observed latency", "best sales day by revenue, expressed as an amount",
+     "longest trip duration", "how large a parcel was shipped by weight"),
+    ("roll up every latency into one figure", "sales added across stores",
+     "end to end time when all trips are consecutive", "how much would the entire shipment weigh"),
+    ("per observation latency if the aggregate were spread equally", "sales divided by stores",
+     "typical duration of a single trip", "parcel weight if redistributed equally among parcels"),
+)
