@@ -21,6 +21,27 @@ def evidence_graph(n):
     return g
 
 
+def question_graph(questions, fields):
+    """Choose the first probe separating the most pairs of possible fields."""
+    g = Graph()
+    op, c = g.op, g.const
+    values = g.state("numerators", np.zeros((questions, fields), np.int64))
+    den = g.state("denominators", np.ones((questions, 1), np.int64))
+    g.outputs.update(numerators=values, denominators=den)
+    a, b = np.triu_indices(fields, 1)
+    gap = op("abs", op("sub", op("take", values, c(a), axis=1),
+                       op("take", values, c(b), axis=1)))
+    # Two answers within two ticks can both match a one-tick correction.
+    distinct = op("maximum", c(0), op("sign", op("sub", gap, op("mul", c(2), den))))
+    scores = op("sum", distinct, axis=1)
+    best = op("max", scores, axis=0)
+    ties = op("sub", c(1), op("sign", op("sub", best, scores)))
+    priority = op("max", op("mul", ties, c(np.arange(questions, 0, -1))), axis=0)
+    choice = op("where", best, op("sub", c(questions), priority), c(-1))
+    g.observers.update(scores=scores, choice=choice)
+    return g
+
+
 def canonical(text):
     return " ".join(tq.words(text))
 
@@ -72,19 +93,32 @@ class Dialogue:
         return possible
 
     def clarify(self, phrase):
-        """Suggest an aggregate that separates the most remaining hypotheses."""
+        question = self.next_question(phrase)
+        return question["operation"] if question else None
+
+    def next_question(self, phrase, categories=()):
+        """Compare whole-table questions and optional category-specific probes."""
         fields = self.aliases[canonical(phrase)]
         if len(fields) < 2:
             return None
-        best, question = 0, None
-        for op in tq.OPS:
-            values = [Decimal(tq.aggregate(self.headers, self.rows, self.headers.index(h), op)["result"])
-                      for h in fields]
-            separated = sum(abs(x-y) > Decimal("0.00000002")
-                            for i, x in enumerate(values) for y in values[:i])
-            if separated > best:
-                best, question = separated, op
-        return question
+        probes, numerators, denominators = [], [], []
+        for category in dict.fromkeys([None, *categories]):
+            for operation in tq.OPS:
+                try:
+                    stats = [tq.reduction_result(self.headers, self.rows, self.headers.index(h),
+                                                 operation, category)[0] for h in fields]
+                except ValueError:
+                    continue  # Every candidate must support the same question.
+                probes.append(dict(operation=operation, category=category))
+                numerators.append([s["numerator"].item() for s in stats])
+                denominators.append([stats[0]["denominator"].item()])
+        if not probes:
+            return None
+        graph = question_graph(len(probes), len(fields))
+        _, obs = graph(dict(numerators=np.array(numerators, np.int64),
+                            denominators=np.array(denominators, np.int64)))
+        index = obs["choice"].item()
+        return probes[index] if index >= 0 else None
 
     def specify(self, field, operation, category=None, remember=False):
         """Accept a complete clarification; never inherit unconfirmed slots."""

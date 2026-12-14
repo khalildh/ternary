@@ -408,3 +408,25 @@ All 36 requests with an additional "after Tuesday" condition abstained.
 See phrases.json. This measures exact wording reuse across different fields,
 not comprehension of new paraphrases. The tested snapshot stayed at 4,203,272
 bytes.
+
+### Active questions for ambiguous field names
+
+The dialogue CLI accepts optional category values with a numeric correction.
+For a table with columns group, x, y and rows A,1,7 and B,7,1, send
+
+```json
+{"phrase":"delay","operation":"sum","expected":8,"probe_categories":["A","B"]}
+```
+
+Both fields fit every whole-table statistic. The response suggests
+`next_operation` min and `next_category` A. A correction with category A,
+operation min and expected value 7 identifies y. Supply probe_categories
+again on later corrections to keep those questions available.
+
+Host code enumerates aggregates for the supplied categories and the full
+table. A serializable Tern graph compares exact integer numerators for each
+pair of fields, allowing for the answer tolerance. It chooses the first
+question separating the most pairs, or abstains if none separate. Cost is
+quadratic in candidate fields per question. The test with eight hidden
+fields and six categories resolved all eight possibilities in three
+follow-ups each using simulated correct answers. This assumes a stable table.

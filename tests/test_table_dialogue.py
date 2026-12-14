@@ -62,3 +62,50 @@ def test_aliases_survive_table_reordering_without_filter_state(session):
     with pytest.raises(ValueError):
         restored.ask('and for "B"?')
     assert restored.ask("average latency")["result"] == "22"
+
+
+def test_category_probe_resolves_identical_distributions():
+    d = Dialogue(train(), [["group", "x", "y"], ["A", "1", "7"], ["B", "7", "1"]])
+    assert d.teach("delay", "sum", 8) == ["x", "y"]
+    assert d.clarify("delay") is None
+    question = d.next_question("delay", ["missing", "A", "B"])
+    assert question == {"operation": "min", "category": "A"}
+    assert d.teach("delay", expected=7, **question) == ["y"]
+    assert d.ask('total delay for "B"')["result"] == "1"
+
+
+def test_question_graph_reload_and_tolerance(tmp_path):
+    import numpy as np
+    from tfs.table_dialogue import question_graph
+    from tfs.tensor_recurrence import Graph
+
+    g = question_graph(3, 3)
+    g.save(tmp_path / "probe")
+    loaded = Graph.load(tmp_path / "probe")
+    state = loaded.fresh()
+    state["numerators"][:] = [[0, 3, 4], [0, 3, 6], [0, 5, 10]]
+    state["denominators"][:] = [[2], [1], [2]]
+    obs = loaded(state)[1]
+    assert obs["scores"].tolist() == [0, 3, 3]
+    assert obs["choice"].item() == 1
+    state["numerators"][:] = 0
+    assert loaded(state)[1]["choice"].item() == -1
+
+
+def test_hidden_field_needs_three_adaptive_questions():
+    # Eight fields share the same histogram. Each category exposes one bit.
+    fields = [f"sensor{i}" for i in range(8)]
+    groups = list("ABCDEF")
+    rows = [[name] + [str(((i >> (j // 2)) & 1) ^ (j % 2)) for i in range(8)]
+            for j, name in enumerate(groups)]
+    for hidden in range(8):
+        d = Dialogue(train(), [["site", *fields], *rows])
+        assert d.teach("load", "sum", 3) == fields
+        for size in (4, 2, 1):
+            question = d.next_question("load", groups)
+            row = rows[groups.index(question["category"])]
+            candidates = d.teach("load", expected=row[hidden+1], **question)
+            assert len(candidates) == size
+            assert fields[hidden] in candidates
+        assert d.next_question("load", groups) is None
+        assert d.ask("maximum load")["field"] == fields[hidden]
