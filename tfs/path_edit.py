@@ -22,24 +22,13 @@ def _encode(path, vocab):
     return [vocab.setdefault(p, len(vocab)+1) for p in parts] + [0]*(WIDTH-len(parts))
 
 
-def train(pairs):
-    """Consider all nonempty spans anchored independently to either end."""
-    if not pairs:
-        raise ValueError("missing path examples")
-    vocab = {}
-    source = [_encode(x, vocab) for x, _ in pairs]
-    target = [_encode(y, vocab) for _, y in pairs]
-    g = Graph()
-    g.meta["kind"] = "path"
+def _spans(g, rows, size):
     op, c = g.op, g.const
     zero, one = c(0), c(1)
 
     def positive(x):
         return op("maximum", zero, op("sign", x))
 
-    query = g.state("query", np.zeros((1, WIDTH), np.int64))
-    g.outputs["query"] = query
-    rows = op("concat", c(source), query, axis=0)
     lengths = op("sum", op("sign", rows), axis=1, keepdims=True)
     # Negative indices count from the right. Both endpoints are inclusive.
     anchors = np.arange(-WIDTH, WIDTH)
@@ -56,20 +45,42 @@ def train(pairs):
     indices = op("add", op("expand", lo, axis=2), offsets)
     inside = positive(op("sub", op("expand", span, axis=2), offsets))
     mask = op("mul", op("expand", valid, axis=2), inside)
-    absolute = op("add", indices, c(np.arange(len(source)+1)[:, None, None]*WIDTH))
+    absolute = op("add", indices, c(np.arange(size)[:, None, None]*WIDTH))
     safe = op("where", mask, absolute, zero)
-    outputs = op("where", mask, op("take", op("pack", rows), safe), zero)
-    examples = op("take", outputs, c(np.arange(len(source))))
-    errors = op("abs", op("sub", examples, c(np.array(target)[:, None, :])))
-    worst = op("max", op("max", errors, axis=2), axis=0)
-    hits = op("sub", one, op("sign", worst))
+    return op("where", mask, op("take", op("pack", rows), safe), zero)
+
+
+def _consensus(g, hits, candidates):
+    op = g.op
     count = op("sum", hits, axis=0)
-    candidates = op("take", outputs, c(len(source)))
     # Require every surviving rule to emit the same nonempty sequence.
     selected = op("mul", candidates, op("expand", hits, axis=1))
     result = op("max", selected, axis=0)
     mismatch = op("sub", op("mul", count, result), op("sum", selected, axis=0))
-    g.observers.update(count=count, result=result, disagreement=op("max", mismatch, axis=0))
+    g.observers.update(hits=hits, count=count, result=result, disagreement=op("max", mismatch, axis=0))
+
+
+def train(pairs):
+    """Consider all nonempty spans anchored independently to either end."""
+    if not pairs:
+        raise ValueError("missing path examples")
+    vocab = {}
+    source = [_encode(x, vocab) for x, _ in pairs]
+    target = [_encode(y, vocab) for _, y in pairs]
+    g = Graph()
+    g.meta["kind"] = "path"
+    op, c = g.op, g.const
+    one = c(1)
+    query = g.state("query", np.zeros((1, WIDTH), np.int64))
+    g.outputs["query"] = query
+    rows = op("concat", c(source), query, axis=0)
+    outputs = _spans(g, rows, len(source)+1)
+    examples = op("take", outputs, c(np.arange(len(source))))
+    errors = op("abs", op("sub", examples, c(np.array(target)[:, None, :])))
+    worst = op("max", op("max", errors, axis=2), axis=0)
+    hits = op("sub", one, op("sign", worst))
+    candidates = op("take", outputs, c(len(source)))
+    _consensus(g, hits, candidates)
     if not g(g.fresh())[1]["count"].item():
         raise ValueError("inconsistent path examples")
     return g
@@ -83,3 +94,75 @@ def predict(graph, path):
         raise ValueError("ambiguous or undefined path transformation")
     words = list(vocab)
     return "/".join(words[i-1] for i in obs["result"] if i)
+
+
+def export_rule(hits):
+    """Package a learned span mask for ordinary path prediction."""
+    g = Graph()
+    g.meta["kind"] = "path"
+    query = g.state("query", np.zeros((1, WIDTH), np.int64))
+    g.outputs["query"] = query
+    candidates = g.op("take", _spans(g, query, 1), g.const(0))
+    _consensus(g, g.const(hits), candidates)
+    return g
+
+
+def recovery(rule, path, probes, attempts=3):
+    """Index zero verifies the task. Positive indices request independent probes."""
+    if type(attempts) is not int or attempts < 1:
+        raise ValueError("invalid attempt budget")
+    if len(probes) < 2 or len(set((path, *probes))) != len(probes)+1:
+        raise ValueError("need distinct independent probes")
+    initial = rule(rule.fresh())[1]["hits"]
+    vocab = {}
+    inputs = [path, *probes]
+    rows = [_encode(p, vocab) for p in inputs]
+    g = Graph()
+    g.meta.update(inputs=inputs, vocab=vocab)
+    op, c = g.op, g.const
+    zero, one = c(0), c(1)
+
+    def equal(a, b):
+        return op("sub", one, op("sign", op("abs", op("sub", a, b))))
+
+    index = g.state("index", 0)
+    status = g.state("status", 0)
+    left = g.state("left", attempts)
+    hits = g.state("hits", initial)
+    reply = g.state("reply", np.zeros(WIDTH, np.int64))
+    running = equal(status, zero)
+    verify = equal(index, zero)
+    checking = op("mul", running, verify)
+    learning = op("sub", running, checking)
+    row = op("take", c(rows), index)
+    candidates = op("take", _spans(g, op("expand", row, axis=0), 1), zero)
+    matches = op("max", op("abs", op("sub", candidates, reply)), axis=1)
+    survivors = op("mul", hits, equal(matches, zero))
+    count = op("sum", survivors, axis=0)
+    # Verification cannot teach a rule from the evaluation target.
+    confirmed = op("mul", op("sign", count), equal(count, op("sum", hits, axis=0)))
+    remaining = op("sub", left, checking)
+    exhausted = equal(remaining, zero)
+    verified = op("where", confirmed, one, op("where", exhausted, c(-1), zero))
+    restart = op("mul", checking, equal(verified, zero))
+    # Require evidence from at least two independent paths.
+    enough = op("maximum", zero, op("sign", op("sub", index, one)))
+    ready = op("mul", learning, op("mul", equal(count, one), enough))
+    failed = op("maximum", equal(count, zero), equal(index, c(len(probes))))
+    learned = op("where", ready, zero, op("sub", zero, failed))
+    outcome = op("where", verify, verified, learned)
+    status = op("where", running, outcome, status)
+    advance = op("where", ready, zero, op("add", index, one))
+    next_index = op("where", status, index, advance)
+    update = op("where", restart, c(np.ones_like(initial)), survivors)
+    g.outputs.update(index=next_index, left=remaining, status=status,
+                     hits=op("where", op("add", restart, learning), update, hits),
+                     reply=c(np.zeros(WIDTH, np.int64)))
+    g.observers.update(replan=ready)
+    return g
+
+
+def observe(graph, state, read):
+    path = graph.meta["inputs"][state["index"].item()]
+    reply = _encode(read(path), graph.meta["vocab"].copy())
+    return graph(dict(state, reply=np.array(reply, np.int64)))

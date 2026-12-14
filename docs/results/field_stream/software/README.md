@@ -1236,3 +1236,22 @@ The commands, probe inputs, phrase binding and section scope are supplied.
 This covers simple relative paths with at most 12 components. It does not
 infer arbitrary string rewrites or filesystem semantics. The example uses
 a direct output check and does not automatically retrain after drift.
+
+### Recovering from a changed path tool
+
+Pass `attempts=2` to `path_requests.migrate` to allow one recovery. The
+default still rejects a changed output immediately. On a failed target
+check the recurrent graph resets its candidate mask and requests separate
+probe paths in a fixed order. At least two probes must identify a unique
+span before it requests a replan. Only a new check of the actual target
+can authorize publication. Git verifies the original base across retries.
+
+Run `python -m pytest -n0 -q tests/test_path_requests.py`. All 12 ordered
+switches among the four GNU modes recovered on `dist/code/new/site.css`
+using four tool observations each (initial check, two probes, final check).
+The tests also cover ambiguous and unsupported replies, a second switch,
+a concurrent Git update and a reloaded graph with two relearning cycles.
+These controlled switches exercise one held-out path where all four modes
+give distinct answers. Recovery assumes the tool stabilizes and its new
+behavior fits a contiguous span. A change after the last check can escape
+detection.
