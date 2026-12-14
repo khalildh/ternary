@@ -1127,3 +1127,27 @@ and mapping from row count to buffer size were supplied by the experiment.
 The default rejected a quadratic counterexample that the faster mode accepted.
 Three agreeing points still cannot prove linearity. These results cover
 integer slopes 0 through 16, one injected error, and fixed-size records.
+
+### Rechecking hidden tool behavior before publication
+
+Run `python -m scripts.research.field_cpu.git_drift` to reproduce
+[git_drift.json](git_drift.json). The harness switches among three Git
+config output modes without passing the mode to the planner. Across nine
+runs, each four-task sequence starts with one known rule. A change occurs
+before the first, second or third verification measurement. After applying
+the planned commands privately, a Tern graph compares the observed sizes at
+5, 11 and 16 rows with every cached rule. Only a unique match to the active
+rule allows publication. The host retries with a matching cached rule or
+runs numeric discovery again, keeping the original Git base pinned.
+
+All 36 review branches matched independent Git measurements at 13 rows.
+There were 18 new rules learned across independent runs, six direct cache
+hits and 12 returns to a known rule after fresh discovery. The 306 measured
+calls exclude initial learning, edit planning and independent evaluation.
+Separate tests withheld publication after three unstable attempts and
+preserved a competing commit made during relearning.
+
+The switches are scripted and the read modes use fixed-size input records.
+The check samples three points and assumes the external behavior stays
+stable after the last sample. Git's atomic ref transaction protects the
+repository base, but cannot lock an external tool's behavior.
