@@ -205,3 +205,42 @@ evaluator checks that the final split is unique and disjoint from all previous
 inputs. This is an ASCII text-filter benchmark with hand-selected targets.
 It does not establish general equivalence, unbounded synthesis or language
 comprehension.
+
+## Recurrent search with no explicit depth limit
+
+Run `python -m scripts.research.field_cpu.frontier_eval /tmp/frontier.json`
+with GNU cut and util-linux rev. In this variant the tensor graph owns the
+FIFO cursor, action selection, exact duplicate checks on byte vectors, parent
+links, termination and backtracking. The host serializes bytes, runs fixed
+filters, grows storage when requested and reads out the reversed action IDs.
+The graph can be saved with a pending result and resumed. Storage grows by
+recompiling the same recurrence at a larger capacity and copying its state.
+
+Each target trims a different pair of margins from 32 ASCII characters,
+optionally reversing the result. The two available actions discard the first
+character or reverse a line. Only two input/output pairs reach the solver.
+Each input uses distinct characters, making the margin boundaries observable.
+The program needs at least one cut per discarded character and a reversal
+to change which end is trimmed. A second reversal restores forward order
+when required. These long programs use repeated simple operations.
+
+| Shortest length | Probed transitions | Distinct states | Held-out outputs |
+| ---: | ---: | ---: | ---: |
+| 8 | 87 | 59 | 10/10 |
+| 19 | 622 | 349 | 10/10 |
+| 25 | 1,109 | 604 | 10/10 |
+
+The shared deterministic filter cache incurred 2,218 subprocess calls during
+search. Test replay runs the actual commands again. See frontier.json for
+the exact programs. These are separate tasks from the previous six-command
+benchmark. Tests compare exact shortest programs against Python BFS for 168
+start/goal cases across 12 randomly generated finite domains.
+
+The graph has no fixed program horizon. A shortest simple path still fits
+within the number of discovered output states. The default limit is 4,096
+states. Queue exhaustion returns unreachable only after every stored state
+has been expanded and no new state is pending. Capacity and intermediate
+byte-width failures have distinct statuses. The table is scanned linearly
+each tick, and space grows with the number and size of observations. Search
+assumes pure deterministic filters and fully observed outputs. It does not
+solve arbitrary or unbounded program synthesis.
