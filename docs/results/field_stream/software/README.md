@@ -667,3 +667,32 @@ at most 256 rows per stage and at most 512 bytes per record. Frequency
 and run checks use quadratic space in the number of rows. Numeric sorting,
 field-specific sort keys and locale-dependent collation remain outside
 the learned rule family.
+
+### Discovering an unknown stable sort key
+
+Run `python -m scripts.research.field_cpu.key_eval` to reproduce keys.json.
+This separate experiment asks whether a graph can infer the key column,
+comparison mode and direction of a stable sort, then predict the complete
+output on new inputs. The host frames TSV fields, validates signed decimal
+integer strings, assigns identical records the same ID and marshals bytes.
+The Tern graph parses digits, compares raw bytes and numeric values, and
+computes stable ranks using the original position as the tie breaker.
+It scores probes by the number of candidate pairs with different predicted
+outputs. A selector graph chooses a probe. Each reply eliminates inconsistent
+rules. Prediction requires one surviving rule and uses the original records
+in the graph's predicted order.
+
+The harness hides one of 12 GNU sort configurations behind a callback.
+Three candidate columns, two modes and two directions are known in advance.
+The probe pool contains one ambiguous example and five seeded eight-row
+files. One selected probe identified each configuration. Across ten shared
+held-out inputs per configuration, Tern reproduced 120/120 outputs exactly.
+The GNU calls on those files provide scoring references only. This count
+covers ten distinct held-out tables, each evaluated under all 12 rules.
+
+The experiment uses stable C-locale sorts, one key, 1–8 columns, up to
+128 rows and at most ten digits per field with an optional minus sign.
+The numeric and bytewise modes see the same integer strings. Pairwise
+comparison uses quadratic space in row count. An unfamiliar operation
+can agree with a candidate on a finite probe pool. No general guarantee
+of equivalence follows from identification.
