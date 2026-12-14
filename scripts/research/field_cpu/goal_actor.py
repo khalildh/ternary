@@ -1,13 +1,12 @@
 """Close the planning loop inside the lowered numeric actor."""
 import argparse
-import json
 from pathlib import Path
 
 import numpy as np
 
 from tfs import goal_planner, region
 from tfs.tensor_recurrence import Graph
-from .agent_trial import circuit, TOOLS
+from .agent_trial import circuit
 from .goal_train import transitions
 from .lowered_actor import compile_actor, D
 
