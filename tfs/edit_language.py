@@ -8,18 +8,15 @@ from .tensor_recurrence import Graph
 
 def train(examples):
     """Each example names its operation and argument strings in canonical order."""
-    vocab, labels, patterns, positions = {}, [], [], []
+    vocab, labels, rows, arguments = {}, [], [], []
     width = max(len(text.split()) for text, _, _ in examples)
     for text, operation, args in examples:
         words = text.lower().split()
-        if not 1 <= len(args) <= 2 or any(words.count(a) != 1 for a in args) or len(set(args)) != len(args):
+        if not 1 <= len(args) <= 2 or len(set(args)) != len(args):
             raise ValueError("ambiguous demonstration")
-        binding = [words.index(a) for a in args]
-        row = [0]*width
-        for i, word in enumerate(words):
-            row[i] = -1 if i in binding else vocab.setdefault(word, len(vocab)+1)
-        patterns.append(row)
-        positions.append(binding+[width]*(2-len(binding)))
+        row = [vocab.setdefault(word, len(vocab)+1) for word in words]
+        rows.append(row + [0]*(width-len(row)))
+        arguments.append([vocab.get(a, -2) for a in args] + [-1]*(2-len(args)))
         labels.append(operation)
 
     g = Graph()
@@ -27,7 +24,14 @@ def train(examples):
     g.meta.update(vocab=vocab, labels=labels, width=width)
     tokens = g.state("tokens", np.zeros(width, np.int64))
     g.outputs["tokens"] = tokens
-    expected = c(np.array(patterns))
+
+    # Align both argument channels against every demonstration word.
+    delta = op("sub", c(np.array(rows)[:, None, :]), c(np.array(arguments)[:, :, None]))
+    alignment = op("sub", c(1), op("sign", op("abs", delta)))
+    counts = op("sum", alignment, axis=2)
+    positions = op("where", counts, op("matmul", alignment, c(np.arange(width))), c(width))
+    expected = op("where", op("sum", alignment, axis=1), c(-1), c(rows))
+    g.observers.update(counts=counts, patterns=expected)
     literal = op("sub", c(1), op("sign", op("abs", op("sub", expected, tokens))))
     slot = op("maximum", c(0), op("sub", c(0), expected))
     match = op("where", slot, op("sign", tokens), literal)
@@ -35,11 +39,13 @@ def train(examples):
     hits = op("sub", c(1), op("sign", missing))
     g.observers.update(count=op("sum", hits, axis=0),
                        label=op("matmul", hits, c(np.arange(len(labels)))),
-                       args=op("matmul", hits, c(np.array(positions))))
+                       args=op("matmul", hits, positions))
+    if not np.array_equal(g(g.fresh())[1]["counts"], np.array(arguments) != -1):
+        raise ValueError("ambiguous demonstration")
     return g
 
 
-def interpret(graph, text):
+def _clauses(text):
     if not re.fullmatch(r"[a-zA-Z0-9 ,\-]+[.]?", text.strip()):
         raise ValueError("unsupported punctuation")
     text = text.strip().lower().removesuffix(".").removeprefix("please ")
@@ -48,6 +54,33 @@ def interpret(graph, text):
     clauses = re.split(r" *, *(?:and |then )?| +(?:and|then) +", text)
     if not 1 <= len(clauses) <= 5:
         raise ValueError("expected one to five clauses")
+    return clauses
+
+
+def teach(examples, phrase, restatement):
+    """Accept a trusted single-clause paraphrase with unchanged argument words."""
+    clauses = _clauses(phrase)
+    edits = interpret(train(examples), restatement)
+    if len(clauses) != 1 or len(edits) != 1:
+        raise ValueError("teach one clause at a time")
+    label, *args = edits[0]
+    candidate = (*examples, (clauses[0], label, tuple(args)))
+    graph = train(candidate)
+    patterns = graph(graph.fresh())[1]["patterns"]
+    # A pair is disjoint only if some literal conflicts or lengths differ.
+    previous, new = patterns[:-1], patterns[-1]
+    compatible = ((previous == new) |
+                  ((previous == -1) & (new > 0)) |
+                  ((previous > 0) & (new == -1)))
+    if compatible.all(axis=1).any():
+        raise ValueError("overlapping instruction")
+    if interpret(graph, phrase) != edits:
+        raise ValueError("inconsistent instruction")
+    return candidate
+
+
+def interpret(graph, text):
+    clauses = _clauses(text)
     edits = []
     for clause in clauses:
         words = clause.split()
