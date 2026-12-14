@@ -1,0 +1,9 @@
+[
+  {"before":["at box A","route A B","sunny"],"action":"move box A B","after":["at box B","route A B","sunny"]},
+  {"before":["at bag C","route C D"],"action":"move bag C D","after":["at bag D","route C D"]},
+  {"before":["route C D"],"action":"move box C D","after":null},
+  {"before":["at box C"],"action":"move box C D","after":null},
+  {"before":["at box C","route C D","closed D"],"action":"move box C D","after":null},
+  {"before":["closed C"],"action":"open C","after":[]},
+  {"before":[],"action":"open B","after":null}
+]
