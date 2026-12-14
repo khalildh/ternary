@@ -1758,3 +1758,41 @@ action and a prolonged read outage after a commit.
 Individual transfers persist on interruption. A stopped job may have
 a committed prefix. The experiment does not establish exactly-once
 execution for external services without comparable storage guarantees.
+
+### Inferring a write outcome without a receipt
+
+Run `python -m scripts.research.field_cpu.write_outcomes` for the
+[seeded SQLite trials](write_outcomes.json). The live database contains
+a single stock row and no event history. The prior transfer planner
+learns a twelve-step program on isolated probes. Separate disposable
+databases supply labeled before/after readings for each possible outcome.
+The tensor graph infers additive sensor changes, checks whether every
+step has at least one distinguishable success, and chooses the next
+sensor by counting pairs of remaining explanations it separates.
+
+For each attempt the harness applies or drops the transfer, optionally
+performs a peer edit and never returns a write acknowledgement. During
+observation the row is stable. Two scalar readings mix stock progress
+with a peer counter using opposite signs. The constant total inventory
+is a third option. Sensor and action IDs are shuffled. Only a confirmed
+absence of the requested effect permits retry. A missing reading costs
+a call and supplies no evidence.
+
+| Scenario | Trials | Attempts | Outcome |
+| --- | ---: | ---: | --- |
+| Independent peer increments | 32 | 539 | All 384 planned transfers applied in order |
+| Peer can produce the same effect | 32 | 32 | All stopped after one ambiguous attempt |
+| Only the constant total is visible | 32 | 0 | All stopped before execution |
+
+The independent trials included 253 peer increments and 314 missing
+replies in 1,139 sensor calls. The graph skipped the constant sensor.
+In the second scenario the calibration set includes distinguishable
+outcomes, but the evaluation always presents the same visible change
+for an applied request and a dropped request replaced by a peer.
+The agent made 23 of these changes and the peer made nine.
+
+The host defines the possible outcomes and labels the calibration cases.
+The controller depends on complete hypotheses, fresh reads, additive
+effects and no delayed writes. It cannot prove who acted when two causes
+look identical. An ambiguous stop can leave a committed change. Restart
+from scratch is unsafe without additional evidence.

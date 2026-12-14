@@ -1,0 +1,25 @@
+{
+  "seed": 574,
+  "trials": 32,
+  "results": {
+    "independent": {
+      "attempts": 539,
+      "applied": 384,
+      "peer": 253,
+      "reads": 1139,
+      "missing": 314,
+      "done": 32
+    },
+    "same_effect": {
+      "attempts": 32,
+      "applied": 23,
+      "peer": 9,
+      "reads": 42,
+      "missing": 10,
+      "ambiguous": 32
+    },
+    "blind": {
+      "ambiguous": 32
+    }
+  }
+}
