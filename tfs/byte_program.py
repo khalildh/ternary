@@ -87,13 +87,14 @@ def solve(graph):
     return solve_compiled(graph, "byte")
 
 
-def compile_refinement(rules, examples, capacity=512, *, repairs=0):
+def compile_refinement(rules, examples, capacity=512, *, repairs=0, recall=False):
     """Search, replay on live tools and activate failing examples in one DAG.
 
     After a nonnegative tool ID, the caller supplies the byte reply on the
     next tick. All search actions run internally against inferred lookups.
     A positive repairs budget enables per-call checks and bounds the number
-    of complete single-tool calibration sweeps across the whole run.
+    of single-tool recovery attempts across the whole run. With recall,
+    try matching the initial rules before completing a calibration sweep.
     """
     if type(repairs) is not int or repairs < 0:
         raise ValueError("expected a nonnegative repair budget")
@@ -144,7 +145,7 @@ def compile_refinement(rules, examples, capacity=512, *, repairs=0):
     updated = op("maximum", active, selected)
 
     if repairs:
-        repair = _recover(g, width, repairs, tool, data, reply)
+        repair = _recover(g, width, repairs, tool, data, reply, recall)
         # A bad intermediate reply invalidates the whole trial, including
         # any apparent counterexample on the same tick.
         updated = op("where", repair, active, updated)
@@ -184,7 +185,7 @@ def compile_refinement(rules, examples, capacity=512, *, repairs=0):
     return g
 
 
-def _recover(g, width, budget, tool, data, reply):
+def _recover(g, width, budget, tool, data, reply, recall):
     """Check each replay step and replace a single model slot per probe sweep."""
     op, c = g.op, g.const
     zero, one = c(0), c(1)
@@ -208,27 +209,41 @@ def _recover(g, width, budget, tool, data, reply):
     mismatch = op("sign", op("max", op("abs", op("sub", prediction, reply)), axis=0))
     changed = op("mul", mismatch, op("sign", op("add", last, one)))
 
-    # If a capability disappeared, try untouched slots in ascending order.
-    priority = op("mul", op("sub", one, seen), op("sub", c(count), slots))
+    # Prioritize slots never refreshed, then revisit older repairs if needed.
+    rank = op("sub", c(count), slots)
+    if recall:
+        refreshed = g.state("refreshed", np.zeros(count, np.int64))
+        rank = op("add", rank, op("mul", c(count), op("sub", one, refreshed)))
+    priority = op("mul", op("sub", one, seen), rank)
     best = op("max", priority, axis=0)
     fallback = op("mul", g.observers["unreachable"], op("mul", op("sign", used), op("sign", best)))
     needed = op("mul", equal(cursor, zero), op("maximum", changed, fallback))
     limit = op("mul", needed, equal(used, c(budget)))
     start = op("sub", needed, limit)
-    chosen = op("where", changed, last, op("sub", c(count), best))
+    peer = op("sum", op("mul", equal(rank, best), slots), axis=0)
+    chosen = op("where", changed, last, peer)
+    if recall:
+        g.outputs["refreshed"] = op("maximum", refreshed, op("mul", start, equal(slots, chosen)))
     g.outputs["slot"] = op("where", start, chosen, slot)
     g.outputs["used"] = op("add", used, start)
     # A later mismatch can invalidate even previously refreshed peers.
     prior = op("where", changed, zero, seen)
     g.outputs["seen"] = op("maximum", prior, op("mul", start, equal(slots, chosen)))
 
-    # Cursor 1 issues probe zero. Cursor size+1 consumes the last reply.
-    finish = equal(cursor, c(size+1))
-    send = op("sub", busy, finish)
-    index = op("mul", send, op("sub", cursor, one))
-    write = equal(c(np.arange(size)), op("sub", cursor, c(2)))
+    # Keep replies in decoder order even when the two mixed checks run first.
+    order = np.arange(size)
+    if recall:
+        order = np.roll(order, 2)
+    # Cursor 1 issues the first probe. Cursor size+1 consumes the last reply.
+    write = equal(c(np.argsort(order)), op("sub", cursor, c(2)))
     filled = op("where", op("expand", write, axis=1), reply, responses)
     g.outputs["responses"] = filled
+    finish = equal(cursor, c(size+1))
+    if recall:
+        hit, cached = _recall(g, probes, filled, data, reply, start, changed, slot, cursor)
+        finish = op("maximum", finish, hit)
+    send = op("sub", busy, finish)
+    index = op("mul", send, op("sub", cursor, one))
     g.outputs["probe_cursor"] = op("where", finish, zero, op("add", cursor, op("add", send, start)))
     _, decoded = inline(g, child, dict(replies=filled))
     for name in ("valid", "source", "lut"):
@@ -236,7 +251,10 @@ def _recover(g, width, budget, tool, data, reply):
         mask = op("mul", finish, equal(slots, slot))
         for _ in range(g.initial[key].ndim-1):
             mask = op("expand", mask, axis=1)
-        g.outputs[key] = op("where", mask, decoded[name], "s:"+key)
+        replacement = decoded[name]
+        if recall:
+            replacement = op("where", hit, op("take", cached[name], cached["index"]), replacement)
+        g.outputs[key] = op("where", mask, replacement, "s:"+key)
 
     source = op("pack", op("take", "s:model_source", tool))
     lut = op("take", "s:model_lut", tool)
@@ -246,5 +264,53 @@ def _recover(g, width, budget, tool, data, reply):
     g.observers.update(repairing=busy, repair_limit=limit,
                        repair_slot=op("where", start, chosen, c(-1)),
                        probe_tool=op("where", send, slot, c(-1)),
-                       probe_data=op("pack", op("take", c(probes), index)))
+                       probe_data=op("pack", op("take", c(probes[order]), index)))
     return start
+
+
+def _recall(g, probes, filled, data, reply, start, changed, slot, cursor):
+    """Recognize a unique initial rule from two checks and any failed call."""
+    op, c = g.op, g.const
+    zero, one = c(0), c(1)
+    width = probes.shape[1]
+    count = len(g.initial["model_valid"])
+    bank = {k: c(g.initial["model_"+k]) for k in ("valid", "source", "lut")}
+
+    def equal(a, b):
+        return op("sub", one, op("sign", op("abs", op("sub", a, b))))
+
+    # Save the input that caused the mismatch. A peer scan has no such evidence.
+    previous = g.state("previous", np.zeros(width, np.int16))
+    g.outputs["previous"] = data
+    witness = g.state("witness", np.zeros(width, np.int16))
+    observed = g.state("observed", np.zeros(width, np.int16))
+    required = g.state("required", np.zeros(1, np.int64))
+    g.outputs.update(witness=op("where", start, previous, witness),
+                     observed=op("where", start, reply, observed),
+                     required=op("where", start, changed, required))
+
+    # Gather all cached predictions in parallel, with one lookup per position.
+    offsets = c(256*np.arange(count*width).reshape(count, width))
+    lookup = op("pack", bank["lut"])
+
+    def matches(inputs, outputs):
+        values = op("take", inputs, bank["source"])
+        predicted = op("take", lookup, op("add", offsets, values))
+        return equal(op("sum", equal(predicted, outputs), axis=1), c(width))
+
+    supported = matches(witness, observed)
+    candidates = op("mul", bank["valid"], op("where", required, supported, one))
+    for i in (-2, -1):
+        actual = op("take", filled, c([i]))
+        candidates = op("mul", candidates, matches(c(probes[i]), actual))
+    unique = equal(op("sum", candidates, axis=0), one)
+    # Never reuse a speculative match twice for a slot in a single run.
+    tried = g.state("recalled", np.zeros(count, np.int64))
+    eligible = equal(op("take", tried, slot), zero)
+    hit = op("mul", equal(cursor, c(3)), op("mul", eligible, unique))
+    ids = c(np.arange(count))
+    g.outputs["recalled"] = op("maximum", tried, op("mul", hit, equal(ids, slot)))
+    index = op("sum", op("mul", candidates, ids), axis=0)
+    bank["index"] = op("where", unique, index, zero)
+    g.observers["recalled_from"] = op("where", hit, bank["index"], c(-1))
+    return hit, bank

@@ -37,7 +37,7 @@ def target(task, data):
     return shifted
 
 
-def run(graph, readers, *, repairs=None):
+def run(graph, readers, *, repairs=None, stats=None):
     """Service individual I/O requests and log the graph's decisions."""
     state = graph.fresh()
     history, selected = [], []
@@ -61,6 +61,8 @@ def run(graph, readers, *, repairs=None):
             return history, selected
         tool = obs["tool"].item()
         if tool >= 0:
+            if stats is not None and "repairing" in obs and obs["repairing"].item():
+                stats["probes"] += 1
             data = obs["data"].astype(np.uint8).tobytes()
             output = readers[tool](data)
             if not isinstance(output, bytes) or len(output) != len(data):
