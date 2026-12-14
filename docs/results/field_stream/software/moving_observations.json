@@ -1,0 +1,60 @@
+{
+  "seed": 575,
+  "trials": 16,
+  "budget": 128,
+  "results": {
+    "quiet": {
+      "fixed": {
+        "attempts": 266,
+        "applied": 192,
+        "reads": 545,
+        "missing": 126,
+        "done": 16
+      },
+      "moving": {
+        "attempts": 266,
+        "applied": 192,
+        "reads": 545,
+        "missing": 126,
+        "done": 16
+      }
+    },
+    "intermittent": {
+      "fixed": {
+        "attempts": 45,
+        "peer": 43,
+        "reads": 92,
+        "conflict": 16,
+        "applied": 30,
+        "missing": 28,
+        "off_plan": 3
+      },
+      "moving": {
+        "attempts": 263,
+        "peer": 312,
+        "reads": 670,
+        "applied": 192,
+        "missing": 171,
+        "done": 16
+      }
+    },
+    "continuous": {
+      "fixed": {
+        "attempts": 35,
+        "applied": 23,
+        "peer": 65,
+        "reads": 65,
+        "conflict": 16,
+        "missing": 20
+      },
+      "moving": {
+        "attempts": 267,
+        "applied": 192,
+        "peer": 760,
+        "reads": 760,
+        "missing": 189,
+        "done": 16
+      }
+    }
+  }
+}
