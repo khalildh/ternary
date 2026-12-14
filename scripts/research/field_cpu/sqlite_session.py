@@ -7,7 +7,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 
 from tfs.hidden_filter import infer
-from tfs.session_policy import compile_policy, run
+from tfs.session_policy import compile_policy, interface, run
 
 
 @contextmanager
@@ -22,7 +22,36 @@ def database():
             yield writer, reader
 
 
-def evaluate(seed=1287, *, partial=False):
+def audit_reader(model, actions, prepare, invoke):
+    """Score the frozen model from each fixture state without returning labels to it."""
+    transitions, readings = interface(model, actions, bytes([5]))
+    signatures = [(int(row[0]), *(int(readings[j, 0]) for j in destinations))
+                  for row, destinations in zip(readings, transitions)]
+    groups = {}
+    matched = correct = 0
+    for committed in range(4):
+        for pending in [None, *range(4)]:
+            def signature(prefix):
+                values = []
+                for suffix in [(), *((slot,) for slot in actions)]:
+                    prepare(committed, pending)
+                    for slot in prefix+suffix:
+                        invoke(slot)
+                    values.append(invoke(5))
+                return tuple(values)
+
+            key = signature(())
+            groups.setdefault(key, []).append([committed, pending])
+            if signatures.count(key) == 1:
+                matched += 1
+                for j, destination in enumerate(transitions[signatures.index(key)]):
+                    correct += int(signature((actions[j],)) == signatures[destination])
+    return dict(matched=matched, transitions_correct=correct,
+                merged=[group for group in groups.values() if len(group) > 1])
+
+
+def evaluate(seed=1287, *, partial=False, reader_only=False):
+    partial = partial or reader_only
     rng = random.Random(seed)
     operations = list(range(4))
     rng.shuffle(operations)
@@ -33,6 +62,8 @@ def evaluate(seed=1287, *, partial=False):
             writer.commit()
 
         def invoke(slot):
+            if reader_only and slot not in (0, 1, 2, 3, 5):
+                raise AssertionError("hidden sensor accessed")
             if slot < 4:
                 action = operations[slot]
                 if action == 0:
@@ -53,12 +84,19 @@ def evaluate(seed=1287, *, partial=False):
             return bytes(map(invoke, sequence))
 
         actions, sensors = bytes(range(4)), bytes(range(4, 7))
-        checks = [bytes(rng.choices(range(7), k=12)) for _ in range(16)]
-        model = infer(actions+sensors, probe, checks, limit=32, width=16)
+        if reader_only:
+            sensors = bytes([5])
+        checks = [bytes(rng.choices(actions+sensors, k=12)) for _ in range(16)]
+        suffixes = [bytes([action, 5]) for action in actions] if reader_only else []
+        model = infer(actions+sensors, probe, checks, limit=32, width=16, suffixes=suffixes)
+
+        def desired(target):
+            return [target] if reader_only else [target, target, 0]
+
         if partial:
             from tfs.belief_session import Planner, compile_belief
             visible = bytes([5])
-            planner = Planner(compile_belief(model, actions, sensors, visible))
+            planner = Planner(compile_belief(model, actions, sensors, visible, stable_goal=reader_only))
             policy = compile_policy(model, actions, visible)
             scenarios = ("strict", "partial", "partial_rollback", "dropped", "robust")
         else:
@@ -97,7 +135,7 @@ def evaluate(seed=1287, *, partial=False):
                         if fault == "strict":
                             status, history = run(policy, live, [target])
                         elif partial:
-                            status, history = planner.run(live, [target, target, 0], allow_drop=fault == "robust")
+                            status, history = planner.run(live, desired(target), allow_drop=fault == "robust")
                         elif fault == "replay":
                             history = plans[key]
                             for slot, _ in history:
@@ -122,7 +160,7 @@ def evaluate(seed=1287, *, partial=False):
                 for pending in [None, *range(4)]:
                     for target in range(4):
                         prepare(committed, pending)
-                        goal = [target, target, 0]
+                        goal = desired(target)
                         status, clean = planner.run(invoke, goal, allow_drop=True)
                         if status != "done":
                             raise ValueError("clean plan failed")
@@ -146,11 +184,16 @@ def evaluate(seed=1287, *, partial=False):
                             coverage["correct"] += int(status == "done" and not writer.in_transaction and
                                                        reader.execute("SELECT value FROM counter").fetchone()[0] == target)
             results["all_drop_positions"] = coverage
-        return dict(seed=seed, model=model.meta, results=results)
+        report = dict(seed=seed, model=model.meta, results=results)
+        if reader_only:
+            report["audit"] = audit_reader(model, actions, prepare, invoke)
+        return report
 
 
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--seed", type=int, default=1287)
     parser.add_argument("--partial", action="store_true", help="expose only the reader at execution time")
-    print(json.dumps(evaluate(partial=parser.parse_args().partial), indent=2))
+    parser.add_argument("--reader-only", action="store_true", help="hide writer sensors even during training")
+    print(json.dumps(evaluate(**vars(parser.parse_args())), indent=2))

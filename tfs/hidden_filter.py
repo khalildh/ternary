@@ -74,7 +74,7 @@ def apply(graph, data):
     return bytes(result)
 
 
-def infer(alphabet, invoke, checks, *, width=64, limit=16, budget=2000):
+def infer(alphabet, invoke, checks, *, width=64, limit=16, budget=2000, suffixes=()):
     """Maintain one access word per distinct signature. Refine with failed check suffixes."""
     validate(alphabet, width)
     symbols = [bytes([x]) for x in alphabet]
@@ -82,7 +82,9 @@ def infer(alphabet, invoke, checks, *, width=64, limit=16, budget=2000):
     if not checks or any(set(word)-set(alphabet) for word in checks):
         raise ValueError("expected validation strings over the alphabet")
     representatives = [b""]
-    tests = symbols.copy()
+    tests = list(dict.fromkeys([*symbols, *suffixes]))
+    if any(not isinstance(word, bytes) or not word or set(word)-set(alphabet) for word in tests):
+        raise ValueError("expected nonempty probe suffixes over the alphabet")
     queries = 0
 
     @lru_cache(maxsize=None)

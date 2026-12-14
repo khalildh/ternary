@@ -63,3 +63,12 @@ def test_budgets_and_invalid_tools():
         infer(b"ab", second, [b"bbbbbb"], width=3)
     with pytest.raises(ValueError, match="validation"):
         infer(b"ab", second, [b"bc"])
+
+
+def test_probe_suffixes_distinguish_before_validation():
+    model = infer(b"ab", second, [b"ab"], suffixes=[b"bb", b"bb"])
+    assert model.meta["states"] == 3
+    assert apply(model, b"baaaabbb") == second(b"baaaabbb")
+    for word in (b"", b"c"):
+        with pytest.raises(ValueError, match="suffixes"):
+            infer(b"ab", lambda _: pytest.fail("unexpected call"), [b"ab"], suffixes=[word])
