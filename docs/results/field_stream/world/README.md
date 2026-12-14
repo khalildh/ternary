@@ -55,3 +55,41 @@ The output SHA-256 was
 This size excludes model weights and runtime scratch space. The text reader
 and planning actor use separate regions of the same snapshot. The actor does
 not learn dynamics from the text or attend to every previous token.
+
+## Transfer to new objects and randomized action rules
+
+Run the example with `python -m tfs.relational_world examples/planning/observations.json examples/planning/transfer.json --export learned`.
+Each observation supplies before, action and after. A null after denotes
+rejection. Facts use a predicate followed by space-separated object names.
+A call binds distinct objects by position. A task supplies calls, initial facts
+and goals. No rules are supplied at test time. The example learns from a box
+and a bag and moves a book while preserving the pen's location.
+
+The host infers conjunctive guards and unconditional effects, binds arguments
+and enumerates up to 256 reachable states. The saved tensor graph chooses the
+shortest plan in that inferred model. This assumes fully observed deterministic
+state and all relevant objects named in each call. Ambiguous logs can produce
+incorrect rules. Rejected examples help distinguish necessary preconditions
+from incidental correlations. Conditional effects and hidden state can violate
+these assumptions. Inputs are structured facts, not free-form language.
+
+Run `python -m scripts.research.field_cpu.transfer_eval` to regenerate
+transfer.jsonl. Each of 50 seeds creates 12 actions with random two-literal
+guards and one distinct set/clear effect over seven bits. Each fit starts
+from scratch. Each action reserves 32 of 128 inputs for scoring. The same
+reservation applies to every strategy. A separate bitset BFS chooses a
+longest reachable target among eight starts per seed and verifies optimality.
+Plans are replayed in the independent simulator. An insufficient fit counts
+as a full miss. There are 4,768 applicable held-out transitions out of 19,200.
+
+| Sampling | Observations | Exact transitions | Optimal tasks |
+| --- | ---: | ---: | ---: |
+| 24 random per action | 14,400 | 18,714 | 44/50 |
+| 48 random per action | 28,800 | 19,200 | 50/50 |
+| 96 random per action | 57,600 | 19,200 | 50/50 |
+| Adaptive | 9,820 | 19,200 | 50/50 |
+
+Adaptive discovery needs a resettable simulator and the local fact vocabulary.
+It tests single-fact changes around successful calls and seeks another success
+when a reserved neighbor is unavailable. It never queries held-out inputs.
+The 221 total shortest-path steps cover this generated family only.

@@ -1,0 +1,4 @@
+{"exact": 18714, "held_out": 19200, "valid_exact": 4590, "valid": 4768, "optimal": 44, "distance": 221, "probes": 14400, "insufficient": 1, "worlds": 50, "samples_per_action": 24, "missed_seeds": [0, 6, 25, 27, 37, 40]}
+{"exact": 19200, "held_out": 19200, "valid_exact": 4768, "valid": 4768, "optimal": 50, "distance": 221, "probes": 28800, "insufficient": 0, "worlds": 50, "samples_per_action": 48, "missed_seeds": []}
+{"exact": 19200, "held_out": 19200, "valid_exact": 4768, "valid": 4768, "optimal": 50, "distance": 221, "probes": 57600, "insufficient": 0, "worlds": 50, "samples_per_action": 96, "missed_seeds": []}
+{"exact": 19200, "held_out": 19200, "valid_exact": 4768, "valid": 4768, "optimal": 50, "distance": 221, "probes": 9820, "insufficient": 0, "worlds": 50, "samples_per_action": "active", "missed_seeds": []}
