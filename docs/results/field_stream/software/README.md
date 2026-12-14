@@ -871,3 +871,42 @@ The last row includes first-command trials. The same counts held with
 commands to slots and the validation probes. The experiment still assumes
 a resettable training environment, a fixed action vocabulary and a
 deterministic system apart from the specified execution faults.
+
+### Learning during one continuous SQLite session
+
+Run `python -m scripts.research.field_cpu.continuous_eval` to reproduce
+continuous.json. Each policy gets ten disposable databases, seeds 0–9.
+Within each database 120 goals run on one uninterrupted writer/reader
+pair. The harness shuffles four action slots initially and again after
+40 and 80 goals. It never restores a fixture or announces the change.
+The agent sees the committed value only. Each goal differs from the
+previous goal. Every policy has a ceiling of 128 action calls per goal.
+
+A recurrent Tern graph records the last observed destination and visit
+count for each starting value and action sequence. It propagates values
+backwards from the goal, chooses a path if one exists and otherwise tries
+a least-visited sequence. The host supplies seeded tie breaks, executes
+the chosen sequence until the first visible change, and sends the new
+reading back to the graph. Learned edges can be overwritten after a failed
+prediction. This approach models observed changes. It does not recover
+the full hidden state table from the reset-based experiment.
+
+| Policy | Verified / 1,200 | Action calls | Unverified starts | False success |
+|---|---:|---:|---:|---:|
+| Forget pairs at each new goal | 1,178 | 37,535 | 5 | 0 |
+| Retain individual actions | 1,116 | 46,395 | 18 | 0 |
+| Retain action pairs | 1,186 | 13,155 | 4 | 0 |
+
+For retained pairs, action calls per ten-goal block summed across all
+30 slot assignments fell from 6,881 to 3,384 to 1,622 to 1,268. Counts
+exclude reads. There were no separate training sequences. The reader-only
+reset experiment used 682 training sequences on different tasks, so its
+probe count cannot be directly compared with these action counts.
+
+After a budget failure, the next target may already be visible despite
+a pending transaction. The runner reports such starts as unverified.
+For retained pairs ten other goals exhausted the action budget. The
+independent evaluator requires no open writer transaction. This fixture
+makes every visible change a commit. Other systems may lack that property.
+Exploration may commit or discard work, so the harness runs on temporary
+data only.

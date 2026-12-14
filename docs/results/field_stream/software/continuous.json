@@ -1,0 +1,119 @@
+{
+  "fresh": {
+    "total": {
+      "correct": 1178,
+      "calls": 37535,
+      "planned": 0,
+      "false_done": 0,
+      "unverified": 5
+    },
+    "blocks": [
+      {
+        "correct": 295,
+        "calls": 9395,
+        "planned": 0,
+        "false_done": 0,
+        "unverified": 1
+      },
+      {
+        "correct": 295,
+        "calls": 9285,
+        "planned": 0,
+        "false_done": 0,
+        "unverified": 1
+      },
+      {
+        "correct": 295,
+        "calls": 9216,
+        "planned": 0,
+        "false_done": 0,
+        "unverified": 1
+      },
+      {
+        "correct": 293,
+        "calls": 9639,
+        "planned": 0,
+        "false_done": 0,
+        "unverified": 2
+      }
+    ]
+  },
+  "single": {
+    "total": {
+      "correct": 1116,
+      "calls": 46395,
+      "planned": 539,
+      "false_done": 0,
+      "unverified": 18
+    },
+    "blocks": [
+      {
+        "correct": 282,
+        "calls": 10972,
+        "planned": 128,
+        "false_done": 0,
+        "unverified": 3
+      },
+      {
+        "correct": 274,
+        "calls": 11976,
+        "planned": 141,
+        "false_done": 0,
+        "unverified": 5
+      },
+      {
+        "correct": 277,
+        "calls": 11305,
+        "planned": 131,
+        "false_done": 0,
+        "unverified": 7
+      },
+      {
+        "correct": 283,
+        "calls": 12142,
+        "planned": 139,
+        "false_done": 0,
+        "unverified": 3
+      }
+    ]
+  },
+  "pairs": {
+    "total": {
+      "correct": 1186,
+      "calls": 13155,
+      "planned": 4148,
+      "false_done": 0,
+      "unverified": 4
+    },
+    "blocks": [
+      {
+        "correct": 289,
+        "calls": 6881,
+        "planned": 1051,
+        "false_done": 0,
+        "unverified": 3
+      },
+      {
+        "correct": 298,
+        "calls": 3384,
+        "planned": 1005,
+        "false_done": 0,
+        "unverified": 1
+      },
+      {
+        "correct": 299,
+        "calls": 1622,
+        "planned": 1040,
+        "false_done": 0,
+        "unverified": 0
+      },
+      {
+        "correct": 300,
+        "calls": 1268,
+        "planned": 1052,
+        "false_done": 0,
+        "unverified": 0
+      }
+    ]
+  }
+}
