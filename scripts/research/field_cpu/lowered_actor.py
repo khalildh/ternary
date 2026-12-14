@@ -109,10 +109,9 @@ def add_request(graph, weights, step_weights=None):
     return graph
 
 
-def build(data, checkpoint, policy, out, step_policy=None, nets=None):
+def compile_actor(data, checkpoint, out, capacity, nets=None):
     out.mkdir(exist_ok=False)
     cfg, params = HD.load_params(checkpoint)
-    capacity = 100 if step_policy else CAPACITY
     if nets is None:
         nets = out
         region.export(nets / "actors", V)
@@ -129,7 +128,12 @@ def build(data, checkpoint, policy, out, step_policy=None, nets=None):
     skill.inline_stage = "publish"
     clock = compiled_clock.Nets(nets / "clock")
     phase = nets / "phase"
-    graph = recurrent_actor.compile_graph(cfg, params, actors, skill, clock, phase, "token", toy_only=False)
+    return recurrent_actor.compile_graph(cfg, params, actors, skill, clock, phase, "token", toy_only=False)
+
+
+
+def build(data, checkpoint, policy, out, step_policy=None, nets=None):
+    graph = compile_actor(data, checkpoint, out, 100 if step_policy else CAPACITY, nets)
     add_request(graph, np.load(policy), np.load(step_policy) if step_policy else None).save(out / "graph")
 
 
