@@ -1042,3 +1042,19 @@ three correct single-setting proposals. These are constructed cases,
 with repeated input files and known clause templates. Unseen paraphrases,
 free-form conditions and arbitrary edits remain unsupported. All proposals
 use disposable local repositories.
+
+### Teaching a new phrasing
+
+In `tests/test_config_requests.py::test_paraphrases_transfer_to_git`, three
+previously rejected clauses each get one trusted restatement in familiar
+language. For example, “make 12 the value of workers” is paired with “set
+workers to 12”. The host tokenizes and checks for overlapping templates.
+The integer graph compares argument IDs against demonstration words to infer
+slots and their order. The learned grammar can be saved and loaded.
+
+The combined request “get rid of logging, make 16 the value of threads and
+switch from backend to queue” used fresh arguments and produced the expected
+file on all three held-out Git fixtures. This tests one composition on three
+file variants. A teacher must supply an accurate equivalent clause using
+the same argument words. The system cannot verify semantic equivalence or
+infer unseen wording without that help.
