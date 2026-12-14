@@ -14,48 +14,45 @@ CHECKS = (5, 11, 16)
 
 def guarded_proposal(root, grammar, request, options, observe, rules, active, attempts=3):
     """Keep the base pinned across retries. Return an updated immutable rule bank."""
-    if not 0 <= active < len(rules):
-        raise ValueError("invalid active rule")
+    graph = rule_monitor.controller(rules, CHECKS, active, attempts)
+    state = graph.fresh()
     base = head(root)
     original = git(root, "show", base+":service.conf").stdout
     events = []
-    for attempt in range(attempts):
-        monitor = rule_monitor.compile_monitor(rules, CHECKS)
-        slots, ids, verify = prepare(grammar, {"measure": rules[active]}, request, original, options)
-        decision = None
 
-        def validate(before, after):
-            nonlocal decision
-            if not verify(before, after):
-                return False
-            decision = rule_monitor.check(monitor, active, observe)
-            return decision[0]
-
-        status = propose(root, base, slots, ids, verifier=validate)
-        if status != "rejected" or decision is None or decision[0]:
-            return status, rules, active, events
-        if attempt+1 == attempts:
-            break
-        _, route = decision
-        if route >= 0:
-            active = route
-            events.append("reuse")
-            continue
-        try:
-            candidate, _ = numeric_edit.discover(POOL, observe)
-        except ValueError:
-            events.append("inconclusive")
-            continue
-        # A transient measurement error can lead back to the same rule.
-        _, match = rule_monitor.check(monitor, active, lambda x: numeric_edit.predict(candidate, x))
-        if match >= 0:
-            active = match
-            events.append("reconfirm")
-        else:
-            active = len(rules)
+    def step(read, candidate=None):
+        nonlocal state, rules
+        state, obs = rule_monitor.advance(graph, state, read)
+        if obs["write"].item():
             rules = (*rules, candidate)
-            events.append("learn")
-    return "unstable", rules, active, events
+        event = rule_monitor.EVENTS[obs["event"].item()]
+        if event:
+            events.append(event)
+
+    def validate(before, after):
+        if not verify(before, after):
+            return False
+        step(observe)
+        return state["phase"].item() == rule_monitor.ACCEPT
+
+    while True:
+        active = state["active"].item()-1
+        phase = state["phase"].item()
+        if phase == rule_monitor.STOP:
+            return "unstable", rules, active, events
+        if phase == rule_monitor.DISCOVER:
+            try:
+                candidate, _ = numeric_edit.discover(POOL, observe)
+            except ValueError:
+                step(None)
+            else:
+                step(lambda x: numeric_edit.predict(candidate, x), candidate)
+            continue
+        slots, ids, verify = prepare(grammar, {"measure": rules[active]}, request, original, options)
+        previous = state
+        status = propose(root, base, slots, ids, verifier=validate)
+        if status != "rejected" or state is previous or state["phase"].item() == rule_monitor.ACCEPT:
+            return status, rules, state["active"].item()-1, events
 
 
 def evaluate():
