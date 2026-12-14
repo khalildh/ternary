@@ -1278,3 +1278,29 @@ with no claim about execution time.
 A live Git test switches from dirname to basename and checks the exact
 review file. The graph probes `a/b`, skips `c/d` and `x/y/y`, selects
 `m/n/o`, and verifies the target again before publication.
+
+### Discovering a path rule without examples or a probe list
+
+Call `path_requests.migrate(root, None, options, observe, attempts=2)` to
+start without a learned path rule and allow one retry. Omitted probe lists
+now use generated paths. Explicit lists retain the previous selector.
+The host reserves distinct component names absent from the task path.
+The graph starts with all 12 components and then synthesizes a prefix
+between two and eleven components. For each depth, it groups surviving
+anchor pairs by their predicted endpoints, counting undefined outputs
+as a separate group. It minimizes the largest group, preferring more
+defined outputs and then shorter paths on ties. The host renders token
+IDs and dispatches a supplied command. Neither the command identity nor
+its result for the task path is used to fit a rule.
+
+Run `python -m pytest -n0 -q tests/test_generated_paths.py`. Across four
+GNU command modes and three held-out paths, all 12 disposable Git migrations
+matched the expected files. Each used two synthetic probes and one target
+check. A separate switch from basename to dirname required six observations
+including both target checks. The depth selector matched an independent
+reference for all 78 possible nonempty first spans. The test also covers
+serialization and a reply outside the span family.
+
+This experiment supplies the operation binding, tool adapter and grammar
+of contiguous spans. It generates diagnostic strings within that grammar.
+It does not discover arbitrary commands or create filesystem paths.

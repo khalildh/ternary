@@ -24,27 +24,37 @@ def measure(tool, path):
     return result.stdout.decode().removesuffix("\n")
 
 
-def migrate(root, rule, options, observe, *, attempts=1, probes=PROBES):
-    """A caller can opt into bounded relearning while keeping the Git base pinned."""
+def migrate(root, rule, options, observe, *, attempts=1, probes=None):
+    """Pass rule=None to discover from scratch. Omitted probes are synthesized."""
     grammar = train(extend(EXAMPLES, "normalize location", ("transform", "location")))
     request = "normalize artifact, remove trace and rename staging to release"
     base = head(root)
     original = git(root, "show", base+":service.conf").stdout
     path = settings(original)[b"staging.artifact"].decode()
-    probes = tuple(p for p in probes if p != path)
+    if probes is not None:
+        probes = tuple(p for p in probes if p != path)
     graph = path_edit.recovery(rule, path, probes, attempts)
     state = graph.fresh()
 
-    def confirmed(before, after):
+    def measure_until_decision():
         nonlocal state
+        while state["status"].item() == 0:
+            state, obs = path_edit.observe(graph, state, observe)
+            if obs["replan"].item():
+                return
+
+    if rule is None:
+        measure_until_decision()
+        if state["status"].item() != 0:
+            return "rejected"
+        rule = path_edit.export_rule(state["hits"])
+
+    def confirmed(before, after):
         if not verify(before, after):
             return False
         if settings(after)[b"release.artifact"] != path_edit.predict(rule, path).encode():
             return False
-        while state["status"].item() == 0:
-            state, obs = path_edit.observe(graph, state, observe)
-            if obs["replan"].item():
-                return False
+        measure_until_decision()
         return state["status"].item() == 1
 
     while True:
