@@ -158,3 +158,22 @@ def test_neural_out_of_vocabulary_is_rejected_not_remapped(setup):
         row=L.run(tr,cfg,par,actors,skill,meta['test_tasks']['4'][0],33,2,
             request_policy=lambda node,value,book:[127])
     assert row['error']=='token outside vocabulary' and not row['complete_chain']
+
+
+def test_feedback_only_between_executed_calls(setup):
+    from triadic.fern_probe import normalized
+    cfg, par, actors, skill, meta = setup
+    tr = HybridTrainer(0, names=32, batch=1, steps=10)
+    case = meta['test_tasks']['4'][0]
+    inputs = []
+
+    def transition(state, initial):
+        inputs.append(hashlib.sha256(state.tobytes()).hexdigest())
+        return normalized(state)[0]
+
+    with integer_matmuls():
+        row = L.run(tr, cfg, par, actors, skill, case, 33, 0, transition=transition,
+                    override_node=lambda i, n, p: p['expected_nodes'][i], exact_child=True)
+    assert row['complete_chain'] and row['query_resets'] == 0
+    assert inputs == row['latent_hashes'][:-1]
+    assert len(inputs) == 4 and row['explicit_state_checks'] == 5
