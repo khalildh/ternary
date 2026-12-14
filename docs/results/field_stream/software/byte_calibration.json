@@ -1,0 +1,242 @@
+[
+  {
+    "packed": false,
+    "calibration_s": 6.709324621988344,
+    "calibration_calls": [
+      264,
+      264,
+      264,
+      264
+    ],
+    "fallback": [],
+    "total_s": 8.60899613199581,
+    "history": [
+      [
+        0,
+        1,
+        2,
+        3
+      ],
+      [
+        1,
+        0,
+        2,
+        3
+      ]
+    ],
+    "selected": [],
+    "repairs": [
+      1,
+      0
+    ],
+    "calls": [
+      6,
+      6,
+      3,
+      3
+    ],
+    "repair_probes": 4,
+    "correct": 4,
+    "total": 4
+  },
+  {
+    "packed": true,
+    "calibration_s": 0.5748849090014119,
+    "calibration_calls": [
+      22,
+      22,
+      22,
+      22
+    ],
+    "fallback": [],
+    "total_s": 1.6656898740038741,
+    "history": [
+      [
+        0,
+        1,
+        2,
+        3
+      ],
+      [
+        1,
+        0,
+        2,
+        3
+      ]
+    ],
+    "selected": [],
+    "repairs": [
+      1,
+      0
+    ],
+    "calls": [
+      6,
+      6,
+      3,
+      3
+    ],
+    "repair_probes": 4,
+    "correct": 4,
+    "total": 4
+  },
+  {
+    "packed": true,
+    "calibration_s": 0.4020293870125897,
+    "calibration_calls": [
+      22,
+      22,
+      22,
+      22
+    ],
+    "fallback": [],
+    "total_s": 1.4491691630100831,
+    "history": [
+      [
+        0,
+        1,
+        2,
+        3
+      ],
+      [
+        1,
+        0,
+        2,
+        3
+      ]
+    ],
+    "selected": [],
+    "repairs": [
+      1,
+      0
+    ],
+    "calls": [
+      6,
+      6,
+      3,
+      3
+    ],
+    "repair_probes": 4,
+    "correct": 4,
+    "total": 4
+  },
+  {
+    "packed": false,
+    "calibration_s": 5.5354948450112715,
+    "calibration_calls": [
+      264,
+      264,
+      264,
+      264
+    ],
+    "fallback": [],
+    "total_s": 6.775612863988499,
+    "history": [
+      [
+        0,
+        1,
+        2,
+        3
+      ],
+      [
+        1,
+        0,
+        2,
+        3
+      ]
+    ],
+    "selected": [],
+    "repairs": [
+      1,
+      0
+    ],
+    "calls": [
+      6,
+      6,
+      3,
+      3
+    ],
+    "repair_probes": 4,
+    "correct": 4,
+    "total": 4
+  },
+  {
+    "packed": false,
+    "calibration_s": 6.008078933999059,
+    "calibration_calls": [
+      264,
+      264,
+      264,
+      264
+    ],
+    "fallback": [],
+    "total_s": 8.591893996010185,
+    "history": [
+      [
+        0,
+        1,
+        2,
+        3
+      ],
+      [
+        1,
+        0,
+        2,
+        3
+      ]
+    ],
+    "selected": [],
+    "repairs": [
+      1,
+      0
+    ],
+    "calls": [
+      6,
+      6,
+      3,
+      3
+    ],
+    "repair_probes": 4,
+    "correct": 4,
+    "total": 4
+  },
+  {
+    "packed": true,
+    "calibration_s": 1.0737120830017375,
+    "calibration_calls": [
+      22,
+      22,
+      22,
+      22
+    ],
+    "fallback": [],
+    "total_s": 2.595206768004573,
+    "history": [
+      [
+        0,
+        1,
+        2,
+        3
+      ],
+      [
+        1,
+        0,
+        2,
+        3
+      ]
+    ],
+    "selected": [],
+    "repairs": [
+      1,
+      0
+    ],
+    "calls": [
+      6,
+      6,
+      3,
+      3
+    ],
+    "repair_probes": 4,
+    "correct": 4,
+    "total": 4
+  }
+]

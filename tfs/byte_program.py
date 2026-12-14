@@ -5,7 +5,8 @@ from .tensor_frontier import compile_search, solve_compiled
 from .tensor_recurrence import Graph, inline
 
 
-def decoder(width):
+def decoder(width, *, packed=False):
+    """Optionally infer a shared byte lookup with per-position inversion."""
     if type(width) is not int or not 1 <= width <= 256:
         raise ValueError("expected 1 to 256 bytes")
     ids = np.arange(width)
@@ -13,6 +14,10 @@ def decoder(width):
     tags = ((ids >> bits[:, None]) & 1) * 255
     uniform = np.repeat(np.arange(256)[:, None], width, axis=1)
     checks = np.stack([(ids*73+31) % 256, (ids*19+113) % 256])
+    if packed:
+        # Cover every value at two different source positions when width > 1.
+        sweep = np.arange(((256+width-1)//width)*width).reshape(-1, width) % 256
+        uniform = np.vstack([uniform[[0, 255]], sweep, np.roll(sweep, 1, axis=1)])
     probes = np.vstack([uniform, tags, checks])
     g = Graph()
     g.meta["probes"] = probes.tolist()
@@ -23,11 +28,10 @@ def decoder(width):
     def equal(x, y):
         return op("sub", c(1), op("sign", op("abs", op("sub", x, y))))
 
-    # Uniform rows give the output lookup independently of the unknown source.
-    lut = op("transpose", op("take", replies, c(np.arange(256))), axes=[1, 0])
-    tagged = op("take", replies, c(256+bits))
-    low = equal(tagged, op("take", replies, c([0])))
-    high = equal(tagged, op("take", replies, c([255])))
+    tagged = op("take", replies, c(len(uniform)+bits))
+    zeros = op("take", replies, c([0]))
+    low = equal(tagged, zeros)
+    high = equal(tagged, op("take", replies, c([1 if packed else 255])))
     matches = op("where", c(tags[:, None, :]), op("expand", high, axis=2),
                  op("expand", low, axis=2))
     links = equal(op("sum", matches, axis=0), c(len(bits)))
@@ -35,10 +39,26 @@ def decoder(width):
                 op("sum", links, axis=1))
     valid = equal(op("max", op("abs", op("sub", counts, c(1))), axis=0), c(0))
     source = op("where", valid, op("matmul", links, c(ids)), c(ids))
+    if packed:
+        # Normalize each output against position zero and undo the permutation.
+        # The first sweep now enumerates the common lookup in byte order.
+        flips = op("sub", c(1), equal(zeros, op("take", zeros, c([0]), axis=1)))
+        samples = op("take", replies, c(2+np.arange(len(sweep))))
+        normal = op("where", flips, op("sub", c(255), samples), samples)
+        ordered = op("pack", op("matmul", normal, links))
+        shared = op("take", ordered, c(np.arange(256)))
+        inverse = op("transpose", flips, axes=[1, 0])
+        lut = op("where", inverse, op("sub", c(255), shared), shared)
+        # Replay all observations, including the shifted sweep and mixed checks.
+        checks, observed = probes, replies
+    else:
+        lut = op("transpose", op("take", replies, c(np.arange(256))), axes=[1, 0])
+        observed = op("take", replies, c([-2, -1]))
     predicted = _apply(g, c(checks), source, lut, width)
-    observed = op("take", replies, c(np.arange(len(probes)-len(checks), len(probes))))
     agrees = equal(op("sum", op("pack", equal(predicted, observed)), axis=0), c(checks.size))
     g.observers.update(valid=op("mul", valid, agrees), source=source, lut=lut)
+    if packed:
+        g.observers["need_full"] = op("sub", c(1), g.observers["valid"])
     return g
 
 
