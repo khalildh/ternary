@@ -85,3 +85,23 @@ def test_model_overlay(tmp_path):
                                     cwd=tmp_path, env=env, text=True, timeout=90).splitlines()
     assert len(lines) == 2 and lines[0] == lines[1] and lines[0].startswith("128 0 ")
     assert snapshot.read_bytes() == pack(state(128), ids, [0])
+
+
+def test_world_snapshot_preserves_packed_state():
+    from scripts.research.field_cpu import world_snapshot as snapshot
+    original = state(4096)
+    data = pack(original, np.arange(4096, dtype=np.int32), range(CAPACITY))
+    world = "12"*32
+    memory = snapshot.read(data, world)
+    assert np.all(memory == -2)
+    memory[::2] = 30
+    updated = snapshot.write(data, world, memory)
+    assert len(updated) == len(data)
+    assert unpack(updated) == original
+    assert np.array_equal(snapshot.read(updated, world), memory)
+    with pytest.raises(ValueError):
+        snapshot.read(updated, "ab"*32)
+    bad = bytearray(updated)
+    next(snapshot.tails(bad))[100] ^= 1
+    with pytest.raises(ValueError):
+        snapshot.read(bad, world)

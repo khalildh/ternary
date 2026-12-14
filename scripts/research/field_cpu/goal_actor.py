@@ -6,6 +6,7 @@ import numpy as np
 
 from tfs import goal_planner, region
 from tfs.tensor_recurrence import Graph
+from . import world_memory
 from .agent_trial import circuit
 from .goal_train import transitions
 from .lowered_actor import compile_actor, D
@@ -13,11 +14,10 @@ from .lowered_actor import compile_actor, D
 LIMIT = 8
 
 
-def integrate(g):
+def integrate(g, weights=None):
     """Replace the prompt with one planned action and validate each return."""
     original = list(g.initial)
     split = len(g.nodes)
-    action, active, current = goal_planner.lower(g, 31, LIMIT)
     op, c = g.op, g.const
     def port(name, value):
         wire = g.state(name, np.asarray(value, np.int64))
@@ -30,7 +30,12 @@ def integrate(g):
     def eq(x, y):
         return op("sub", c(1), op("sign", op("abs", op("sub", x, y))))
 
-    options = port("options", np.zeros((LIMIT, 2)))
+    edges = None
+    if weights is None:
+        options = port("options", np.zeros((LIMIT, 2)))
+    else:
+        edges, options, permit, memory, ids = world_memory.lower(g, weights, LIMIT, port)
+    action, active, current = goal_planner.lower(g, 31, LIMIT, edges)
     errors = port("rejected", [0])
     steps = port("steps", [0])
     go = op("mul", active, eq(errors, c(0)))
@@ -50,15 +55,31 @@ def integrate(g):
     t = g.outputs["t"]
     result = op("sub", at(t, 31), c(D.NUM))
     expected = op("add", g.observers["successor"], c(D.NUM))
+    if weights is not None:
+        # The child skill supplies the observation independently of the forecast.
+        observed = port("observed", [-1])
+        skill = g.observers["skill"]
+        live = op("mul", g.observers["finish"], at(skill, 0))
+        observation = op("where", live, at(skill, 1), observed)
+        expected = op("add", observation, c(D.NUM))
     leaf = op("pack", c([D.BOS, D.BOOK_RAW]), left, token, right, c([D.EQ]))
     trace = op("pack", prefix, c([D.ASK]), leaf, c([D.GO]), leaf, expected,
                c([D.PUBLISH]), expected, c([D.RET, D.RESULT]), expected,
                c([D.DONE, D.PUBLISH]), expected, c([D.RET]))
     match = eq(op("take", t, c(np.arange(33))), trace)
     valid = eq(op("sum", match, axis=0, keepdims=True), c(33))
+    if weights is not None:
+        allowed = op("max", op("mul", permit, eq(result, c(np.arange(31)))), axis=0)
+        valid = op("mul", valid, allowed)
     halt = at(g.outputs["regs"], region.REGS.index("halt"))
     end = op("maximum", halt, op("maximum", g.outputs["fault"], eq(g.outputs["at"], c(33))))
     commit = op("mul", go, op("mul", halt, op("mul", valid, eq(g.outputs["fault"], c(0)))))
+    if weights is not None:
+        g.outputs["observed"] = op("where", commit, c(-1), observation)
+        key = op("add", op("mul", current, c(len(world_memory.ACTIONS))), op("take", ids, action))
+        write = op("mul", commit, eq(c(np.arange(world_memory.SIZE)), key))
+        g.outputs["memory"] = op("where", write, op("cast", result, dtype="int8"), memory)
+        g.observers["surprise"] = op("mul", commit, op("sub", c(1), eq(result, g.observers["successor"])))
     failed = op("sub", op("mul", go, end), commit)
     # Retire the child and root caches before the next independent request.
     # Use the returned value, never the planned successor, to advance the world.
@@ -75,6 +96,8 @@ def integrate(g):
 
 
 def initial(graph, net, start, goals, options, avoid=()):
+    if "world" in graph.meta:
+        return world_memory.initial(graph, start, goals, options, avoid)
     if not 1 <= len(options) <= LIMIT:
         raise ValueError("provide 1 to 8 allowed actions")
     if any(type(i) is not int or not 0 <= i <= 30 for i in avoid) or start in avoid:
@@ -91,24 +114,31 @@ def initial(graph, net, start, goals, options, avoid=()):
     return s
 
 
-def solve(graph, state):
+def solve(graph, state, *, return_memory=False):
     """Host clocks ticks and records evidence only. Graph chooses every action."""
     trace = []
-    for tick in range(30*33*graph.meta["ticks_per_token"]+1):
+    forecasts = []
+    for tick in range(64*33*graph.meta["ticks_per_token"]+1):
         state, obs = graph(state)
         if tick == 0:
             distance = obs["distance"].item()
         if obs["committed"].item():
+            forecasts.append(obs["successor"].item())
             trace.append([*obs["selected"].tolist(), obs["returned"].item()])
         if obs["stopped"].item():
             status = "rejected" if state["rejected"].item() else "reached" if obs["reached"].item() else "unreachable"
-            return dict(status=status, distance=distance, final=state["current"].item(), trace=trace)
-    raise RuntimeError("planning budget exhausted")
+            break
+    else:
+        status = "budget"
+    row = dict(status=status, distance=distance, final=state["current"].item(), trace=trace)
+    if "world" in graph.meta:
+        row["forecasts"] = forecasts
+    return (row, state["memory"]) if return_memory else row
 
 
-def build(data, checkpoint, out, nets=None):
+def build(data, checkpoint, out, nets=None, weights=None):
     graph = compile_actor(data, checkpoint, out, 56, nets)
-    integrate(graph).save(out / "graph")
+    integrate(graph, None if weights is None else np.load(weights)).save(out / "graph")
 
 
 if __name__ == "__main__":
@@ -116,4 +146,5 @@ if __name__ == "__main__":
     for name in ("data", "checkpoint", "out"):
         p.add_argument(name, type=Path)
     p.add_argument("--nets", type=Path)
+    p.add_argument("--weights", type=Path)
     build(**vars(p.parse_args()))
