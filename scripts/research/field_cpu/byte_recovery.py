@@ -6,12 +6,15 @@ import random
 from .byte_programs import bp, execute, identify, inventory, run, target
 
 
-def setup(seed, recall):
+def setup(seed, recall, *, calibrate=None):
     rng = random.Random(seed)
     tools = inventory()
     readers = [tools[i] for i in (0, 1, 4, 5)]
-    decoder = bp.decoder(48)
-    rules = [identify(decoder, read) for read in readers]
+    if calibrate is None:
+        decoder = bp.decoder(48)
+        rules = [identify(decoder, read) for read in readers]
+    else:
+        rules = calibrate(readers)
     samples = [b"Abc_Xyz0"*6, rng.randbytes(48), rng.randbytes(48)]
     pairs = [(x, target("mixed", x)) for x in samples]
     graph = bp.compile_refinement(rules, pairs, capacity=128, repairs=8 if recall else 4,

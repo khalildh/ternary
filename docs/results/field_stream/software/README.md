@@ -1642,3 +1642,41 @@ control used zero probes. Three arrangements used four, three used six
 and seventeen used eight. An earlier scan in slot order needed 536 probes
 for the two simultaneous swaps `[1, 0, 3, 2]` because it revisited two
 already refreshed slots. Prioritizing untouched peers reduced that to eight.
+
+### Packing multiple byte values into one calibration call
+
+Run `python -m scripts.research.field_cpu.byte_calibration` for the
+[paired CPU timings](byte_calibration.json). Each pair runs the same
+four-command task with a swap after the first call. The order alternates
+between pairs. Both configurations use the same recall and replay logic.
+The benchmark checks that initial validity flags, source positions and
+every lookup entry are identical between configurations.
+
+With `decoder(48, packed=True)`, each tool gets two uniform rows, six
+binary source tags, two six-row sweeps covering all 256 values and two
+mixed checks. The second sweep shifts each byte to a different position.
+The graph uses the response to zero to identify relative inversions, undoes
+the permutation, reconstructs one shared lookup from the first sweep and
+checks its predictions against every reply. A failed check requests full
+calibration. The host reuses matching probe replies, so a fallback costs
+276 calls in total at width 48. The default decoder still learns independent
+lookups for every position.
+
+A position-specific exception can pass the packed checks. A regression
+test hides an exception for lowercase a at position zero. Replay exposes
+it, triggers full calibration and selects a working alternative. Behavior
+that differs only on inputs never checked can still escape detection.
+
+| Median of three runs per configuration | Full | Packed |
+| --- | ---: | ---: |
+| Initial tool calls | 1,056 | 88 |
+| Calibration seconds | 6.008 | 0.575 |
+| End-to-end seconds | 8.592 | 1.666 |
+| Recovery probes | 4 | 4 |
+| Held-out buffers correct per run | 4/4 | 4/4 |
+
+The median end-to-end time improved by a factor of 5.16 on this machine.
+Timing starts before tool setup and ends after calibration, graph
+construction, search, recovery, replay and held-out execution. Python
+startup, imports and the comparison of learned models are excluded.
+These are repeated measurements of one task on the same four buffers.
