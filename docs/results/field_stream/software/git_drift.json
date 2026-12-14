@@ -1,0 +1,110 @@
+[
+  {
+    "first": 0,
+    "delay": 0,
+    "correct": 4,
+    "calls": 30,
+    "events": [
+      "learn",
+      "learn",
+      "reuse",
+      "reuse"
+    ]
+  },
+  {
+    "first": 0,
+    "delay": 1,
+    "correct": 4,
+    "calls": 36,
+    "events": [
+      "learn",
+      "learn",
+      "reconfirm",
+      "reconfirm"
+    ]
+  },
+  {
+    "first": 0,
+    "delay": 2,
+    "correct": 4,
+    "calls": 36,
+    "events": [
+      "learn",
+      "learn",
+      "reconfirm",
+      "reconfirm"
+    ]
+  },
+  {
+    "first": 1,
+    "delay": 0,
+    "correct": 4,
+    "calls": 30,
+    "events": [
+      "learn",
+      "learn",
+      "reuse",
+      "reuse"
+    ]
+  },
+  {
+    "first": 1,
+    "delay": 1,
+    "correct": 4,
+    "calls": 36,
+    "events": [
+      "learn",
+      "learn",
+      "reconfirm",
+      "reconfirm"
+    ]
+  },
+  {
+    "first": 1,
+    "delay": 2,
+    "correct": 4,
+    "calls": 36,
+    "events": [
+      "learn",
+      "learn",
+      "reconfirm",
+      "reconfirm"
+    ]
+  },
+  {
+    "first": 2,
+    "delay": 0,
+    "correct": 4,
+    "calls": 30,
+    "events": [
+      "learn",
+      "learn",
+      "reuse",
+      "reuse"
+    ]
+  },
+  {
+    "first": 2,
+    "delay": 1,
+    "correct": 4,
+    "calls": 36,
+    "events": [
+      "learn",
+      "learn",
+      "reconfirm",
+      "reconfirm"
+    ]
+  },
+  {
+    "first": 2,
+    "delay": 2,
+    "correct": 4,
+    "calls": 36,
+    "events": [
+      "learn",
+      "learn",
+      "reconfirm",
+      "reconfirm"
+    ]
+  }
+]
