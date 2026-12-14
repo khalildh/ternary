@@ -1,0 +1,50 @@
+{"text": "How widely did power readings vary?", "expected": 0, "lexical": 0, "selected": 2, "final": 2}
+{"text": "Are delays trending upwards?", "expected": 0, "lexical": 0, "selected": 2, "final": 2}
+{"text": "Return the dates of the top three readings.", "expected": 0, "lexical": 0, "selected": 4, "final": 2}
+{"text": "Graph each visitor's stay.", "expected": 0, "lexical": 0, "selected": 0, "final": 0}
+{"text": "Compare the two stores by size.", "expected": 0, "lexical": 0, "selected": 1, "final": 1}
+{"text": "How frequently was the test repeated?", "expected": 0, "lexical": 4, "selected": 0, "final": 0}
+{"text": "Which machine consumed the most?", "expected": 0, "lexical": 2, "selected": 2, "final": 3}
+{"text": "Count the distinct temperatures.", "expected": 0, "lexical": 4, "selected": 4, "final": 0}
+{"text": "Is Monday higher than Tuesday?", "expected": 0, "lexical": 0, "selected": 1, "final": 1}
+{"text": "Calculate the median rent.", "expected": 0, "lexical": 0, "selected": 4, "final": 4}
+{"text": "What was the coldest recorded temperature?", "expected": 1, "lexical": 4, "selected": 2, "final": 2}
+{"text": "Get the low end of observed scores.", "expected": 1, "lexical": 0, "selected": 2, "final": 1}
+{"text": "The briefest stay lasted how long?", "expected": 1, "lexical": 0, "selected": 2, "final": 2}
+{"text": "Tell me the least power ever used.", "expected": 1, "lexical": 1, "selected": 4, "final": 1}
+{"text": "What is the minimum rent?", "expected": 1, "lexical": 1, "selected": 1, "final": 1}
+{"text": "Find the lowest daily visitor count.", "expected": 1, "lexical": 1, "selected": 1, "final": 1}
+{"text": "Pick the smallest store size.", "expected": 1, "lexical": 1, "selected": 1, "final": 1}
+{"text": "How short was the fastest run in seconds?", "expected": 1, "lexical": 4, "selected": 4, "final": 2}
+{"text": "Tell me the bottom reading from the meter.", "expected": 1, "lexical": 1, "selected": 1, "final": 0}
+{"text": "What is the lower limit observed for delay?", "expected": 1, "lexical": 1, "selected": 1, "final": 1}
+{"text": "What was the hottest recorded temperature?", "expected": 2, "lexical": 4, "selected": 2, "final": 2}
+{"text": "Get the high end of observed scores.", "expected": 2, "lexical": 0, "selected": 2, "final": 2}
+{"text": "The lengthiest stay lasted how long?", "expected": 2, "lexical": 0, "selected": 2, "final": 2}
+{"text": "Tell me the most power ever used.", "expected": 2, "lexical": 2, "selected": 2, "final": 2}
+{"text": "What is the maximum rent?", "expected": 2, "lexical": 2, "selected": 2, "final": 2}
+{"text": "Find the highest daily visitor count.", "expected": 2, "lexical": 2, "selected": 2, "final": 2}
+{"text": "Pick the largest store size.", "expected": 2, "lexical": 2, "selected": 1, "final": 1}
+{"text": "How long was the slowest run in seconds?", "expected": 2, "lexical": 4, "selected": 4, "final": 2}
+{"text": "Tell me the top reading from the meter.", "expected": 2, "lexical": 0, "selected": 1, "final": 0}
+{"text": "What is the upper limit observed for delay?", "expected": 2, "lexical": 2, "selected": 2, "final": 1}
+{"text": "What do the meter readings come to in total?", "expected": 3, "lexical": 3, "selected": 3, "final": 4}
+{"text": "How many hours did we spend altogether?", "expected": 3, "lexical": 3, "selected": 3, "final": 3}
+{"text": "Accumulate the visitor counts.", "expected": 3, "lexical": 3, "selected": 0, "final": 0}
+{"text": "Give me the sum of daily delays.", "expected": 3, "lexical": 3, "selected": 3, "final": 0}
+{"text": "Add up rent for every month.", "expected": 3, "lexical": 3, "selected": 3, "final": 3}
+{"text": "Combined store size across locations.", "expected": 3, "lexical": 3, "selected": 3, "final": 3}
+{"text": "What is the aggregate consumption of every machine?", "expected": 3, "lexical": 0, "selected": 4, "final": 4}
+{"text": "Roll all expenses into one figure.", "expected": 3, "lexical": 3, "selected": 3, "final": 3}
+{"text": "Provide a grand total for the scores.", "expected": 3, "lexical": 3, "selected": 2, "final": 3}
+{"text": "Rent across the whole year added together.", "expected": 3, "lexical": 3, "selected": 3, "final": 3}
+{"text": "How much power does a machine use on average?", "expected": 4, "lexical": 4, "selected": 4, "final": 4}
+{"text": "Calculate mean stay length.", "expected": 4, "lexical": 4, "selected": 4, "final": 4}
+{"text": "What was the daily average number of visitors?", "expected": 4, "lexical": 4, "selected": 4, "final": 4}
+{"text": "Sum of delays divided by number of events.", "expected": 4, "lexical": 3, "selected": 3, "final": 3}
+{"text": "The arithmetic mean of all rents please.", "expected": 4, "lexical": 4, "selected": 4, "final": 4}
+{"text": "Store size averaged over locations.", "expected": 4, "lexical": 4, "selected": 4, "final": 4}
+{"text": "What's the typical consumption per reading?", "expected": 4, "lexical": 4, "selected": 4, "final": 4}
+{"text": "Share the costs evenly across the group.", "expected": 4, "lexical": 4, "selected": 4, "final": 3}
+{"text": "What score would each player have after equal redistribution?", "expected": 4, "lexical": 4, "selected": 4, "final": 2}
+{"text": "How much rent per month on average?", "expected": 4, "lexical": 4, "selected": 4, "final": 4}

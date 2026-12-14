@@ -325,7 +325,8 @@ static void compact(History *s, int prefix) {
 
 // Forward all layers for a block. Only a complete ingestion block commits.
 // A read can include recalled ids, the question and previously generated ids.
-static int forward_frame(const i32 *ids, int n, int commit, int prior, int prefix, int install) {
+static int run_layers(const i32 *ids, int n, int commit, int prior, int prefix, int install,
+                      int depth, int8_t *features) {
     if (prior < 0 || prior >= BLOCK || n <= 0 || n > BLOCK - prior || (commit && n != BLOCK))
         return -1;
     for (int i = 0; i < n; i++)
@@ -340,12 +341,15 @@ static int forward_frame(const i32 *ids, int n, int commit, int prior, int prefi
             for (int j = 0; j < WIDTH; j++)
                 residual[i][j] = clampv(rshr(tr[(e[j / 4] >> (2 * (j % 4))) & 3] * M.eE[ids[i]], 16), I32MAX);
         }
-        for (int l = 0; l < LAYERS; l++) {
+        for (int l = 0; l < depth; l++) {
             Layer *L = M.L + l;
             Matrix *w = packed[l];
 #pragma omp for
-            for (int i = 0; i < n; i++)
+            for (int i = 0; i < n; i++) {
                 scale[i] = norm(residual[i], L->ga, q8[i]);
+                if (features)
+                    memcpy(features + (l * n + i) * WIDTH, q8[i], WIDTH);
+            }
             mm(w[0], 3 * WIDTH, n, 0);
 #pragma omp for
             for (int p = install ? 0 : prefix + prior; p < prefix + prior + n; p++) {
@@ -394,6 +398,10 @@ static int forward_frame(const i32 *ids, int n, int commit, int prior, int prefi
     return 0;
 }
 
+static int forward_frame(const i32 *ids, int n, int commit, int prior, int prefix, int install) {
+    return run_layers(ids, n, commit, prior, prefix, install, LAYERS, NULL);
+}
+
 static int forward(const i32 *ids, int n, int commit, int prior) {
     return forward_frame(ids, n, commit, prior, state.seen ? PREFIX : 0, prior == 0);
 }
@@ -440,11 +448,30 @@ int stream_next(const i32 *ids, int n) { return next_cached(ids, n, 0, 0); }
 
 // Frozen representation for continual readouts. Each input stands alone,
 // independent of the current ingestion depth. No persistent field writes.
+// Depth zero is the normalized token embedding. Intermediate depths
+// use the next attention input, and depth LAYERS uses the final norm.
+int stream_feature_depth(const i32 *ids, int n, int depth, int8_t *out) {
+    if (!M.V || !ids || !out || depth < 0 || depth > LAYERS ||
+        run_layers(ids, n, 0, 0, 0, 0, depth, NULL))
+        return -1;
+    const i64 *gain = depth == LAYERS ? M.gf : M.L[depth].ga;
+    for (int i = 0; i < n; i++)
+        norm(residual[i], gain, out + i * WIDTH);
+    return 0;
+}
+
 int stream_features(const i32 *ids, int n, int8_t *out) {
-    if (!M.V || !ids || !out || forward_frame(ids, n, 0, 0, 0, 0))
+    return stream_feature_depth(ids, n, LAYERS, out);
+}
+
+// Layer-major [LAYERS+1, n, WIDTH]. Capacity is measured in bytes.
+int stream_feature_stack(const i32 *ids, int n, int8_t *out, size_t capacity) {
+    if (!M.V || !ids || !out || n < 1 || n > BLOCK ||
+        capacity < (size_t)(LAYERS + 1) * n * WIDTH ||
+        run_layers(ids, n, 0, 0, 0, 0, LAYERS, out))
         return -1;
     for (int i = 0; i < n; i++)
-        norm(residual[i], M.gf, out + i * WIDTH);
+        norm(residual[i], M.gf, out + (LAYERS * n + i) * WIDTH);
     return 0;
 }
 
