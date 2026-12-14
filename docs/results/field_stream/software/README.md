@@ -1304,3 +1304,33 @@ serialization and a reply outside the span family.
 This experiment supplies the operation binding, tool adapter and grammar
 of contiguous spans. It generates diagnostic strings within that grammar.
 It does not discover arbitrary commands or create filesystem paths.
+
+### Selecting and composing anonymous path tools
+
+Run `python -m scripts.research.field_cpu.path_programs`. The harness
+shuffles four GNU command modes and exposes them as numbered callbacks.
+Each is characterized with two generated probes. The planner receives
+two input/output examples of the desired transformation, with no tool IDs
+or action sequence labels. It separately infers a goal rule for checking
+the final path. No tool is run on the target during discovery or search.
+
+The compiled search graph connects the breadth-first frontier to the
+learned span masks. It simulates candidate actions, compares all example
+outputs, and traces a shortest program. Python ticks the graph, then
+executes the selected program on the actual task path during verification
+of a private three-edit Git migration. A mismatch prevents publication.
+The execution check is important because agreement on two paths alone
+cannot establish general correctness.
+
+Five goals across three seeded tool shuffles produced 15 correct review
+files on one held-out ten-component path. Each selected path program took
+four calls. One selected the fourth component from the end by applying
+dirname three times followed by basename. A separate single-tool test
+recovered program lengths zero through eight. Tests also cover reloading
+the graph, missing capabilities, ambiguous rules, search capacity and a
+tool swap between planning and publication.
+
+The host supplies the approved command adapters, the phrase binding and
+paired goal examples. Each tool must fit a contiguous span model. The
+search is bounded to 128 states by default. These tests do not establish
+open-ended command discovery or natural-language planning.
