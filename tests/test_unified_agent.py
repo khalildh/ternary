@@ -76,3 +76,48 @@ def test_verified_archive_to_repaired_execution(checkpoint, tmp_path):
     restored = u.Agent(Graph.load(tmp_path))
     np.testing.assert_array_equal(restored.memory["transform.model_lut"], agent.state["transform.model_lut"])
     assert restored.memory["transform.executing"].item() == 0
+
+
+def test_question_requires_tokenizer_and_matching_place(checkpoint):
+    agent = u.Agent(Graph.load(checkpoint))
+    assert u.request(agent, "What is the passkey for Silver Valley?", ["tokens"]) == {
+        "route": "recall", "answer": None}
+    agent.graph.meta["tokenizer"] = "absent"
+    assert u.passkey(agent, "What is the passkey for One? The passkey for Two is") is None
+
+
+def test_question_decodes_only_matching_retained_text():
+    class Tokenizer:
+        def encode(self, text, add_special_tokens):
+            assert text == "\nThe secret passkey for Hidden Bay is"
+            assert not add_special_tokens
+            return type("Encoded", (), {"ids": [215, *range(8)]})
+
+        def decode(self, ids):
+            assert ids == list(range(32))
+            return "The secret passkey for Hidden Bay is 12345. Remember it."
+
+    class Session:
+        graph = u.recall_graph(packed())
+        graph.meta["tokenizer"] = "embedded"
+        tokenizer = Tokenizer()
+
+        def tick(self, prefix):
+            return self.graph(dict(prefix=np.array(prefix)))[1]
+
+    question = "What is the secret passkey for Hidden Bay? The secret passkey for Hidden Bay is"
+    assert u.passkey(Session(), question) == "12345"
+
+
+def test_session_validates_resource_contract(checkpoint):
+    from scripts.research.field_cpu.agent_session import respond
+
+    agent = u.Agent(Graph.load(checkpoint))
+    assert respond(agent, "verify archive")["route"] is None
+    assert respond(agent, {"text": "transform image", "hex": "ff"})["route"] is None
+    assert respond(agent, {"text": "verify archive", "hex": "ff"})["route"] == "archive"
+    assert respond(agent, "redistribute")["balance"] == u.GOAL
+    with pytest.raises(ValueError):
+        respond(agent, {"text": "redistribute", "route": "ledger"})
+    with pytest.raises(ValueError):
+        respond(agent, {"text": "counter", "value": -1})
