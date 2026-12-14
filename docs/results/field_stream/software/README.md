@@ -289,3 +289,43 @@ noise. More probes alone did not prevent errors from an overconfident
 model. This measures simulated sensor corruption in a known family of
 formats. It does not cover adversarial inputs, correlated failures or
 open-world recognition of unsupported data.
+
+## Asking about columns from unfamiliar experiments
+
+Use trusted, small UTF-8 tables only. The following example asks about real
+experiment data. The format graph is calibrated once on synthetic files and
+the language graph is trained on 16 phrases about inventory and shipping.
+
+```sh
+pkg=scripts.research.field_cpu
+python -m $pkg.table_transfer /tmp/table-model build
+gzip -c experiments/sparse_associative_memory/nway_results/summary.csv > /tmp/nway.gz
+python -m $pkg.table_transfer /tmp/table-model ask /tmp/nway.gz 'What is the average margin for "clean"?'
+python -m $pkg.table_eval /tmp/table-eval
+```
+
+The query matched 48 rows in the mode column, with average margin about
+16,246.5677. The policy infers codec and delimiter via binary observations
+before parsing the table. Headers, field positions and category values are
+absent from training. Host code binds one complete normalized header and
+an optional double-quoted value present in a unique column. The language
+graph selects minimum, maximum, sum or mean from a single learned cue.
+A reduction graph computes masked integer sums, extrema and counts. Host
+code rounds values to eight decimal places before aggregation and divides
+the final numerator by the scale and, for means, the row count. The CLI
+reports the field, filter, operation, count and detected format to make
+interpretation errors visible. Integer overflow risks cause abstention.
+
+Seed 899 tested 12 development questions on four committed Tern tables,
+each in three compressed formats with shuffled columns. Across these
+questions all twelve codec and delimiter combinations occur. Comparing
+with independent SQLite expressions yielded 36/36 correct without sensor
+noise and 36/36 at 10% simulated independent answer flips. Scoring checks
+the field, operation, category, condition column, row count, file format
+and result within floating-point tolerance. All ten unsupported prompts
+were declined. See tables.json for question-level results and table_eval.py
+for the reference expressions. The benchmark uses a narrow request grammar.
+Partial header synonyms, arbitrary filters, joins and broad conversational
+language are outside this evaluation. The language interface can still
+misinterpret a request. The tool runs local decompression in memory and
+assumes trustworthy inputs.
