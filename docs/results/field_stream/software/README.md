@@ -451,3 +451,33 @@ three error positions. Clean runs took six questions instead of three.
 Faulted runs took five to seven. The counts differ because later errors
 are reachable only in the longer dialogues. Repeated systematic mistakes
 or a changing table can still lead to an incorrect identification.
+
+### Replanning after file replacements
+
+For a trusted compressed file that may change between turns, run
+
+```sh
+python -m scripts.research.field_cpu.live_table /tmp/table-model data.bin
+python -m scripts.research.field_cpu.live_eval /tmp/table-model
+```
+
+The first command takes JSON lines. Send `{}` to get the current fields and
+revision or send a question as a JSON string. Include the returned
+`revision` in every teaching or clarification object. After a stale reply,
+check the new data and supply a fresh answer. Reusing an old answer with
+a new token defeats the check. Live sessions keep their state in memory.
+
+The host reads and hashes the entire file once per turn. A changed digest
+drops prior aliases, noise counts, learned phrases and pending questions.
+The Tern policy then selects probes to infer the codec and delimiter again.
+Missing or invalid input clears the session. Use atomic file replacements.
+Answers describe the bytes read at the start of each turn. Changes that are
+reverted between reads are invisible, and recompression alone causes a reset.
+
+The second command reproduces live.json. It shuffles 12 codec/delimiter
+combinations and replaces a real file between synthetic dialogue turns.
+All 11 stale corrections were rejected. New corrections for the same alias
+identified the intended column and answered the follow-up correctly in all
+11 cases. A fixed session retained the old data throughout each change.
+This tests observable file changes with a known tool set. It does not
+detect a change in meaning when the file stays identical.
