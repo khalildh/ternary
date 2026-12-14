@@ -1,0 +1,61 @@
+{
+  "depth": 1000,
+  "graphs": 128,
+  "evaluation_seed": 913573,
+  "results": [
+    {
+      "seed": 0,
+      "mode": "plain",
+      "complete": 0,
+      "steps_run": 60
+    },
+    {
+      "seed": 0,
+      "mode": "norm_only",
+      "complete": 128,
+      "steps_run": 1000
+    },
+    {
+      "seed": 0,
+      "mode": "reset8",
+      "complete": 128,
+      "steps_run": 1000
+    },
+    {
+      "seed": 1,
+      "mode": "plain",
+      "complete": 0,
+      "steps_run": 273
+    },
+    {
+      "seed": 1,
+      "mode": "norm_only",
+      "complete": 128,
+      "steps_run": 1000
+    },
+    {
+      "seed": 1,
+      "mode": "reset8",
+      "complete": 128,
+      "steps_run": 1000
+    },
+    {
+      "seed": 2,
+      "mode": "plain",
+      "complete": 0,
+      "steps_run": 149
+    },
+    {
+      "seed": 2,
+      "mode": "norm_only",
+      "complete": 128,
+      "steps_run": 1000
+    },
+    {
+      "seed": 2,
+      "mode": "reset8",
+      "complete": 128,
+      "steps_run": 1000
+    }
+  ]
+}

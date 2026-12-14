@@ -8,12 +8,15 @@ import numpy as np
 from triadic.step_loops import H
 
 
-def query_steps(tr, tok, anchor, *, depth, interval=0):
+def query_steps(tr, tok, anchor, *, depth, interval=0, transition=None):
     """Yield (logits, latent query) while retaining recurrence across tool calls.
 
     Only the query resets, from its own prediction, when iteration resumes.
+    An optional transition(state, initial_query) runs between steps instead of resets.
     The caller owns actor registers, tool state and token caches separately.
     """
+    if interval and transition is not None:
+        raise ValueError("choose either resets or a custom transition")
     if depth < 1 or interval < 0:
         raise ValueError('invalid depth or reset interval')
     cfg = tr.cfg
@@ -25,6 +28,8 @@ def query_steps(tr, tok, anchor, *, depth, interval=0):
     e = {n: tr.e(n).copy() for n in w}
     memory = H.satc(H.embed(w['E'], e['E'], tok) + anchor)
     state = memory.reshape(cfg.B, cfg.T, cfg.D)[:, -1].copy()
+
+    initial = state.copy()
 
     def project(x):
         q, a, _ = H.RT.inorm(x, tr.g('0.ga'), cfg.D0)
@@ -53,6 +58,8 @@ def query_steps(tr, tok, anchor, *, depth, interval=0):
         fq, fa, _ = H.RT.inorm(state, tr.g('gf'), cfg.D0)
         logits = H.lin(fq, fa, w['E'], e['E'], 16, H.I32MAX)
         yield logits, state.copy()
+        if transition is not None and step+1 < depth:
+            state = transition(state, initial)
         if interval and (step+1) % interval == 0 and step+1 < depth:
             state = H.embed(w['E'], e['E'], logits.argmax(-1))
 
