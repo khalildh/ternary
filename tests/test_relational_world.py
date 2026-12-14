@@ -51,3 +51,30 @@ def test_zero_arity_and_idempotence():
     rows = [dict(before=[], action="start", after=["ready"]),
             dict(before=["ready"], action="start", after=["ready"])]
     assert ground(fit(rows), "start") == dict(require=[], exclude=[], add=["ready"], remove=[])
+
+
+def test_discover_with_reserved_states():
+    from tfs.discovery import discover
+
+    def probe(action, before):
+        assert set(before) != {"ready x", "noise x"}
+        if "ready x" not in before or "busy x" in before:
+            return None
+        return sorted(set(before) | {"done x"})
+
+    actions = {"run x": ["ready x", "busy x", "noise x", "done x"]}
+    seeds = lambda _: [[], ["ready x"], ["ready x", "done x"]]
+    allowed = lambda _, s: s != {"ready x", "noise x"}
+    model, rows = discover(actions, probe, seeds, allowed)
+    assert ground(model, "run y") == dict(require=["ready y"], exclude=["busy y"],
+                                           add=["done y"], remove=[])
+    assert len(rows) == len({tuple(row["before"]) for row in rows})
+    with pytest.raises(ValueError, match="coverage"):
+        discover(actions, probe, lambda _: [[]])
+
+
+def test_random_world_replay():
+    from scripts.research.field_cpu.transfer_eval import trial
+    result = trial(0, 0)
+    assert result["optimal"] and result["exact"] == result["held_out"]
+    assert result["probes"] < 24*12
