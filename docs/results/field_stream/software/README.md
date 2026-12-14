@@ -1151,3 +1151,22 @@ The switches are scripted and the read modes use fixed-size input records.
 The check samples three points and assumes the external behavior stays
 stable after the last sample. Git's atomic ref transaction protects the
 repository base, but cannot lock an external tool's behavior.
+
+### Retry decisions in the recurrent graph
+
+The Git drift experiment now compiles one controller per proposal in
+`tfs/rule_monitor.py`. Its recurrent state holds the active rule index,
+cached predictions, remaining verification attempts and current phase.
+One step consumes a batch of measurements or a discovery result. The graph
+chooses whether to verify again, request discovery, authorize publication
+or stop. A newly learned rule must pass another verification. Only a
+verification consumes an attempt, so a budget of N allows at most 2N−1
+controller steps. The host runs the requested operations, stores the rule
+objects and enforces Git's checks. Numeric probe execution and the loop
+that feeds observations to the numeric learner still run in Python.
+
+Run `python -m pytest -n0 -q tests/test_rule_controller.py tests/test_git_drift.py`.
+The controller tests compare every transition of 125 three-input sequences
+against a reference policy for two attempts. They also exercise serialization,
+failed discovery and terminal states. The Git experiment retains the same
+36 migration cases and concurrent-update and instability checks.
