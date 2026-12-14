@@ -1,0 +1,56 @@
+{
+  "even": {
+    "inputs": [
+      0,
+      2,
+      4,
+      6,
+      8,
+      10,
+      12,
+      14,
+      16,
+      18,
+      20,
+      22,
+      24,
+      26,
+      28,
+      30
+    ],
+    "held_out": 2325,
+    "exact": 2310,
+    "nearest": 1291,
+    "valid": 1491,
+    "valid_exact": 1477,
+    "false_valid": 1,
+    "false_invalid": 0
+  },
+  "random": {
+    "inputs": [
+      0,
+      1,
+      4,
+      6,
+      8,
+      9,
+      10,
+      17,
+      18,
+      20,
+      21,
+      23,
+      24,
+      25,
+      27,
+      28
+    ],
+    "held_out": 2325,
+    "exact": 2316,
+    "nearest": 1280,
+    "valid": 1476,
+    "valid_exact": 1467,
+    "false_valid": 0,
+    "false_invalid": 3
+  }
+}
