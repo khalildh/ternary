@@ -1,0 +1,170 @@
+{
+  "number": 3,
+  "candidates": 172,
+  "inputs": 10,
+  "results": [
+    {
+      "task": "words in opening rows",
+      "probes": [
+        1,
+        5
+      ],
+      "remaining": 1,
+      "program": [
+        [
+          "/usr/bin/head",
+          "-n",
+          "3"
+        ],
+        [
+          "/usr/bin/wc",
+          "-w"
+        ]
+      ],
+      "exact": 10
+    },
+    {
+      "task": "words in closing rows",
+      "probes": [
+        1,
+        0
+      ],
+      "remaining": 1,
+      "program": [
+        [
+          "/usr/bin/tail",
+          "-n",
+          "3"
+        ],
+        [
+          "/usr/bin/wc",
+          "-w"
+        ]
+      ],
+      "exact": 10
+    },
+    {
+      "task": "bytes in opening rows",
+      "probes": [
+        1
+      ],
+      "remaining": 2,
+      "program": null,
+      "exact": 0
+    },
+    {
+      "task": "bytes in closing rows",
+      "probes": [
+        1
+      ],
+      "remaining": 2,
+      "program": null,
+      "exact": 0
+    },
+    {
+      "task": "line numbers before tail",
+      "probes": [
+        1
+      ],
+      "remaining": 1,
+      "program": [
+        [
+          "/usr/bin/cat",
+          "-n"
+        ],
+        [
+          "/usr/bin/tail",
+          "-n",
+          "3"
+        ]
+      ],
+      "exact": 10
+    },
+    {
+      "task": "line numbers after tail",
+      "probes": [
+        1
+      ],
+      "remaining": 1,
+      "program": [
+        [
+          "/usr/bin/tail",
+          "-n",
+          "3"
+        ],
+        [
+          "/usr/bin/cat",
+          "-n"
+        ]
+      ],
+      "exact": 10
+    },
+    {
+      "task": "line numbers before head",
+      "probes": [
+        1,
+        2
+      ],
+      "remaining": 2,
+      "program": null,
+      "exact": 0
+    },
+    {
+      "task": "show tabs in initial bytes",
+      "probes": [
+        1,
+        2
+      ],
+      "remaining": 1,
+      "program": [
+        [
+          "/usr/bin/head",
+          "-c",
+          "3"
+        ],
+        [
+          "/usr/bin/cat",
+          "-T"
+        ]
+      ],
+      "exact": 10
+    },
+    {
+      "task": "show tabs before clipping",
+      "probes": [
+        1,
+        2
+      ],
+      "remaining": 1,
+      "program": [
+        [
+          "/usr/bin/cat",
+          "-T"
+        ],
+        [
+          "/usr/bin/head",
+          "-c",
+          "3"
+        ]
+      ],
+      "exact": 10
+    },
+    {
+      "task": "final bytes",
+      "probes": [
+        1,
+        5,
+        2
+      ],
+      "remaining": 13,
+      "program": [
+        [
+          "/usr/bin/tail",
+          "-c",
+          "3"
+        ]
+      ],
+      "exact": 10
+    }
+  ]
+}

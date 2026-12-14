@@ -138,3 +138,28 @@ The grammar covers a subset of GNU help syntax. Manual ranking is lexical,
 and evidence on a few samples can leave distinct behaviors indistinguishable.
 This is a constrained programming-by-example experiment, with no claim of
 general language comprehension or execution outside the listed binaries.
+
+## Recovering order from final outputs
+
+Run `python -m scripts.research.field_cpu.pipeline_discovery /tmp/pipelines.json`.
+This experiment supplies one count (3) and a callback that returns desired
+bytes for a selected input. Task descriptions and intermediate labels are
+withheld from the learner. The host enumerates 172 one- and two-command
+programs containing exactly one numeric option, executes all of them on
+six possible probe inputs and groups equivalent outputs. The tensor graph
+selects informative inputs, eliminates programs that disagree with the
+callback, and stops when no input separates the survivors. A unique shortest
+survivor wins. Equal-length ties abstain. Exhaustive probing costs many more
+subprocess executions than there are calls to the labeling callback.
+
+The graph used 17 labeled outputs across ten tasks. It returned seven
+programs which reproduced all 70 corresponding test outputs on fresh data.
+Counting abstentions as failures gives 70/100. It distinguished numbering
+before and after taking the last three lines, and rendering tabs before
+and after byte clipping. Two byte-count tasks tied with character counts
+under the C locale and ASCII probes. Numbering before taking the first
+three lines tied with taking the first three lines before numbering.
+For the final-byte task the shortest-program preference selected one
+single-command survivor among 13 matches. A finite probe set cannot prove
+equivalence on arbitrary inputs. See pipelines.json for the programs,
+probe IDs and held-out results.
