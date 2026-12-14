@@ -1,0 +1,29 @@
+{
+  "requests_per_interval": 144,
+  "intervals": {
+    "0": {
+      "stale": 66,
+      "checks": 0,
+      "replies": 0,
+      "worst_stale": 11
+    },
+    "1": {
+      "stale": 0,
+      "checks": 132,
+      "replies": 264,
+      "worst_stale": 0
+    },
+    "3": {
+      "stale": 12,
+      "checks": 36,
+      "replies": 72,
+      "worst_stale": 2
+    },
+    "6": {
+      "stale": 30,
+      "checks": 12,
+      "replies": 24,
+      "worst_stale": 5
+    }
+  }
+}

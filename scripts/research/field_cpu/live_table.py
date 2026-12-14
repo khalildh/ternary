@@ -13,11 +13,12 @@ from .table_transfer import inspect_table, load
 
 
 class LiveTable:
-    def __init__(self, models, path, *, error_budget=0, track_changes=False):
+    def __init__(self, models, path, *, error_budget=0, track_changes=False, recheck_after=0):
         self.policy, self.language = models
         self.path = path
-        self.track_changes = track_changes
-        self.error_budget = 1 if track_changes else error_budget
+        self.recheck_after = recheck_after
+        self.track_changes = track_changes or bool(recheck_after)
+        self.error_budget = 1 if self.track_changes else error_budget
         self.invalidate()
 
     def invalidate(self):
@@ -33,7 +34,7 @@ class LiveTable:
                 if any(len(row) != len(table[0]) for row in table):
                     raise ValueError("ragged table")
                 self.dialogue = Dialogue(self.language, table, error_budget=self.error_budget,
-                                         track_changes=self.track_changes)
+                                         track_changes=self.track_changes, recheck_after=self.recheck_after)
                 self.info = info
                 self.digest = digest
                 self.revision = secrets.token_hex(16)
@@ -61,9 +62,13 @@ def main():
     p.add_argument("--error-budget", type=int, choices=(0, 1), default=0)
     p.add_argument("--track-changes", action="store_true",
                    help="recheck settled aliases after conflicting feedback, implies --error-budget 1")
+    p.add_argument("--recheck-after", type=int, default=0,
+                   help="revalidate each alias after N uses, implies --track-changes (0 disables)")
     args = p.parse_args()
+    if args.recheck_after < 0:
+        p.error("--recheck-after must be nonnegative")
     live = LiveTable(load(args.models), args.table, error_budget=args.error_budget,
-                     track_changes=args.track_changes)
+                     track_changes=args.track_changes, recheck_after=args.recheck_after)
     for line in sys.stdin:
         try:
             response = live.turn(json.loads(line))

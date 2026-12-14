@@ -510,3 +510,35 @@ A separate test covers three equal column distributions distinguishable
 only by category. Feedback is simulated. The controller requires evidence
 of disagreement and cannot infer a silent change. Two consistent mistakes
 can still establish the wrong mapping.
+
+### Checking an alias before reuse
+
+The live_table option `--recheck-after N` enables change tracking and
+suspends a learned alias before its next use after N successful answers.
+Zero disables scheduled checks. Follow-ups count toward the same limit.
+The host counts uses, clears old evidence and enumerates numeric fields.
+Tern selects a distinguishing question using the most recent nonempty
+probe_categories supplied for the alias. If no question separates the
+fields, the alias stays ambiguous. A table with just one numeric field
+has no alternative to test.
+
+Supply fresh numeric corrections with the revision and phrase returned
+by the check. Once a single candidate remains, repeat the complete
+request. The previous conversational filter is discarded.
+
+Run `python -m scripts.research.field_cpu.alias_rechecks /tmp/table-model`
+to reproduce rechecks.json. Each interval covers twelve dialogues of
+twelve queries each over two columns with identical distributions. The
+intended column switches once at every possible position after query one,
+plus one dialogue without a switch. Simulated replies are accurate.
+
+| Uses between checks | Stale answers / 144 | Worst per dialogue | Extra replies |
+|---|---:|---:|---:|
+| Disabled | 66 | 11 | 0 |
+| 6 | 30 | 5 | 24 |
+| 3 | 12 | 2 | 72 |
+| 1 | 0 | 0 | 264 |
+
+Every check took two replies because live change tracking tolerates one
+mistake. Initial teaching is excluded from the extra replies. These
+numbers depend on the switch schedule and on receiving fresh feedback.

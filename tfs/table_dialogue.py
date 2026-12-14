@@ -72,8 +72,22 @@ def canonical(text):
     return " ".join(tq.words(text))
 
 
+class Recheck(ValueError):
+    def __init__(self, name, probe):
+        super().__init__("alias needs fresh evidence")
+        self.name = name
+        self.probe = probe
+
+
 class Dialogue:
-    def __init__(self, model, table, aliases=None, phrases=None, *, error_budget=0, track_changes=False):
+    def __init__(self, model, table, aliases=None, phrases=None, *, error_budget=0, track_changes=False,
+                 recheck_after=0):
+        if type(recheck_after) is not int or recheck_after < 0:
+            raise ValueError("recheck_after must be a nonnegative integer")
+        self.recheck_after = recheck_after
+        self.uses = {}
+        self.probe_categories = {}
+        self.last_alias = None
         if type(error_budget) is not int or error_budget not in (0, 1):
             raise ValueError("expected zero or one incorrect reply per alias")
         if track_changes and error_budget != 1:
@@ -131,6 +145,8 @@ class Dialogue:
         if self.error_budget:
             self.errors[name] = state["errors"]
         self.aliases[name] = possible
+        if self.recheck_after and len(prior) > 1:
+            self.uses[name] = 0
         return possible
 
     def clarify(self, phrase):
@@ -139,7 +155,12 @@ class Dialogue:
 
     def next_question(self, phrase, categories=()):
         """Compare whole-table questions and optional category-specific probes."""
-        fields = self.aliases[canonical(phrase)]
+        name = canonical(phrase)
+        if self.recheck_after:
+            if categories:
+                self.probe_categories[name] = tuple(categories)
+            categories = self.probe_categories.get(name, ())
+        fields = self.aliases[name]
         if len(fields) < 2:
             return None
         probes, numerators, denominators = [], [], []
@@ -161,6 +182,25 @@ class Dialogue:
         index = obs["choice"].item()
         return probes[index] if index >= 0 else None
 
+    def check_alias(self, name):
+        """Suspend a mapping before its next use and start fresh evidence."""
+        if not self.recheck_after or self.uses.get(name, 0) < self.recheck_after:
+            return
+        numeric = []
+        for i, header in enumerate(self.headers):
+            try:
+                tq.reduction_result(self.headers, self.rows, i, "min", None)
+            except ValueError:
+                continue
+            numeric.append(header)
+        if len(numeric) < 2:
+            return
+        self.aliases[name] = numeric
+        self.errors.pop(name, None)
+        self.uses[name] = 0
+        self.last = self.last_alias = self.pending = None
+        raise Recheck(name, self.next_question(name))
+
     def specify(self, field, operation, category=None, remember=False):
         """Accept a complete clarification; never inherit unconfirmed slots."""
         if field not in self.headers or operation not in tq.OPS:
@@ -175,13 +215,18 @@ class Dialogue:
             if self.headers[index] != field or value != category:
                 raise ValueError("clarification changed field or condition")
             self.phrases.lookup(digest, tq.OPS.index(operation)+1)
-        self.pending = None
+        self.pending = self.last_alias = None
         self.last = result.copy()
         return result
 
     def ask_or_clarify(self, text):
         try:
             return self.ask(text)
+        except Recheck as exc:
+            response = dict(abstained=str(exc), phrase=exc.name, candidates=self.aliases[exc.name].copy())
+            if exc.probe:
+                response.update(next_operation=exc.probe["operation"], next_category=exc.probe["category"])
+            return response
         except ValueError as exc:
             # A pending clarification must not reuse an older request's filter.
             self.last = None
@@ -196,11 +241,15 @@ class Dialogue:
             raise ValueError("expected a text request")
         self.pending = None
         previous = self.last
+        alias = None
         follow = re.fullmatch(
             r'(?:and |what about |how about )?(?:for )?"([^"]+)"[?]?|'
             r'(?:and |what about |how about )?(?:the )?([a-z]+)[?]?',
             text.strip(), re.I)
         if follow and previous:
+            alias = self.last_alias
+            if alias is not None:
+                self.check_alias(alias)
             category, cue = follow.groups()
             operation = previous["operation"]
             if cue and cue.casefold() != "overall":
@@ -222,11 +271,14 @@ class Dialogue:
                 for name, fields in self.aliases.items():
                     pattern = r"(?<![^\W_])" + r"[\s_]+".join(map(re.escape, name.split())) + r"(?![^\W_])"
                     for match in re.finditer(pattern, part, re.I):
-                        matches.append((match, fields))
+                        matches.append((match, fields, name))
                 if matches:
                     if len(matches) != 1 or len(matches[0][1]) != 1:
                         raise ValueError("ambiguous alias")
-                    match, fields = matches[0]
+                    if alias is not None:
+                        raise ValueError("ambiguous alias")
+                    match, fields, alias = matches[0]
+                    self.check_alias(alias)
                     tokens[i] = part[:match.start()] + fields[0] + part[match.end():]
             try:
                 result = tq.query(self.model, self.headers, self.rows, '"'.join(tokens))
@@ -240,5 +292,8 @@ class Dialogue:
                     raise original
                 result = tq.aggregate(self.headers, self.rows, index, tq.OPS[label-1], category)
                 result["confirmed_phrase"] = True
+        self.last_alias = alias
+        if alias is not None and self.recheck_after:
+            self.uses[alias] = self.uses.get(alias, 0)+1
         self.last = result.copy()
         return result
