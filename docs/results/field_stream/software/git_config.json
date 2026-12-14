@@ -1,0 +1,49 @@
+{
+  "seed": 918,
+  "examples": 2,
+  "cases_per_layout": 4,
+  "layouts": [
+    {
+      "plan": {
+        "status": "solved",
+        "probes": 61,
+        "states": 22,
+        "capacity": 32,
+        "ids": [
+          3,
+          1,
+          0
+        ]
+      },
+      "correct": 4
+    },
+    {
+      "plan": {
+        "status": "solved",
+        "probes": 55,
+        "states": 22,
+        "capacity": 32,
+        "ids": [
+          3,
+          1,
+          4
+        ]
+      },
+      "correct": 4
+    },
+    {
+      "plan": {
+        "status": "solved",
+        "probes": 55,
+        "states": 22,
+        "capacity": 32,
+        "ids": [
+          3,
+          2,
+          4
+        ]
+      },
+      "correct": 4
+    }
+  ]
+}

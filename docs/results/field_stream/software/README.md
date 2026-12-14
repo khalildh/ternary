@@ -936,3 +936,30 @@ the boundary. The host knows how to write that value directly. Copying
 the database costs storage and time, and long read snapshots can delay
 WAL cleanup. The protocol cannot isolate arbitrary callbacks, file edits
 or network effects. The experiment provides no production database CLI.
+
+### Learning a Git configuration migration
+
+Run `python -m scripts.research.field_cpu.git_config_plan` to reproduce
+git_config.json. The harness creates disposable local repositories and
+exposes five shuffled, fixed Git config operations as numbered slots.
+Two before/after examples specify a migration. The tensor frontier
+learns a three-call plan that removes legacy.trace, renames the legacy
+section to worker and sets worker.retries to 3. Two distractors remove
+the path or set the wrong retry count.
+
+Each trial uses a new committed service.conf. Exploratory edits run on
+temporary files. An independent host verifier parses Git settings, rejects
+duplicate keys and compares unrelated lines byte for byte. The expected
+test file is used only for scoring. A private Git index builds a commit
+based on main. A single update-ref transaction verifies the base and
+creates a new review branch. The harness never checks out or pushes it.
+
+All 12 proposals across three layouts matched the reference and left
+main and the working tree unchanged. Tests also cover stale base commits,
+existing review refs, incomplete plans and preservation of local staged
+and unstaged changes. Uncommitted changes are excluded from the proposal.
+A refused ref update can leave unreachable Git objects.
+
+This is a trusted fixture with a regular 100644 file, a fixed section
+format and an explicit migration contract. It does not isolate arbitrary
+repository hooks or commands. The CLI takes no external repository path.
