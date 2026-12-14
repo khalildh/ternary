@@ -37,12 +37,16 @@ def target(task, data):
     return shifted
 
 
-def run(graph, readers):
+def run(graph, readers, *, repairs=None):
     """Service individual I/O requests and log the graph's decisions."""
     state = graph.fresh()
     history, selected = [], []
     while True:
         state, obs = graph(state)
+        if "repair_limit" in obs and obs["repair_limit"].item():
+            raise ValueError("repair budget exhausted")
+        if repairs is not None and "repair_slot" in obs and obs["repair_slot"].item() >= 0:
+            repairs.append(obs["repair_slot"].item())
         if obs["full"].item():
             raise ValueError("byte search capacity exhausted")
         if obs["unreachable"].item():

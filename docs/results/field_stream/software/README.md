@@ -1577,3 +1577,35 @@ commands, logs candidates and handles terminal signals. A failure on an
 already active example signals a model contradiction and stops the run.
 This version cannot relearn a changed command during replay. The frontier
 allocates space for every example from the start.
+
+### Relearning changed tools during replay
+
+Run `python -m scripts.research.field_cpu.byte_recovery` to reproduce
+[the live swap](byte_recovery.json) with ImageMagick 7 and GNU tr.
+Passing `repairs=4` to `compile_refinement` enables a budget of four
+single-tool calibration sweeps. The default of zero retains the earlier
+behavior. The example starts with four calibrated tool slots and swaps
+the two tr commands after the first live call. The graph receives only
+the bytes from each command.
+
+The graph compares each reply with its prediction before issuing another
+command. On a mismatch it suspends replay, requests the offending slot's
+calibration rows, decodes them into a replacement rule and restarts
+search with the same active examples. If search then exhausts the queue,
+the graph probes remaining slots in ascending order until a plan exists
+or it runs out of slots or budget. A separate search capacity limit still
+applies. All scheduling and model updates run in the serializable graph.
+
+The second call exposed the change in slot 1. Relearning slot 1 left
+the rotation of ASCII letters unavailable, so the graph refreshed slot 0.
+The new sequence `[1, 0, 2, 3]` passed all three demonstrations and four
+new buffers at image sizes 4, 13, 64 and 127. Initial calibration cost
+1,056 calls. Recovery used another 528 calibration calls plus two calls
+on the abandoned program and twelve on the replacement. The recorded
+call counts exclude initial calibration and held-out evaluation.
+
+This is a scripted switch between deterministic tools. A separate reload
+test replaces a function with an unseen one and requires two applications
+to recover the original effect. Changes that preserve observed replies
+can go unnoticed. A transient error can trigger a full sweep, and the
+tool must stay stable long enough to learn and verify its behavior.
