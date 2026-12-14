@@ -80,3 +80,52 @@ The shorter prefix is useful for offline experiments. Its one additional
 correct answer does not demonstrate better language understanding, and its
 false acceptance rate makes it unsuitable for triggering software actions.
 No production routing or default model depth changed.
+
+## When to request clarification
+
+Run after building the native library above.
+
+```sh
+OMP_NUM_THREADS=4 python -m scripts.research.field_cpu.clarification_eval "$model" /tmp/layerbin/libternfield.so /tmp/clarify-run
+```
+
+The five labels are unsupported, minimum, maximum, sum and mean. TRAIN and
+TRANSFER train the lexical and depth-2 readouts. DIRECT, REUSE and NOVEL
+supply 60 calibration cases. The 70 evaluation requests were fixed in
+b9f08af before scoring. The integer graph adds the ranks of each label
+across the two readouts, assigning equal rank to ties. For nominal coverage
+p it uses the calibration true-label cost at sorted position ceil(61p),
+including all labels whose costs do not exceed that cutoff. A singleton
+zero declines, a singleton operation proposes that operation, and empty
+or multi-label sets require clarification. The statistical coverage
+argument assumes exchangeability, which these deliberately different
+splits do not satisfy. Set coverage measures inclusion of the correct
+label, not correctness conditional on answering.
+
+Each cell gives proposed operations / incorrect proposals. The 20 direct
+and 30 indirect requests include four and six unsupported cases respectively.
+Every one of the 20 outside requests is unsupported.
+
+| Policy | Direct | Indirect | Outside |
+| --- | ---: | ---: | ---: |
+| Lexical | 16 / 0 | 26 / 6 | 12 / 12 |
+| Depth 2 | 16 / 1 | 28 / 9 | 20 / 20 |
+| Both agree | 15 / 0 | 18 / 1 | 9 / 9 |
+| Rank set 80% | 16 / 0 | 23 / 4 | 13 / 13 |
+| Rank set 90% | 0 / 0 | 4 / 0 | 7 / 7 |
+| Existing table grammar | 14 / 0 | 0 / 0 | 0 / 0 |
+
+The rank-set policies are offline experiments. They consume raw scores
+without a language guard. The 90% set included the unsupported label on
+only 6/20 outside cases. Model agreement and calibrated scores are
+insufficient grounds for executing arbitrary actions.
+
+The separate grounded comparison uses the existing table model with 16
+training phrases and the four literal fields rainfall, balance, storage
+and latency. It requires a complete question that fits the grammar on an
+isolated two-row table. This scores only operation identity. It requested
+clarification for 56/70 cases. The JSON-lines table dialogue now reports
+available fields and operations for unresolved requests, clearing old
+context. A complete structured reply can resume the conversation, e.g.
+`{"field":"margin","operation":"mean","category":"clean"}`.
+No neural fallback runs on an unclear request.

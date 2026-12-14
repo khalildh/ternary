@@ -35,7 +35,9 @@ def main():
         try:
             item = json.loads(line)
             if isinstance(item, str):
-                response = dialogue.ask(item)
+                response = dialogue.ask_or_clarify(item)
+            elif isinstance(item, dict) and "field" in item:
+                response = dialogue.specify(**item)
             elif isinstance(item, dict):
                 candidates = dialogue.teach(**item)
                 response = dict(candidates=candidates, next_operation=dialogue.clarify(item["phrase"]))

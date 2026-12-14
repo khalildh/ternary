@@ -1,0 +1,149 @@
+{
+  "clear": {
+    "cases": 20,
+    "lexical": {
+      "answered": 16,
+      "wrong": 0,
+      "unsupported_accepted": 0,
+      "clarify": 0,
+      "decline": 4
+    },
+    "neural": {
+      "answered": 16,
+      "wrong": 1,
+      "unsupported_accepted": 0,
+      "clarify": 0,
+      "decline": 4
+    },
+    "agree": {
+      "answered": 15,
+      "wrong": 0,
+      "unsupported_accepted": 0,
+      "clarify": 1,
+      "decline": 4
+    },
+    "grounded": {
+      "answered": 14,
+      "wrong": 0,
+      "unsupported_accepted": 0,
+      "clarify": 6,
+      "decline": 0
+    },
+    "set80": {
+      "answered": 16,
+      "wrong": 0,
+      "unsupported_accepted": 0,
+      "clarify": 0,
+      "decline": 4,
+      "cutoff": 1,
+      "covered": 20
+    },
+    "set90": {
+      "answered": 0,
+      "wrong": 0,
+      "unsupported_accepted": 0,
+      "clarify": 17,
+      "decline": 3,
+      "cutoff": 2,
+      "covered": 20
+    }
+  },
+  "indirect": {
+    "cases": 30,
+    "lexical": {
+      "answered": 26,
+      "wrong": 6,
+      "unsupported_accepted": 4,
+      "clarify": 0,
+      "decline": 4
+    },
+    "neural": {
+      "answered": 28,
+      "wrong": 9,
+      "unsupported_accepted": 4,
+      "clarify": 0,
+      "decline": 2
+    },
+    "agree": {
+      "answered": 18,
+      "wrong": 1,
+      "unsupported_accepted": 1,
+      "clarify": 11,
+      "decline": 1
+    },
+    "grounded": {
+      "answered": 0,
+      "wrong": 0,
+      "unsupported_accepted": 0,
+      "clarify": 30,
+      "decline": 0
+    },
+    "set80": {
+      "answered": 23,
+      "wrong": 4,
+      "unsupported_accepted": 3,
+      "clarify": 6,
+      "decline": 1,
+      "cutoff": 1,
+      "covered": 22
+    },
+    "set90": {
+      "answered": 4,
+      "wrong": 0,
+      "unsupported_accepted": 0,
+      "clarify": 25,
+      "decline": 1,
+      "cutoff": 2,
+      "covered": 26
+    }
+  },
+  "outside": {
+    "cases": 20,
+    "lexical": {
+      "answered": 12,
+      "wrong": 12,
+      "unsupported_accepted": 12,
+      "clarify": 0,
+      "decline": 8
+    },
+    "neural": {
+      "answered": 20,
+      "wrong": 20,
+      "unsupported_accepted": 20,
+      "clarify": 0,
+      "decline": 0
+    },
+    "agree": {
+      "answered": 9,
+      "wrong": 9,
+      "unsupported_accepted": 9,
+      "clarify": 11,
+      "decline": 0
+    },
+    "grounded": {
+      "answered": 0,
+      "wrong": 0,
+      "unsupported_accepted": 0,
+      "clarify": 20,
+      "decline": 0
+    },
+    "set80": {
+      "answered": 13,
+      "wrong": 13,
+      "unsupported_accepted": 13,
+      "clarify": 7,
+      "decline": 0,
+      "cutoff": 1,
+      "covered": 2
+    },
+    "set90": {
+      "answered": 7,
+      "wrong": 7,
+      "unsupported_accepted": 7,
+      "clarify": 13,
+      "decline": 0,
+      "cutoff": 2,
+      "covered": 6
+    }
+  }
+}

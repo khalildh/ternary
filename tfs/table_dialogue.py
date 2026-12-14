@@ -83,6 +83,24 @@ class Dialogue:
                 best, question = separated, op
         return question
 
+    def specify(self, field, operation, category=None):
+        """Accept a complete clarification; never inherit unconfirmed slots."""
+        if field not in self.headers or operation not in tq.OPS:
+            raise ValueError("unknown field or operation")
+        result = tq.aggregate(self.headers, self.rows, self.headers.index(field), operation, category)
+        self.last = result.copy()
+        return result
+
+    def ask_or_clarify(self, text):
+        try:
+            return self.ask(text)
+        except ValueError as exc:
+            # A pending clarification must not reuse an older request's filter.
+            self.last = None
+            return dict(abstained=str(exc), question="Which field and operation do you want?",
+                        fields=list(self.headers), operations=list(tq.OPS),
+                        example_format={"field": "<column>", "operation": "<operation>"})
+
     def ask(self, text):
         """A complete question starts fresh. Only explicit fragments inherit slots."""
         if not isinstance(text, str):
