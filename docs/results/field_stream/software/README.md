@@ -1080,3 +1080,27 @@ The paired files supply supervision. Each changed argument must appear once
 in its clause, and subsequent requests must reuse learned wording. A unique
 alignment cannot establish the meaning of arbitrary modifiers. This experiment
 assumes trusted demonstrations and a restricted configuration format.
+
+### Relative instructions from contrasting examples
+
+Run `python -m pytest -n0 -q tests/test_relative_requests.py`. The three
+verbs “double”, “bump” and “reset” all first appear with a change from
+4 to 8. The numeric graph rejects this evidence alone and repeated copies
+of it. With a second key starting at 5, the observed outputs 10, 9 and 8
+respectively distinguish doubling, adding four and assigning eight.
+The graph tries integer slopes from 0 through 16 and checks whether each
+slope has a consistent offset across all observations. This identifies a
+unique rule within that family. Two points cannot establish that a real
+operation is linear.
+
+After reloading the numeric graphs, each verb was combined with a deletion
+and a section rename on three unseen snapshots. All nine three-command
+plans produced the expected file in temporary Git repositories. A separate
+test rejected a stale plan for six jobs against a file containing seven.
+The caller then replanned and proposed fourteen jobs.
+
+The host identifies a single changed numeric key per teaching pair, groups
+demonstrations by phrase, and binds the graph prediction to Git options.
+The learner requires consistent wording and unsigned inputs and outputs of
+at most six digits. The verifier checks the exact snapshot and rendered
+target. The tests use separate expected bytes to check the predictions.

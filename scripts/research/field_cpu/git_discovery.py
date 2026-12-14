@@ -87,7 +87,10 @@ def changes(contract):
 
 def bind(contract, options):
     """Instantiate the discovered interfaces using only the learned contract."""
-    edits = list(changes(contract))
+    return bind_changes(list(changes(contract)), options)
+
+
+def bind_changes(edits, options):
     renamed = {name: edit[2] for name, edit in edits if edit[0] == "rename"}
     slots = [(options[0], old, new) for old, new in renamed.items()]
     for section, (action, key, *args) in edits:
