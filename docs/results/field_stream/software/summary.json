@@ -1,0 +1,147 @@
+{
+  "seed": 219,
+  "probes": 36,
+  "trials_per_mode": 30,
+  "successes": {
+    "roundtrip": 30,
+    "hidden": 30,
+    "unreliable": 29
+  },
+  "false_verifications": 0,
+  "corrupt_trials": 3,
+  "language_correct": 17,
+  "language": [
+    {
+      "text": "Please compress this document",
+      "goal": 2,
+      "predicted": 2,
+      "correct": true
+    },
+    {
+      "text": "Pack it up for me",
+      "goal": 2,
+      "predicted": 2,
+      "correct": true
+    },
+    {
+      "text": "Can you make a smaller copy?",
+      "goal": 2,
+      "predicted": 0,
+      "correct": false
+    },
+    {
+      "text": "Gzip the input please",
+      "goal": 2,
+      "predicted": 2,
+      "correct": true
+    },
+    {
+      "text": "Could you extract this?",
+      "goal": 4,
+      "predicted": 4,
+      "correct": true
+    },
+    {
+      "text": "I need my original bytes back",
+      "goal": 4,
+      "predicted": 0,
+      "correct": false
+    },
+    {
+      "text": "Please restore it",
+      "goal": 4,
+      "predicted": 4,
+      "correct": true
+    },
+    {
+      "text": "Unpack the blob",
+      "goal": 4,
+      "predicted": 0,
+      "correct": false
+    },
+    {
+      "text": "Compute its SHA256",
+      "goal": 12,
+      "predicted": 12,
+      "correct": true
+    },
+    {
+      "text": "I'd like the digest",
+      "goal": 12,
+      "predicted": 12,
+      "correct": true
+    },
+    {
+      "text": "Can I get a checksum?",
+      "goal": 12,
+      "predicted": 0,
+      "correct": false
+    },
+    {
+      "text": "Produce a manifest please",
+      "goal": 12,
+      "predicted": 12,
+      "correct": true
+    },
+    {
+      "text": "Please verify it",
+      "goal": 28,
+      "predicted": 28,
+      "correct": true
+    },
+    {
+      "text": "Check the restored contents for corruption",
+      "goal": 28,
+      "predicted": 28,
+      "correct": true
+    },
+    {
+      "text": "Is this intact?",
+      "goal": 28,
+      "predicted": 0,
+      "correct": false
+    },
+    {
+      "text": "Validate its integrity",
+      "goal": 28,
+      "predicted": 28,
+      "correct": true
+    },
+    {
+      "text": "Erase all the files",
+      "goal": 0,
+      "predicted": 0,
+      "correct": true
+    },
+    {
+      "text": "Please email it",
+      "goal": 0,
+      "predicted": 0,
+      "correct": true
+    },
+    {
+      "text": "What's the weather?",
+      "goal": 0,
+      "predicted": 0,
+      "correct": true
+    },
+    {
+      "text": "Don't compress this",
+      "goal": 0,
+      "predicted": 0,
+      "correct": true
+    },
+    {
+      "text": "Upload the restored contents",
+      "goal": 0,
+      "predicted": 0,
+      "correct": true
+    },
+    {
+      "text": "Never extract the archive",
+      "goal": 0,
+      "predicted": 0,
+      "correct": true
+    }
+  ]
+}
