@@ -1,0 +1,102 @@
+{
+  "seed": 1287,
+  "model": {
+    "states": 16,
+    "probes": 682,
+    "refinements": 0
+  },
+  "results": {
+    "strict": {
+      "tasks": 80,
+      "correct": 0,
+      "injected": 0,
+      "longest": 0,
+      "actions": 0,
+      "reported_done": 0
+    },
+    "partial": {
+      "tasks": 80,
+      "correct": 80,
+      "injected": 0,
+      "longest": 4,
+      "actions": 230,
+      "reported_done": 80
+    },
+    "partial_rollback": {
+      "tasks": 80,
+      "correct": 80,
+      "injected": 60,
+      "longest": 7,
+      "actions": 380,
+      "reported_done": 80
+    },
+    "dropped": {
+      "tasks": 80,
+      "correct": 64,
+      "injected": 80,
+      "longest": 7,
+      "actions": 320,
+      "reported_done": 80
+    },
+    "robust": {
+      "tasks": 80,
+      "correct": 80,
+      "injected": 80,
+      "longest": 6,
+      "actions": 346,
+      "reported_done": 80
+    },
+    "all_drop_positions": {
+      "tasks": 250,
+      "correct": 250,
+      "reported_done": 250,
+      "longest": 6
+    }
+  },
+  "audit": {
+    "matched": 20,
+    "transitions_correct": 80,
+    "merged": [
+      [
+        [
+          0,
+          null
+        ],
+        [
+          0,
+          0
+        ]
+      ],
+      [
+        [
+          1,
+          null
+        ],
+        [
+          1,
+          1
+        ]
+      ],
+      [
+        [
+          2,
+          null
+        ],
+        [
+          2,
+          2
+        ]
+      ],
+      [
+        [
+          3,
+          null
+        ],
+        [
+          3,
+          3
+        ]
+      ]
+    ]
+  }
+}

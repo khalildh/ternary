@@ -8,7 +8,7 @@ from .tensor_frontier import solve
 from .tensor_recurrence import Graph
 
 
-def compile_belief(model, actions, sensors, visible):
+def compile_belief(model, actions, sensors, visible, *, stable_goal=False):
     transitions, readings = interface(model, actions, sensors)
     if not visible or not set(visible) <= set(sensors) or len(set(visible)) != len(visible):
         raise ValueError("expected a nonempty subset of sensors")
@@ -39,6 +39,11 @@ def compile_belief(model, actions, sensors, visible):
     clean = op("where", compatible, filtered, possible)
     belief = op("maximum", clean, spent_now)
     goal = matches(readings, target)
+    if stable_goal:
+        # A single subsequent action must not expose a different reading.
+        unchanged = op("take", goal, c(transitions))
+        stable = op("sub", c(1), op("max", op("sub", c(1), unchanged), axis=1))
+        goal = op("mul", goal, stable)
     # Search expands the unfiltered input set without assuming future readings.
     destinations = op("take", c(transitions.T), choice)
     edges = op("sub", c(1), op("sign", op("abs", op("sub", op("expand", destinations, axis=1),

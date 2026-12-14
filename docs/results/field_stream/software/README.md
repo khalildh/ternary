@@ -833,3 +833,41 @@ These trials include the first-position cases. There is no guarantee for
 multiple drops, simultaneous faults, or inaccurate models. This bounded
 search can abstain or exhaust its budget. As above, actions may commit or
 discard pending work and are exercised only on isolated test data.
+
+### Hiding writer sensors during learning and execution
+
+Run `python -m scripts.research.field_cpu.sqlite_session --reader-only`
+to reproduce reader_only.json. Only the committed value is available to
+the agent. Four action slots return a constant acknowledgement. The
+fixture rejects calls to the writer-value and transaction-flag sensors.
+The harness still prepares isolated test states, injects faults and
+independently checks transaction closure after execution.
+
+Each action followed by a reader query is supplied as a distinguishing
+suffix during discovery. Tern learns 16 states in 682 resettable probe
+sequences. The goal requires the target reading to remain unchanged after
+any single modeled action. This extra requirement is evaluated on the
+learned transitions without issuing speculative commands on the live
+session. It is specific to the counter task.
+
+An independent audit after evaluation compared the reader signatures of
+all 20 physical states and their 80 outgoing transitions. Every signature
+matched a unique learned state and all 80 successor signatures agreed.
+For each counter value, an open transaction with no net change and a
+closed transaction give identical readings even after a subsequent
+action. The four pairs collapse into shared states. A stable reading
+alone cannot certify that a transaction is closed.
+
+| Reader-only evaluation | Independently verified |
+|---|---:|
+| Clean tasks | 80/80 |
+| Rollback schedule (60 triggered) | 80/80 |
+| First command dropped, no drop tracking | 64/80 |
+| First command dropped, one-drop tracking | 80/80 |
+| One drop at every reachable position, separate trials | 250/250 |
+
+The last row includes first-command trials. The same counts held with
+`--seed 7`, `--seed 17` and `--seed 781`. These change the assignment of
+commands to slots and the validation probes. The experiment still assumes
+a resettable training environment, a fixed action vocabulary and a
+deterministic system apart from the specified execution faults.

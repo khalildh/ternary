@@ -56,3 +56,25 @@ def test_all_reachable_sqlite_drop_positions():
     assert scores["robust"]["correct"] == 80
     all_drops = scores["all_drop_positions"]
     assert all_drops["tasks"] == all_drops["reported_done"] == all_drops["correct"] == 250
+
+
+def test_training_and_execution_from_committed_value_only():
+    report = evaluate(reader_only=True)
+    assert report["model"]["states"] == 16
+    assert report["audit"] == dict(matched=20, transitions_correct=80,
+                                   merged=[[[x, None], [x, x]] for x in range(4)])
+    results = report["results"]
+    assert results["strict"]["reported_done"] == 0
+    assert results["partial"]["correct"] == results["partial_rollback"]["correct"] == 80
+    assert results["dropped"]["correct"] == 64
+    assert results["robust"]["correct"] == 80
+    drops = results["all_drop_positions"]
+    assert drops["tasks"] == drops["correct"] == drops["reported_done"] == 250
+
+
+def test_stable_goal_requires_unique_state_preserving_reading():
+    model = infer(bytes(range(3)), machine, [bytes([0, 1])])
+    actions, visible = bytes([0]), bytes([2])
+    # Both states always return zero on sensor 2, so neither can be singled out.
+    graph = compile_belief(model, actions, visible, visible, stable_goal=True)
+    assert Planner(graph).run(lambda _: 0, [0]) == ("unresolved", [])
