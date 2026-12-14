@@ -1527,9 +1527,8 @@ The hidden change is scripted and the tools stay stable after that change.
 
 ### One byte model for ImageMagick, tr and dd
 
-Run `python -m scripts.research.field_cpu.byte_programs` to reproduce
-[the shared inventory run](byte_programs.json) with ImageMagick 7 and GNU
-coreutils. Seed 567 shuffles seven approved commands. Each gets the same
+The [original shared inventory run](byte_programs.json) used ImageMagick 7
+and GNU coreutils. Seed 567 shuffles seven approved commands. Each gets the same
 264 probes on 48-byte inputs. The tensor decoder uses 256 uniform rows
 to learn each output position's byte function, six binary tags to locate
 its source, and two mixed rows to check predictions. It rejects the
@@ -1556,3 +1555,25 @@ assumes one distinct source per output, distinguishable responses to
 The host supplies the commands and reference outputs and handles
 counterexamples. These four constructed goals test composition from
 examples with one shuffle and do not establish open-ended tool use.
+
+### Counterexample selection and replay in the tensor graph
+
+Run `python -m scripts.research.field_cpu.byte_programs` to reproduce
+[the graph replay run](byte_refinement.json). The same four goals produced
+the same candidate sequences and 18/18 held-out matches. The graph added
+example index 1 for text, binary and mixed tasks. The image candidate
+passed immediately.
+
+`compile_refinement` builds one serializable graph per task. Only the first
+example is active initially. Inactive bytes stay zero throughout search,
+including after operations that change zero. The graph replays a candidate
+one command at a time, compares the final bytes, activates the first failed
+example and resets the search queue. Every restart adds a constraint, so
+there are at most as many candidates as examples. A separate reload test
+exercises three consecutive restarts with nonadjacent failures.
+
+The host still supplies examples and calibrated rules, executes individual
+commands, logs candidates and handles terminal signals. A failure on an
+already active example signals a model contradiction and stops the run.
+This version cannot relearn a changed command during replay. The frontier
+allocates space for every example from the start.

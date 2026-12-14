@@ -1,0 +1,75 @@
+{
+  "probes_per_tool": 264,
+  "rejected": [
+    1
+  ],
+  "tasks": [
+    {
+      "task": "text",
+      "history": [
+        [],
+        [
+          3,
+          5,
+          6
+        ]
+      ],
+      "selected": [
+        1
+      ],
+      "correct": 6,
+      "total": 6
+    },
+    {
+      "task": "binary",
+      "history": [
+        [
+          4
+        ],
+        [
+          3,
+          4,
+          6
+        ]
+      ],
+      "selected": [
+        1
+      ],
+      "correct": 4,
+      "total": 4
+    },
+    {
+      "task": "image",
+      "history": [
+        [
+          0,
+          0,
+          2
+        ]
+      ],
+      "selected": [],
+      "correct": 4,
+      "total": 4
+    },
+    {
+      "task": "mixed",
+      "history": [
+        [
+          0,
+          2
+        ],
+        [
+          0,
+          3,
+          6,
+          2
+        ]
+      ],
+      "selected": [
+        1
+      ],
+      "correct": 4,
+      "total": 4
+    }
+  ]
+}

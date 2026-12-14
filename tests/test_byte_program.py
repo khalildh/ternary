@@ -3,7 +3,7 @@ import shutil
 import numpy as np
 import pytest
 
-from scripts.research.field_cpu.byte_programs import evaluate, refine
+from scripts.research.field_cpu.byte_programs import evaluate, refine, run
 from tfs import byte_program as bp
 from tfs.channel_program import identify
 from tfs.tensor_recurrence import Graph
@@ -51,3 +51,26 @@ def test_live_shared_inventory():
         assert len(row["history"][-1]) >= 3
         if row["task"] != "image":
             assert len(row["history"]) > 1
+
+
+def test_reloaded_graph_selects_multiple_counterexamples(tmp_path):
+    readers = [lambda x, b=b: x.replace(bytes([b]), b"!") for b in (0, 1, 2)]
+    rules = [identify(bp.decoder(2), f) for f in readers]
+    examples = [(b"ab", b"ab"), (b"\0a", b"!a"), (b"ok", b"ok"),
+                (b"\1b", b"!b"), (b"\2c", b"!c")]
+    bp.compile_refinement(rules, examples, capacity=8).save(tmp_path / "refine")
+    history, selected = run(Graph.load(tmp_path / "refine"), readers)
+    assert history == [[], [0], [0, 1], [0, 1, 2]]
+    assert selected == [1, 3, 4]
+
+
+def test_refinement_failure_modes():
+    rules = [identify(bp.decoder(2), bytes.upper)]
+    examples = [(b"ab", b"AB")]
+    with pytest.raises(ValueError, match="capacity"):
+        run(bp.compile_refinement(rules, examples, capacity=1), [bytes.upper])
+    with pytest.raises(ValueError, match="no matching"):
+        refine(rules, [bytes.upper], examples + [(b"ab", b"ab")])
+    with pytest.raises(ValueError, match="reply size"):
+        refine(rules, [lambda x: x[:1]], examples)
+    assert refine(rules, [bytes.upper], [(b"ab", b"ab")]) == [[]]

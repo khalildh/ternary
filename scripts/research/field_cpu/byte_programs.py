@@ -3,6 +3,8 @@ import json
 import random
 import subprocess
 
+import numpy as np
+
 from tfs import byte_program as bp
 from tfs.channel_program import identify
 from .channel_programs import dispatch, execute, reference
@@ -35,21 +37,35 @@ def target(task, data):
     return shifted
 
 
-def refine(rules, readers, examples):
-    """Add the first failing demonstration and search again until all pass."""
-    training = examples[:1]
-    history = []
+def run(graph, readers):
+    """Service individual I/O requests and log the graph's decisions."""
+    state = graph.fresh()
+    history, selected = [], []
     while True:
-        program = bp.solve(bp.compile_program(rules, training, capacity=512))
-        history.append(program)
-        for pair in examples:
-            if execute(readers, program, pair[0]) != pair[1]:
-                if pair in training:
-                    raise ValueError("observed behavior contradicts learned model")
-                training.append(pair)
-                break
-        else:
-            return history
+        state, obs = graph(state)
+        if obs["full"].item():
+            raise ValueError("byte search capacity exhausted")
+        if obs["unreachable"].item():
+            raise ValueError("no matching byte program")
+        if obs["stale"].item():
+            raise ValueError("observed behavior contradicts learned model")
+        if obs["candidate"].item():
+            history.append(state["program"][:state["length"].item()][::-1].tolist())
+        if obs["counterexample"].item() >= 0:
+            selected.append(obs["counterexample"].item())
+        if obs["done"].item():
+            return history, selected
+        tool = obs["tool"].item()
+        if tool >= 0:
+            data = obs["data"].astype(np.uint8).tobytes()
+            output = readers[tool](data)
+            if not isinstance(output, bytes) or len(output) != len(data):
+                raise ValueError("unexpected reply size")
+            state["reply"] = np.frombuffer(output, np.uint8).astype(np.int16)
+
+
+def refine(rules, readers, examples):
+    return run(bp.compile_refinement(rules, examples), readers)[0]
 
 
 def evaluate(seed=567):
@@ -64,12 +80,12 @@ def evaluate(seed=567):
     rows = []
     for task in ("text", "binary", "image", "mixed"):
         examples = [(data, target(task, data)) for data in probes]
-        history = refine(rules, readers, examples)
+        history, selected = run(bp.compile_refinement(rules, examples), readers)
         buffers = [rng.randbytes(3*n*n) for n in (4, 13, 64, 127)]
         if task == "text":
             buffers += [b"release_candidate_v2\n", b"Build_Test\n"*100]
         correct = sum(execute(readers, history[-1], x) == target(task, x) for x in buffers)
-        rows.append(dict(task=task, history=history, correct=correct, total=len(buffers)))
+        rows.append(dict(task=task, history=history, selected=selected, correct=correct, total=len(buffers)))
     return dict(probes_per_tool=len(decoder.meta["probes"]),
                 rejected=[i for i, r in enumerate(rules) if not r["valid"]], tasks=rows)
 
