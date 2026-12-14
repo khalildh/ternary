@@ -1,0 +1,151 @@
+{
+  "direct": {
+    "lexical": {
+      "exact": 15,
+      "wrong_suggestion": 1,
+      "unsupported_accepted": 1,
+      "declined": 7
+    },
+    "minilm": {
+      "exact": 19,
+      "wrong_suggestion": 1,
+      "unsupported_accepted": 1,
+      "declined": 3
+    },
+    "agreement": {
+      "exact": 15,
+      "wrong_suggestion": 1,
+      "unsupported_accepted": 1,
+      "declined": 7
+    },
+    "cases": 20
+  },
+  "novel": {
+    "lexical": {
+      "exact": 10,
+      "wrong_suggestion": 2,
+      "unsupported_accepted": 0,
+      "declined": 12
+    },
+    "minilm": {
+      "exact": 15,
+      "wrong_suggestion": 4,
+      "unsupported_accepted": 1,
+      "declined": 4
+    },
+    "agreement": {
+      "exact": 8,
+      "wrong_suggestion": 0,
+      "unsupported_accepted": 0,
+      "declined": 16
+    },
+    "cases": 20
+  },
+  "reuse": {
+    "lexical": {
+      "exact": 20,
+      "wrong_suggestion": 0,
+      "unsupported_accepted": 0,
+      "declined": 4
+    },
+    "minilm": {
+      "exact": 18,
+      "wrong_suggestion": 1,
+      "unsupported_accepted": 0,
+      "declined": 5
+    },
+    "agreement": {
+      "exact": 18,
+      "wrong_suggestion": 0,
+      "unsupported_accepted": 0,
+      "declined": 6
+    },
+    "cases": 20
+  },
+  "fresh": {
+    "lexical": {
+      "exact": 36,
+      "wrong_suggestion": 8,
+      "unsupported_accepted": 3,
+      "declined": 13
+    },
+    "minilm": {
+      "exact": 40,
+      "wrong_suggestion": 7,
+      "unsupported_accepted": 2,
+      "declined": 11
+    },
+    "agreement": {
+      "exact": 35,
+      "wrong_suggestion": 3,
+      "unsupported_accepted": 1,
+      "declined": 21
+    },
+    "cases": 50
+  },
+  "clear": {
+    "lexical": {
+      "exact": 20,
+      "wrong_suggestion": 0,
+      "unsupported_accepted": 0,
+      "declined": 4
+    },
+    "minilm": {
+      "exact": 20,
+      "wrong_suggestion": 0,
+      "unsupported_accepted": 0,
+      "declined": 4
+    },
+    "agreement": {
+      "exact": 20,
+      "wrong_suggestion": 0,
+      "unsupported_accepted": 0,
+      "declined": 4
+    },
+    "cases": 20
+  },
+  "indirect": {
+    "lexical": {
+      "exact": 22,
+      "wrong_suggestion": 6,
+      "unsupported_accepted": 4,
+      "declined": 4
+    },
+    "minilm": {
+      "exact": 21,
+      "wrong_suggestion": 8,
+      "unsupported_accepted": 4,
+      "declined": 3
+    },
+    "agreement": {
+      "exact": 22,
+      "wrong_suggestion": 1,
+      "unsupported_accepted": 1,
+      "declined": 12
+    },
+    "cases": 30
+  },
+  "outside": {
+    "lexical": {
+      "exact": 8,
+      "wrong_suggestion": 12,
+      "unsupported_accepted": 12,
+      "declined": 8
+    },
+    "minilm": {
+      "exact": 4,
+      "wrong_suggestion": 16,
+      "unsupported_accepted": 16,
+      "declined": 4
+    },
+    "agreement": {
+      "exact": 10,
+      "wrong_suggestion": 10,
+      "unsupported_accepted": 10,
+      "declined": 10
+    },
+    "cases": 20
+  },
+  "model_bytes": 90868376,
+  "median_ms": 23.200249499999998
+}

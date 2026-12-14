@@ -129,3 +129,29 @@ available fields and operations for unresolved requests, clearing old
 context. A complete structured reply can resume the conversation, e.g.
 `{"field":"margin","operation":"mean","category":"clean"}`.
 No neural fallback runs on an unclear request.
+
+## External sentence encoder comparison
+
+This optional research baseline uses sentence-transformers/all-MiniLM-L6-v2
+(Apache-2.0) revision 1110a243fdf4706b3f48f1d95db1a4f5529b4d41 from Hugging
+Face. Supply model.safetensors and tokenizer.json from that revision. Both
+files are hash-checked before use. No weights are included in the repository.
+Requires NumPy, SciPy and tokenizers.
+
+```sh
+OPENBLAS_NUM_THREADS=1 python -m scripts.research.field_cpu.sentence_transfer model.safetensors tokenizer.json /tmp/sentence
+```
+
+The local implementation runs six floating-point attention blocks, averages
+token vectors and maps each example to signed integer features with peak
+magnitude 127. Tern fits the same five-class integer head on the same
+80 requests as the depth experiment. This evaluates an external representation,
+not an upgrade of next6. The 90,868,376-byte weight file and tokenizer are
+separate from the field. See sentence.json and sentence.jsonl for all scores.
+
+On the earlier 50 fresh prompts this model scored 40/50, compared with
+36/50 lexical and 29/50 full-depth next6. The novel split scored 15/20
+versus 10/20 lexical and 11/20 next6. On the indirect split it scored
+21/30 versus 22/30 lexical. It wrongly proposed operations for 16 of the
+20 outside requests. All splits are development sets at this point.
+No model here triggers automatic actions.
