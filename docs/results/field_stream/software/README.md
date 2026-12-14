@@ -1796,3 +1796,43 @@ The controller depends on complete hypotheses, fresh reads, additive
 effects and no delayed writes. It cannot prove who acted when two causes
 look identical. An ambiguous stop can leave a committed change. Restart
 from scratch is unsafe without additional evidence.
+
+### Observing a changing peer without a snapshot
+
+Run `python -m scripts.research.field_cpu.moving_observations` for the
+[paired SQLite runs](moving_observations.json). A separate process
+commits increments through its own connection before selected scalar
+reads. The harness waits for that commit before serving the reading.
+A missing reply still allows an increment. Each controller gets the
+same schedule indexed by write attempt and read within that attempt.
+They can consume different prefixes of the schedule.
+
+The optional `peer_sample` supplies one before/after observation for
+an isolated peer change. The graph infers its additive effect. For each
+initial hypothesis it tracks all still possible counts of subsequent
+peer changes. Missing replies preserve every path. Available replies
+exclude inconsistent paths. When another read is needed, the graph
+selects the sensor with the largest remaining predicted range and
+expands the possible counts before consuming that reading. The earlier
+fixed controller uses pair separation and assumes a stable row.
+
+| Peer update probability per read | Fixed completions | Moving completions | Moving peer commits | Missing replies |
+| --- | ---: | ---: | ---: | ---: |
+| 0 | 16/16 | 16/16 | 0 | 126 |
+| 0.5 | 0/16 | 16/16 | 312 | 171 |
+| 1 | 0/16 | 16/16 | 760 | 189 |
+
+Every completed run matched the twelve planned transfers and final
+stock counts. In three intermittent runs the fixed controller's applied
+actions diverged from the planned prefix before it reported a conflict.
+These experiments use disposable databases. A separate reload test
+enumerates 512 short schedules covering writes applied or dropped and
+four opportunities for peer changes and missing replies.
+
+The first read must be covered by the initial outcome hypotheses.
+Between reads the configured bound defaults to one peer change.
+Underestimating this bound can cause an incorrect retry. A regression
+uses `max_peer_changes=2` for a case where two increments after success
+can look like one increment after a dropped request. It stops at the
+budget without a second write. The graph assumes a single learned
+additive peer effect, synchronous writes and accurate available reads.
