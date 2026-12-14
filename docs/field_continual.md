@@ -1,5 +1,7 @@
 # Continual learning with bounded replay on next6
 
+See [the agent experiment](field_agent.md) for learning tool choices from verified outcomes.
+
 A frozen next6-l8 encodes short text. A small integer linear classifier learns
 from explicit, labeled updates. A stable record ID lets a later correction
 replace an old label. The feature buffer persists between updates. A compiled
