@@ -93,3 +93,25 @@ Adaptive discovery needs a resettable simulator and the local fact vocabulary.
 It tests single-fact changes around successful calls and seeks another success
 when a reserved neighbor is unavailable. It never queries held-out inputs.
 The 221 total shortest-path steps cover this generated family only.
+
+## Retaining named models in the same field
+
+The remaining 20,659 bytes after the numeric observations hold a checksummed
+JSON object of named schema sets. Saving a name replaces that world's rules
+and retains other names. Oversized writes fail. Use trusted snapshots only.
+The learner and planner can run in separate processes.
+
+```sh
+pkg=scripts.research.field_cpu
+python -m $pkg.schema_memory restarted transport learn examples/planning/observations.json combined
+python -m $pkg.schema_memory combined transport plan examples/planning/transfer.json
+python -m $pkg.world_snapshot actor/graph combined roundtrip '{"start":1,"goals":[17],"options":[[85,1],[86,17]]}'
+cmp combined roundtrip
+```
+
+On the 4,194,304-token snapshot the reloaded model produced the three-step
+book transfer plan. The arithmetic actor recalled 17 directly, leaving the
+combined snapshot byte-identical. Running the native overlay on that snapshot
+reproduced the same 32 passkey outputs and output digest recorded above.
+Combined snapshot SHA-256 was
+`f3ce1cc3563261f891cabdb9b59cacb70b5111d5dfe76392107e5a30acd45341`.

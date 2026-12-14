@@ -105,3 +105,30 @@ def test_world_snapshot_preserves_packed_state():
     next(snapshot.tails(bad))[100] ^= 1
     with pytest.raises(ValueError):
         snapshot.read(bad, world)
+
+
+def test_named_schemas_share_snapshot():
+    from scripts.research.field_cpu import schema_memory as schemas, world_snapshot as numeric
+    from tfs.relational_world import compile_task, fit, solve
+
+    original = state(4096)
+    packed = pack(original, np.arange(4096, dtype=np.int32), range(CAPACITY))
+    key = "ab"*32
+    memory = numeric.read(packed, key)
+    memory[-1] = 17
+    model = fit([dict(before=["lost a"], action="find a", after=["found a"])])
+    saved = schemas.store(numeric.write(packed, key, memory), "one", model)
+    assert np.array_equal(numeric.read(saved, key), memory)
+    saved = schemas.store(saved, "two", model)
+    memory[0] = 15
+    saved = numeric.write(saved, key, memory)
+    assert len(saved) == len(packed) and unpack(saved) == original
+    assert schemas.load(saved) == {"one": model, "two": model}
+    task = dict(initial=["lost b"], actions=["find b"], require=["found b"])
+    assert solve(compile_task(schemas.load(saved)["one"], task))["plan"] == ["find b"]
+    with pytest.raises(ValueError, match="full"):
+        schemas.store(saved, "x"*25000, model)
+    bad = bytearray(saved)
+    next(schemas.regions(bad))[20] ^= 1
+    with pytest.raises(ValueError, match="damaged"):
+        schemas.load(bad)
