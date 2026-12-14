@@ -29,6 +29,11 @@ def words(text):
 def resolve(headers, text):
     """Require a complete field mention. Reject distinct competing fields."""
     tokens = words(text)
+    a, b, index = field_span(headers, tokens)
+    return index, tokens[:a]+tokens[b:]
+
+
+def field_span(headers, tokens):
     spans = []
     for i, header in enumerate(headers):
         key = words(header)
@@ -41,8 +46,7 @@ def resolve(headers, text):
                if not any(c <= a and b <= d and d-c > b-a for c, d, _ in spans)]
     if len(maximal) != 1:
         raise ValueError("missing or ambiguous field")
-    a, b, index = maximal[0]
-    return index, tokens[:a]+tokens[b:]
+    return maximal[0]
 
 
 def reduction():

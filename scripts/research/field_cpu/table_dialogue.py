@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 
 from tfs.table_dialogue import Dialogue
+from tfs.phrase_memory import KEY
 from .schema_memory import load as load_memory, store
 from .table_transfer import inspect_table, load
 
@@ -16,8 +17,8 @@ def session(models, data, memory=None):
     # Save only hypotheses keyed by the schema, never conversational filters.
     schema = json.dumps(sorted(table[0]), ensure_ascii=False).encode()
     key = "table-aliases-v1/"+hashlib.sha256(schema).hexdigest()
-    aliases = load_memory(memory).get(key) if memory is not None else None
-    return Dialogue(language, table, aliases), key
+    stored = load_memory(memory) if memory is not None else {}
+    return Dialogue(language, table, stored.get(key), stored.get(KEY)), key
 
 
 def main():
@@ -48,6 +49,8 @@ def main():
         print(json.dumps(response), flush=True)
     if args.out:
         updated = store(memory, key, dialogue.aliases)
+        if dialogue.phrases.export():
+            updated = store(updated, KEY, dialogue.phrases.export())
         with args.out.open("xb") as f:
             f.write(updated)
 
