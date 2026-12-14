@@ -2,7 +2,7 @@
 import numpy as np
 
 from . import edit_language, path_edit
-from .path_language import _count
+from .path_language import _count, apply, instructions
 from .tensor_recurrence import Graph, inline
 
 
@@ -147,3 +147,74 @@ def learn(language, demonstrations):
     if not replacements:
         raise ValueError("missing phrase lessons")
     return _compile(grammar, replacements), models
+
+
+def _contrast_edges(examples):
+    """Mark prefix/suffix contrasts between equally shaped substitution pairs."""
+    g = Graph()
+    op, c = g.op, g.const
+    vocab = {}
+
+    def edge_changes(rows):
+        ids = np.array([[vocab.setdefault(w, len(vocab)+1) for w in row] for row in rows])
+        delta = op("sub", c(ids[:, None, :]), c(ids[None, :, :]))
+        changes = op("sign", op("abs", delta))
+        distance = op("sum", changes, axis=2)
+        single = op("sub", c(1), op("sign", op("abs", op("sub", distance, c(1)))))
+        edges = op("take", changes, c([0, ids.shape[1]-1]), axis=2)
+        return op("mul", edges, op("expand", single, axis=2))
+
+    phrases, meanings = zip(*examples)
+    aligned = op("mul", edge_changes(phrases), edge_changes(meanings))
+    g.observers["edges"] = op("max", aligned, axis=1)
+    return g({})[1]["edges"]
+
+
+def learn_contrasts(language, demonstrations):
+    """Factor adjacent unknowns when a change at one edge tracks a changed effect."""
+    grammar, models = language
+    if grammar.meta.get("phrase_transfer"):
+        raise ValueError("provide all phrase lessons together")
+    demonstrations = tuple(demonstrations)
+    groups = {}
+    for text, pairs in demonstrations:
+        for source, target in _lesson(grammar, models, text, pairs):
+            groups.setdefault((len(source), len(target)), []).append((source, target))
+
+    replacements = {}
+
+    def bind(source, target):
+        if replacements.setdefault(source, target) != target:
+            raise ValueError("conflicting phrase meanings")
+
+    for shape, examples in groups.items():
+        if min(shape) < 2 or len(examples) == 1:
+            for source, target in examples:
+                bind(source, target)
+            continue
+        for (source, target), (first, last) in zip(examples, _contrast_edges(examples)):
+            if not (first or last):
+                bind(source, target)
+                continue
+            if first and last and min(shape) == 2 and max(shape) > 2:
+                raise ValueError("incompatible contrast boundaries")
+            begin = int(first)
+            end = -1 if last else None
+            if first:
+                bind(source[:1], target[:1])
+            if source[begin:end]:
+                bind(source[begin:end], target[begin:end])
+            if last:
+                bind(source[-1:], target[-1:])
+    if not replacements:
+        raise ValueError("missing phrase lessons")
+    if any(word in grammar.meta["vocab"] for phrase in replacements for word in phrase):
+        raise ValueError("contrast lessons require unfamiliar words in each gap")
+    result = _compile(grammar, replacements), models
+    # If a newly separated word overlaps another phrase, the compiled
+    # grammar must still reproduce every original teaching pair.
+    for text, pairs in demonstrations:
+        rules = instructions(result, text)
+        if any(apply(rules, before) != after for before, after in pairs):
+            raise ValueError("contrast failed to reproduce a demonstration")
+    return result
