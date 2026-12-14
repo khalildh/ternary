@@ -2,7 +2,7 @@
 import numpy as np
 
 from .numeric_edit import predict
-from .tensor_recurrence import Graph
+from .tensor_recurrence import Graph, inline
 
 
 def _lookup(g, expected, replies, size):
@@ -116,17 +116,6 @@ def advance(graph, state, read):
     return graph(dict(state, replies=replies, valid=np.asarray(int(read is not None))))
 
 
-def _inline(graph, child, inputs):
-    """Copy one tensor DAG into another, wiring its state ports to supplied nodes."""
-    wires = {"s:"+key: inputs[key] for key in child.initial}
-    wires.update({key: graph.const(value) for key, value in child.constants.items()})
-    for node in child.nodes:
-        args = [wires[key] for key in node["inputs"]]
-        wires[node["name"]] = graph.op(node["op"], *args, **node["attrs"])
-    return tuple({key: wires[value] for key, value in ports.items()}
-                 for ports in (child.outputs, child.observers))
-
-
 def fused_controller(rules, probes, active, attempts, pool):
     """Consume one measurement per tick across verification and rediscovery."""
     from .numeric_edit import discovery_graph
@@ -153,7 +142,7 @@ def fused_controller(rules, probes, active, attempts, pool):
     next_index = op("where", checked, zero, op("add", index, checking))
 
     history = {k: g.state("search_"+k, v) for k, v in search.initial.items() if k != "reply"}
-    result, coefficients = _inline(g, search, dict(history, reply=reply))
+    result, coefficients = inline(g, search, dict(history, reply=reply))
     finished = op("mul", learning, op("sign", op("abs", result["status"])))
     collecting = op("sub", learning, finished)
     for k in history:
@@ -165,7 +154,7 @@ def fused_controller(rules, probes, active, attempts, pool):
     bounded = equal(op("maximum", zero, op("max", outside, axis=0)), zero)
     valid = op("where", checking, one, op("mul", bounded, equal(result["status"], one)))
     inputs = dict(policy, valid=valid, replies=op("where", checking, batch, predicted))
-    updated, actions = _inline(g, outer, inputs)
+    updated, actions = inline(g, outer, inputs)
     commit = op("add", checked, finished)
     for key, old in policy.items():
         g.outputs[key] = op("where", commit, updated[key], old)

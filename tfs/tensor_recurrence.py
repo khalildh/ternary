@@ -96,3 +96,14 @@ class Graph:
             values[node['name']]=OPS[node['op']](*(values[k] for k in node['inputs']),**node['attrs'])
         return ({k:values[v] for k,v in self.outputs.items()},
                 {k:values[v] for k,v in self.observers.items()})
+
+
+def inline(graph, child, inputs):
+    """Copy one tensor DAG into another, wiring its state ports to supplied nodes."""
+    wires = {"s:"+key: inputs[key] for key in child.initial}
+    wires.update({key: graph.const(value) for key, value in child.constants.items()})
+    for node in child.nodes:
+        args = [wires[key] for key in node["inputs"]]
+        wires[node["name"]] = graph.op(node["op"], *args, **node["attrs"])
+    return tuple({key: wires[value] for key, value in ports.items()}
+                 for ports in (child.outputs, child.observers))
