@@ -4,7 +4,7 @@ import numpy as np
 from .tensor_recurrence import Graph
 
 
-def compile_execution(rules, program, *, budget, reroute=True):
+def compile_execution(rules, program, *, budget, reroute=True, trace_capacity=None):
     """Accept only live replies matching the next learned effect on this input.
 
     Slots are assumed to expose pure functions. A send tick emits a slot and
@@ -43,11 +43,19 @@ def compile_execution(rules, program, *, budget, reroute=True):
     last = port("last")
     tried = port("tried", (count,))
     possible = g.state("possible", np.eye(count, dtype=np.int64))
-    done = equal(step, c(len(program)))
+    if trace_capacity is None:
+        length = c(len(program))
+        action = op("take", c([*program, 0]), step)
+    else:
+        # Internal connection to the frontier's reverse predecessor trace.
+        length = port("length")
+        trace = port("program", (trace_capacity,))
+        index = op("maximum", zero, op("sub", op("sub", length, step), one))
+        action = op("maximum", zero, op("take", trace, index))
+    done = equal(step, length)
     idle = op("mul", inv(pending), inv(done))
     exhausted = op("mul", idle, equal(calls, c(budget)))
     send = op("sub", idle, exhausted)
-    action = op("take", c([*program, 0]), step)
 
     # Prefer slots consistent with this effect. Never repeat a failed slot
     # until all alternatives have been tried on this particular input.
@@ -62,12 +70,16 @@ def compile_execution(rules, program, *, budget, reroute=True):
 
     # Predict all learned effects for the current buffer. Several can agree
     # on a particular input, so keep every compatible interpretation.
-    source = c(np.stack([r["source"] for r in rules]))
-    lookup = c(np.stack([r["lut"] for r in rules]).reshape(-1))
+    def model(key):
+        values = np.stack([r[key] for r in rules])
+        return c(values) if trace_capacity is None else g.state("model_"+key, values)
+
+    source = model("source")
+    lookup = op("pack", model("lut"))
     offset = c(256*np.arange(count*width).reshape(count, width))
     predictions = op("take", lookup, op("add", offset, op("take", data, source)))
     same = equal(op("sum", equal(predictions, reply), axis=1), c(width))
-    matches = op("mul", same, c(np.array([r["valid"] for r in rules], np.int64)))
+    matches = op("mul", same, model("valid"))
     observed = op("mul", pending, available)
     accepted = op("mul", observed, op("take", matches, action))
     rejected = op("sub", pending, accepted)

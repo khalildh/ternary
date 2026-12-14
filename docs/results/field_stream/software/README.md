@@ -1872,3 +1872,61 @@ accurate atomic snapshots and peer changes that preserve the learned
 combinations. Previously unseen interference that mimics or cancels a
 transfer can still cause an incorrect decision. A timeout can leave
 committed progress and does not authorize restarting from scratch.
+
+### One checkpoint for grounded requests, planning and recovery
+
+Build a **new** directory from a trusted packed field with a retained span.
+
+```sh
+python -m scripts.research.field_cpu.unified_agent /path/to/packed.state /tmp/tern-agent
+python -m pytest -n0 -q tests/test_unified_agent.py
+```
+
+The builder calibrates approved tools in disposable environments. It stores
+five instruction demonstrations in the field's schema region, teaches a
+new transfer alias and saves one integer graph. Loading requires only
+`graph.json`, `constants.npz` and `initial.npz` from that directory.
+The live adapters still require SQLite, ImageMagick 7, tr, gzip, xz,
+bzip2 and sha256sum. The checkpoint embeds the supplied snapshot, so
+treat it as private if the source contains private data.
+
+```python
+from scripts.research.field_cpu.unified_agent import Agent, Graph, request
+
+agent = Agent(Graph.load("/tmp/tern-agent"))
+result = request(agent, "unpack the archive and transform the image",
+                 ["files", "buffers"], payload=bytes(range(48)), codec="xz")
+print(result["length"], result["output"].hex())
+```
+
+The runtime receives text and a trusted inventory of available interfaces.
+One tensor graph grounds demonstrated words, checks available capabilities
+and selects a controller. It evaluates every branch each tick and freezes
+inactive state. The host services the selected I/O protocol. In the combined
+task, archive verification releases the transformation stage. The adapter
+passes the restored bytes between stages. The planner's predecessor trace
+and repaired lookup tables feed the byte executor directly inside the graph.
+Across requests the agent retains language associations, file-tool history,
+learned counter transitions and repaired byte rules. Save again to persist
+those changes. In-flight operations do not resume from this checkpoint.
+
+The [recorded run](unified_agent.json) loaded one 5,981,933-byte checkpoint
+and exercised all eight routes on twelve requests. It retrieved one retained
+32-token span by an eight-token prefix, verified three archive formats, explored
+hidden transaction state on two counter tasks and delivered three units through
+six transfers using four verification protocols. With the same transfer
+instruction it prefers receipts, then atomic snapshots, then scalar readings
+with a bounded peer or a stationary source. These are trusted adapter
+guarantees. No unmodeled changing source should advertise stationary reads.
+The two image requests included one archive handoff. The first repaired
+two shuffled slots and the second reused the repairs. Four unsupported
+or ambiguous requests abstained.
+
+The embedded 4,203,272-byte field was built over 4,194,304 tokens and retains
+at most 2,040 selected spans. This is selective recall. The graph is a
+composition of specialized controllers with a shared request interface.
+It supports a fixed inventory transfer, a demonstrated 48-byte transformation
+and a specific archive-to-image dependency. It relies on external calibration,
+typed inputs, synthetic fault injection and disposable fixtures. Unigram
+grounding can misinterpret unfamiliar language and is unsuitable as
+authorization for real writes.

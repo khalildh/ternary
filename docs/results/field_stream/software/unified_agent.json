@@ -1,0 +1,147 @@
+{
+  "graph_nodes": 1693,
+  "checkpoint_bytes": 5981933,
+  "bits": 5,
+  "routes": [
+    "recall",
+    "archive",
+    "transform",
+    "ledger",
+    "snapshot",
+    "moving",
+    "fixed",
+    "counter"
+  ],
+  "ports": [
+    "tokens",
+    "files",
+    "buffers",
+    "receipts",
+    "atomic",
+    "bounded",
+    "stationary",
+    "sandbox"
+  ],
+  "word_bins": 4096,
+  "field_tokens": 4194304,
+  "field_bytes": 4203272,
+  "calibration_calls": 88,
+  "file_probes": 36,
+  "tasks": [
+    {
+      "route": "recall",
+      "matched": 32
+    },
+    {
+      "route": "archive",
+      "calls": 4,
+      "slots": [
+        1,
+        2,
+        4,
+        5
+      ]
+    },
+    {
+      "route": "archive",
+      "calls": 5,
+      "slots": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ]
+    },
+    {
+      "route": "archive",
+      "calls": 3,
+      "slots": [
+        1,
+        4,
+        5
+      ]
+    },
+    {
+      "route": "counter",
+      "calls": 30,
+      "value": 3
+    },
+    {
+      "route": "counter",
+      "calls": 4,
+      "value": 2
+    },
+    {
+      "route": "ledger",
+      "attempts": 7,
+      "reads": 15,
+      "balance": [
+        0,
+        0,
+        3
+      ]
+    },
+    {
+      "route": "snapshot",
+      "attempts": 7,
+      "reads": 8,
+      "balance": [
+        0,
+        0,
+        3
+      ]
+    },
+    {
+      "route": "moving",
+      "attempts": 7,
+      "reads": 15,
+      "balance": [
+        0,
+        0,
+        3
+      ]
+    },
+    {
+      "route": "fixed",
+      "attempts": 7,
+      "reads": 14,
+      "balance": [
+        0,
+        0,
+        3
+      ]
+    },
+    {
+      "route": "transform",
+      "archive": {
+        "calls": 4,
+        "slots": [
+          1,
+          2,
+          4,
+          5
+        ]
+      },
+      "calls": 8,
+      "repairs": [
+        0,
+        1
+      ],
+      "selected": [
+        1
+      ],
+      "length": 4
+    },
+    {
+      "route": "transform",
+      "calls": 8,
+      "repairs": [],
+      "selected": [
+        1
+      ],
+      "length": 4
+    }
+  ],
+  "abstentions": 4
+}
