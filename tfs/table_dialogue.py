@@ -72,6 +72,38 @@ def canonical(text):
     return " ".join(tq.words(text))
 
 
+def verification_graph():
+    """Estimate changes per use and choose a check interval from 1 to 8."""
+    g = Graph()
+    op, c = g.op, g.const
+    def scalar(name, initial):
+        return g.state(name, np.array([initial], np.int64))
+
+    changes = scalar("changes", 1)
+    exposure = scalar("exposure", 16)
+    previous = scalar("previous", -1)
+    field = scalar("field", -1)
+    uses = scalar("uses", 0)
+    resolved = op("sign", op("add", field, c(1)))
+    known = op("sign", op("add", previous, c(1)))
+    update = op("mul", known, resolved)
+    different = op("sign", op("abs", op("sub", field, previous)))
+    changes = op("add", changes, op("mul", update, different))
+    exposure = op("add", exposure, op("mul", update, op("maximum", c(1), uses)))
+    # Extending k to k+1 saves 2/(k*(k+1)) replies per use, at
+    # approximate cost 8 * (changes/exposure) / 2 for stale answers.
+    k = np.arange(1, 8, dtype=np.int64)
+    savings = op("sub", exposure, op("mul", c(2*k*(k+1)), changes))
+    extend = op("maximum", c(0), op("sign", savings))
+    interval = op("add", c(1), op("sum", extend, axis=0))
+    age = op("where", resolved, c(0), uses)
+    due = op("maximum", c(0), op("sign", op("sub", op("add", age, c(1)), interval)))
+    g.outputs.update(changes=changes, exposure=exposure, previous=op("where", resolved, field, previous),
+                     field=c([-1]), uses=age)
+    g.observers.update(interval=interval, due=due)
+    return g
+
+
 class Recheck(ValueError):
     def __init__(self, name, probe):
         super().__init__("alias needs fresh evidence")
@@ -81,7 +113,15 @@ class Recheck(ValueError):
 
 class Dialogue:
     def __init__(self, model, table, aliases=None, phrases=None, *, error_budget=0, track_changes=False,
-                 recheck_after=0):
+                 recheck_after=0, adaptive=False):
+        if adaptive and recheck_after:
+            raise ValueError("choose either adaptive or fixed checks")
+        self.scheduler = verification_graph() if adaptive else None
+        self.schedules = {}
+        self.checks_enabled = bool(adaptive or recheck_after)
+        if adaptive:
+            track_changes = True
+            error_budget = 1
         if type(recheck_after) is not int or recheck_after < 0:
             raise ValueError("recheck_after must be a nonnegative integer")
         self.recheck_after = recheck_after
@@ -145,7 +185,9 @@ class Dialogue:
         if self.error_budget:
             self.errors[name] = state["errors"]
         self.aliases[name] = possible
-        if self.recheck_after and len(prior) > 1:
+        if self.scheduler and len(possible) == 1 and len(prior) > 1:
+            self.schedule(name, self.headers.index(possible[0]))
+        if self.checks_enabled and len(prior) > 1 and len(possible) == 1:
             self.uses[name] = 0
         return possible
 
@@ -156,7 +198,7 @@ class Dialogue:
     def next_question(self, phrase, categories=()):
         """Compare whole-table questions and optional category-specific probes."""
         name = canonical(phrase)
-        if self.recheck_after:
+        if self.checks_enabled:
             if categories:
                 self.probe_categories[name] = tuple(categories)
             categories = self.probe_categories.get(name, ())
@@ -182,9 +224,21 @@ class Dialogue:
         index = obs["choice"].item()
         return probes[index] if index >= 0 else None
 
+    def schedule(self, name, field=-1):
+        state = self.schedules.get(name)
+        if state is None:
+            state = self.scheduler.fresh()
+        state = dict(state, uses=np.array([self.uses.get(name, 0)], np.int64),
+                     field=np.array([field], np.int64))
+        self.schedules[name], obs = self.scheduler(state)
+        return obs
+
     def check_alias(self, name):
         """Suspend a mapping before its next use and start fresh evidence."""
-        if not self.recheck_after or self.uses.get(name, 0) < self.recheck_after:
+        if self.scheduler:
+            if not self.schedule(name)["due"].item():
+                return
+        elif not self.recheck_after or self.uses.get(name, 0) < self.recheck_after:
             return
         numeric = []
         for i, header in enumerate(self.headers):
@@ -197,7 +251,6 @@ class Dialogue:
             return
         self.aliases[name] = numeric
         self.errors.pop(name, None)
-        self.uses[name] = 0
         self.last = self.last_alias = self.pending = None
         raise Recheck(name, self.next_question(name))
 
@@ -293,7 +346,7 @@ class Dialogue:
                 result = tq.aggregate(self.headers, self.rows, index, tq.OPS[label-1], category)
                 result["confirmed_phrase"] = True
         self.last_alias = alias
-        if alias is not None and self.recheck_after:
+        if alias is not None and self.checks_enabled:
             self.uses[alias] = self.uses.get(alias, 0)+1
         self.last = result.copy()
         return result

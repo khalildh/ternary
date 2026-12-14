@@ -135,3 +135,25 @@ def test_recheck_unseparated_fields_stay_ambiguous(models, tmp_path):
     assert check["candidates"] == ["x", "y"]
     assert "next_operation" not in check
     assert "abstained" in live.turn("total cost")
+
+
+def test_adaptive_evidence_counts_once_per_completed_check(models, tmp_path):
+    path = tmp_path / "data"
+    path.write_bytes(gzip.compress(b"site,x,y\nA,1,2\nB,2,1\n"))
+    live = LiveTable(models, path, adaptive=True)
+    item = dict(revision=live.turn({})["revision"], phrase="cost", category="A",
+                expected=1, operation="min", probe_categories=["A"])
+    for _ in range(2):
+        live.turn(item)
+    for _ in range(3):
+        assert live.turn("total cost")["field"] == "x"
+    assert live.turn("maximum?")["next_category"] == "A"
+    live.turn(dict(item, expected=2))
+    assert live.dialogue.schedules["cost"]["exposure"].item() == 16
+    live.turn(dict(item, expected=2))
+    schedule = live.dialogue.schedules["cost"]
+    assert schedule["changes"].item() == 2
+    assert schedule["exposure"].item() == 19
+    for _ in range(2):
+        assert live.turn("total cost")["field"] == "y"
+    assert "abstained" in live.turn("total cost")
