@@ -727,3 +727,39 @@ initial response and at most one preceding input byte of context. Finite
 checks can miss violations. The default probe output bound is eight bytes.
 Probe count grows quadratically with alphabet size. A larger alphabet or
 a different task may make direct tool execution cheaper.
+
+### Discovering hidden filter state
+
+Run `python -m scripts.research.field_cpu.hidden_eval` to reproduce
+hidden.json. Each probe starts a fresh GNU process. The host caches
+responses to input prefixes and extensions. A Tern graph subtracts the
+prefix output, compares residual byte sequences, assigns equivalent
+histories to states and selects the next unrepresented history to probe.
+The host adds suffixes of a failed validation string as distinguishing
+tests. A second serializable graph executes the resulting transitions
+one byte at a time. The host drives this loop and collects emitted bytes.
+
+The first four validation strings failed to distinguish changing the
+second b on a line from changing every second b. That two-state model
+matched only 1/13 development files. Adding runs of six copies of every
+alphabet symbol exposed the error and produced a three-state model.
+The development set includes a 1,024-byte gap between relevant symbols.
+
+| GNU filter | States | Discovery and check calls | Development exact / 13 | Fresh exact / 20 |
+|---|---:|---:|---:|---:|
+| Change third a per line | 4 | 222 | 13 | 20 |
+| Delete underscores | 1 | 53 | 13 | 20 |
+| Squeeze consecutive b | 2 | 88 | 13 | 20 |
+| Change second b per line | 3 | 203 | 13 | 20 |
+
+After refining validation, a separate seed generated 20 new files of
+50–300 bytes. On two planning examples the frontier explored 80
+transitions using learned models. The selected four-command pipeline,
+executed with real tools, matched an independent reference on all 20
+fresh files. Probe counts exclude the separate baselines and scoring.
+
+This assumes deterministic, resettable, prefix-preserving tools over a
+supplied alphabet. Checks serve as training feedback and cannot establish
+equivalence on every input. Discovery defaults to 16 states, 2,000
+distinct queries and 64 output bytes per probe. Execution can process
+much longer streams. The hidden state is within a single invocation.
