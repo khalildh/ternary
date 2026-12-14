@@ -1836,3 +1836,39 @@ uses `max_peer_changes=2` for a case where two increments after success
 can look like one increment after a dropped request. It stops at the
 budget without a second write. The graph assumes a single learned
 additive peer effect, synchronous writes and accurate available reads.
+
+### Learning combinations of readings that ignore peer changes
+
+Run `python -m scripts.research.field_cpu.invariant_readback` for the
+[SQLite snapshot results](invariant_readback.json). A single SELECT
+returns four sensor values in shuffled order. Each mixes stock with
+at least one of two external counters. A separate process changes both
+counters. This experiment requires coherent snapshots, unlike the
+scalar-read experiment above.
+
+The graph evaluates sums and differences with coefficients in
+{-1, 0, 1}, omitting duplicate signs. It keeps combinations constant
+across four passive snapshots with no local writes and consistent
+across three successful examples of each used command. The examples
+also include peer changes. Each planned action needs a nonzero effect
+on at least one retained combination before execution can begin.
+
+After an unacknowledged request, a matching projected change advances
+the program. A zero projected change permits retry. Other changes
+cause a conflict. A missing snapshot leads to another read within the
+call budget. The graph gets no peer update count or frequency bound.
+
+All 24 runs completed the expected twelve transfers in order. Across
+431 requests, 288 applied. The peer made 1,781 live commits over 583
+read requests, including 152 missing replies. Each read was preceded
+by one to five commits with signed increments up to 10,000 per counter.
+Calibration used increments of magnitude at most six. In 24 additional
+controls, a passive observation included the same change as the first
+planned action. All 24 stopped before writing.
+
+These are seeded schedules on disposable databases. The controller
+supports at most six sensors. It assumes additive effects, settled writes,
+accurate atomic snapshots and peer changes that preserve the learned
+combinations. Previously unseen interference that mimics or cancels a
+transfer can still cause an incorrect decision. A timeout can leave
+committed progress and does not authorize restarting from scratch.
