@@ -1,0 +1,52 @@
+{
+  "seed": 721,
+  "turns": 36,
+  "changes": 7,
+  "policies": {
+    "frozen": {
+      "checks": 0,
+      "retries": 0,
+      "discoveries": 1,
+      "stale": 25,
+      "calls": 310,
+      "abstained": 0,
+      "max_steps": 5
+    },
+    "always": {
+      "checks": 35,
+      "retries": 0,
+      "discoveries": 8,
+      "stale": 0,
+      "calls": 1673,
+      "abstained": 0,
+      "max_steps": 5
+    },
+    "adaptive": {
+      "checks": 13,
+      "retries": 0,
+      "discoveries": 4,
+      "stale": 7,
+      "calls": 893,
+      "abstained": 0,
+      "max_steps": 5
+    },
+    "monitored": {
+      "checks": 13,
+      "retries": 4,
+      "discoveries": 8,
+      "stale": 0,
+      "calls": 1493,
+      "abstained": 0,
+      "max_steps": 5
+    },
+    "monitor_only": {
+      "checks": 0,
+      "retries": 7,
+      "discoveries": 8,
+      "stale": 0,
+      "calls": 1393,
+      "abstained": 0,
+      "max_steps": 5
+    }
+  }
+}
