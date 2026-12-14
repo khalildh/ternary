@@ -1,5 +1,6 @@
 """FERN query anchoring on the integer transition toy. See docs/fern_probe.md."""
 import argparse
+import math
 import json
 from pathlib import Path
 
@@ -14,8 +15,8 @@ DEPTHS = (1, 2, 4, 8, 12, 16, 32, 50, 64, 128)
 
 def normalized(h):
     """Q16 unit L2 direction. The fixed starting node has L2 norm one."""
-    if np.max(np.abs(h)) > (1 << 28):
-        raise OverflowError("query outside 32-dimensional probe bounds")
+    if np.max(np.abs(h)) > min(1 << 28, math.isqrt(((1 << 62) - 1) // h.shape[-1])):
+        raise OverflowError("query outside integer norm bounds")
     norm = H.R.isqrt((h*h).sum(-1, keepdims=True))
     return H.B.rdivs(h*UNIT, np.maximum(norm, 1)), np.maximum(norm, 1)
 

@@ -1,5 +1,6 @@
 # Testing FERN's recurrent anchor in Tern
 
+See the [larger graph and byte-model follow-up](fern_transfer.md) for changing memory and a matched projection control.
 These are separate CPU experiments. Neither modifies the weights of a deployed
 or actively training model. Tern checkout `330bfd37d57449a43de50916d43634818716aee1`
 and [FERN checkout b67a88f](https://github.com/kongtou20070406/FERN-Looped-LM/tree/b67a88f85124f7d2ffed0cd86a7c0386976c23ac)
