@@ -31,9 +31,12 @@ def checked(path, digest):
 class Encoder:
     """Single unpadded sequence, no model-specific Python download or pickle."""
     def __init__(self, model, tokenizer):
+        self.load_weights(model)
         self.tokenizer = Tokenizer.from_str(checked(tokenizer, TOKENIZER).decode())
         self.tokenizer.no_padding()
         self.tokenizer.no_truncation()
+
+    def load_weights(self, model):
         data = checked(model, MODEL)
         offset = 8+int.from_bytes(data[:8], "little")
         header = json.loads(data[8:offset])
@@ -76,7 +79,10 @@ class Encoder:
 
 
 def evaluate(model, tokenizer, out):
-    encoder = Encoder(model, tokenizer)
+    return score(Encoder(model, tokenizer), model.stat().st_size, out)
+
+
+def score(encoder, model_bytes, out):
     out.mkdir(exist_ok=False)
     train = flatten(TRAIN)+flatten(TRANSFER)
     x = np.stack([encoder.encode(t) for t, _ in train])
@@ -104,7 +110,7 @@ def evaluate(model, tokenizer, out):
                 dst.write(json.dumps(dict(split=name, **row))+"\n")
             report[name] = {k:metrics(rows, k) for k in ("lexical", "minilm", "agreement")}
             report[name]["cases"] = len(rows)
-    report["model_bytes"] = model.stat().st_size
+    report["model_bytes"] = model_bytes
     report["median_ms"] = float(np.median(times))
     (out / "sentence.json").write_text(json.dumps(report, indent=2)+"\n")
     return report
