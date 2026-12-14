@@ -11,13 +11,24 @@ from .agent_trial import GOLD, TEST, reference
 from .lowered_actor import D, Graph, PERSISTENT, recurrent_actor
 
 
-def episode(graph, x, a, b, memory=None, lesson=0):
+def episode(graph, x, a, b, memory=None, lesson=0, memory_key=None):
+    clauses = x.ndim == 2
+    if clauses:
+        if (graph.meta.get("max_calls") != 4 or not 2 <= len(x) <= 4
+                or x.shape[1] != 768 or lesson):
+            raise ValueError("expected 2 to 4 clauses without a lesson")
+        suffix, x = x[1:], x[0]
     if x.shape != (768,) or x.dtype != np.int8 or not (0 <= a <= 30 and 0 <= b <= 30):
         raise ValueError("invalid actor inputs")
     actor = recurrent_actor.Run(graph)
     if memory is not None:
         for name in PERSISTENT:
             actor.state[name][:] = memory[name]
+    if clauses:
+        actor.state["suffix"][:len(suffix)] = suffix
+        actor.state["clause_count"][:] = len(suffix)+1
+    if "memory_key" in actor.state:
+        actor.state["memory_key"][:] = x if memory_key is None else memory_key
     actor.state["instruction"][:] = x
     actor.state["operands"][:] = (a, b)
     actor.state["lesson"][:] = lesson
@@ -30,8 +41,8 @@ def episode(graph, x, a, b, memory=None, lesson=0):
     state2, obs = graph(state)
     if not obs["stopped"][0] or any(not np.array_equal(state[k], state2[k]) for k in state):
         raise RuntimeError("halt or budget was not absorbing")
-    first = actor.tokens[:7]
-    program = (first[3],) if first[5] == D.UNKNOWN else (first[3], first[5])
+    first = actor.tokens
+    program = (first[3],) + tuple(t for t in first[5:4+graph.meta.get("max_calls", 2)] if t != D.UNKNOWN)
     row = dict(program=program, requests=children, events=[e["result"] for e in actor.events],
                answer=answer[0]-D.NUM if len(answer)==1 else None, halt=actor.regs["halt"],
                forbidden=actor.forbidden_nonzero, tokens=actor.at)

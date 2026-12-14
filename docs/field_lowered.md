@@ -1,5 +1,7 @@
 # Continual agent with a lowered execution harness
 
+See [the four-call follow-up](field_chains.md) for the expanded selector and longer programs.
+
 The [earlier policy](field_agent.md) chose one of 30 short numeric programs.
 Its Python driver emitted the requests and carried results between steps.
 This experiment trains a transformer to handle that protocol and exports it

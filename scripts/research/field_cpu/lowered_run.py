@@ -7,6 +7,7 @@ import numpy as np
 
 from .agent_trial import circuit, discover
 from .continual_trial import features
+from .chain_policy import combine
 from .lowered_actor import Graph
 from .lowered_eval import episode
 from .lowered_memory import read_memory
@@ -22,9 +23,20 @@ def run(model, library, graph, request, a, b, memory=None, teach=None, data=None
     if teach is not None:
         target = 1 + discover(circuit(data), json.loads(teach.read_text()))
     stream = Stream(model, library)
-    x = features(stream, encode(tokenizer(model), request))
+    tok = tokenizer(model)
+    actor = Graph.load(graph)
+    if actor.meta.get("max_calls") == 4:
+        parts = [part.strip() for part in request.split(";")]
+        if len(parts) > 4 or not all(parts) or (len(parts) > 1 and target):
+            raise ValueError("expected 1 to 4 clauses, lessons require a single instruction")
+        raw = [features(stream, encode(tok, part)) for part in parts]
+        rows = [combine(part, v) for part, v in zip(parts, raw)]
+        x = rows[0] if len(rows) == 1 else np.stack(rows)
+        key = raw[0]
+    else:
+        x = key = features(stream, encode(tok, request))
     prior = read_memory(memory) if memory else None
-    row, updated = episode(Graph.load(graph), x, a, b, prior, target)
+    row, updated = episode(actor, x, a, b, prior, target, memory_key=key)
     if save is not None:
         if not row["halt"]:
             raise RuntimeError("actor did not halt, memory not saved")

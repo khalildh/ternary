@@ -15,7 +15,7 @@ SLOTS = 16
 PERSISTENT = ("keys", "actions", "valid", "cursor")
 
 
-def add_request(graph, weights):
+def add_request(graph, weights, step_weights=None):
     """Prepend numeric nodes to the existing clock. Replace only its prompt wires."""
     if weights.shape != (2+30*769,) or weights[:2].tolist() != [1, 30]:
         raise ValueError("expected one 30-program next6 readout")
@@ -33,6 +33,7 @@ def add_request(graph, weights):
 
     one = c(np.ones(1, dtype=np.int64))
     x = port("instruction", (768,))
+    memory_key = port("memory_key", (768,)) if step_weights is not None else x
     args = port("operands", (2,))
     keys = port("keys", (SLOTS, 768))
     actions = port("actions", (SLOTS,))
@@ -46,7 +47,7 @@ def add_request(graph, weights):
     # Break ties like numpy's first-index argmax.
     ranked = op("sub", op("mul", scores, c(30)), ids)
     chosen = op("max", op("mul", ids, equal(ranked, op("max", ranked, axis=0))), axis=0, keepdims=True)
-    hits = op("mul", valid, equal(op("max", op("abs", op("sub", keys, x)), axis=1), c(0)))
+    hits = op("mul", valid, equal(op("max", op("abs", op("sub", keys, memory_key)), axis=1), c(0)))
     hit = op("max", hits, axis=0, keepdims=True)
     lookup = op("sum", op("mul", hits, actions), axis=0, keepdims=True)
     decision = op("where", hit, lookup, chosen)
@@ -55,9 +56,34 @@ def add_request(graph, weights):
     def at(v, i):
         return op("take", v, c(np.array([i], np.int64)))
     operands = op("add", args, c(D.NUM))
-    prompt = op("pack", c([D.BOS, D.CHAIN]), at(operands, 0), at(pair, 0), at(operands, 1),
-                at(pair, 1), c([D.QEND]), c(np.zeros(graph.meta["capacity"]-7, np.int64)))
-    length = c(np.array([7], np.int64))
+    if step_weights is None:
+        code = [at(pair, 0), at(operands, 1), at(pair, 1)]
+    else:
+        if (step_weights.shape != (2+5*769,) or step_weights[:2].tolist() != [1, 5]
+                or graph.meta["capacity"] < 96):
+            raise ValueError("expected a five-operation head and at least 96 token slots")
+        # An explicit sequence is four feature rows plus its length. Unused
+        # positions become UNKNOWN. No operation IDs enter via the host.
+        suffix = port("suffix", (3, 768))
+        count = port("clause_count", (1,))
+        explicit = op("sign", count)
+        rows = op("reshape", op("pack", x, suffix), shape=[4, 768])
+        padded = op("concat", rows, c(np.ones((4, 1), np.int64)), axis=1)
+        matrix = c(step_weights[2:].reshape(5, 769).T)
+        scores = op("matmul", padded, matrix)
+        ranks = op("sub", op("mul", scores, c(5)), c(np.arange(5)))
+        winners = equal(ranks, op("max", ranks, axis=1, keepdims=True))
+        selected = op("matmul", winners, c(np.array([p[0] for p in PROGRAMS[:5]])))
+        active = op("maximum", c(0), op("sign", op("sub", count, c(np.arange(4)))))
+        seq = op("where", active, selected, c(D.UNKNOWN))
+        short = op("pack", pair, c([D.UNKNOWN, D.UNKNOWN]))
+        ops = op("where", explicit, seq, short)
+        code = [at(ops, 0), at(operands, 1), at(ops, 1), at(ops, 2), at(ops, 3)]
+        graph.meta.update(max_calls=4, request_features="word-hash-next6-v1")
+    size = len(code)+4
+    prompt = op("pack", c([D.BOS, D.CHAIN]), at(operands, 0), *code,
+                c([D.QEND]), c(np.zeros(graph.meta["capacity"]-size, np.int64)))
+    length = c(np.array([size], np.int64))
     front = graph.nodes[start:]
     for node in graph.nodes[:start]:
         node["inputs"] = [{"s:p": prompt, "s:prompt_length": length}.get(v, v) for v in node["inputs"]]
@@ -68,9 +94,12 @@ def add_request(graph, weights):
     event = op("sub", at(graph.outputs["regs"], halt), at("s:regs", halt))
     allowed = op("max", equal(op("sub", lesson, one), ids), axis=0, keepdims=True)
     write = op("mul", event, op("mul", allowed, equal(graph.outputs["fault"], c(0))))
+    if step_weights is not None:
+        write = op("mul", write, op("sub", one, explicit))
+        graph.observers["operations"] = ops
     slot = op("where", hit, hits, equal(c(np.arange(SLOTS)), cursor))
     select = op("mul", write, slot)
-    graph.outputs["keys"] = op("where", op("reshape", select, shape=[SLOTS, 1]), x, keys)
+    graph.outputs["keys"] = op("where", op("reshape", select, shape=[SLOTS, 1]), memory_key, keys)
     graph.outputs["actions"] = op("where", select, op("sub", lesson, one), actions)
     graph.outputs["valid"] = op("maximum", valid, select)
     nxt = op("add", cursor, op("mul", write, op("sub", one, hit)))
@@ -80,11 +109,16 @@ def add_request(graph, weights):
     return graph
 
 
-def build(data, checkpoint, policy, out):
+def build(data, checkpoint, policy, out, step_policy=None, nets=None):
     out.mkdir(exist_ok=False)
     cfg, params = HD.load_params(checkpoint)
-    region.export(out / "actors", V)
-    actors = region.Nets(out / "actors", V)
+    capacity = 100 if step_policy else CAPACITY
+    if nets is None:
+        nets = out
+        region.export(nets / "actors", V)
+        compiled_clock.export(nets / "clock", capacity, V)
+        recurrent_actor.export_phase(nets / "phase", capacity, V, cfg.NL)
+    actors = region.Nets(nets / "actors", V)
     actors.control.fast = actors.permission.fast = True
     # Only token delivery is used, so the inline projection is intentionally zero.
     skill = SimpleNamespace()
@@ -93,14 +127,16 @@ def build(data, checkpoint, policy, out):
     skill.state_names = tuple(n for n in skill.net.inputs if n.startswith("fs_"))
     skill.projection = np.zeros((31, cfg.D), dtype=np.int64)
     skill.inline_stage = "publish"
-    clock = compiled_clock.Nets(compiled_clock.export(out / "clock", CAPACITY, V))
-    phase = recurrent_actor.export_phase(out / "phase", CAPACITY, V, cfg.NL)
+    clock = compiled_clock.Nets(nets / "clock")
+    phase = nets / "phase"
     graph = recurrent_actor.compile_graph(cfg, params, actors, skill, clock, phase, "token", toy_only=False)
-    add_request(graph, np.load(policy)).save(out / "graph")
+    add_request(graph, np.load(policy), np.load(step_policy) if step_policy else None).save(out / "graph")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("data", "checkpoint", "policy", "out"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--step-policy", type=Path)
+    parser.add_argument("--nets", type=Path)
     build(**vars(parser.parse_args()))

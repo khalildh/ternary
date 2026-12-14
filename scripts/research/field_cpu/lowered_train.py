@@ -14,15 +14,17 @@ T = 32
 BATCH = 8
 
 
-def prompt(a, b, program):
+def prompt(a, b, program, width=2):
+    if not 1 <= len(program) <= width:
+        raise ValueError("invalid program length")
     return [D.BOS, D.CHAIN, D.NUM+a, program[0], D.NUM+b,
-            program[1] if len(program) == 2 else D.UNKNOWN, D.QEND]
+            *program[1:], *([D.UNKNOWN]*(width-len(program))), D.QEND]
 
 
-def conversations(trace):
+def conversations(trace, width=2):
     """Only train on policy decisions. The compiled graph supplies results."""
     _, a, b, _ = trace[0]
-    root = prompt(a, b, [op for op, *_ in trace])
+    root = prompt(a, b, [op for op, *_ in trace], width)
     mask = [0]*len(root)
     for op, left, right, value in trace:
         question = leaf(left, op, right, 2)
