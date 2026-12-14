@@ -157,7 +157,7 @@ def discovery_graph(pool, *, assume_affine=False):
     return g
 
 
-def _predictor(coefficients):
+def export_predictor(coefficients):
     """Export the graph-selected line without retaining the search workspace."""
     g = Graph()
     current = g.state("current", np.zeros(1, np.int64))
@@ -180,4 +180,4 @@ def discover(pool, observe, *, assume_affine=False):
     if state["status"].item() < 0:
         raise ValueError("no unique rule within probe budget")
     n = state["used"].item()
-    return _predictor(coefficients), list(zip(state["x"][:n].tolist(), state["y"][:n].tolist()))
+    return export_predictor(coefficients), list(zip(state["x"][:n].tolist(), state["y"][:n].tolist()))

@@ -1193,3 +1193,24 @@ batch were 1.26 ms per search and 268 µs per prediction before, versus
 2.25 ms and 8.6 µs after. The new graph evaluates the full search even on
 the first reply. Repeated predictions benefit from dropping the search
 workspace (55 operations down to two). These timings exclude external tools.
+
+### One graph for verification and discovery
+
+The Git drift runner now uses `rule_monitor.fused_controller`. It copies the
+two component DAGs into one serializable graph at compile time. Each tick
+consumes one measurement. The graph assembles verification batches, selects
+discovery probes, resets observation history between searches and gates cache
+updates. A failed search or an out-of-range prediction cannot insert a rule.
+With three verification attempts, three checks per attempt and four discovery
+probes per retry, the upper bound is 17 measurements per proposal.
+
+Run `python -m pytest -n0 -q tests/test_fused_discovery.py tests/test_git_drift.py`.
+The reloaded graph matched the separate controllers on complete query traces,
+events and final policy state in 120 seeded scenarios with hidden changes and
+a possible measurement error. The tests also exercise failure followed by
+successful relearning, out-of-range predictions and the 36 Git migrations.
+
+The host dispatches measurements, stores exported predictors, synthesizes
+Git plans on request and checks repository consistency. The numeric search
+and retry decisions now share one graph. Both component DAGs run on every
+tick, so this change does not establish a speedup.

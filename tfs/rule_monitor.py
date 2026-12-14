@@ -114,3 +114,72 @@ def advance(graph, state, read):
     """Supply a batch from a sensor or a candidate rule. None means discovery failed."""
     replies = _measure(graph, read) if read is not None else np.zeros_like(state["replies"])
     return graph(dict(state, replies=replies, valid=np.asarray(int(read is not None))))
+
+
+def _inline(graph, child, inputs):
+    """Copy one tensor DAG into another, wiring its state ports to supplied nodes."""
+    wires = {"s:"+key: inputs[key] for key in child.initial}
+    wires.update({key: graph.const(value) for key, value in child.constants.items()})
+    for node in child.nodes:
+        args = [wires[key] for key in node["inputs"]]
+        wires[node["name"]] = graph.op(node["op"], *args, **node["attrs"])
+    return tuple({key: wires[value] for key, value in ports.items()}
+                 for ports in (child.outputs, child.observers))
+
+
+def fused_controller(rules, probes, active, attempts, pool):
+    """Consume one measurement per tick across verification and rediscovery."""
+    from .numeric_edit import discovery_graph
+
+    outer = controller(rules, probes, active, attempts)
+    search = discovery_graph(pool)
+    g = Graph()
+    op, c = g.op, g.const
+    zero, one = c(0), c(1)
+
+    def equal(a, b):
+        return op("sub", one, op("sign", op("abs", op("sub", a, b))))
+
+    # Both DAGs run every tick. Commit a transition only when its input is ready.
+    policy = {k: g.state(k, v) for k, v in outer.initial.items() if k not in ("valid", "replies")}
+    checking = equal(policy["phase"], c(VERIFY))
+    learning = equal(policy["phase"], c(DISCOVER))
+    reply = g.state("reply", 0)
+    index = g.state("index", 0)
+    batch = g.state("batch", np.zeros(len(probes), np.int64))
+    mask = op("mul", checking, equal(index, c(np.arange(len(probes)))))
+    batch = op("where", mask, reply, batch)
+    checked = op("mul", checking, equal(index, c(len(probes)-1)))
+    next_index = op("where", checked, zero, op("add", index, checking))
+
+    history = {k: g.state("search_"+k, v) for k, v in search.initial.items() if k != "reply"}
+    result, coefficients = _inline(g, search, dict(history, reply=reply))
+    finished = op("mul", learning, op("sign", op("abs", result["status"])))
+    collecting = op("sub", learning, finished)
+    for k in history:
+        g.outputs["search_"+k] = op("where", collecting, result[k], c(search.initial[k]))
+
+    predicted = op("add", op("mul", coefficients["slope"], c(probes)), coefficients["bias"])
+    # Out-of-domain predictions cannot enter the cache.
+    outside = op("maximum", op("sub", zero, predicted), op("sub", predicted, c(999999)))
+    bounded = equal(op("maximum", zero, op("max", outside, axis=0)), zero)
+    valid = op("where", checking, one, op("mul", bounded, equal(result["status"], one)))
+    inputs = dict(policy, valid=valid, replies=op("where", checking, batch, predicted))
+    updated, actions = _inline(g, outer, inputs)
+    commit = op("add", checked, finished)
+    for key, old in policy.items():
+        g.outputs[key] = op("where", commit, updated[key], old)
+    for key, action in actions.items():
+        g.observers[key] = op("mul", commit, action)
+    for key, value in coefficients.items():
+        g.observers[key] = op("mul", g.observers["write"], value)
+
+    phase = g.outputs["phase"]
+    verifying = equal(phase, c(VERIFY))
+    next_check = op("take", c(probes), next_index)
+    query = op("where", verifying, next_check,
+               op("where", equal(phase, c(DISCOVER)), g.outputs["search_probe"], c(-1)))
+    g.state("probe", probes[0])
+    g.outputs.update(probe=query, reply=zero, index=next_index, batch=batch)
+    g.observers["replan"] = op("mul", commit, verifying)
+    return g
