@@ -63,33 +63,38 @@ def discover():
     return options, [list(options)[i] if i >= 0 else None for i in chosen]
 
 
-def bind(contract, options):
-    """Instantiate the discovered interfaces using only the learned contract."""
+def changes(contract):
+    """Yield each learned change once, scoped to the original section."""
     keys = contract.meta["keys"]
     sections = contract.meta["sections"]
     rules = contract(dict(addresses=np.arange(1, len(keys)+1)))[1]["rule"]
-    renamed = sections.copy()
-    slots = []
     for address, rule in zip(keys, rules):
-        if "." not in address and rule > 0:
-            index = int(address)-1
-            renamed[index] = contract.meta["literals"][str(rule)].strip()[1:-1]
-            slots.append((options[0], sections[index], renamed[index]))
-    for address, rule in zip(keys, rules):
-        if "." not in address or rule < 0:
+        if rule < 0:
             continue
-        section, key = address.split(".")
-        index = int(section)-1
-        for name in dict.fromkeys((sections[index], renamed[index])):
-            qualified = f"{name}.{key}"
-            if not rule:
-                slots.append((options[1], qualified))
-            else:
-                line = contract.meta["literals"][str(rule)]
-                value = line.partition("=")[2].strip()
-                if not value or value.startswith("-"):
-                    raise ValueError("unsupported value")
-                slots.append((options[2], qualified, value))
+        section, _, key = address.partition(".")
+        name = sections[int(section)-1]
+        line = contract.meta["literals"][str(rule)]
+        if not key:
+            yield name, ("rename", name, line.strip()[1:-1])
+        elif not rule:
+            yield name, ("remove", key)
+        else:
+            value = line.partition("=")[2].strip()
+            if not value or value.startswith("-"):
+                raise ValueError("unsupported value")
+            yield name, ("set", key, value)
+
+
+def bind(contract, options):
+    """Instantiate the discovered interfaces using only the learned contract."""
+    edits = list(changes(contract))
+    renamed = {name: edit[2] for name, edit in edits if edit[0] == "rename"}
+    slots = [(options[0], old, new) for old, new in renamed.items()]
+    for section, (action, key, *args) in edits:
+        if action == "rename":
+            continue
+        for name in dict.fromkeys((section, renamed.get(section, section))):
+            slots.append((options[1 if action == "remove" else 2], f"{name}.{key}", *args))
     if not slots or any(slot[0] not in ALLOWED for slot in slots):
         raise ValueError("missing required edit capability")
     return slots

@@ -1058,3 +1058,25 @@ file on all three held-out Git fixtures. This tests one composition on three
 file variants. A teacher must supply an accurate equivalent clause using
 the same argument words. The system cannot verify semantic equivalence or
 infer unseen wording without that help.
+
+### Learning clauses from file changes
+
+Run `python -m pytest -n0 -q tests/test_config_grounding.py`. The learner
+starts with an empty phrasebook, one request (“make 3 the retries limit,
+retire trace and move legacy over to worker”) and two trusted before/after
+file pairs. The existing contract graph infers changed lines. Host code
+maps those rules to the supported rename, remove and numeric set operations
+and tokenizes clauses. A second graph counts argument occurrences and selects
+a unique one-to-one assignment across up to 120 permutations (five clauses).
+Training requires exact replay of both changes.
+
+After saving and reloading the grammar, all six clause orders parsed correctly
+on each of two new schemas. One order per schema ran through Git planning,
+producing six correct review branches across six disposable repositories.
+Tests also cover ambiguous assignments, conflicting meanings, cross-section
+edits, missing arguments and formatting changes that cannot be replayed.
+
+The paired files supply supervision. Each changed argument must appear once
+in its clause, and subsequent requests must reuse learned wording. A unique
+alignment cannot establish the meaning of arbitrary modifiers. This experiment
+assumes trusted demonstrations and a restricted configuration format.
