@@ -94,14 +94,49 @@ def compile_agent(bits, actions, attempts=3):
                op("mul", found, op("mul", done, inv(conflict))))
     nxt = op("maximum", add, op("mul", states, inv(remove)))
     successor = op("sum", op("mul", nxt, c(powers)), axis=2)
+    # Identical full transition columns form a family of alternative tools.
+    # Keep a bounded log-likelihood cost per hidden working-tool hypothesis.
+    nominal = op("where", valid, successor, c(-1))
+    costs = port("costs", (m,))
     misses = port("misses", (m,))
     valid = op("mul", valid, inv(eq(misses, c(attempts))))
     enabled = port("enabled", (m,), 1)
     edges = op("where", op("mul", valid, enabled), successor, c(-1))
     g.observers["edges"] = edges
-    action, active, current = lower(g, n, m, edges, penalties=misses, max_penalty=attempts)
+    action, active, current = lower(g, n, m, edges, penalties=costs, max_penalty=4)
     live = op("mul", eq(feedback, c(2)), op("mul", active, ready))
     bad = op("mul", live, inv(eq(result, g.observers["successor"])))
+    chosen = op("take", nominal, action, axis=1)
+    different = op("max", inv(eq(nominal, chosen)), axis=0)
+    family = inv(different)
+    # A rejection costs two bits (one in four transient failures). A
+    # matching return shifts support to this tool. Cap odds at 16:1 so
+    # switching contexts cannot permanently exclude a hypothesis.
+    penalty = op("mul", c(2), eq(ids, action))
+    updated = op("where", bad, op("add", costs, penalty), op("mul", c(4), inv(eq(ids, action))))
+    offset = op("max", op("where", family, op("sub", zero, updated), c(-10)), axis=0)
+    relative = op("add", updated, offset)
+    bounded = op("sub", c(4), op("maximum", zero, op("sub", c(4), relative)))
+    g.outputs["costs"] = op("where", op("mul", family, live), bounded, costs)
+    # Learn transitions among successful hypotheses within each family.
+    # Other families (e.g. a verifier) cannot overwrite the previous codec.
+    previous = port("previous", (m,))
+    counts = port("transitions", (m, m))
+    prior = port("prior", (m,))
+    matched = op("sub", live, bad)
+    chosen_id = eq(ids, action)
+    group_hit = op("mul", matched, family)
+    source = op("mul", previous, group_hit)
+    g.outputs["previous"] = op("where", group_hit, chosen_id, previous)
+    totals = op("sum", counts, axis=1)
+    halve = op("mul", source, eq(totals, c(8)))
+    decayed = op("where", column(halve), op("div", counts, c(2)), counts)
+    updated_counts = op("add", decayed, op("mul", column(source), chosen_id))
+    g.outputs["transitions"] = updated_counts
+    row = op("reshape", op("take", updated_counts, action), shape=[m])
+    gap = op("sub", op("max", row, axis=0), row)
+    preference = op("mul", c(2), op("sign", gap))
+    g.outputs["prior"] = op("where", group_hit, preference, prior)
     g.outputs["misses"] = op("add", misses, op("mul", bad, eq(ids, action)))
     g.outputs["current"] = op("where", op("mul", live, success), result, current)
     g.observers["unexpected"] = bad

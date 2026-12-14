@@ -1,0 +1,70 @@
+{
+  "interval=1, noise=0": {
+    "reset": {
+      "solved": 60,
+      "attempts": 180,
+      "first_decoder": 20
+    },
+    "carry": {
+      "solved": 60,
+      "attempts": 298,
+      "first_decoder": 0
+    },
+    "adaptive": {
+      "solved": 60,
+      "attempts": 125,
+      "first_decoder": 57
+    }
+  },
+  "interval=1, noise=0.25": {
+    "reset": {
+      "solved": 59,
+      "attempts": 275,
+      "first_decoder": 20
+    },
+    "carry": {
+      "solved": 60,
+      "attempts": 342,
+      "first_decoder": 0
+    },
+    "adaptive": {
+      "solved": 58,
+      "attempts": 206,
+      "first_decoder": 54
+    }
+  },
+  "interval=10, noise=0": {
+    "reset": {
+      "solved": 60,
+      "attempts": 180,
+      "first_decoder": 20
+    },
+    "carry": {
+      "solved": 60,
+      "attempts": 136,
+      "first_decoder": 54
+    },
+    "adaptive": {
+      "solved": 60,
+      "attempts": 134,
+      "first_decoder": 52
+    }
+  },
+  "interval=10, noise=0.25": {
+    "reset": {
+      "solved": 60,
+      "attempts": 257,
+      "first_decoder": 20
+    },
+    "carry": {
+      "solved": 60,
+      "attempts": 184,
+      "first_decoder": 54
+    },
+    "adaptive": {
+      "solved": 60,
+      "attempts": 178,
+      "first_decoder": 52
+    }
+  }
+}
