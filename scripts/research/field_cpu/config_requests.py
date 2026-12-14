@@ -3,10 +3,10 @@ import json
 import re
 
 from tfs.config_contract import parse, train
-from tfs.edit_language import interpret, train as language
+from tfs.edit_language import ground, interpret, train as language
 from .contract_eval import fixture
 from .git_config_plan import REVIEW, git, head, learn, propose, repository
-from .git_discovery import bind, discover
+from .git_discovery import bind, changes, discover
 
 EXAMPLES = (
     ("rename legacy to worker", "rename", ("legacy", "worker")),
@@ -50,6 +50,20 @@ def render(original, edits, section=None):
         else:
             raise ValueError("expected a numeric setting")
     return b"".join(changes.get(k, line) for k, line in lines)
+
+
+def learn_request(examples, request, pairs):
+    """Require all demonstrated changes to replay in a single section."""
+    observed = list(changes(train(pairs)))
+    if len({name for name, _ in observed}) != 1:
+        raise ValueError("expected changes in one section")
+    edits = [edit for _, edit in observed]
+    section = None if any(e[0] == "rename" for e in edits) else observed[0][0]
+    learned = ground(examples, request, edits)
+    inferred = interpret(language(learned), request)
+    if any(render(before, inferred, section) != after for before, after in pairs):
+        raise ValueError("cannot replay demonstration")
+    return learned
 
 
 def prepare(graph, request, inputs, options, *, section=None):
