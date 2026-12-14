@@ -438,6 +438,16 @@ static int next_cached(const i32 *ids, int n, int prior, int overlay) {
 
 int stream_next(const i32 *ids, int n) { return next_cached(ids, n, 0, 0); }
 
+// Frozen representation for continual readouts. Each input stands alone,
+// independent of the current ingestion depth. No persistent field writes.
+int stream_features(const i32 *ids, int n, int8_t *out) {
+    if (!M.V || !ids || !out || forward_frame(ids, n, 0, 0, 0, 0))
+        return -1;
+    for (int i = 0; i < n; i++)
+        norm(residual[i], M.gf, out + i * WIDTH);
+    return 0;
+}
+
 // Compare every residual component with the unbatched model. With a
 // checkpoint, materialize its prefix in the reference layout and let the
 // local window grow one position at a time, excluding the eight wells.

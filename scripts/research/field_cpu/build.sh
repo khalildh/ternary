@@ -21,3 +21,4 @@ else
 fi
 python -m tern.compiler "$dir/reader.tern" -o "$out/reader"
 python -m tern.compiler "$dir/protected.tern" -o "$out/protected"
+python -m tern.compiler "$dir/continual.tern" -o "$out/continual"

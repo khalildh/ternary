@@ -237,3 +237,27 @@ i64 field_promote(int replay) {
     }
     return winner.start_plus_one - 1;
 }
+
+// Integer mean pooling, scaled to [-127,127] exactly as in continual_trial.py.
+static i32 pooled[WIDTH];
+int field_pool(void) {
+    int8_t rows[MAX_QUERY][WIDTH];
+    if (stream_features(prompt, plen, &rows[0][0]))
+        return -1;
+    int scale = 1;
+    for (int j = 0; j < WIDTH; j++) {
+        int sum = 0;
+        for (int i = 0; i < plen; i++)
+            sum += rows[i][j];
+        pooled[j] = sum;
+        if (abs(sum) > scale)
+            scale = abs(sum);
+    }
+    for (int j = 0; j < WIDTH; j++) {
+        int v = pooled[j] * 127;
+        pooled[j] = v / scale - (v % scale < 0);
+    }
+    return 0;
+}
+
+int field_feature(int j) { return j >= 0 && j < WIDTH ? pooled[j] : 0; }

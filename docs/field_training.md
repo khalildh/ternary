@@ -1,5 +1,7 @@
 # Training with a four-million-token history
 
+See [continual readout training](field_continual.md) for sequential updates, corrections and retention tests.
+
 The [stream pilot](field_stream.md) provides the input and the frozen next6-l8
 weights. Three experiments use that history differently. Only the first reads
 from a fixed-size snapshot at inference. The other two require a token archive
