@@ -1930,3 +1930,32 @@ and a specific archive-to-image dependency. It relies on external calibration,
 typed inputs, synthetic fault injection and disposable fixtures. Unigram
 grounding can misinterpret unfamiliar language and is unsuitable as
 authorization for real writes.
+
+### Running the same agent on the 4M field questions
+
+The [tokenizer-equipped run](unified_recall.json) used one 8,229,079-byte
+checkpoint, including the pinned tokenizer and packed field. The question
+file was opened after the graph was built, saved and reloaded. All 32
+synthetic passkeys matched for the original questions and for shorter
+versions of the same questions. An unknown place returned no answer.
+The twelve integration tasks ran on that same instance after the questions.
+
+```sh
+python -m scripts.research.field_cpu.unified_agent "$packed" /tmp/agent-with-recall \
+  --tokenizer "$model/tokenizer.json.gz" --cases "$run/cases.json"
+python -m scripts.research.field_cpu.agent_session /tmp/agent-with-recall <<'REQUESTS'
+"What is the passkey for Silver Valley?"
+{"text":"unpack the archive","codec":"xz","hex":"616263"}
+{"text":"set the counter","value":3}
+"redistribute"
+REQUESTS
+```
+
+The host normalizes the two benchmark question forms into the original
+fact prefix and tokenizes it. The graph selects a unique retained span.
+The host checks the full place name before extracting the number. This
+tests exact retained facts with a known question format. It does not
+measure arbitrary question answering over every token. The session uses
+disposable software fixtures. Its archive input is the payload to compress
+for the trial. The 48-byte image pipeline also accepts a hex payload.
+Use `--save` with a new directory to retain learning across sessions.

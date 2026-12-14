@@ -4,6 +4,7 @@ from contextlib import closing
 import json
 from pathlib import Path
 import random
+import re
 import sqlite3
 from tempfile import TemporaryDirectory
 
@@ -15,11 +16,14 @@ from tfs.online_session import compile_online
 from tfs.tensor_recurrence import Graph
 from tfs.unified_agent import Agent, compile_pipeline, compile_agent
 from tfs.write_outcomes import compile_outcomes
+from scripts.research.field_next6 import TOKENIZER, checked
+from tokenizers import Tokenizer
+
 from . import (byte_calibration, byte_programs, introgression as field, ledger_programs as ledger,
                schema_memory, software_agent as files, sqlite_session, write_outcomes as stock)
 
 LESSONS = [
-    ["please recall retained tokens", "recall"],
+    ["please recall retained tokens passkey", "recall"],
     ["please unpack archive and verify checksum", "archive"],
     ["please transform mixed image", "transform"],
     ["please transfer inventory stock", "transfer"],
@@ -61,7 +65,7 @@ def byte_tools():
     return [readers[i] for i in (0, 1, 4, 5)]
 
 
-def build(snapshot):
+def build(snapshot, tokenizer_blob=None):
     data = schema_memory.store(snapshot, KEY, LESSONS)
     recall = recall_graph(data)
     archive = files.compile_agent(len(files.FILES), len(files.TOOLS), attempts=5)
@@ -85,6 +89,9 @@ def build(snapshot):
                  snapshot=compile_readback(actions, passive, success, initial, budget=96),
                  counter=compile_online(4, 4))
     graph = compile_agent(parts, schema_memory.load(data)[KEY])
+    if tokenizer_blob is not None:
+        checked(tokenizer_blob, TOKENIZER)
+        graph.meta["tokenizer"] = graph.const(np.frombuffer(tokenizer_blob, np.uint8))
     graph.meta.update(field_tokens=-int.from_bytes(data[:8], "little", signed=True),
                       field_bytes=len(data), calibration_calls=sum(calls), file_probes=len(probes))
     return Agent(graph)
@@ -218,11 +225,36 @@ def stock_io(agent):
     raise RuntimeError("stock budget")
 
 
+def passkey(agent, text):
+    """Translate the benchmark question form into a field prefix, then decode the span."""
+    pattern = (r"what is the (?:secret )?passkey for ([^?]+)\?"
+               r"(?: the (?:secret )?passkey for \1 is)?")
+    match = re.fullmatch(pattern, text.strip(), re.IGNORECASE)
+    key = agent.graph.meta.get("tokenizer")
+    if not match or key is None:
+        return None
+    if not hasattr(agent, "tokenizer"):
+        blob = agent.graph.constants[key].tobytes()
+        agent.tokenizer = Tokenizer.from_str(checked(blob, TOKENIZER).decode())
+    phrase = "The secret passkey for " + match[1] + " is"
+    ids = agent.tokenizer.encode("\n"+phrase, add_special_tokens=False).ids[1:]
+    if len(ids) < 8:
+        return None
+    obs = agent.tick(prefix=ids[:8])
+    if not obs["found"].item():
+        return None
+    span = agent.tokenizer.decode(obs["ids"].tolist())
+    result = re.match(re.escape(phrase)+r" ([0-9]+)\.", span)
+    return result[1] if result else None
+
+
 def request(agent, text, ports, *, payload=None, codec="xz", value=3, prefix=None):
     route = agent.begin(text, ports)
     if route is None:
         return dict(route=None)
-    if route == "recall":
+    if route == "recall" and prefix is None:
+        result = dict(answer=passkey(agent, text))
+    elif route == "recall":
         obs = agent.tick(prefix=prefix)
         result = dict(ids=obs["ids"].tolist() if obs["found"].item() else None)
     elif route == "archive":
@@ -243,8 +275,8 @@ def request(agent, text, ports, *, payload=None, codec="xz", value=3, prefix=Non
     return dict(route=route, **result)
 
 
-def evaluate(snapshot, output):
-    agent = build(snapshot)
+def evaluate(snapshot, output, *, tokenizer_blob=None, cases=None):
+    agent = build(snapshot, tokenizer_blob)
     agent.teach("redistribute", "transfer")
     agent.save(output)
     # Every following request uses the same reloaded model.
@@ -269,6 +301,22 @@ def evaluate(snapshot, output):
             break
     if not rows:
         raise ValueError("expected a packed field with at least one retained span")
+    recall_scores = {}
+    if cases is not None:
+        queries = json.loads(cases.read_text())
+        for name in ("original", "short"):
+            answers = []
+            for item in queries:
+                text = item["prompt"]
+                if name == "short":
+                    text = text.split("?")[0].replace("secret ", "")+"?"
+                result = request(agent, text, ports)
+                answers.append(result.get("answer"))
+            correct = sum(a == item["answer"] for a, item in zip(answers, queries))
+            recall_scores[name] = dict(total=len(answers), correct=correct, missing=answers.count(None))
+        unknown = request(agent, "What is the passkey for Absent Village?", ports)
+        if unknown.get("answer") is not None:
+            raise AssertionError("unexpected match")
     for codec in ("xz", "bzip2", "gzip"):
         rows.append(request(agent, "verify the archive", ports, payload=rng.randbytes(99), codec=codec))
     for value in (3, 2):
@@ -286,13 +334,19 @@ def evaluate(snapshot, output):
         if agent.begin(text, ports) is not None:
             raise AssertionError("unexpected activation")
     return dict(graph_nodes=len(graph.nodes), checkpoint_bytes=sum(p.stat().st_size for p in output.iterdir()),
-                **graph.meta, tasks=rows, abstentions=len(refusals))
+                **graph.meta, tasks=rows, abstentions=len(refusals), recall_scores=recall_scores)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("snapshot", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--tokenizer", type=Path)
+    parser.add_argument("--cases", type=Path)
     args = parser.parse_args()
+    if args.cases and not args.tokenizer:
+        parser.error("--cases requires --tokenizer")
     args.output.mkdir()
-    print(json.dumps(evaluate(args.snapshot.read_bytes(), args.output), indent=2))
+    print(json.dumps(evaluate(args.snapshot.read_bytes(), args.output,
+                              tokenizer_blob=args.tokenizer and args.tokenizer.read_bytes(),
+                              cases=args.cases), indent=2))
