@@ -763,3 +763,39 @@ supplied alphabet. Checks serve as training feedback and cannot establish
 equivalence on every input. Discovery defaults to 16 states, 2,000
 distinct queries and 64 output bytes per probe. Execution can process
 much longer streams. The hidden state is within a single invocation.
+
+### Persistent tool sessions and unexpected rollbacks
+
+Run `python -m scripts.research.field_cpu.sqlite_session` to reproduce
+sessions.json. Each action is a separate call on a persistent SQLite
+connection. Two connections share an isolated temporary database. The
+writer adjusts a counter bounded to 0–3, commits or rolls back through
+four shuffled action slots. Three designated read-only calls expose the
+writer's value, the reader's committed value and the transaction flag.
+
+Learning starts from reset between probe sequences. The learner discovered
+20 states from 1,004 sequences. The host extracts the transition and sensor
+tables by running the learned model on every state. A serializable policy
+graph propagates distances backwards from a target observation, matches
+the latest readings and selects a shortest next action. Unknown, ambiguous
+or unreachable observations stop execution. The host rereads all three
+sensors between actions and after the last action.
+
+Evaluation starts without giving the agent the action history. It covers
+four committed values, five pending conditions (no transaction or one of
+four pending values) and four target values. Success requires the target
+to be visible on the other connection with no transaction left open.
+
+| Execution | Correct / 80 | Rollbacks injected | Action calls |
+|---|---:|---:|---:|
+| Clean | 80 | 0 | 154 |
+| Replay clean plan after disturbance | 38 | 48 | 154 |
+| Reobserve and replan | 80 | 48 | 206 |
+
+A single rollback was injected after the first action leaving a transaction
+open. The other 32 tasks never triggered the fault. The longest recovery
+used five actions. Counts exclude sensor calls. This tests observable
+session state and a controlled disturbance. It assumes exclusive access
+between reads and a resettable training fixture. All writes and rollbacks
+are confined to disposable test data. This policy has no mechanism to
+preserve unrelated pending edits in a shared database.

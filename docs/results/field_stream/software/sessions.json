@@ -1,0 +1,31 @@
+{
+  "seed": 1287,
+  "model": {
+    "states": 20,
+    "probes": 1004,
+    "refinements": 0
+  },
+  "results": {
+    "clean": {
+      "tasks": 80,
+      "correct": 80,
+      "injected": 0,
+      "longest": 4,
+      "actions": 154
+    },
+    "replay": {
+      "tasks": 80,
+      "correct": 38,
+      "injected": 48,
+      "longest": 4,
+      "actions": 154
+    },
+    "rollback": {
+      "tasks": 80,
+      "correct": 80,
+      "injected": 48,
+      "longest": 5,
+      "actions": 206
+    }
+  }
+}
