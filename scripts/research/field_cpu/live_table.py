@@ -13,10 +13,11 @@ from .table_transfer import inspect_table, load
 
 
 class LiveTable:
-    def __init__(self, models, path, *, error_budget=0):
+    def __init__(self, models, path, *, error_budget=0, track_changes=False):
         self.policy, self.language = models
         self.path = path
-        self.error_budget = error_budget
+        self.track_changes = track_changes
+        self.error_budget = 1 if track_changes else error_budget
         self.invalidate()
 
     def invalidate(self):
@@ -31,7 +32,8 @@ class LiveTable:
                 table, info = inspect_table(self.policy, data)
                 if any(len(row) != len(table[0]) for row in table):
                     raise ValueError("ragged table")
-                self.dialogue = Dialogue(self.language, table, error_budget=self.error_budget)
+                self.dialogue = Dialogue(self.language, table, error_budget=self.error_budget,
+                                         track_changes=self.track_changes)
                 self.info = info
                 self.digest = digest
                 self.revision = secrets.token_hex(16)
@@ -57,8 +59,11 @@ def main():
     p.add_argument("models", type=Path)
     p.add_argument("table", type=Path)
     p.add_argument("--error-budget", type=int, choices=(0, 1), default=0)
+    p.add_argument("--track-changes", action="store_true",
+                   help="recheck settled aliases after conflicting feedback, implies --error-budget 1")
     args = p.parse_args()
-    live = LiveTable(load(args.models), args.table, error_budget=args.error_budget)
+    live = LiveTable(load(args.models), args.table, error_budget=args.error_budget,
+                     track_changes=args.track_changes)
     for line in sys.stdin:
         try:
             response = live.turn(json.loads(line))

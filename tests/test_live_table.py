@@ -59,3 +59,38 @@ def test_same_format_value_change_discards_pending(models, tmp_path):
     assert rejected["abstained"] == "missing or stale revision"
     assert "abstained" in live.turn(dict(revision=rejected["revision"], **item))
     assert live.turn("highest x")["result"] == "8"
+
+
+def test_alias_shift_in_unchanged_file(models, tmp_path):
+    from scripts.research.field_cpu.alias_shifts import evaluate as shifts
+
+    report = shifts(models, tmp_path / "table")
+    assert report["tracking"] == dict(paused=36, change=12, outlier=12, change_with_noise=12)
+    assert report["fixed"] == dict(paused=0, change=0, outlier=12, change_with_noise=0)
+
+
+def test_tracking_uses_categories_and_blocks_stale_followup(models, tmp_path):
+    path = tmp_path / "data"
+    path.write_bytes(gzip.compress(b"site,x,y,z\nA,1,2,2\nB,2,1,2\nC,2,2,1\n"))
+    live = LiveTable(models, path, track_changes=True)
+    revision = live.turn({})["revision"]
+    item = dict(revision=revision, phrase="delay", operation="min", category="A",
+                expected=1, probe_categories=["A", "B", "C"])
+    for _ in range(2):
+        live.turn(item)
+    assert live.turn('mean delay for "A"')["field"] == "x"
+    assert "abstained" in live.turn(dict(item, expected=999))
+    assert live.turn("minimum?")["field"] == "x"
+    result = live.turn(dict(item, expected=2))
+    assert result["candidates"] == ["x", "y", "z"]
+    assert "abstained" in live.turn("maximum?")
+    assert "abstained" in live.turn("highest delay")
+    answers = {"A": 2, "B": 2, "C": 1}
+    for _ in range(5):
+        if len(result["candidates"]) == 1:
+            break
+        category = result["next_category"]
+        result = live.turn(dict(item, operation=result["next_operation"],
+                                category=category, expected=answers[category]))
+    assert result["candidates"] == ["z"]
+    assert live.turn('minimum delay for "C"')["result"] == "1"

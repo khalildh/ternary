@@ -146,3 +146,27 @@ def test_noisy_evidence_graph_roundtrip(tmp_path):
 def test_invalid_error_budget(budget):
     with pytest.raises(ValueError):
         Dialogue(train(), [["x"], ["1"]], error_budget=budget)
+
+
+def test_serialized_reopening_is_selective(tmp_path):
+    from tfs.table_dialogue import evidence_graph
+    from tfs.tensor_recurrence import Graph
+
+    evidence_graph(3, 1, track_changes=True).save(tmp_path / "shift")
+    graph = Graph.load(tmp_path / "shift")
+    state = graph.fresh()
+    state["possible"][:] = [1, 0, 0]
+    state["errors"][:] = [1, 5, 3]
+    state["valid"][:] = [1, 1, 0]
+    state["match"][:] = [0, 0, 1]
+    unchanged, obs = graph(state)
+    assert obs["reopened"].item() == 0
+    assert unchanged["errors"].tolist() == [1, 5, 3]
+    state["match"][:] = [0, 1, 0]
+    updated, obs = graph(state)
+    assert obs["reopened"].item() == 1
+    assert updated["possible"].tolist() == [1, 1, 0]
+    assert updated["errors"].tolist() == [1, 0, 1]
+    updated, obs = graph(updated)
+    assert obs["reopened"].item() == 0
+    assert updated["possible"].tolist() == [0, 1, 0]
