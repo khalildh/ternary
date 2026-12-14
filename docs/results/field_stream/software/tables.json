@@ -1,0 +1,128 @@
+{
+  "seed": 899,
+  "formats_per_question": 3,
+  "unsupported": 10,
+  "abstained": 10,
+  "observed": [
+    {
+      "question": "What is the average margin for \"clean\"?",
+      "field": "margin",
+      "result": "16246.56770213333333333333333",
+      "rows": 48,
+      "exact": [
+        3,
+        3
+      ]
+    },
+    {
+      "question": "Show the lowest support exact for \"swap2\"",
+      "field": "support_exact",
+      "result": "0",
+      "rows": 48,
+      "exact": [
+        3,
+        3
+      ]
+    },
+    {
+      "question": "Give me the largest load for \"trit\"",
+      "field": "load",
+      "result": "76800",
+      "rows": 96,
+      "exact": [
+        3,
+        3
+      ]
+    },
+    {
+      "question": "Total queries for \"bit\"",
+      "field": "queries",
+      "result": "31680",
+      "rows": 72,
+      "exact": [
+        3,
+        3
+      ]
+    },
+    {
+      "question": "Add up the attempted writes",
+      "field": "attempted_writes",
+      "result": "24000",
+      "rows": 3,
+      "exact": [
+        3,
+        3
+      ]
+    },
+    {
+      "question": "Highest counter payload bytes",
+      "field": "counter_payload_bytes",
+      "result": "128000",
+      "rows": 3,
+      "exact": [
+        3,
+        3
+      ]
+    },
+    {
+      "question": "Mean coordinate bytes per cell",
+      "field": "coordinate_bytes_per_cell",
+      "result": "12",
+      "rows": 3,
+      "exact": [
+        3,
+        3
+      ]
+    },
+    {
+      "question": "Compute the maximum bit recall se",
+      "field": "bit_recall_se",
+      "result": "0.0084375",
+      "rows": 30,
+      "exact": [
+        3,
+        3
+      ]
+    },
+    {
+      "question": "What is the smallest false to signal?",
+      "field": "false_to_signal",
+      "result": "0.016802",
+      "rows": 30,
+      "exact": [
+        3,
+        3
+      ]
+    },
+    {
+      "question": "Average collision across all rows",
+      "field": "collision",
+      "result": "0",
+      "rows": 30,
+      "exact": [
+        3,
+        3
+      ]
+    },
+    {
+      "question": "Calculate combined stored associations",
+      "field": "stored_associations",
+      "result": "6400",
+      "rows": 4,
+      "exact": [
+        3,
+        3
+      ]
+    },
+    {
+      "question": "Find the greatest writes per association",
+      "field": "writes_per_association",
+      "result": "1250",
+      "rows": 4,
+      "exact": [
+        3,
+        3
+      ]
+    }
+  ]
+}
