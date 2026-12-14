@@ -132,3 +132,35 @@ def test_named_schemas_share_snapshot():
     next(schemas.regions(bad))[20] ^= 1
     with pytest.raises(ValueError, match="damaged"):
         schemas.load(bad)
+
+
+def test_table_alias_memory_after_repack():
+    import gzip
+    import shutil
+    from scripts.research.field_cpu import schema_memory
+    from scripts.research.field_cpu.table_dialogue import session
+    from scripts.research.field_cpu.table_transfer import build, load
+    from tempfile import TemporaryDirectory
+
+    if not all(shutil.which(t) for t in ("gzip", "xz", "bzip2", "cut", "grep")):
+        pytest.skip("requires command-line tools")
+    with TemporaryDirectory() as tmp:
+        from pathlib import Path
+        path = Path(tmp)/"model"
+        build(path)
+        models = load(path)
+    original = state(4096)
+    packed = pack(original, np.arange(4096, dtype=np.int32), range(CAPACITY))
+    packed = schema_memory.store(packed, "existing", {"retained": True})
+    data = gzip.compress(b"team,time,cost\nA,1,1\nB,5,7\n")
+    dialogue, key = session(models, data, packed)
+    dialogue.teach("latency", "min", 1)
+    updated = schema_memory.store(packed, key, dialogue.aliases)
+    restored, key2 = session(models, data, updated)
+    assert key == key2
+    assert restored.teach("latency", "max", 5) == ["time"]
+    assert restored.ask("total latency")["result"] == "6"
+    assert schema_memory.load(updated)["existing"] == {"retained": True}
+    assert len(updated) == len(packed) and unpack(updated) == original
+    other, other_key = session(models, gzip.compress(b"region,time\nA,3\n"), updated)
+    assert other_key != key and not other.aliases

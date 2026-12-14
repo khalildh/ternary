@@ -86,6 +86,14 @@ def query(model, headers, rows, text):
     label = request_model.classify(model, content[0])
     if label == 0:
         raise ValueError("unknown or ambiguous reduction")
+    return aggregate(headers, rows, index, OPS[label-1], category)
+
+
+def aggregate(headers, rows, index, operation, category=None):
+    """Compute a resolved query without reparsing the names as language."""
+    if not rows or any(len(row) != len(headers) for row in rows):
+        raise ValueError("empty or ragged table")
+    label = OPS.index(operation)+1
     mask = np.ones(len(rows), np.int64)
     condition = None
     if category is not None:
