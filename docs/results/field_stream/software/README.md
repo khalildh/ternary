@@ -163,3 +163,45 @@ For the final-byte task the shortest-program preference selected one
 single-command survivor among 13 matches. A finite probe set cannot prove
 equivalence on arbitrary inputs. See pipelines.json for the programs,
 probe IDs and held-out results.
+
+## Searching beyond two commands
+
+Run `python -m scripts.research.field_cpu.semantic_eval /tmp/semantic.json`.
+Seven deterministic GNU filters can repeat up to six times. The 12 targets
+are specified by final bytes computed in Python. Search gets no intermediate
+targets, program lengths or action IDs. The host interns each distinct tuple
+of intermediate outputs on the training files. For pure deterministic filters,
+every continuation of identical tuples yields identical training outputs.
+Breadth-first expansion visits the shallowest representative first. Tern's
+integer shortest-path graph plans through those tuples with six Bellman
+rounds. This preserves the minimum training length, including the identity
+program. It can choose the wrong representative on unseen inputs.
+
+There are 137,256 nonempty strings of one through six actions. Even sharing
+prefixes, expanding every string on three files would evaluate 411,768
+single-file transitions before caching. The three-example graph contained
+754 states and 2,849 edges. Search used 5,740 external command invocations
+across the one- and three-example builds combined. The counts are measured
+cache misses. They exclude independent test replay. This comparison is a
+work count, not a wall-time speedup. State growth can still be exponential.
+Search fails explicitly at the configured state limit. Never use this cache
+for stateful or nondeterministic operations.
+
+On the same 12 new files per target (seed 741), one training example yielded
+100/144 correct outputs and three yielded 136/144. At least one discovered
+plan required six commands. See semantic.json for per-target lengths and
+tool IDs. The tensor graph breaks ties by tool order, so these counts measure
+behavioral generalization without requiring unique programs.
+
+For refinement each task starts with one example. A failing training case
+from three initial files and 24 additional stress files (seed 901) forces
+a rebuild with the counterexample included. Only these labeled training
+cases guide search. The 12 tasks took 20 search rounds in total. Cumulative
+search and training checks used 11,718 external calls including the initial
+benchmarks. A separate 18-file split per target (seed 1016) gave 210/216
+correct outputs for the three-example plans and 216/216 after refinement.
+An earlier split contained a training duplicate and was discarded. The
+evaluator checks that the final split is unique and disjoint from all previous
+inputs. This is an ASCII text-filter benchmark with hand-selected targets.
+It does not establish general equivalence, unbounded synthesis or language
+comprehension.
