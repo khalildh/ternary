@@ -23,7 +23,7 @@ def problem(table, start, goals):
     return dict(edges=table.astype(np.int64), current=np.array([start], np.int64), goals=mask)
 
 
-def lower(g, n, m):
+def lower(g, n, m, edges=None):
     """Produce action, successor and distance wires. A distance of -1 is failure."""
     if min(n, m) < 1:
         raise ValueError("empty planning domain")
@@ -33,7 +33,8 @@ def lower(g, n, m):
         g.outputs[key] = x
         return x
 
-    edges = port("edges", (n, m))
+    if edges is None:
+        edges = port("edges", (n, m))
     current = port("current", (1,))
     goals = port("goals", (n,))
     one, zero = c(1), c(0)

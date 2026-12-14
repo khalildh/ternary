@@ -48,12 +48,13 @@ def cases():
 def setup(graph, data):
     global agent, net
     agent = graph
-    net = circuit(data)
+    net = None if "world" in agent.meta else circuit(data)
 
 
 def evaluate(case):
     expected = shortest(**case)
-    row = solve(agent, initial(agent, net, **case))
+    state = initial(agent, net, **case)
+    row = solve(agent, state)
     x = case["start"]
     for token, b, result in row["trace"]:
         assert (token, b) in case["options"] and result == outcome(x, token, b)
