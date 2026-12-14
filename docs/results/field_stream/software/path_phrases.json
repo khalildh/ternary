@@ -1,0 +1,22 @@
+[
+  {
+    "request": "Counting backwards hold on to element 5",
+    "calls": 5,
+    "correct": true
+  },
+  {
+    "request": "Get rid of the last 3 segments then hold on to component 4 counting backwards",
+    "calls": 7,
+    "correct": true
+  },
+  {
+    "request": "Get rid of the first 3 segments then from the beginning hold on to element 4",
+    "calls": 6,
+    "correct": true
+  },
+  {
+    "request": "Get rid of the last 4 components and remove the first 2 segments",
+    "calls": 6,
+    "correct": true
+  }
+]

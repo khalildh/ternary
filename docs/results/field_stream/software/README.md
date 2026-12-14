@@ -1406,3 +1406,21 @@ length. The teaching phrase must use canonical vocabulary and unambiguous
 word positions. The language model assumes that applying the permutation
 to another matching template preserves meaning. It cannot infer arbitrary
 syntax or verify the accuracy of a teacher's examples.
+
+### Learning shorter and longer phrases
+
+Run `python -m scripts.research.field_cpu.path_phrases` to reproduce
+[path_phrases.json](path_phrases.json). Three additional lessons introduce
+“get rid of”, “hold on to” and “counting backwards”. Each includes a clause
+and two paired paths. The training graph finds the unique matching path
+effect and locates the changed span by comparing the common prefix and
+suffix. The host compiles those substitutions into a graph that matches
+phrases, packs the rewritten words and restores the original count position.
+Overlapping matches and excess words cause rejection.
+
+All four requests declined by the previous grammar produced correct Git
+proposals after teaching. Programs took five to seven path calls on one
+target. The reloaded graph passed 48 count and direction checks. Ten invalid
+requests failed before command probes. The experiment assumes one contiguous
+substitution per trusted lesson, with the numeric argument outside that span.
+It does not establish unrestricted paraphrase comprehension.
