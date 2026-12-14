@@ -910,3 +910,29 @@ independent evaluator requires no open writer transaction. This fixture
 makes every visible change a commit. Other systems may lack that property.
 Exploration may commit or discard work, so the harness runs on temporary
 data only.
+
+### Isolating exploration from published SQLite edits
+
+Run `python -m scripts.research.field_cpu.isolated_session` to reproduce
+isolated.json. This experiment creates its own temporary source database.
+The agent retains its graph state across 120 goals. Each goal gets a
+private SQLite backup and two private connections for exploration. The
+host keeps a read snapshot of the source open. It verifies completion,
+the clone's committed value and the absence of a pending transaction.
+Then it attempts a single conditional counter update in the source
+transaction. SQLite rejects stale write upgrades in WAL mode. A conflict
+requires a new attempt from a fresh snapshot.
+
+The agent made 1,317 exploratory action calls. The host published 104
+verified edits. Sixteen attempts reached their budget without changing
+the source data version. Every sixth goal had a two-action limit and the
+others allowed 128 actions. An unrelated marker row was checked after
+every attempt. Tests cover competing commits, restored values, uncommitted
+writes, unrelated edits, incorrect results, exceptions and pending changes.
+
+This tests a host-side publication protocol on a trusted, single-row
+counter fixture with no triggers. Only the verified counter value crosses
+the boundary. The host knows how to write that value directly. Copying
+the database costs storage and time, and long read snapshots can delay
+WAL cleanup. The protocol cannot isolate arbitrary callbacks, file edits
+or network effects. The experiment provides no production database CLI.
