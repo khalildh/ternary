@@ -155,3 +155,29 @@ versus 10/20 lexical and 11/20 next6. On the indirect split it scored
 21/30 versus 22/30 lexical. It wrongly proposed operations for 16 of the
 20 outside requests. All splits are development sets at this point.
 No model here triggers automatic actions.
+
+### Packed sentence weights
+
+Run the same pinned model through three precisions with a new output directory.
+
+```sh
+OPENBLAS_NUM_THREADS=1 python -m scripts.research.field_cpu.ternary_sentences model.safetensors tokenizer.json /tmp/packed
+```
+
+Each matrix uses groups of 64 weights with a shared FP16 scale fitted by
+five least-squares updates. Five base-three digits occupy one byte. Biases
+and normalization vectors retain FP32. The unused pooler is omitted.
+Each experiment refits the integer head on the same 80 examples.
+
+| Trit count per weight | NPZ bytes | Fresh exact / 50 | Novel exact / 20 | Outside accepted / 20 |
+|---|---:|---:|---:|---:|
+| 1 | 5,392,523 | 31 | 11 | 18 |
+| 2 | 9,899,453 | 36 | 17 | 17 |
+| 3 | 14,406,380 | 41 | 13 | 16 |
+
+See packed.json for all seven splits. The three-trit score differs from
+full precision by one fresh request and drops two novel requests. These
+small development sets provide no evidence of a reliable improvement.
+The archive excludes the tokenizer, head and field snapshot. The loader
+expands matrices into FP32 at startup, so the sizes measure disk storage
+only. All results are offline.
