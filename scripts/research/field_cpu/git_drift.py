@@ -14,40 +14,34 @@ CHECKS = (5, 11, 16)
 
 def guarded_proposal(root, grammar, request, options, observe, rules, active, attempts=3):
     """Keep the base pinned across retries. Return an updated immutable rule bank."""
-    graph = rule_monitor.controller(rules, CHECKS, active, attempts)
+    graph = rule_monitor.fused_controller(rules, CHECKS, active, attempts, POOL)
     state = graph.fresh()
     base = head(root)
     original = git(root, "show", base+":service.conf").stdout
     events = []
 
-    def step(read, candidate=None):
-        nonlocal state, rules
-        state, obs = rule_monitor.advance(graph, state, read)
-        if obs["write"].item():
-            rules = (*rules, candidate)
-        event = rule_monitor.EVENTS[obs["event"].item()]
-        if event:
-            events.append(event)
-
     def validate(before, after):
+        nonlocal state, rules
         if not verify(before, after):
             return False
-        step(observe)
+        while state["probe"].item() >= 0:
+            value = observe(state["probe"].item())
+            if type(value) is not int or not 0 <= value <= 999999:
+                raise ValueError("invalid monitor reply")
+            state, obs = graph(dict(state, reply=value))
+            if obs["write"].item():
+                rules = (*rules, numeric_edit.export_predictor(obs))
+            event = rule_monitor.EVENTS[obs["event"].item()]
+            if event:
+                events.append(event)
+            if obs["replan"].item():
+                return False
         return state["phase"].item() == rule_monitor.ACCEPT
 
     while True:
         active = state["active"].item()-1
-        phase = state["phase"].item()
-        if phase == rule_monitor.STOP:
+        if state["phase"].item() == rule_monitor.STOP:
             return "unstable", rules, active, events
-        if phase == rule_monitor.DISCOVER:
-            try:
-                candidate, _ = numeric_edit.discover(POOL, observe)
-            except ValueError:
-                step(None)
-            else:
-                step(lambda x: numeric_edit.predict(candidate, x), candidate)
-            continue
         slots, ids, verify = prepare(grammar, {"measure": rules[active]}, request, original, options)
         previous = state
         status = propose(root, base, slots, ids, verifier=validate)
