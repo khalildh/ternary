@@ -1609,3 +1609,36 @@ test replaces a function with an unseen one and requires two applications
 to recover the original effect. Changes that preserve observed replies
 can go unnoticed. A transient error can trigger a full sweep, and the
 tool must stay stable long enough to learn and verify its behavior.
+
+### Recognizing familiar tools after a switch
+
+Run `python -m scripts.research.field_cpu.byte_recovery --recall` to reproduce
+[all 24 arrangements](byte_recall.json). Each trial starts with fresh graph
+state from the same calibration and changes the four slots after one call.
+The task, demonstrations and four held-out buffers are shared across trials.
+The identity arrangement serves as a control.
+
+With `recall=True` and a positive repair budget, the graph issues the two
+mixed checks first. It compares replies with predictions from all valid
+initial rules. A rule for a directly observed mismatch must also explain
+the failed call. A peer being searched for a missing operation has only
+the two check replies available. The graph accepts a unique match once
+per slot. Otherwise it finishes calibration using the same two replies
+and the remaining probes. It checks previously untouched peers first.
+
+In the original two-slot swap, recovery fell from 528 probes to 4.
+Initial calibration still took 1,056 calls, shared by all trials. Probe
+counts exclude candidate replay and held-out execution. They measure
+external I/O, not end-to-end speed. The graph keeps an extra copy of
+the initial rules and computes predictions even on ordinary search ticks.
+
+Two checks cannot prove equivalence on every input. A new operation may
+imitate a cached rule until a later input distinguishes them. A second
+repair of the same slot forces full calibration. Tests cover duplicate
+matches, conflicting evidence from the failed call and graph reload.
+
+All 96 comparisons passed across the 24 arrangements. The unchanged
+control used zero probes. Three arrangements used four, three used six
+and seventeen used eight. An earlier scan in slot order needed 536 probes
+for the two simultaneous swaps `[1, 0, 3, 2]` because it revisited two
+already refreshed slots. Prioritizing untouched peers reduced that to eight.
