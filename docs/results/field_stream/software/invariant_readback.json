@@ -1,0 +1,11 @@
+{
+  "seed": 576,
+  "trials": 24,
+  "attempts": 431,
+  "applied": 288,
+  "reads": 583,
+  "peer_commits": 1781,
+  "missing": 152,
+  "done": 24,
+  "blocked_controls": 24
+}

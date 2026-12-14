@@ -14,9 +14,12 @@ from .write_outcomes import (START, GOAL, apply, calibrate, compile_outcomes,
 
 def _writer(path, pipe):
     with closing(pipe), closing(sqlite3.connect(path)) as db:
-        while pipe.recv():
+        while True:
+            update = pipe.recv()
+            if update is None:
+                break
             with db:
-                db.execute("UPDATE stock SET peer=peer+1")
+                db.execute("UPDATE stock SET peer=peer+?, auxiliary=auxiliary+?", update)
             pipe.send(True)
 
 
@@ -27,14 +30,15 @@ def database():
         with closing(sqlite3.connect(path)) as db:
             db.execute("PRAGMA journal_mode=WAL")
             create(db, START)
+            db.execute("ALTER TABLE stock ADD COLUMN auxiliary INTEGER DEFAULT 0")
             context = multiprocessing.get_context("spawn")
             host, child = context.Pipe()
             worker = context.Process(target=_writer, args=(path, child))
             worker.start()
             child.close()
 
-            def increment():
-                host.send(True)
+            def increment(first=1, second=0):
+                host.send((first, second))
                 if not host.poll(5) or not host.recv():
                     raise RuntimeError("peer did not commit")
 
@@ -42,7 +46,7 @@ def database():
                 yield db, increment
             finally:
                 if worker.is_alive():
-                    host.send(False)
+                    host.send(None)
                 host.close()
                 worker.join(5)
                 if worker.is_alive():
