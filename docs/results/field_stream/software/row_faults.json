@@ -1,0 +1,48 @@
+{
+  "seed": 869,
+  "trials_per_case": 4,
+  "cases": {
+    "duplicates": {
+      "monitor_only": {
+        "correct": 0,
+        "wrong": 0,
+        "retries": 4,
+        "abstained": 4
+      },
+      "rows": {
+        "correct": 4,
+        "wrong": 0,
+        "retries": 0,
+        "abstained": 0
+      }
+    },
+    "transient": {
+      "monitor_only": {
+        "correct": 0,
+        "wrong": 4,
+        "retries": 0,
+        "abstained": 0
+      },
+      "rows": {
+        "correct": 4,
+        "wrong": 0,
+        "retries": 4,
+        "abstained": 0
+      }
+    },
+    "persistent": {
+      "monitor_only": {
+        "correct": 0,
+        "wrong": 4,
+        "retries": 0,
+        "abstained": 0
+      },
+      "rows": {
+        "correct": 0,
+        "wrong": 0,
+        "retries": 4,
+        "abstained": 4
+      }
+    }
+  }
+}

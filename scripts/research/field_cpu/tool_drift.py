@@ -1,13 +1,13 @@
 """Relearn opaque stdin pipelines after unannounced command reassignments."""
 from collections import Counter
 from functools import lru_cache
-from itertools import permutations
+from itertools import chain, permutations
 import json
 import random
 
 import numpy as np
 
-from tfs.pipeline_monitor import monitor
+from tfs.pipeline_monitor import encode_trace, monitor, row_monitor
 from tfs.table_dialogue import verification_graph
 from tfs.tensor_frontier import solve
 from .manual_tools import execute
@@ -17,22 +17,25 @@ EXAMPLES = ((b"d\na\ne\nb\nf\nc\n", b"e\nb\nf\n"),
             (b"z\nu\np\nv\nt\nw\nq\n", b"p\nv\nt\nw\n"))
 
 
-def run(program, invoke, data):
-    trace = []
+def run(program, invoke, data, *, rows=False):
+    trace = [data] if rows else []
     for slot in program:
         before = data.splitlines()
         data = invoke(slot, data)
+        if rows:
+            trace.append(data)
+            continue
         after = data.splitlines()
         if not before or not after:
             raise ValueError("empty stage")
         trace.append([len(after)-len(before), after[0] == before[-1], after[-1] == before[0],
                       after[-1] == before[-1], after[0] == before[0]])
-    return data, np.array(trace, np.int64)
+    return data, trace if rows else np.array(trace, np.int64)
 
 
 class Agent:
     def __init__(self, policy):
-        if policy not in ("frozen", "always", "adaptive", "monitored", "monitor_only"):
+        if policy not in ("frozen", "always", "adaptive", "monitored", "monitor_only", "rows"):
             raise ValueError("unknown policy")
         self.policy = policy
         self.graph = verification_graph()
@@ -50,8 +53,9 @@ class Agent:
         if result["status"] != "solved":
             raise ValueError(result["status"])
         program = tuple(result["ids"])
-        first, second = [run(program, cached, x)[1] for x in examples]
-        self.monitor = monitor(*first.shape)
+        first, second = [run(program, cached, x, rows=self.policy == "rows")[1] for x in examples]
+        if self.policy != "rows":
+            self.monitor = monitor(*first.shape)
         self.reference = dict(first=first, second=second)
         self.counts["max_steps"] = max(self.counts["max_steps"], len(program))
         self.program = program
@@ -61,10 +65,22 @@ class Agent:
         label = self.catalog.setdefault(self.program, len(self.catalog))
         self.state, _ = self.graph(dict(self.state, field=np.array([label])))
 
+    def violated(self, trace):
+        state = dict(self.reference, current=trace)
+        if self.policy == "rows":
+            width = max(blob.count(b"\n") for blob in chain.from_iterable(state.values()))
+            graph = row_monitor(len(self.program), width)
+            if any(not blob.endswith(b"\n") for blob in chain.from_iterable(state.values())):
+                return True
+            state = {name:encode_trace(blobs, width) for name, blobs in state.items()}
+        else:
+            graph = self.monitor
+        return graph(state)[1]["retry"].item()
+
     def answer(self, invoke, data):
         if self.program is None:
             self.discover(invoke)
-        elif self.policy not in ("frozen", "monitor_only"):
+        elif self.policy not in ("frozen", "monitor_only", "rows"):
             _, obs = self.graph(self.state)
             if self.policy == "always" or obs["due"].item():
                 self.counts["checks"] += 1
@@ -73,9 +89,9 @@ class Agent:
                 else:
                     self.confirm()
         for attempt in range(2):
-            output, trace = run(self.program, invoke, data)
-            check = self.policy in ("monitored", "monitor_only")
-            if not check or not self.monitor(dict(self.reference, current=trace))[1]["retry"].item():
+            output, trace = run(self.program, invoke, data, rows=self.policy == "rows")
+            check = self.policy in ("monitored", "monitor_only", "rows")
+            if not check or not self.violated(trace):
                 self.state["uses"] = self.state["uses"]+1
                 return output
             if not attempt:
