@@ -1104,3 +1104,26 @@ demonstrations by phrase, and binds the graph prediction to Git options.
 The learner requires consistent wording and unsigned inputs and outputs of
 at most six digits. The verifier checks the exact snapshot and rendered
 target. The tests use separate expected bytes to check the predictions.
+
+### Choosing Git probes under one measurement error
+
+Run `python -m scripts.research.field_cpu.active_numeric` to reproduce
+[active_numeric.json](active_numeric.json). Three Git config read modes emit
+different byte counts for repeated fixed-size entries. Each trial adds 1, 2,
+4 or 8 bytes to one of the first three measurements. The learner sees only
+input counts and measured sizes. Two initial inputs are fixed. The graph
+derives intercepts from both, counts each rule once, retains rules with at
+most one disagreement, and selects an unused input separating the most
+remaining pairs. The host calls Git and rebuilds the graph after each reply.
+
+Across 36 trials, all three strategies predicted 72 held-out sizes correctly.
+With an assumed affine relationship, adaptive selection used 125 calls
+versus 143 for fixed order with the same stopping rule. The stricter default
+required three agreeing observations and used 144 calls. Probe counts exclude
+evaluation and migration commands. Nine default-mode predictions also drove
+three-command migrations in disposable Git repositories. The language binding
+and mapping from row count to buffer size were supplied by the experiment.
+
+The default rejected a quadratic counterexample that the faster mode accepted.
+Three agreeing points still cannot prove linearity. These results cover
+integer slopes 0 through 16, one injected error, and fixed-size records.

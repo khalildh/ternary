@@ -1,0 +1,39 @@
+[
+  {
+    "mode": [
+      "--get-all"
+    ],
+    "trials": 12,
+    "active_calls": 42,
+    "fixed_calls": 48,
+    "confirmed_calls": 48,
+    "correct": 24,
+    "predictions": 24,
+    "proposals": 3
+  },
+  {
+    "mode": [
+      "--get-regexp"
+    ],
+    "trials": 12,
+    "active_calls": 41,
+    "fixed_calls": 47,
+    "confirmed_calls": 48,
+    "correct": 24,
+    "predictions": 24,
+    "proposals": 3
+  },
+  {
+    "mode": [
+      "--name-only",
+      "--get-regexp"
+    ],
+    "trials": 12,
+    "active_calls": 42,
+    "fixed_calls": 48,
+    "confirmed_calls": 48,
+    "correct": 24,
+    "predictions": 24,
+    "proposals": 3
+  }
+]
