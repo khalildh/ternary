@@ -1447,3 +1447,26 @@ The effect examples must be trusted. Shared words must appear uniquely
 and in order, so repeated context can cause rejection. Adjacent unknown
 words stay together. The learner cannot infer their separate meanings
 without an intervening match or additional evidence.
+
+### Separating adjacent words by contrasting effects
+
+Run `python -m scripts.research.field_cpu.path_contrasts` to reproduce
+[path_contrasts.json](path_contrasts.json). Four lessons pair “trim leading”,
+“trim trailing”, “discard initial” and “discard final” with path changes.
+The host groups substitutions by their source and target lengths. A tensor
+graph compares every pair in each group. It splits off a first or last
+word only if exactly that edge changes in both the unfamiliar phrase and
+the canonical phrase inferred from the outcome. The host compiles the
+resulting substitutions and checks every original demonstration again.
+
+The previous whole-phrase learner declined all six evaluation requests.
+The contrast learner produced six correct Git proposals on the same target
+with three to six path calls each. A reloaded grammar passed 80 count and
+direction checks. Seven invalid requests stopped before tool invocation.
+Without contrasting outcomes the original phrases stayed intact.
+
+This experiment assumes trusted demonstrations and consistent meanings
+across contexts. It compares equal-length source phrases with equal-length
+canonical phrases, though source and canonical lengths may differ. It
+cannot identify arbitrary internal word boundaries or distinguish all
+coincidental correlations from valid substitutions.

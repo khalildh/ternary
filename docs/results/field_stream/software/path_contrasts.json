@@ -1,0 +1,32 @@
+[
+  {
+    "request": "Trim initial 4 segments",
+    "calls": 4,
+    "correct": true
+  },
+  {
+    "request": "Trim final 4 components",
+    "calls": 4,
+    "correct": true
+  },
+  {
+    "request": "Discard leading 3 components",
+    "calls": 3,
+    "correct": true
+  },
+  {
+    "request": "Discard trailing 3 segments",
+    "calls": 3,
+    "correct": true
+  },
+  {
+    "request": "Trim initial 3 segments then discard trailing 3 components",
+    "calls": 6,
+    "correct": true
+  },
+  {
+    "request": "Discard leading 3 segments then from the end select element 4",
+    "calls": 4,
+    "correct": true
+  }
+]
