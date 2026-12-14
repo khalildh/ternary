@@ -109,3 +109,40 @@ def test_hidden_field_needs_three_adaptive_questions():
             assert fields[hidden] in candidates
         assert d.next_question("load", groups) is None
         assert d.ask("maximum load")["field"] == fields[hidden]
+
+
+def test_bounded_error_survives_first_wrong_answer():
+    d = Dialogue(train(), [["site", "x", "y"], ["A", "1", "7"], ["B", "7", "1"]],
+                 error_budget=1)
+    assert d.teach("delay", "min", 1, "A") == ["x", "y"]
+    assert d.teach("delay", "min", 7, "A") == ["x", "y"]
+    with pytest.raises(ValueError, match="ambiguous"):
+        d.ask("maximum delay")
+    before = d.errors["delay"].copy()
+    for value, category in [(8, "A"), (7, "missing")]:
+        with pytest.raises(ValueError, match="contradicts"):
+            d.teach("delay", "min", value, category)
+        assert (before == d.errors["delay"]).all()
+    assert d.teach("delay", "min", 7, "A") == ["y"]
+    assert d.ask('mean delay for "B"')["result"] == "1"
+
+
+def test_noisy_evidence_graph_roundtrip(tmp_path):
+    from tfs.table_dialogue import evidence_graph
+    from tfs.tensor_recurrence import Graph
+
+    evidence_graph(3, 1).save(tmp_path / "evidence")
+    graph = Graph.load(tmp_path / "evidence")
+    state = graph.fresh()
+    state["valid"][:] = [1, 1, 0]
+    state["match"][:] = [0, 1, 0]
+    state, _ = graph(state)
+    assert state["possible"].tolist() == [1, 1, 0]
+    state, _ = graph(state)
+    assert state["possible"].tolist() == [0, 1, 0]
+
+
+@pytest.mark.parametrize("budget", [-1, True, 2, 0.5])
+def test_invalid_error_budget(budget):
+    with pytest.raises(ValueError):
+        Dialogue(train(), [["x"], ["1"]], error_budget=budget)

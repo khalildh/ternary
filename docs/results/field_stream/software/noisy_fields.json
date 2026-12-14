@@ -1,0 +1,32 @@
+{
+  "0": {
+    "clean": {
+      "correct": 8
+    },
+    "clean_turns": {
+      "3": 8
+    },
+    "flipped": {
+      "wrong": 24
+    },
+    "noisy_turns": {
+      "3": 24
+    }
+  },
+  "1": {
+    "clean": {
+      "correct": 8
+    },
+    "clean_turns": {
+      "6": 8
+    },
+    "flipped": {
+      "correct": 48
+    },
+    "noisy_turns": {
+      "5": 16,
+      "6": 16,
+      "7": 16
+    }
+  }
+}

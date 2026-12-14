@@ -430,3 +430,24 @@ question separating the most pairs, or abstains if none separate. Cost is
 quadratic in candidate fields per question. The test with eight hidden
 fields and six categories resolved all eight possibilities in three
 follow-ups each using simulated correct answers. This assumes a stable table.
+
+### Recovering from one inaccurate answer
+
+Pass `--error-budget 1` to the dialogue CLI to tolerate one incorrect
+numeric reply per alias. The default remains zero. The evidence graph counts
+mismatches separately for each possible field. It removes invalid fields
+immediately and rules out a valid field on the second mismatch. A reply
+that would eliminate all fields raises an error and leaves evidence intact.
+The same question may be asked again. Only the surviving candidates enter
+the snapshot. Mismatch counts reset on reload and eliminated fields stay
+eliminated.
+
+Run `python -m scripts.research.field_cpu.noisy_fields` to reproduce
+noisy_fields.json. For each of eight hidden fields, the initial sum is
+correct and one binary follow-up is flipped at each possible turn in
+separate trials. The default made 24 wrong identifications in 24 trials.
+With one error allowed, all 48 trials succeeded, including the same first
+three error positions. Clean runs took six questions instead of three.
+Faulted runs took five to seven. The counts differ because later errors
+are reachable only in the longer dialogues. Repeated systematic mistakes
+or a changing table can still lead to an incorrect identification.
