@@ -580,3 +580,38 @@ with a two-reply oracle over 100 seeds including the live seed, totaling
 The best fixed cost occurred at two uses. Adaptive checks saved 12,328
 replies while producing 479 more stale answers. The ranking depends on
 the cost assumptions and switch distribution.
+
+### Relearning pipelines when commands move
+
+Run `python -m scripts.research.field_cpu.tool_drift` to reproduce drift.json.
+The agent sees three numbered slots and two before/after byte examples.
+A tensor frontier discovers a five-call program to remove the first two
+rows and last row while preserving order. The harness invokes real tac,
+tail and sort binaries over stdin. It randomly reassigns their slots
+between requests, keeping each assignment stable during a request.
+The evaluation uses 36 fresh files with 8–25 distinct numeric rows
+each and seven hidden reassignments. Expected test bytes are used only
+for scoring.
+
+| Policy | Wrong outputs | Rediscoveries | Subprocess calls |
+|---|---:|---:|---:|
+| Frozen plan | 25 | 0 | 310 |
+| Check examples every request | 0 | 7 | 1,673 |
+| Adaptive example checks | 7 | 3 | 893 |
+| Adaptive checks and stage monitor | 0 | 7 | 1,493 |
+| Stage monitor alone | 0 | 7 | 1,393 |
+
+The adaptive scheduler from the alias experiment receives program IDs
+instead of column IDs. Its cost assumptions are unchanged. For monitoring,
+host code records the change in line count and four first/last row
+comparisons per stage. A tensor graph selects features consistent across
+both example runs and flags violations before releasing output. The host
+discards a flagged result, reruns synthesis with a fresh cache and retries
+once. A second violation causes abstention. All policies answered every
+request on this seed. Counts include discovery and verification calls.
+
+This experiment uses trusted, side-effect-free filters. Replaying a
+pipeline with external writes would require different safeguards.
+Boundary checks can miss interior changes and can reject valid files
+with repeated rows. Tests cover all 30 directed layout changes using
+in-process stand-ins, plus a repeated-row abstention case.
