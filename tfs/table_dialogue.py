@@ -1,0 +1,125 @@
+"""Learn field names from answer corrections, with session-local follow-ups."""
+from decimal import Decimal, InvalidOperation
+import re
+
+import numpy as np
+
+from . import table_query as tq
+from .tensor_recurrence import Graph
+
+
+def evidence_graph(n):
+    g = Graph()
+    prior = g.state("possible", np.ones(n, np.int64))
+    match = g.state("match", np.zeros(n, np.int64))
+    remaining = g.op("mul", prior, match)
+    count = g.op("sum", remaining, axis=0)
+    # A contradiction is reported without erasing earlier demonstrations.
+    g.outputs.update(possible=g.op("where", count, remaining, prior), match=match)
+    g.observers.update(count=count)
+    return g
+
+
+def canonical(text):
+    return " ".join(tq.words(text))
+
+
+class Dialogue:
+    def __init__(self, model, table, aliases=None):
+        self.model = model
+        self.headers, self.rows = table[0], table[1:]
+        self.keys = list(map(canonical, self.headers))
+        if not self.rows or not all(self.keys) or len(set(self.keys)) != len(self.keys):
+            raise ValueError("empty table or ambiguous schema")
+        self.aliases = {}
+        for name, fields in (aliases or {}).items():
+            if not fields or not set(fields) <= set(self.headers):
+                raise ValueError("incompatible alias memory")
+            self.aliases[name] = list(fields)
+        self.last = None
+
+    def teach(self, phrase, operation, expected, category=None):
+        """Intersect candidate fields using only the numeric answer as supervision."""
+        name = canonical(phrase)
+        if (not name or name in self.keys or operation not in tq.OPS
+                or re.search(r"[^\w\s]|\b(?:no|not|never|and|or|without|except|excluding|exclude)\b",
+                             phrase, re.I)):
+            raise ValueError("invalid alias or operation")
+        try:
+            value = Decimal(str(expected))
+        except InvalidOperation as exc:
+            raise ValueError("invalid answer") from exc
+        if not value.is_finite() or value.copy_abs() > 1 << 62:
+            raise ValueError("invalid answer")
+        g = evidence_graph(len(self.headers))
+        s = g.fresh()
+        prior = self.aliases.get(name, self.headers)
+        for i, header in enumerate(self.headers):
+            s["possible"][i] = header in prior
+            try:
+                row = tq.aggregate(self.headers, self.rows, i, operation, category)
+            except ValueError:
+                continue
+            s["match"][i] = abs(Decimal(row["result"])-value) <= Decimal("0.00000001")
+        state, obs = g(s)
+        if obs["count"].item() == 0:
+            raise ValueError("answer contradicts available fields")
+        possible = [h for h, flag in zip(self.headers, state["possible"]) if flag]
+        self.aliases[name] = possible
+        return possible
+
+    def clarify(self, phrase):
+        """Suggest an aggregate that separates the most remaining hypotheses."""
+        fields = self.aliases[canonical(phrase)]
+        if len(fields) < 2:
+            return None
+        best, question = 0, None
+        for op in tq.OPS:
+            values = [Decimal(tq.aggregate(self.headers, self.rows, self.headers.index(h), op)["result"])
+                      for h in fields]
+            separated = sum(abs(x-y) > Decimal("0.00000002")
+                            for i, x in enumerate(values) for y in values[:i])
+            if separated > best:
+                best, question = separated, op
+        return question
+
+    def ask(self, text):
+        """A complete question starts fresh. Only explicit fragments inherit slots."""
+        if not isinstance(text, str):
+            raise ValueError("expected a text request")
+        previous = self.last
+        follow = re.fullmatch(
+            r'(?:and |what about |how about )?(?:for )?"([^"]+)"[?]?|'
+            r'(?:and |what about |how about )?(?:the )?([a-z]+)[?]?',
+            text.strip(), re.I)
+        if follow and previous:
+            category, cue = follow.groups()
+            operation = previous["operation"]
+            if cue and cue.casefold() != "overall":
+                label = tq.request_model.classify(self.model, cue.casefold())
+                if not label or cue.casefold() in {"what", "on"}:
+                    raise ValueError("unknown follow-up")
+                operation = tq.OPS[label-1]
+                category = previous["category"]
+            result = tq.aggregate(self.headers, self.rows, self.headers.index(previous["field"]),
+                                  operation, category)
+        else:
+            tokens = text.split('"')
+            if len(tokens) not in (1, 3):
+                raise ValueError("malformed category")
+            # Replace only a complete, unique learned phrase outside quoted data.
+            for i in range(0, len(tokens), 2):
+                part = tokens[i]
+                matches = []
+                for name, fields in self.aliases.items():
+                    pattern = r"(?<![^\W_])" + r"[\s_]+".join(map(re.escape, name.split())) + r"(?![^\W_])"
+                    for match in re.finditer(pattern, part, re.I):
+                        matches.append((match, fields))
+                if matches:
+                    if len(matches) != 1 or len(matches[0][1]) != 1:
+                        raise ValueError("ambiguous alias")
+                    match, fields = matches[0]
+                    tokens[i] = part[:match.start()] + fields[0] + part[match.end():]
+            result = tq.query(self.model, self.headers, self.rows, '"'.join(tokens))
+        self.last = result.copy()
+        return result

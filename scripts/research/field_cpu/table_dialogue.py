@@ -1,0 +1,54 @@
+"""Run JSON-line dialogue over a trusted compressed table and optional packed field."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+from tfs.table_dialogue import Dialogue
+from .schema_memory import load as load_memory, store
+from .table_transfer import inspect_table, load
+
+
+def session(models, data, memory=None):
+    policy, language = models
+    table, _ = inspect_table(policy, data)
+    # Save only hypotheses keyed by the schema, never conversational filters.
+    schema = json.dumps(sorted(table[0]), ensure_ascii=False).encode()
+    key = "table-aliases-v1/"+hashlib.sha256(schema).hexdigest()
+    aliases = load_memory(memory).get(key) if memory is not None else None
+    return Dialogue(language, table, aliases), key
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("models", type=Path)
+    p.add_argument("table", type=Path)
+    p.add_argument("--snapshot", type=Path)
+    p.add_argument("--out", type=Path)
+    args = p.parse_args()
+    if args.out and not args.snapshot:
+        p.error("--out requires --snapshot")
+    memory = args.snapshot.read_bytes() if args.snapshot else None
+    dialogue, key = session(load(args.models), args.table.read_bytes(), memory)
+    for line in sys.stdin:
+        try:
+            item = json.loads(line)
+            if isinstance(item, str):
+                response = dialogue.ask(item)
+            elif isinstance(item, dict):
+                candidates = dialogue.teach(**item)
+                response = dict(candidates=candidates, next_operation=dialogue.clarify(item["phrase"]))
+            else:
+                raise ValueError("expected a request string or a teaching object")
+        except (ValueError, TypeError) as error:
+            response = dict(abstained=str(error))
+        print(json.dumps(response), flush=True)
+    if args.out:
+        updated = store(memory, key, dialogue.aliases)
+        with args.out.open("xb") as f:
+            f.write(updated)
+
+
+if __name__ == "__main__":
+    main()

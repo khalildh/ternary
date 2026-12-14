@@ -329,3 +329,45 @@ Partial header synonyms, arbitrary filters, joins and broad conversational
 language are outside this evaluation. The language interface can still
 misinterpret a request. The tool runs local decompression in memory and
 assumes trustworthy inputs.
+
+## Teaching field phrases and asking follow-up questions
+
+After building the table model and nway.gz above, run this example with a
+trusted packed snapshot. Omit both snapshot flags for an in-memory session.
+
+```sh
+python -m scripts.research.field_cpu.table_dialogue /tmp/table-model /tmp/nway.gz --snapshot "$packed" --out taught.state <<'EOF_INPUT'
+{"phrase":"separation score","operation":"max","expected":"78124.0640625"}
+"average separation score for \"clean\""
+"and for \"swap2\"?"
+"what about the minimum?"
+"overall?"
+{"phrase":"quality","operation":"max","expected":1}
+"average quality"
+EOF_INPUT
+```
+
+Teaching requires an unfamiliar phrase, an operation (min, max, mean or
+sum), an expected number and optionally a category. The host computes
+the aggregate for each numeric field. The graph intersects matching fields
+with the prior candidates, using a host tolerance of 1e-8. If several
+fields remain, the host suggests a next operation distinguishing the most
+pairs on the current data. A contradictory answer leaves prior evidence
+intact. This is supervised elimination and a coincidental unique match
+can be wrong. Confirm the returned field before relying on the result.
+
+The example identifies margin from its maximum. The two means use 48 rows
+each. The subsequent minimum is -121.75416667 for swap2, and -128.32083333
+over all 168 rows. Both exact and support_exact have maximum 1 and identical
+unfiltered aggregates, so the quality question abstains. Explicit category
+and operation fragments reuse only the last successful answer. A complete
+new question starts without inheriting a filter.
+
+The snapshot stores candidate field names keyed by the sorted original
+header names. Datasets with the same headers share these definitions, so
+use separate snapshots for different meanings. Reordering columns is
+supported. Dialogue context and filters do not persist. On the 4,194,304-token
+field, restarting retained the margin alias while the unpacked field,
+numeric memory and previously saved transport rules stayed unchanged.
+The snapshot remained 4,203,272 bytes. The JSON-lines interface supports
+these specific correction and follow-up forms, not unrestricted dialogue.
