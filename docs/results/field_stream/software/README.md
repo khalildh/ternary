@@ -371,3 +371,40 @@ field, restarting retained the margin alias while the unpacked field,
 numeric memory and previously saved transport rules stayed unchanged.
 The snapshot remained 4,203,272 bytes. The JSON-lines interface supports
 these specific correction and follow-up forms, not unrestricted dialogue.
+
+## Remembering a clarification across fields
+
+For an unanswered question with one literal field, a structured reply may
+explicitly opt into remembering the wording. For example, send these three
+JSON lines to the table dialogue command above.
+
+```jsonl
+"How high did margin get?"
+{"field":"margin","operation":"max","remember":true}
+"How high did load get?"
+```
+
+The host replaces the unique header and optional quoted category with
+separate slots, case folds and hashes the remaining token sequence. A Tern
+graph looks up and inserts digests and operation labels, refusing conflicting
+labels or more than 64 records. New wording requires a new clarification.
+Existing query parsing runs first. A remembered answer includes
+`confirmed_phrase: true`. Omit `remember` to resolve only the current question.
+A correction that changes the field or category cannot teach a template.
+Only teach phrases whose full meaning is captured by the specified reduction.
+The grammar cannot detect every unsupported modifier.
+
+The digest records use the shared packed schema region and transfer across
+tables using that snapshot. Field values and literal question text are not
+stored in these records. Hashing is not a privacy guarantee. Use trusted
+snapshots only. Storage can fill first if other schemas already use the space.
+
+Run `python -m scripts.research.field_cpu.phrase_eval /tmp/table-model "$packed"`
+on a snapshot without preexisting phrase records. Four explicit confirmations
+on the nway margin column were applied after reload to nine other fields in
+three experiment tables. On these constructed examples, answers matching the
+field, operation, row count and SQLite result increased from 0/36 to 36/36.
+All 36 requests with an additional "after Tuesday" condition abstained.
+See phrases.json. This measures exact wording reuse across different fields,
+not comprehension of new paraphrases. The tested snapshot stayed at 4,203,272
+bytes.

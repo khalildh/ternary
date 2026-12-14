@@ -6,6 +6,7 @@ import numpy as np
 
 from . import table_query as tq
 from .tensor_recurrence import Graph
+from .phrase_memory import Memory, pattern as phrase_pattern
 
 
 def evidence_graph(n):
@@ -25,8 +26,10 @@ def canonical(text):
 
 
 class Dialogue:
-    def __init__(self, model, table, aliases=None):
+    def __init__(self, model, table, aliases=None, phrases=None):
         self.model = model
+        self.phrases = Memory(phrases)
+        self.pending = None
         self.headers, self.rows = table[0], table[1:]
         self.keys = list(map(canonical, self.headers))
         if not self.rows or not all(self.keys) or len(set(self.keys)) != len(self.keys):
@@ -83,11 +86,21 @@ class Dialogue:
                 best, question = separated, op
         return question
 
-    def specify(self, field, operation, category=None):
+    def specify(self, field, operation, category=None, remember=False):
         """Accept a complete clarification; never inherit unconfirmed slots."""
         if field not in self.headers or operation not in tq.OPS:
             raise ValueError("unknown field or operation")
         result = tq.aggregate(self.headers, self.rows, self.headers.index(field), operation, category)
+        if type(remember) is not bool:
+            raise ValueError("remember must be boolean")
+        if remember:
+            if self.pending is None:
+                raise ValueError("no pending phrase")
+            digest, index, value = phrase_pattern(self.headers, self.pending)
+            if self.headers[index] != field or value != category:
+                raise ValueError("clarification changed field or condition")
+            self.phrases.lookup(digest, tq.OPS.index(operation)+1)
+        self.pending = None
         self.last = result.copy()
         return result
 
@@ -97,6 +110,7 @@ class Dialogue:
         except ValueError as exc:
             # A pending clarification must not reuse an older request's filter.
             self.last = None
+            self.pending = text if isinstance(text, str) else None
             return dict(abstained=str(exc), question="Which field and operation do you want?",
                         fields=list(self.headers), operations=list(tq.OPS),
                         example_format={"field": "<column>", "operation": "<operation>"})
@@ -105,6 +119,7 @@ class Dialogue:
         """A complete question starts fresh. Only explicit fragments inherit slots."""
         if not isinstance(text, str):
             raise ValueError("expected a text request")
+        self.pending = None
         previous = self.last
         follow = re.fullmatch(
             r'(?:and |what about |how about )?(?:for )?"([^"]+)"[?]?|'
@@ -138,6 +153,17 @@ class Dialogue:
                         raise ValueError("ambiguous alias")
                     match, fields = matches[0]
                     tokens[i] = part[:match.start()] + fields[0] + part[match.end():]
-            result = tq.query(self.model, self.headers, self.rows, '"'.join(tokens))
+            try:
+                result = tq.query(self.model, self.headers, self.rows, '"'.join(tokens))
+            except ValueError as original:
+                try:
+                    digest, index, category = phrase_pattern(self.headers, text)
+                except ValueError:
+                    raise original
+                label = self.phrases.lookup(digest)
+                if not label:
+                    raise original
+                result = tq.aggregate(self.headers, self.rows, index, tq.OPS[label-1], category)
+                result["confirmed_phrase"] = True
         self.last = result.copy()
         return result
