@@ -2,7 +2,7 @@
 import numpy as np
 
 from .path_edit import WIDTH, _encode, _spans
-from .tensor_frontier import compile_search
+from .tensor_frontier import compile_search, solve_compiled
 
 
 def compile_program(rules, examples, capacity=128):
@@ -36,13 +36,4 @@ def compile_program(rules, examples, capacity=128):
 
 
 def solve(graph):
-    """Tick a compiled search to its terminal status and decode its trace."""
-    state = graph.fresh()
-    while True:
-        state, obs = graph(state)
-        if obs["full"].item():
-            raise ValueError("path search capacity exhausted")
-        if obs["unreachable"].item():
-            raise ValueError("no matching path program")
-        if obs["done"].item():
-            return state["program"][:state["length"].item()][::-1].tolist()
+    return solve_compiled(graph, "path")

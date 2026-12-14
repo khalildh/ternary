@@ -153,3 +153,16 @@ def solve(inputs, outputs, tools, invoke, *, width=1024, initial=16, limit=4096)
             state["valid"] = np.ones(1, np.int64)
     return dict(status=status, probes=probes, states=state["count"].item(),
                 capacity=graph.meta["capacity"], ids=state["program"][:state["length"].item()][::-1].tolist())
+
+
+def solve_compiled(graph, domain):
+    """Tick a compiled search to its terminal status and decode its trace."""
+    state = graph.fresh()
+    while True:
+        state, obs = graph(state)
+        if obs["full"].item():
+            raise ValueError(f"{domain} search capacity exhausted")
+        if obs["unreachable"].item():
+            raise ValueError(f"no matching {domain} program")
+        if obs["done"].item():
+            return state["program"][:state["length"].item()][::-1].tolist()
