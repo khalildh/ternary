@@ -1015,3 +1015,30 @@ The experiment removes per-task command lists. Git, the flag allowlist,
 the three sample edit effects and their argument shapes are supplied.
 This is scoped to simple trusted configurations and the documented
 help format. It does not infer arbitrary CLI syntax or permissions.
+
+### Composing configuration requests
+
+Run `python -m scripts.research.field_cpu.config_requests` to reproduce
+requests_config.json. Six labeled examples supply two clause forms each
+for renaming a section, removing a setting and assigning a numeric value.
+Host code extracts argument positions from those demonstrations, normalizes
+case and separates clauses. A serializable tensor graph requires a unique
+full match for each clause and returns argument positions in canonical
+order. For example, “use 16 for threads” and “set threads to 16” return
+the same arguments.
+
+The host renders the edits on two sample inputs. Git option discovery and
+the tensor frontier use those examples to synthesize a program. Before
+creating a local review branch the host checks the proposed file against
+the interpreted request. Unspecified sections trigger a question with
+the available names. The caller supplies the section separately along
+with the original request. A rename supplies the scope for all clauses.
+
+Four new combinations of familiar clauses used backend, queue, logging,
+threads and 16 in place of training arguments. All 12 proposals across
+three files matched the expected bytes. The test rejected ten unsupported
+requests. A simulated answer to one missing-section question produced
+three correct single-setting proposals. These are constructed cases,
+with repeated input files and known clause templates. Unseen paraphrases,
+free-form conditions and arbitrary edits remain unsupported. All proposals
+use disposable local repositories.
