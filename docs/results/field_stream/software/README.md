@@ -71,3 +71,34 @@ Adaptive memory reduced attempts in all four conditions. It also completed
 one fewer task than reset on the noisy rotating stream. Failures consume
 attempts and the retry cap is unchanged. These experiments do not establish
 a universal reliability improvement or arbitrary hidden-state inference.
+
+## Online request grounding in a second tool catalog
+
+Run `python -m scripts.research.field_cpu.text_tools /tmp/new-text-run` with
+GNU sed, sort, uniq, wc and sha256sum. The catalog supplies fixed filenames,
+arguments and stdout destinations. No command or rule is selected by parsing
+the user's text. The graph learns the effects of five shuffled actions with
+35 real probes against temporary files. The host supplies demonstration
+pairs of a phrase and one requested artifact. Twenty teaching ticks set bits
+in a 4,096-by-6 association matrix. No vocabulary rebuild, host-side
+classifier fit or graph recompilation is needed to teach another word.
+
+At inference the host case-folds and hashes unigrams and rejects a small set
+of negations and unsupported alternatives. The integer graph ignores tokens
+associated with multiple artifacts and unions the remaining goals. It emits
+no action for an unknown request. The same graph selects experiments, learns
+file transitions, derives goal states and plans. Execution reports return
+through the graph. Actual output bytes are compared with an independent
+Python calculation after each request.
+
+The first development run scored 8/12. Varying the demonstration framing to
+make filler words ambiguous raised this to 11/12, including three expected
+abstentions. See requests.json for every prompt and trace. The unseen
+paraphrase "Remove all repetitions" still produced no plan. Both compound
+requests for a count and hash ran five commands. A separate reload test
+teaches an arbitrary new alias without changing graph construction.
+
+These hand-written prompts were used for development. This is a small
+associative vocabulary with no syntax or broad semantic understanding.
+Collisions, ambiguous instructions and unsupported modifiers can cause extra
+or incorrect actions. Keep execution confined to the disposable fixtures.

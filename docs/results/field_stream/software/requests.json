@@ -1,0 +1,160 @@
+[
+  {
+    "text": "Please lowercase this file",
+    "expected": [
+      "folded"
+    ],
+    "wanted": [
+      "folded"
+    ],
+    "trace": [
+      "sed"
+    ],
+    "ok": true
+  },
+  {
+    "text": "Can you alphabetize these names?",
+    "expected": [
+      "ordered"
+    ],
+    "wanted": [
+      "ordered"
+    ],
+    "trace": [
+      "sed",
+      "sort"
+    ],
+    "ok": true
+  },
+  {
+    "text": "I need unique entries",
+    "expected": [
+      "distinct"
+    ],
+    "wanted": [
+      "distinct"
+    ],
+    "trace": [
+      "sed",
+      "sort",
+      "uniq"
+    ],
+    "ok": true
+  },
+  {
+    "text": "Count them for me",
+    "expected": [
+      "total"
+    ],
+    "wanted": [
+      "total"
+    ],
+    "trace": [
+      "sed",
+      "sort",
+      "uniq",
+      "wc"
+    ],
+    "ok": true
+  },
+  {
+    "text": "Give me its hash",
+    "expected": [
+      "digest"
+    ],
+    "wanted": [
+      "digest"
+    ],
+    "trace": [
+      "sed",
+      "sort",
+      "uniq",
+      "sha256sum"
+    ],
+    "ok": true
+  },
+  {
+    "text": "Please count and hash these names",
+    "expected": [
+      "total",
+      "digest"
+    ],
+    "wanted": [
+      "total",
+      "digest"
+    ],
+    "trace": [
+      "sed",
+      "sort",
+      "uniq",
+      "sha256sum",
+      "wc"
+    ],
+    "ok": true
+  },
+  {
+    "text": "I'd like a digest and a count",
+    "expected": [
+      "total",
+      "digest"
+    ],
+    "wanted": [
+      "total",
+      "digest"
+    ],
+    "trace": [
+      "sed",
+      "sort",
+      "uniq",
+      "sha256sum",
+      "wc"
+    ],
+    "ok": true
+  },
+  {
+    "text": "How many different entries did we get?",
+    "expected": [
+      "total"
+    ],
+    "wanted": [
+      "total"
+    ],
+    "trace": [
+      "sed",
+      "sort",
+      "uniq",
+      "wc"
+    ],
+    "ok": true
+  },
+  {
+    "text": "Remove all repetitions",
+    "expected": [
+      "distinct"
+    ],
+    "wanted": [],
+    "trace": [],
+    "ok": false
+  },
+  {
+    "text": "Do not sort the names",
+    "expected": [],
+    "wanted": [],
+    "trace": [],
+    "ok": true
+  },
+  {
+    "text": "What's the weather?",
+    "expected": [],
+    "wanted": [],
+    "trace": [],
+    "ok": true
+  },
+  {
+    "text": "Please email the names",
+    "expected": [],
+    "wanted": [],
+    "trace": [],
+    "ok": true
+  }
+]
