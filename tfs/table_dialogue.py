@@ -9,14 +9,20 @@ from .tensor_recurrence import Graph
 from .phrase_memory import Memory, pattern as phrase_pattern
 
 
-def evidence_graph(n):
+def evidence_graph(n, error_budget=0):
+    """Keep fields consistent with all but a bounded number of numeric replies."""
     g = Graph()
     prior = g.state("possible", np.ones(n, np.int64))
     match = g.state("match", np.zeros(n, np.int64))
-    remaining = g.op("mul", prior, match)
+    valid = g.state("valid", np.ones(n, np.int64))
+    errors = g.state("errors", np.zeros(n, np.int64))
+    proposed = g.op("add", errors, g.op("sub", g.const(1), match))
+    within = g.op("maximum", g.const(0), g.op("sign", g.op("sub", g.const(error_budget+1), proposed)))
+    remaining = g.op("mul", prior, g.op("mul", valid, within))
     count = g.op("sum", remaining, axis=0)
     # A contradiction is reported without erasing earlier demonstrations.
     g.outputs.update(possible=g.op("where", count, remaining, prior), match=match)
+    g.outputs.update(errors=g.op("where", count, proposed, errors), valid=valid)
     g.observers.update(count=count)
     return g
 
@@ -47,7 +53,11 @@ def canonical(text):
 
 
 class Dialogue:
-    def __init__(self, model, table, aliases=None, phrases=None):
+    def __init__(self, model, table, aliases=None, phrases=None, *, error_budget=0):
+        if type(error_budget) is not int or error_budget not in (0, 1):
+            raise ValueError("expected zero or one incorrect reply per alias")
+        self.error_budget = error_budget
+        self.errors = {}
         self.model = model
         self.phrases = Memory(phrases)
         self.pending = None
@@ -75,20 +85,26 @@ class Dialogue:
             raise ValueError("invalid answer") from exc
         if not value.is_finite() or value.copy_abs() > 1 << 62:
             raise ValueError("invalid answer")
-        g = evidence_graph(len(self.headers))
+        g = evidence_graph(len(self.headers), self.error_budget)
         s = g.fresh()
+        if name in self.errors:
+            s["errors"] = self.errors[name]
         prior = self.aliases.get(name, self.headers)
         for i, header in enumerate(self.headers):
             s["possible"][i] = header in prior
             try:
                 row = tq.aggregate(self.headers, self.rows, i, operation, category)
             except ValueError:
+                # An invalid field or condition cannot become valid through noise.
+                s["valid"][i] = 0
                 continue
             s["match"][i] = abs(Decimal(row["result"])-value) <= Decimal("0.00000001")
         state, obs = g(s)
         if obs["count"].item() == 0:
             raise ValueError("answer contradicts available fields")
         possible = [h for h, flag in zip(self.headers, state["possible"]) if flag]
+        if self.error_budget:
+            self.errors[name] = state["errors"]
         self.aliases[name] = possible
         return possible
 

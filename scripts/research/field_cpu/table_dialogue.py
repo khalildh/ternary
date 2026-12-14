@@ -11,14 +11,14 @@ from .schema_memory import load as load_memory, store
 from .table_transfer import inspect_table, load
 
 
-def session(models, data, memory=None):
+def session(models, data, memory=None, *, error_budget=0):
     policy, language = models
     table, _ = inspect_table(policy, data)
     # Save only hypotheses keyed by the schema, never conversational filters.
     schema = json.dumps(sorted(table[0]), ensure_ascii=False).encode()
     key = "table-aliases-v1/"+hashlib.sha256(schema).hexdigest()
     stored = load_memory(memory) if memory is not None else {}
-    return Dialogue(language, table, stored.get(key), stored.get(KEY)), key
+    return Dialogue(language, table, stored.get(key), stored.get(KEY), error_budget=error_budget), key
 
 
 def main():
@@ -27,11 +27,13 @@ def main():
     p.add_argument("table", type=Path)
     p.add_argument("--snapshot", type=Path)
     p.add_argument("--out", type=Path)
+    p.add_argument("--error-budget", type=int, choices=(0, 1), default=0,
+                   help="incorrect numeric replies tolerated per alias in this session")
     args = p.parse_args()
     if args.out and not args.snapshot:
         p.error("--out requires --snapshot")
     memory = args.snapshot.read_bytes() if args.snapshot else None
-    dialogue, key = session(load(args.models), args.table.read_bytes(), memory)
+    dialogue, key = session(load(args.models), args.table.read_bytes(), memory, error_budget=args.error_budget)
     for line in sys.stdin:
         try:
             item = json.loads(line)
