@@ -1,0 +1,584 @@
+{
+  "seed": 719,
+  "candidates": 25,
+  "payloads": 8,
+  "results": [
+    {
+      "text": "give me the first 3 lines",
+      "manual": {
+        "argv": [
+          [
+            "/usr/bin/head",
+            "-n",
+            "3"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      },
+      "example": {
+        "argv": [
+          [
+            "/usr/bin/head",
+            "-n",
+            "3"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      },
+      "adaptive": {
+        "argv": [
+          [
+            "/usr/bin/head",
+            "-n",
+            "3"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      }
+    },
+    {
+      "text": "last 2 lines",
+      "manual": {
+        "argv": [
+          [
+            "/usr/bin/tail",
+            "-n",
+            "2"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      },
+      "example": {
+        "argv": [
+          [
+            "/usr/bin/tail",
+            "-n",
+            "2"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      },
+      "adaptive": {
+        "argv": [
+          [
+            "/usr/bin/tail",
+            "-n",
+            "2"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      }
+    },
+    {
+      "text": "first 7 bytes",
+      "manual": {
+        "argv": [
+          [
+            "/usr/bin/head",
+            "-c",
+            "7"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      },
+      "example": {
+        "argv": [
+          [
+            "/usr/bin/head",
+            "-c",
+            "7"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      },
+      "adaptive": {
+        "argv": [
+          [
+            "/usr/bin/head",
+            "-c",
+            "7"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      }
+    },
+    {
+      "text": "last 9 bytes",
+      "manual": {
+        "argv": [
+          [
+            "/usr/bin/tail",
+            "-c",
+            "9"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      },
+      "example": {
+        "argv": [
+          [
+            "/usr/bin/tail",
+            "-c",
+            "9"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      },
+      "adaptive": {
+        "argv": [
+          [
+            "/usr/bin/tail",
+            "-c",
+            "9"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      }
+    },
+    {
+      "text": "count words",
+      "manual": {
+        "argv": [
+          [
+            "/usr/bin/wc",
+            "-w"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      },
+      "example": {
+        "argv": [
+          [
+            "/usr/bin/wc",
+            "-w"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      },
+      "adaptive": {
+        "argv": [
+          [
+            "/usr/bin/wc",
+            "-w"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      }
+    },
+    {
+      "text": "count lines",
+      "manual": {
+        "argv": [],
+        "probes": [],
+        "exact": 0
+      },
+      "example": {
+        "argv": [
+          [
+            "/usr/bin/wc",
+            "-l"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      },
+      "adaptive": {
+        "argv": [
+          [
+            "/usr/bin/wc",
+            "-l"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      }
+    },
+    {
+      "text": "byte count",
+      "manual": {
+        "argv": [
+          [
+            "/usr/bin/wc",
+            "-c"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      },
+      "example": {
+        "argv": [
+          [
+            "/usr/bin/wc",
+            "-c"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      },
+      "adaptive": {
+        "argv": [
+          [
+            "/usr/bin/wc",
+            "-c"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      }
+    },
+    {
+      "text": "maximum display width",
+      "manual": {
+        "argv": [
+          [
+            "/usr/bin/wc",
+            "-L"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      },
+      "example": {
+        "argv": [
+          [
+            "/usr/bin/wc",
+            "-L"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      },
+      "adaptive": {
+        "argv": [
+          [
+            "/usr/bin/wc",
+            "-L"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      }
+    },
+    {
+      "text": "number all lines",
+      "manual": {
+        "argv": [],
+        "probes": [],
+        "exact": 0
+      },
+      "example": {
+        "argv": [
+          [
+            "/usr/bin/cat",
+            "-n"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      },
+      "adaptive": {
+        "argv": [
+          [
+            "/usr/bin/cat",
+            "-n"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      }
+    },
+    {
+      "text": "number nonempty lines",
+      "manual": {
+        "argv": [
+          [
+            "/usr/bin/cat",
+            "-b"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      },
+      "example": {
+        "argv": [
+          [
+            "/usr/bin/cat",
+            "-b"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      },
+      "adaptive": {
+        "argv": [
+          [
+            "/usr/bin/cat",
+            "-b"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      }
+    },
+    {
+      "text": "display tabs",
+      "manual": {
+        "argv": [
+          [
+            "/usr/bin/cat",
+            "-T"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      },
+      "example": {
+        "argv": [
+          [
+            "/usr/bin/cat",
+            "-T"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      },
+      "adaptive": {
+        "argv": [
+          [
+            "/usr/bin/cat",
+            "-T"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      }
+    },
+    {
+      "text": "squeeze repeated empty lines",
+      "manual": {
+        "argv": [
+          [
+            "/usr/bin/cat",
+            "-s"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      },
+      "example": {
+        "argv": [
+          [
+            "/usr/bin/cat",
+            "-s"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      },
+      "adaptive": {
+        "argv": [
+          [
+            "/usr/bin/cat",
+            "-s"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      }
+    },
+    {
+      "text": "only print duplicate lines",
+      "manual": {
+        "argv": [
+          [
+            "/usr/bin/uniq",
+            "-d"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      },
+      "example": {
+        "argv": [
+          [
+            "/usr/bin/uniq",
+            "-d"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      },
+      "adaptive": {
+        "argv": [
+          [
+            "/usr/bin/uniq",
+            "-d"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      }
+    },
+    {
+      "text": "only print unique lines",
+      "manual": {
+        "argv": [
+          [
+            "/usr/bin/uniq",
+            "-u"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      },
+      "example": {
+        "argv": [
+          [
+            "/usr/bin/uniq",
+            "-u"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      },
+      "adaptive": {
+        "argv": [
+          [
+            "/usr/bin/uniq",
+            "-u"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      }
+    },
+    {
+      "text": "how many tokens are there",
+      "manual": {
+        "argv": [],
+        "probes": [],
+        "exact": 0
+      },
+      "example": {
+        "argv": [],
+        "probes": [],
+        "exact": 0
+      },
+      "adaptive": {
+        "argv": [
+          [
+            "/usr/bin/wc",
+            "-w"
+          ]
+        ],
+        "probes": [
+          "one two three\nfour five\n"
+        ],
+        "exact": 8
+      }
+    },
+    {
+      "text": "put an index next to every row",
+      "manual": {
+        "argv": [],
+        "probes": [],
+        "exact": 0
+      },
+      "example": {
+        "argv": [
+          [
+            "/usr/bin/cat",
+            "-n"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      },
+      "adaptive": {
+        "argv": [
+          [
+            "/usr/bin/cat",
+            "-n"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      }
+    },
+    {
+      "text": "keep the opening 3 rows",
+      "manual": {
+        "argv": [],
+        "probes": [],
+        "exact": 0
+      },
+      "example": {
+        "argv": [
+          [
+            "/usr/bin/head",
+            "-n",
+            "3"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      },
+      "adaptive": {
+        "argv": [
+          [
+            "/usr/bin/head",
+            "-n",
+            "3"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      }
+    },
+    {
+      "text": "trim down to the final 6 octets",
+      "manual": {
+        "argv": [],
+        "probes": [],
+        "exact": 0
+      },
+      "example": {
+        "argv": [
+          [
+            "/usr/bin/tail",
+            "-c",
+            "6"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      },
+      "adaptive": {
+        "argv": [
+          [
+            "/usr/bin/tail",
+            "-c",
+            "6"
+          ]
+        ],
+        "probes": [],
+        "exact": 8
+      }
+    }
+  ]
+}

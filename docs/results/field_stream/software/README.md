@@ -102,3 +102,39 @@ These hand-written prompts were used for development. This is a small
 associative vocabulary with no syntax or broad semantic understanding.
 Collisions, ambiguous instructions and unsupported modifiers can cause extra
 or incorrect actions. Keep execution confined to the disposable fixtures.
+
+## Finding options in live manuals
+
+Run on GNU/Linux with coreutils installed under /usr/bin.
+
+```sh
+python -m scripts.research.field_cpu.manual_tools 'first 2 lines then count words' $'one two\nthree\nfour five\n'
+python -m scripts.research.field_cpu.manual_eval /tmp/manual.json
+```
+
+The host reads the installed help text for head, tail, wc, cat and uniq.
+A generic grammar extracts 25 short options with matching long names and
+either no argument or a bounded numeric argument. A host tokenizer supplies
+word features, counts and sequential clauses separated by "then". Each
+stage's tensor graph ranks manual entries by weighted overlap, eliminates
+options inconsistent with example outputs and abstains on tied scores.
+When asked to clarify an ambiguity it selects the probe that separates the
+most candidate pairs. The optional callback supplies the desired output.
+The host runs subprocesses with fixed binaries and bounded stdin in isolated
+directories. No shell, input paths or free-form arguments are passed through.
+
+The 18 development requests in manual.json each have eight new ASCII inputs.
+The selected command is frozen before replay. Results count a request only
+when all eight outputs match the independent reference. Documentation alone
+resolved 12 requests. Giving the target output for a shared sample resolved
+17. The sample happened to have equal word and newline counts. One additional
+graph-selected example for "how many tokens are there" resolved the tie.
+This last condition therefore used 19 labeled example pairs across 18 tasks.
+The reference functions supplied those labels. A real ambiguous request
+needs a user or other source of desired behavior. These are single-filter
+tasks. A separate test checks a two-stage pipeline with a new argument.
+
+The grammar covers a subset of GNU help syntax. Manual ranking is lexical,
+and evidence on a few samples can leave distinct behaviors indistinguishable.
+This is a constrained programming-by-example experiment, with no claim of
+general language comprehension or execution outside the listed binaries.
