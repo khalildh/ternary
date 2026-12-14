@@ -8,7 +8,7 @@ import numpy as np
 from .goal_planner import Graph, lower
 
 
-def compile_agent(bits, actions, attempts=3):
+def compile_agent(bits, actions, attempts=3, *, word_bins=0):
     if not 1 <= bits <= 8 or not 1 <= actions <= 64 or not 1 <= attempts <= 100:
         raise ValueError("invalid discovery dimensions")
     g = Graph()
@@ -103,7 +103,11 @@ def compile_agent(bits, actions, attempts=3):
     enabled = port("enabled", (m,), 1)
     edges = op("where", op("mul", valid, enabled), successor, c(-1))
     g.observers["edges"] = edges
-    action, active, current = lower(g, n, m, edges, penalties=costs, max_penalty=4)
+    goals = None
+    if word_bins:
+        from . import instruction_memory
+        goals = instruction_memory.lower(g, facts, bits, word_bins)
+    action, active, current = lower(g, n, m, edges, penalties=costs, max_penalty=4, goals=goals)
     live = op("mul", eq(feedback, c(2)), op("mul", active, ready))
     bad = op("mul", live, inv(eq(result, g.observers["successor"])))
     chosen = op("take", nominal, action, axis=1)
