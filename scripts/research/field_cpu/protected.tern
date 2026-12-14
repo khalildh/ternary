@@ -1,0 +1,45 @@
+# No archive or index argument. Each query starts from the same frozen state.
+extern "ternfield" {
+    fn field_open(path: str) -> int32
+    fn field_thaw_readonly(path: str) -> int
+    fn field_reset_query()
+    fn field_add(tok: int32) -> int32
+    fn field_promote(replay: int32) -> int
+    fn field_clear_prompt()
+    fn field_begin_answer() -> int32
+    fn field_generate(history: int32) -> int32
+}
+
+fn prompt(row: str) {
+    for s in split(row, ",") { assert(field_add(parse_int(s)) == 0, "bad query") }
+}
+
+let argv = args()
+assert(len(argv) == 4, "model.bin frozen.state queries.txt overlay|replay|wrong|none")
+let mode = argv[3]
+assert(mode == "overlay" | mode == "replay" | mode == "wrong" | mode == "none", "invalid mode")
+assert(field_open(argv[0]) == 0, "model load failed")
+let seen = field_thaw_readonly(argv[1])
+assert(seen > 0, "invalid frozen snapshot")
+let rows = split(trim(read_file(argv[2])), "\n")
+let previous = rows[len(rows) - 1]
+for row in rows {
+    field_reset_query()
+    if mode == "wrong" { prompt(previous) } else { prompt(row) }
+    let pos = -1
+    if mode == "replay" { pos = field_promote(1) } else if mode != "none" { pos = field_promote(0) }
+    assert(pos >= -1, "invalid memory")
+    if mode == "wrong" {
+        field_clear_prompt()
+        prompt(row)
+    }
+    assert(field_begin_answer() == 0, "empty prompt")
+    let output = []
+    for j in 0..6 {
+        let id = field_generate(1)
+        assert(id >= 0, "generation failed")
+        push(output, str(id))
+    }
+    print(format("{} {} {}", seen, pos, join(output, ",")))
+    previous = row
+}

@@ -325,13 +325,12 @@ static void compact(History *s, int prefix) {
 
 // Forward all layers for a block. Only a complete ingestion block commits.
 // A read can include recalled ids, the question and previously generated ids.
-static int forward(const i32 *ids, int n, int commit, int prior) {
+static int forward_frame(const i32 *ids, int n, int commit, int prior, int prefix, int install) {
     if (prior < 0 || prior >= BLOCK || n <= 0 || n > BLOCK - prior || (commit && n != BLOCK))
         return -1;
     for (int i = 0; i < n; i++)
         if (ids[i] < 0 || ids[i] >= M.V)
             return -1;
-    int prefix = state.seen ? PREFIX : 0;
 #pragma omp parallel
     {
 #pragma omp for
@@ -349,7 +348,7 @@ static int forward(const i32 *ids, int n, int commit, int prior) {
                 scale[i] = norm(residual[i], L->ga, q8[i]);
             mm(w[0], 3 * WIDTH, n, 0);
 #pragma omp for
-            for (int p = prior ? prefix + prior : 0; p < prefix + prior + n; p++) {
+            for (int p = install ? 0 : prefix + prior; p < prefix + prior + n; p++) {
                 if (p < prefix) {
                     i64 kv[2 * WIDTH];
                     for (int j = 0; j < 2 * WIDTH; j++)
@@ -395,6 +394,10 @@ static int forward(const i32 *ids, int n, int commit, int prior) {
     return 0;
 }
 
+static int forward(const i32 *ids, int n, int commit, int prior) {
+    return forward_frame(ids, n, commit, prior, state.seen ? PREFIX : 0, prior == 0);
+}
+
 int stream_init(const uint8_t *blob) {
     if (dec_init(blob))
         return -1;
@@ -412,7 +415,7 @@ int stream_init(const uint8_t *blob) {
 }
 
 int stream_ingest(const i32 *ids, int n) {
-    if (n < 0 || n % BLOCK || state.seen + n > INT32_MAX)
+    if (state.seen < 0 || n < 0 || n % BLOCK || state.seen + n > INT32_MAX)
         return -1;
     for (int i = 0; i < n; i += BLOCK)
         if (forward(ids + i, BLOCK, 1, 0))
@@ -425,15 +428,15 @@ size_t stream_bytes(void) { return sizeof(state); }
 void *stream_state(void) { return &state; }
 // Only the query driver can reuse a prior contiguous prefix. Ingestion
 // and independent reads always begin at prior=0, overwriting stale slots.
-static int next_cached(const i32 *ids, int n, int prior) {
-    if (forward(ids, n, 0, prior))
+static int next_cached(const i32 *ids, int n, int prior, int overlay) {
+    if (forward_frame(ids, n, 0, prior, state.seen ? PREFIX : 0, !prior && !overlay))
         return -1;
     M.fa = inorm(residual[n - 1], M.gf, M.fq);
     lin(M.fq, M.fa, M.grp, M.egrp, M.NG, 16, I32MAX, NULL, M.gl);
     return dec_sample(0, 0, 0);
 }
 
-int stream_next(const i32 *ids, int n) { return next_cached(ids, n, 0); }
+int stream_next(const i32 *ids, int n) { return next_cached(ids, n, 0, 0); }
 
 // Compare every residual component with the unbatched model. With a
 // checkpoint, materialize its prefix in the reference layout and let the

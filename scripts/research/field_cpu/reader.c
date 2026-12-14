@@ -63,10 +63,10 @@ int field_save(const char *path) {
 
 enum { READ_SIZE = 16384, MAX_QUERY = 64, SPAN = 48 };
 static i32 input[BLOCK], prompt[MAX_QUERY];
-static int used, plen, cached, with_history;
+static int used, plen, cached, with_history, overlay;
 #include "postings.h"
 
-void field_reset_query(void) { used = plen = cached = 0; }
+void field_reset_query(void) { used = plen = cached = overlay = 0; }
 
 int field_add(int tok) {
     if (tok < 0 || tok >= M.V || plen >= MAX_QUERY)
@@ -79,7 +79,7 @@ int field_add(int tok) {
 // latest occurrence. A fixed overlap makes matches across I/O pages visible.
 // Never search beyond the selected checkpoint even if the archive has grown.
 i64 field_search(const char *path, int weighted) {
-    if (plen < 3 || !state.seen)
+    if (plen < 3 || state.seen <= 0)
         return -1;
     FILE *src = fopen(path, "rb");
     if (!src)
@@ -163,11 +163,77 @@ int field_generate(int history) {
         state.seen = 0; // read the selected text with no recurrent prefix
     if (history != with_history)
         cached = 0;
-    int id = next_cached(input + cached, used - cached, cached);
+    int id = next_cached(input + cached, used - cached, cached, overlay);
     cached = used;
     with_history = history;
     state.seen = saved;
     if (id >= 0)
         input[used++] = id;
     return id;
+}
+
+// A frozen snapshot packs sums into six bytes each. Read the spare bytes
+// via memcpy so no aliasing or alignment assumptions enter the score.
+enum { PACKED_SUMS = WELLS * 2 * WIDTH * 6, PROTECTED = 170 };
+typedef struct {
+    uint32_t start_plus_one;
+    i32 ids[RECENT];
+} Protected;
+_Static_assert(PACKED_SUMS + 8 + PROTECTED * sizeof(Protected) <= sizeof(state.layer[0].sums), "slot budget");
+
+static const unsigned char *bank(int l) {
+    return (const unsigned char *)&state.layer[l].sums + PACKED_SUMS;
+}
+
+i64 field_thaw_readonly(const char *path) {
+    if (!M.V || !read_file(path, &state, sizeof(state)) || state.seen > -BLOCK ||
+        state.seen < -(1LL << 26) || state.seen % BLOCK)
+        return -1;
+    for (int l = 0; l < LAYERS; l++)
+        if (memcmp(bank(l), "TRNPRO01", 8))
+            return -1;
+    return -state.seen; // keep negative so this snapshot cannot be resumed
+}
+
+// A protected span is selected from the fixed-size state alone. Longest
+// contiguous match wins, then newest. The read does not change the field.
+i64 field_promote(int replay) {
+    if (state.seen >= 0 || plen < 3)
+        return -1;
+    int best = 2;
+    Protected winner = {0};
+    for (int l = 0; l < LAYERS; l++)
+        for (int i = 0; i < PROTECTED; i++) {
+            Protected slot;
+            memcpy(&slot, bank(l) + 8 + i * sizeof(slot), sizeof(slot));
+            if (!slot.start_plus_one)
+                continue;
+            if (slot.start_plus_one > -state.seen - RECENT + 1)
+                return -2;
+            for (int a = 0; a <= RECENT - best; a++)
+                for (int q = 0; q <= plen - best; q++) {
+                    if (slot.ids[a] != prompt[q])
+                        continue;
+                    int k = 1;
+                    while (a+k < RECENT && q+k < plen && slot.ids[a+k] == prompt[q+k])
+                        k++;
+                    if (k >= 3 && (k > best || (k == best && slot.start_plus_one > winner.start_plus_one))) {
+                        best = k;
+                        winner = slot;
+                    }
+                }
+        }
+    if (!winner.start_plus_one)
+        return -1;
+    if (replay) {
+        memcpy(input, winner.ids, sizeof(winner.ids));
+        used = RECENT;
+    } else {
+        // Retain the anchor and wells. Use the donor to populate exactly
+        // the 32 existing recent KV slots, then decode the unmodified query.
+        if (forward_frame(winner.ids, RECENT, 0, 0, 1 + WELLS, 1))
+            return -2;
+        overlay = 1;
+    }
+    return winner.start_plus_one - 1;
 }

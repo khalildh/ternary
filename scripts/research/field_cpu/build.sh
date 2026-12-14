@@ -20,3 +20,4 @@ else
         "$dir/reader.c" -o "$out/libternfield.so"
 fi
 python -m tern.compiler "$dir/reader.tern" -o "$out/reader"
+python -m tern.compiler "$dir/protected.tern" -o "$out/protected"
