@@ -799,3 +799,37 @@ session state and a controlled disturbance. It assumes exclusive access
 between reads and a resettable training fixture. All writes and rollbacks
 are confined to disposable test data. This policy has no mechanism to
 preserve unrelated pending edits in a shared database.
+
+### Acting with only the committed value visible
+
+Run `python -m scripts.research.field_cpu.sqlite_session --partial` to
+reproduce partial.json. Training still uses all three sensors. Execution
+reads only the second connection's committed value. Five learned states
+can initially produce the same reading. The planner tracks the compatible
+set, and the tensor frontier searches for sequences that bring the whole
+set to a unique goal. It executes one action and filters again. An
+unexpected reading reopens compatible states. The full goal still requires
+the writer and reader to agree with no transaction open.
+
+| Execution | Verified / 80 | Reported done | Actions |
+|---|---:|---:|---:|
+| Require unique initial reading | 0 | 0 | 0 |
+| Track possible states | 80 | 80 | 230 |
+| Track possible states, inject 60 rollbacks | 80 | 80 | 380 |
+| Drop first command silently | 64 | 80 | 320 |
+| Model one silent drop, drop first command | 80 | 80 | 346 |
+
+The 16 false completions motivated `allow_drop=True`. The graph keeps
+separate sets for histories where the drop is still possible and histories
+where it has occurred. Search disallows a terminal sequence if a dropped
+command could leave a wrong state with the same reading as success.
+Different readings allow replanning. The runner reports completion only
+when every remaining possibility is the goal.
+
+In separate trials we dropped one action at every position of each clean
+plan produced with drop tracking, including the final command. The harness
+verified all 250/250 results independently, with at most six actions.
+These trials include the first-position cases. There is no guarantee for
+multiple drops, simultaneous faults, or inaccurate models. This bounded
+search can abstain or exhaust its budget. As above, actions may commit or
+discard pending work and are exercised only on isolated test data.

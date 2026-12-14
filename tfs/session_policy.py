@@ -4,8 +4,8 @@ import numpy as np
 from .tensor_recurrence import Graph
 
 
-def compile_policy(model, actions, sensors):
-    """Read-only sensors must identify a state before any action is selected."""
+def interface(model, actions, sensors):
+    """Extract action transitions and validate the designated read-only calls."""
     n = model.meta["states"]
     if (not isinstance(actions, bytes) or not isinstance(sensors, bytes) or not actions or not sensors
             or len(set(actions+sensors)) != len(actions+sensors) or not 1 <= n <= 128):
@@ -24,10 +24,17 @@ def compile_policy(model, actions, sensors):
             raise ValueError("expected read-only single-byte sensors")
         readings.append(output[:, 0]-1)
 
+    return transitions, np.stack(readings, axis=1)
+
+
+def compile_policy(model, actions, sensors):
+    """Read-only sensors must identify a state before any action is selected."""
+    transitions, readings = interface(model, actions, sensors)
+    n = len(transitions)
     g = Graph()
     g.meta.update(actions=list(actions), sensors=list(sensors))
     op, c = g.op, g.const
-    expected = c(np.stack(readings, axis=1))
+    expected = c(readings)
     current = g.state("current", np.zeros(len(sensors), np.int64))
     goal = g.state("goal", np.zeros(len(sensors), np.int64))
     g.outputs.update(current=current, goal=goal)

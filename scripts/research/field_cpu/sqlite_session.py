@@ -22,7 +22,7 @@ def database():
             yield writer, reader
 
 
-def evaluate(seed=1287):
+def evaluate(seed=1287, *, partial=False):
     rng = random.Random(seed)
     operations = list(range(4))
     rng.shuffle(operations)
@@ -55,30 +55,50 @@ def evaluate(seed=1287):
         actions, sensors = bytes(range(4)), bytes(range(4, 7))
         checks = [bytes(rng.choices(range(7), k=12)) for _ in range(16)]
         model = infer(actions+sensors, probe, checks, limit=32, width=16)
-        policy = compile_policy(model, actions, sensors)
+        if partial:
+            from tfs.belief_session import Planner, compile_belief
+            visible = bytes([5])
+            planner = Planner(compile_belief(model, actions, sensors, visible))
+            policy = compile_policy(model, actions, visible)
+            scenarios = ("strict", "partial", "partial_rollback", "dropped", "robust")
+        else:
+            policy = compile_policy(model, actions, sensors)
+            scenarios = ("clean", "replay", "rollback")
+
+        def prepare(committed, pending):
+            reset()
+            writer.execute("UPDATE counter SET value=?", (committed,))
+            writer.commit()
+            if pending is not None:
+                writer.execute("UPDATE counter SET value=?", (pending,))
+
         results = {}
         plans = {}
-        for fault in ("clean", "replay", "rollback"):
-            correct = injected = longest = calls = 0
+        for fault in scenarios:
+            correct = injected = longest = calls = completed = 0
             for committed in range(4):
                 for pending in [None, *range(4)]:
                     for target in range(4):
-                        reset()
-                        writer.execute("UPDATE counter SET value=?", (committed,))
-                        writer.commit()
-                        if pending is not None:
-                            writer.execute("UPDATE counter SET value=?", (pending,))
+                        prepare(committed, pending)
                         changed = False
                         def live(slot):
                             nonlocal changed
+                            if fault in ("dropped", "robust") and slot < 4 and not changed:
+                                changed = True
+                                return 10
                             result = invoke(slot)
-                            if fault != "clean" and not changed and writer.in_transaction and slot < 4:
+                            if (fault in ("replay", "rollback", "partial_rollback") and not changed
+                                    and writer.in_transaction and slot < 4):
                                 writer.rollback()
                                 changed = True
                             return result
 
                         key = (committed, pending, target)
-                        if fault == "replay":
+                        if fault == "strict":
+                            status, history = run(policy, live, [target])
+                        elif partial:
+                            status, history = planner.run(live, [target, target, 0], allow_drop=fault == "robust")
+                        elif fault == "replay":
                             history = plans[key]
                             for slot, _ in history:
                                 live(slot)
@@ -87,14 +107,50 @@ def evaluate(seed=1287):
                             status, history = run(policy, live, [target, target, 0])
                             if fault == "clean":
                                 plans[key] = history
+                        completed += int(status == "done")
                         injected += int(changed)
                         longest = max(longest, len(history))
                         calls += len(history)
                         correct += int(status == "done" and not writer.in_transaction and
                                        reader.execute("SELECT value FROM counter").fetchone()[0] == target)
             results[fault] = dict(tasks=80, correct=correct, injected=injected, longest=longest, actions=calls)
+            if partial:
+                results[fault]["reported_done"] = completed
+        if partial:
+            coverage = dict(tasks=0, correct=0, reported_done=0, longest=0)
+            for committed in range(4):
+                for pending in [None, *range(4)]:
+                    for target in range(4):
+                        prepare(committed, pending)
+                        goal = [target, target, 0]
+                        status, clean = planner.run(invoke, goal, allow_drop=True)
+                        if status != "done":
+                            raise ValueError("clean plan failed")
+                        for position in range(len(clean)):
+                            prepare(committed, pending)
+                            count = 0
+                            def drop(slot):
+                                nonlocal count
+                                if slot < 4:
+                                    count += 1
+                                    if count == position+1:
+                                        return 10
+                                return invoke(slot)
+
+                            status, history = planner.run(drop, goal, allow_drop=True)
+                            if count <= position:
+                                raise ValueError("did not reach selected drop")
+                            coverage["tasks"] += 1
+                            coverage["reported_done"] += int(status == "done")
+                            coverage["longest"] = max(coverage["longest"], len(history))
+                            coverage["correct"] += int(status == "done" and not writer.in_transaction and
+                                                       reader.execute("SELECT value FROM counter").fetchone()[0] == target)
+            results["all_drop_positions"] = coverage
         return dict(seed=seed, model=model.meta, results=results)
 
 
 if __name__ == "__main__":
-    print(json.dumps(evaluate(), indent=2))
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--partial", action="store_true", help="expose only the reader at execution time")
+    print(json.dumps(evaluate(partial=parser.parse_args().partial), indent=2))
