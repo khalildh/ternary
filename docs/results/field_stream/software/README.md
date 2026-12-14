@@ -991,3 +991,27 @@ The experiment supplies task-specific command options. The verifier
 shares the examples with the planner, so an incorrect demonstration can
 mislead both. This rule family cannot infer conditional replacements,
 arbitrary insertions, reordering or general Git configuration syntax.
+
+### Binding edits from installed Git help
+
+Run `python -m scripts.research.field_cpu.git_discovery` to reproduce
+discovery.json. Each migration supplies two demonstrations. The harness
+reads the C-locale Action section of Git config help and counts required
+arguments. Only eight explicitly allowed flags can enter the probe set.
+The host tries matching arities on a temporary sample configuration.
+A serializable graph selects the first flag producing the exact desired
+sample output for each primitive edit. On the installed Git version it
+chose --rename-section, --unset and --replace-all. A single-key removal
+probe cannot distinguish --unset from --unset-all.
+
+The host binds section names, keys and replacement values from the
+contract graph, considering names before and after a rename. The
+frontier finds an ordering by executing candidates on private files.
+A missing required capability stops planning. The 12 held-out review
+proposals matched all expected bytes across three migrations. A separate
+test found a two-call plan for two replacements without a rename.
+
+The experiment removes per-task command lists. Git, the flag allowlist,
+the three sample edit effects and their argument shapes are supplied.
+This is scoped to simple trusted configurations and the documented
+help format. It does not infer arbitrary CLI syntax or permissions.

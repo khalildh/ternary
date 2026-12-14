@@ -1,0 +1,76 @@
+{
+  "signatures": {
+    "--get": 1,
+    "--get-all": 1,
+    "--replace-all": 2,
+    "--add": 2,
+    "--unset": 1,
+    "--unset-all": 1,
+    "--rename-section": 2,
+    "--remove-section": 1
+  },
+  "selected": [
+    "--rename-section",
+    "--unset",
+    "--replace-all"
+  ],
+  "results": [
+    {
+      "program": [
+        [
+          "--rename-section",
+          "legacy",
+          "worker"
+        ],
+        [
+          "--unset",
+          "worker.trace"
+        ],
+        [
+          "--replace-all",
+          "worker.retries",
+          "3"
+        ]
+      ],
+      "correct": 4
+    },
+    {
+      "program": [
+        [
+          "--rename-section",
+          "cache",
+          "storage"
+        ],
+        [
+          "--unset",
+          "storage.debug"
+        ],
+        [
+          "--replace-all",
+          "storage.capacity",
+          "512"
+        ]
+      ],
+      "correct": 4
+    },
+    {
+      "program": [
+        [
+          "--rename-section",
+          "frontend",
+          "service"
+        ],
+        [
+          "--unset",
+          "service.verbose"
+        ],
+        [
+          "--replace-all",
+          "service.timeout",
+          "45"
+        ]
+      ],
+      "correct": 4
+    }
+  ]
+}
