@@ -27,36 +27,50 @@ def _lesson(grammar, models, text, pairs):
     pattern = op("mul", unique, op("matmul", hits, c(patterns)))
     vocab = grammar.meta["vocab"]
     encoded = [-1 if w.isdigit() else vocab.get(w, -2) for w in words]
-    length = op("sum", op("sign", op("abs", pattern)), axis=0)
-    # Count consecutive equal tokens from each end of the teaching clause.
-    size = min(len(words), grammar.meta["width"])
+    # Identical words and the count slot anchor both clauses. A gap is
+    # identified by how many anchors precede it on its side.
+    distance = op("abs", op("sub", c(np.array(encoded)[:, None]), pattern))
+    links = op("sub", c(1), op("sign", distance))
+    source = op("sum", links, axis=1)
+    target = op("sum", links, axis=0)
 
-    padded = op("pack", c(0), pattern)
+    # Every linked word must have exactly one partner and the same rank
+    # on both sides. Crossed and repeated anchors cannot define safe gaps.
+    def ranks(anchors, size):
+        return op("matmul", anchors, c(np.triu(np.ones((size, size), np.int64))))
 
-    def shared(indices, expected):
-        actual = op("take", padded, indices)
-        mismatch = op("sign", op("abs", op("sub", actual, c(expected))))
-        cumulative = op("matmul", mismatch, c(np.triu(np.ones((size, size), np.int64))))
-        return op("sum", op("sub", c(1), op("sign", cumulative)), axis=0)
-
-    # Index zero is padding for suffix positions beyond the template.
-    reverse = op("maximum", c(0), op("sub", length, c(np.arange(size))))
-    g.observers.update(count=count, pattern=pattern,
-                       prefix=shared(c(np.arange(1, size+1)), encoded[:size]),
-                       suffix=shared(reverse, encoded[::-1][:size]))
+    left = ranks(source, len(words))
+    right = ranks(target, patterns.shape[1])
+    delta = op("abs", op("sub", op("expand", left, axis=1), right))
+    crossings = op("sum", op("sum", op("mul", links, delta), axis=1), axis=0)
+    multiplicity = op("maximum", op("max", source, axis=0), op("max", target, axis=0))
+    g.observers.update(count=count, pattern=pattern, crossings=crossings,
+                       multiplicity=multiplicity,
+                       source=op("where", source, c(-1), left),
+                       target=op("where", target, c(-1), right))
     obs = g({})[1]
     if obs["count"].item() != 1:
         raise ValueError("no unique effect")
     names = {value: key for key, value in vocab.items()}
     names[-1] = numbers[0]
     canonical = [names[i] for i in obs["pattern"] if i]
-    start, end = obs["prefix"].item(), obs["suffix"].item()
-    words = words[start:len(words)-end]
-    canonical = canonical[start:len(canonical)-end]
-    if (not canonical or not words or numbers[0] in words or numbers[0] in canonical
-            or all(word in vocab for word in words)):
-        raise ValueError("expected a new phrase preserving the count")
-    return tuple(words), tuple(canonical)
+    if obs["crossings"].item() or obs["multiplicity"].item() != 1:
+        raise ValueError("expected distinct anchors preserving word order")
+
+    def groups(tokens, ids):
+        result = {}
+        for word, group in zip(tokens, ids):
+            if group >= 0:
+                result.setdefault(int(group), []).append(word)
+        return result
+
+    new = groups(words, obs["source"])
+    old = groups(canonical, obs["target"])
+    if not new or new.keys() != old.keys():
+        raise ValueError("expected substitutions preserving the count")
+    if any(all(word in vocab for word in phrase) for phrase in new.values()):
+        raise ValueError("expected a new phrase in each gap")
+    return [(tuple(new[i]), tuple(old[i])) for i in new]
 
 
 def _compile(grammar, replacements):
@@ -127,9 +141,9 @@ def learn(language, demonstrations):
         raise ValueError("provide all phrase lessons together")
     replacements = {}
     for text, pairs in demonstrations:
-        phrase, replacement = _lesson(grammar, models, text, pairs)
-        if replacements.setdefault(phrase, replacement) != replacement:
-            raise ValueError("conflicting phrase meanings")
+        for phrase, replacement in _lesson(grammar, models, text, pairs):
+            if replacements.setdefault(phrase, replacement) != replacement:
+                raise ValueError("conflicting phrase meanings")
     if not replacements:
         raise ValueError("missing phrase lessons")
     return _compile(grammar, replacements), models

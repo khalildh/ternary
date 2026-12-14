@@ -1424,3 +1424,26 @@ target. The reloaded graph passed 48 count and direction checks. Ten invalid
 requests failed before command probes. The experiment assumes one contiguous
 substitution per trusted lesson, with the numeric argument outside that span.
 It does not establish unrestricted paraphrase comprehension.
+
+### Separating several new phrases in one lesson
+
+Run `python -m scripts.research.field_cpu.path_multi` to reproduce
+[path_multi.json](path_multi.json). After matching an observed path effect,
+the training graph aligns shared words and the count slot. It assigns
+each unmatched word to the gap between consecutive matches. The host
+groups words by gap ID and compiles each pair of spans as a substitution.
+Repeated or out-of-order matches, one-sided gaps, and conflicting meanings
+are rejected.
+
+For example, “pick out component 2 counting backwards” yields two separate
+substitutions for “keep” and “from the end”. The experiment teaches two
+clauses with two paired paths each. All six previously declined requests
+produced correct Git review files on the same ten-component target. Four
+requests used one new phrase at a time. Two combined new phrases across
+clauses. Each program used four to seven path commands. A separate reload
+test checks 40 combinations after a single lesson containing three changes.
+
+The effect examples must be trusted. Shared words must appear uniquely
+and in order, so repeated context can cause rejection. Adjacent unknown
+words stay together. The learner cannot infer their separate meanings
+without an intervening match or additional evidence.

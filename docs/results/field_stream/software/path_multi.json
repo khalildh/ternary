@@ -1,0 +1,32 @@
+[
+  {
+    "request": "Pick out element 7 from the beginning",
+    "calls": 6,
+    "correct": true
+  },
+  {
+    "request": "Counting backwards select component 5",
+    "calls": 5,
+    "correct": true
+  },
+  {
+    "request": "Strip away the last 4 segments",
+    "calls": 4,
+    "correct": true
+  },
+  {
+    "request": "Remove the first 4 parts",
+    "calls": 4,
+    "correct": true
+  },
+  {
+    "request": "Strip away the last 3 components then pick out element 4 counting backwards",
+    "calls": 7,
+    "correct": true
+  },
+  {
+    "request": "Drop the first 3 parts then from the beginning pick out component 4",
+    "calls": 6,
+    "correct": true
+  }
+]
