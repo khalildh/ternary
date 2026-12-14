@@ -1495,3 +1495,32 @@ This is a controlled vocabulary transfer experiment. It uses two known
 path effects and assumes the teaching examples are accurate. The host
 still provides tokenization, the command adapters and the Git workflow.
 It does not establish general Spanish comprehension.
+
+### Transferring the frontier to ImageMagick
+
+Run `python -m scripts.research.field_cpu.channel_programs` with ImageMagick 7
+to reproduce [channel_programs.json](channel_programs.json). The harness
+exposes six numbered operations on synthetic raw RGB buffers. Each receives
+two 4×4 calibration inputs. The decoder graph identifies a unique input
+byte and optional inversion for every output byte. It rejects duplicate or
+unmatched sources. The threshold operation fails this test and contributes
+no state changes. Rotation, reflection and three color inversions pass.
+
+The planner receives the desired outputs for the same two calibration
+inputs from a NumPy reference. It uses the same recurrent breadth-first
+frontier as the path experiment with a new action model. The graph composes
+the inferred index maps internally. Only calibration, program verification
+and final execution invoke ImageMagick.
+
+For each of three shuffles, the harness shifts all tool IDs one position
+after discovery and tests four goals. All 12 original plans failed the
+whole-program verification check. After one rediscovery each, the new
+programs used three to five commands. All 48 independent random buffers
+at square sizes 4, 13, 64 and 127 matched the reference byte for byte.
+The selected command sequence transfers across sizes. The learned byte
+map itself is specific to the calibration size.
+
+The host supplies approved command arguments, goal examples and the retry
+loop. The decoder supports signed permutations of at most 128 calibration
+bytes. Two probes cannot exclude every nonlinear or size-dependent tool.
+The hidden change is scripted and the tools stay stable after that change.
