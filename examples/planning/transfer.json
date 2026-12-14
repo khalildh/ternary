@@ -1,0 +1,5 @@
+{
+  "initial":["at book desk","route desk cart","route cart shelf","closed shelf","at pen desk"],
+  "actions":["move book desk cart","move book cart shelf","open shelf","move pen desk cart"],
+  "require":["at book shelf","at pen desk"]
+}
